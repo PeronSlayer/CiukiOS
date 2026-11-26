@@ -289,9 +289,8 @@ def kernel_tier():
     weak_refs -= peer_defs   # radeon2d's own (kms_host.c) resolve inside VMM.ELF already
     unresolved = sorted(n for n in weak_refs if n not in staged_defs)
     assert weak_refs and not unresolved, unresolved
-    # gpuplat round 6: the firmware hook (N6) is in the kernel platform; the
-    # switch itself and the boot-memory audit stay the lead's.
-    assert build["RADEON_KMS_LINK"] is False, "the link switch is the lead's"
+    # fx-kmod K2 owns RADEON.CKM packaging and RADEON_KMS_LINK. The staged
+    # link checks apply independently of that integration switch value.
     print(f"link dry run: staged object (text/data/bss {'/'.join(map(str, shared['sizes']))}, large statics "
           f"{shared['large']}) against {len(peers)} kernel files of radeon2d and the layer: no name defined twice; "
           f"{len(weak_refs)} weak references of radeon2d into the module all defined by it "

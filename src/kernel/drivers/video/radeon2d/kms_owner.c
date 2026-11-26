@@ -21,7 +21,7 @@ static struct {
     struct radeon_kms_backend_host host;
     bool configured, selected, lost, loaded;
     bool vram_held;               /* round 6: radeon2d's VRAM grant is held */
-    bool agp_armed, agp_fallen;
+    bool agp_armed;
     struct radeon_kms_params params;
     struct render3d_service *service;
     struct linuxdrm_ciuki_owner owner;
@@ -34,11 +34,11 @@ static struct {
      * boot: NONE (not begun), ARMED (BEGIN written, the load or the module
      * runs), DONE (ended clean, or never needed again this boot), KEPT (the
      * module was lost: the marker stays for the next boot's ASD count),
-     * RETAINED (an earlier boot's attempt: 3D off), FAILED (no store). */
-    enum { MARK_NONE, MARK_ARMED, MARK_DONE, MARK_KEPT, MARK_RETAINED, MARK_FAILED } mark;
+     * FAILED (no store, diagnostic only; functional admission unchanged). */
+    enum { MARK_NONE, MARK_ARMED, MARK_DONE, MARK_KEPT, MARK_FAILED } mark;
 } g = { .reason = "unconfigured" };
 
-static const char *const mark_names[] = {"none", "armed", "ended", "kept", "retained", "failed"};
+static const char *const mark_names[] = {"none", "armed", "ended", "kept", "failed"};
 
 /* D23: END once the first lifetime finished without a hang. */
 static void marker_end(void)
@@ -47,7 +47,7 @@ static void marker_end(void)
     bool previous = false;
     int e = g.host.marker ? g.host.marker(g.host.ctx, true, &previous) : 0;
     g.mark = MARK_DONE;
-    if (e) klog("[3d] radeon-kms attempt end error=%d (the next boot counts it)", e);
+    if (e) klog("[3d] radeon-kms attempt end error=%d admission=unchanged", e);
 }
 
 static const struct render3d_backend *backend(void);
@@ -268,55 +268,40 @@ static void agp_attempt_end(void)
         g.agp_armed = false;
 }
 
-static void agp_attempt_begin(void)
+static int agp_attempt_begin(void)
 {
     radeon_kms_default_params(&g.params);
-    if ((g.host.agp_marker && g.host.agp_mode == SYSTEM_AGP_OFF) || g.agp_fallen) { g.params.agpmode = -1; return; }
-    if (g.agp_armed) return;
-    if (!g.host.agp_marker || !agp_capable()) return;
+    if (g.host.agp_marker && g.host.agp_mode == SYSTEM_AGP_OFF) { g.params.agpmode = -1; return 0; }
+    if (g.agp_armed) return 0;
+    if (!g.host.agp_marker || !agp_capable()) return 0;
     bool previous = false;
     int e = g.host.agp_marker(g.host.ctx, false, &previous);
-    if (!e && !previous) { g.agp_armed = true; return; }
-    g.params.agpmode = -1;
-    g.agp_fallen = true;
-    /* The unfinished bring-up must not also make D23 turn all 3D off.
-     * Keep the AGP marker until the off setting has been committed. */
-    if (previous) {
-        int saved = g.host.agp_fallback ? g.host.agp_fallback(g.host.ctx) : -ENODEV;
-        if (!saved) (void)g.host.agp_marker(g.host.ctx, true, NULL);
-        if (g.host.marker) (void)g.host.marker(g.host.ctx, true, NULL);
-    }
-    klog("[3d] radeon-kms AGP fallback agpmode=-1 previous=%u error=%d: PCI GART, 3D kept",
+    if (e == -ECANCELED) return e;
+    if (!e && !previous) { g.agp_armed = true; return 0; }
+    /* Historical records cannot diagnose this boot's AGP engine. Keep the
+     * explicit setting; the module still checks AGP bring-up and faults. */
+    g.agp_armed = !e;
+    klog("[3d] radeon-kms AGP attempt diagnostic previous=%u error=%d admission=unchanged",
          (unsigned)previous, e);
+    return 0;
 }
 
 static int module_load(void)
 {
     int e = linuxdrm_kernel_init();
     if (e) { g.reason = "layer_init"; return e; }
-    agp_attempt_begin();
-    /* D23: the first load per boot runs under a durable attempt marker, so
-     * a hang inside it or in the module's first lifetime (CP bring-up, the
-     * BIOS tables, a ring test, the first rendering) is found by the next
-     * boot's Automatic Skip Driver step: one software boot after the first
-     * unfinished attempt, held after the second until the user retries
-     * (Windows 98 Resource Kit ch. 27 "Using Automatic Skip Driver Agent";
-     * fx-glacc, fx-savagefam D3). */
+    e = agp_attempt_begin();
+    if (e) return e;
+    /* Keep the attempt and its outcome for diagnosis. Only this boot's
+     * functional failure can refuse/quarantine the device (fx-gpugates). */
     if (g.mark == MARK_NONE && g.host.marker) {
         bool previous = false;
         e = g.host.marker(g.host.ctx, false, &previous);
-        if (e || previous) {
-            g.mark = previous && !e ? MARK_RETAINED : MARK_FAILED;
-            g.selected = false;
-            g.reason = previous && !e ? "attempt_retained" : "marker_store";
-            g.load_failures++;
-            g.last_error = e ? e : -EOPNOTSUPP;
-            agp_attempt_end();
-            klog("[3d] radeon-kms attempt begin refused previous=%u error=%d: 3D off for this boot",
+        if (e == -ECANCELED) { agp_attempt_end(); return e; }
+        g.mark = e ? MARK_FAILED : MARK_ARMED;
+        if (e || previous)
+            klog("[3d] radeon-kms attempt diagnostic previous=%u error=%d admission=unchanged",
                  (unsigned)previous, e);
-            return -EOPNOTSUPP;
-        }
-        g.mark = MARK_ARMED;
     }
     struct radeon_kms_vram_grant grant, *v = NULL;
     if (g.host.vram_hold) {
@@ -558,9 +543,8 @@ void radeon_kms_backend_configure(const struct radeon_kms_backend_host *host)
     unsigned int family = 0, flags = 0;
     bool listed = !radeon_kms_identify(host->vendor, host->device, &family, &flags);
     g.selected = !g.lost && listed && host->engine && host->generation && host->services && host->register_window &&
-                 host->register_bytes && ((host->vram_hold && host->vram_release) || host->heap_end > host->heap_first) &&
-                 g.mark != MARK_RETAINED && g.mark != MARK_FAILED;   /* D23: off for this boot */
-    g.reason = g.lost || g.mark == MARK_RETAINED || g.mark == MARK_FAILED ? g.reason
+                 host->register_bytes && ((host->vram_hold && host->vram_release) || host->heap_end > host->heap_first);
+    g.reason = g.lost ? g.reason
              : g.selected ? "selected" : !listed ? "not_listed" : "not_selected";
 }
 
@@ -610,7 +594,7 @@ void radeon_kms_backend_reset_for_test(void)
 {
     g.lost = false;
     g.mark = MARK_NONE;
-    g.agp_armed = g.agp_fallen = false;
+    g.agp_armed = false;
     g.configured = g.selected = false;
     g.reason = "unconfigured";
 }
@@ -618,5 +602,5 @@ void radeon_kms_backend_reset_for_test(void)
 
 bool radeon_kms_backend_attempt_retained(void)
 {
-    return g.mark == MARK_RETAINED || g.mark == MARK_FAILED;
+    return false; /* attempt history is diagnostic; live faults use g.lost */
 }

@@ -645,3 +645,22 @@ directive preserves that implementation; its existing host suite remains
 required regression evidence.
 
 See [the common audit](../validation/f7-bgqual.md).
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+The existing 2D/Mesa owner already admits through live engine and guard checks, bounded execution and restoration. Precision comparisons are diagnostics. Upstream chip/format limits and actual UMA ownership checks remain functional prerequisites.

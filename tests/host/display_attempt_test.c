@@ -287,15 +287,16 @@ static void shutdown_latch(void)
            !previous && writes==w && file("C:/system/settings/accel-3d-s3savage-5333-8c2e.cfg")<0);
     assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,LEGACY_LEAF,true,NULL,NULL));
     assert(!files[file(KEY)].size && display_attempts_open()==0);
-    /* A retained record is still reported as retained, not refused. */
+    /* Diagnostic history cannot bypass shutdown's cancellation. */
     put(KEY,"accel=attempt\n");
-    assert(!begin(&previous) && previous);
+    w=writes;
+    assert(begin(&previous)==-ECANCELED && !previous && writes==w);
     /* A refused shutdown reopens BEGIN. */
     display_attempt_shutdown(false);
     assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,NULL,false,&previous,NULL) && !previous &&
            display_attempts_open()==1);
     assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,NULL,true,NULL,NULL) && display_attempts_open()==0);
-    puts("shutdown latch: BEGIN refused (-ECANCELED, nothing written), CLEAR allowed, retained still reported, reopened on refusal, open count PASS");
+    puts("shutdown latch: BEGIN refused (-ECANCELED, nothing written), CLEAR allowed, retained history cannot bypass, reopened on refusal, open count PASS");
 }
 /* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 3): attempt.c names
  * its files through the SETTINGS folder ID, so on a native layout the keyed

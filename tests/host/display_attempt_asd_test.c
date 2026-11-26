@@ -717,7 +717,28 @@ static void shared_policy(void)
     puts("shared policy: classify and count rows, malformed record, session previous PASS");
 }
 
+static void shutdown_before_history(void)
+{
+    fresh(99);
+    put(FAMILY,"accel=attempt\n");put(KEY,"accel=attempt\n");
+    volume.readonly=true;
+    display_attempt_shutdown(true);
+    unsigned before=writes;
+    bool previous=true;
+    assert(display_attempt_session(&storage,"3d-savagefam",&savage_pci,false,&previous)==-ECANCELED);
+    assert(!previous && writes==before);
+    previous=true;
+    assert(display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,false,&previous,0)==-ECANCELED);
+    assert(!previous && writes==before);
+    volume.readonly=false;
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,true,0,0));
+    display_attempt_shutdown(false);
+    puts("Attempt shutdown: BEGIN cancelled before retained/read-only history; END cleanup allowed PASS");
+}
+
 static const struct { const char *name; void (*run)(void); } groups[]={
+    {"shutdown",shutdown_before_history},
     {"policy",shared_policy},
     {"family_sessions",family_sessions},{"family_cuts",family_storage_cuts},{"trial",trial_sequence},{"installed",installed_on_trial_machine},{"two_failures",two_failures},
     {"attribution",attribution},{"breadcrumb",breadcrumb},{"scope",same_boot_and_scope},

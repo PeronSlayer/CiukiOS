@@ -115,6 +115,9 @@ def check_link_records(link):
 
 def check_link_switch_records():
     bk = load('bk_records', ROOT / 'scripts/build_kernel.py')
+    # Owner decision 2026-11-25: lift only when X.Org nouveau DDX
+    # accelerated 2D lands alongside NV30/NV40/G7x 3D, not on field evidence.
+    assert bk.NOUVEAU61_LINK is False, 'NV30 3D awaits accelerated X.Org nouveau DDX 2D'
     problems = check_link_records(bk.NOUVEAU61_LINK)
     assert not problems, problems
     # the switch flipped without its About rows: each row is reported (the
@@ -648,4 +651,5 @@ def main():
         mesa_tier(link, out)
 
 
-main()
+if __name__ == '__main__':
+    main()

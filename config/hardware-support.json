@@ -174,7 +174,8 @@
      "label": "Savage2000"
     }
    ],
-   "upstream": "M7 savage/, Linux v6.1.100 drivers/gpu/drm/savage, xf86-video-savage 2.3.9"
+   "upstream": "M7 savage/, Linux v6.1.100 drivers/gpu/drm/savage, xf86-video-savage 2.3.9",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.s3.virge",
@@ -253,7 +254,8 @@
      "label": "Trio3D/2X"
     }
    ],
-   "upstream": "xf86-video-s3virge 1.10.4"
+   "upstream": "xf86-video-s3virge 1.10.4",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.s3.trio64",
@@ -301,7 +303,8 @@
      "device": "8901",
      "label": "Trio64V2/DX-GX"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.ati.mach64-2d",
@@ -374,7 +377,8 @@
      "label": "Mach64 VT4"
     }
    ],
-   "upstream": "xf86-video-mach64 6.9.7"
+   "upstream": "xf86-video-mach64 6.9.7",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.ati.rage-early",
@@ -447,7 +451,8 @@
      "label": "3D Rage LT"
     }
    ],
-   "upstream": "xf86-video-mach64 6.9.7"
+   "upstream": "xf86-video-mach64 6.9.7",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.ati.rage-pro",
@@ -473,7 +478,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -598,7 +603,8 @@
      "label": "Rage Mobility L"
     }
    ],
-   "upstream": "M7 mach64/, drm.git ac71f0849928 shared-core/mach64_*, xf86-video-mach64 6.9.7"
+   "upstream": "M7 mach64/, drm.git ac71f0849928 shared-core/mach64_*, xf86-video-mach64 6.9.7",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.ati.rage128",
@@ -624,7 +630,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -864,7 +870,8 @@
      "device": "5455"
     }
    ],
-   "upstream": "M7 r128/, Linux v6.1.100 drivers/gpu/drm/r128"
+   "upstream": "M7 r128/, Linux v6.1.100 drivers/gpu/drm/r128",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.ati.radeon-r100",
@@ -891,7 +898,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -968,7 +975,8 @@
      "label": "R100/RV100/RV200"
     }
    ],
-   "upstream": "M7 radeon/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)"
+   "upstream": "M7 radeon/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.ati.radeon-r200",
@@ -995,7 +1003,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -1102,7 +1110,8 @@
      "label": "R200/RV250/RV280"
     }
    ],
-   "upstream": "M7 r200/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)"
+   "upstream": "M7 r200/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.ati.radeon-r300",
@@ -1124,12 +1133,12 @@
      "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
     },
     "opengl": {
-     "tier": "absent",
-     "basis": "needs Mesa 21.3 Gallium r300 + Linux 6.1 radeon KMS/TTM/GEM (lane fx-r300-gallium)"
+     "tier": "partial",
+     "basis": "Mesa 21.3.9 Gallium r300 + Linux 6.1.100 radeon KMS/TTM/GEM; GPU scanout path depends on the display provider, CPU present available (docs/design/f7-family-radeon-r300.md)"
     },
     "direct3d": {
-     "tier": "absent",
-     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -1368,7 +1377,8 @@
      "label": "R300 class"
     }
    ],
-   "upstream": "MG21 drivers/r300 (proposed)"
+   "upstream": "Mesa 21.3.9 r300, Linux v6.1.100 radeon KMS",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.ati.radeon-r4xx",
@@ -1390,12 +1400,12 @@
      "basis": "native radeon2d engine on selected IDs"
     },
     "opengl": {
-     "tier": "absent",
-     "basis": "same Gallium r300 route; post-2004 matched IDs retained beyond baseline (Round 2)"
+     "tier": "partial",
+     "basis": "same Gallium r300/KMS route and presentation limits as R300; master family decoded by the module, later IDs retained beyond baseline"
     },
     "direct3d": {
-     "tier": "absent",
-     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -1496,7 +1506,8 @@
      "label": "R4xx"
     }
    ],
-   "upstream": "MG21 drivers/r300 (proposed)"
+   "upstream": "Mesa 21.3.9 r300, Linux v6.1.100 radeon KMS",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.nvidia.riva128",
@@ -1532,7 +1543,8 @@
      "device": "0018",
      "label": "RIVA 128/128ZX"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.nvidia.nv04",
@@ -1921,11 +1933,11 @@
     },
     "opengl": {
      "tier": "absent",
-     "basis": "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: retained beyond baseline (Round 2)"
+     "basis": "staged Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau; owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence; once linked, live bind/fence authorizes hardware, marker diagnostics never veto (docs/design/f7-family-nvidia-nv30.md); UMA IGP ownership remains incomplete"
     },
     "direct3d": {
      "tier": "absent",
-     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+     "basis": "hardware WineD3D provider unlinked: owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence"
     }
    },
    "ids": [
@@ -2447,7 +2459,8 @@
      "device": "034e"
     }
    ],
-   "upstream": "MG21 drivers/nouveau/nv30 (proposed)"
+   "upstream": "Mesa 21.3.9 nv30, Linux v6.1.100 nouveau",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.nvidia.g7x",
@@ -2469,11 +2482,11 @@
     },
     "opengl": {
      "tier": "absent",
-     "basis": "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau host-tested on NV4B/NV46 models (fx-nv30 round 5); kernel link pending"
+     "basis": "staged Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau; owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence; once linked, live bind/fence authorizes hardware, marker diagnostics never veto (docs/design/f7-family-nvidia-nv30.md)"
     },
     "direct3d": {
      "tier": "absent",
-     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+     "basis": "hardware WineD3D provider unlinked: owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence"
     }
    },
    "ids": [
@@ -2821,7 +2834,8 @@
      "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
     }
    ],
-   "upstream": "MG21 drivers/nouveau/nv30 (proposed)"
+   "upstream": "Mesa 21.3.9 nv30, Linux v6.1.100 nouveau",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.nvidia.nforce-igp-nv4x",
@@ -2914,7 +2928,8 @@
      "scope": "beyond-baseline",
      "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.nvidia.pcx-bridged",
@@ -3056,7 +3071,8 @@
      "scope": "beyond-baseline",
      "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.3dfx.banshee",
@@ -3082,7 +3098,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3100,7 +3116,7 @@
     }
    ],
    "upstream": "M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx",
-   "notes": "Retail Velocity 100/200 boards also report 121a:0005 with subsystems 121a:004b/004c (pci.ids): Voodoo3 silicon, both TMUs used as by Glide/Mesa on Linux (the Windows driver turned the second off)."
+   "notes": "Retail Velocity 100/200 boards also report 121a:0005 with subsystems 121a:004b/004c (pci.ids): Voodoo3 silicon, both TMUs used as by Glide/Mesa on Linux (the Windows driver turned the second off). fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.3dfx.voodoo-graphics",
@@ -3121,12 +3137,12 @@
      "basis": "3D-only add-in board, no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on the primary adapter (directive fx-tdfxold)"
     },
     "opengl": {
-     "tier": "partial",
-     "basis": "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory from Glide's detection at the first query, bring-up with Glide's clocks, delays and monitor sense at the first session, MTRR write combining without PAT) behind CIUKI_DRM_VOODOO_TOKEN; round 3: ciukigl-voodoo1/2.dll = complete Mesa 6.2.1 fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); round 4: exact colours on the host model, the Display page's settings for OpenGL too, the two modules and glide2x/glide3x.dll (with a window copy without the relay) in C:\\WINDOWS\\SYSTEM of the image; round 5: the board shut down into pass-through after each program as Glide and the 3dfx Windows 9x driver do (nothing at APM standby), the Voodoo Graphics page through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline on the host model; no board evidence"
+     "tier": "implemented",
+     "basis": "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory from Glide's detection at the first query, bring-up with Glide's clocks, delays and monitor sense at the first session, MTRR write combining without PAT) behind CIUKI_DRM_VOODOO_TOKEN; round 3: ciukigl-voodoo1/2.dll = complete Mesa 6.2.1 fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); round 4: exact colours on the host model, the Display page's settings for OpenGL too, the two modules and glide2x/glide3x.dll (with a window copy without the relay) in C:\\WINDOWS\\SYSTEM of the image; round 5: the board shut down into pass-through after each program as Glide and the 3dfx Windows 9x driver do (nothing at APM standby), the Voodoo Graphics page through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline; admission uses live Glide bring-up and fault containment, board reports diagnostic"
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, legacy texture environment, backbuffer offscreen, full screen only; round 4: the 3dfx kits' DirectDraw driver GUIDs and strings (\"3dfx DirectX Driver\"/mm3dfx, \"Voodoo2 DirectX 7 Driver\"/3dfxV2); round 5: DirectDraw honours the GUID a program passes (NULL/primary, the present board's kit GUID, any other refused); WineD3D-on-board runtime evidence pending"
+     "basis": "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, legacy texture environment, backbuffer offscreen, full screen only; round 4: the 3dfx kits' DirectDraw driver GUIDs and strings (\"3dfx DirectX Driver\"/mm3dfx, \"Voodoo2 DirectX 7 Driver\"/3dfxV2); round 5: DirectDraw honours the GUID a program passes (NULL/primary, the present board's kit GUID, any other refused); runtime attempts and failures logged, board reports diagnostic"
     }
    },
    "ids": [
@@ -3143,7 +3159,8 @@
      "label": "Voodoo2"
     }
    ],
-   "upstream": "Mesa 6.2.1 src/mesa/drivers/glide, Glide3x/Glide2x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"
+   "upstream": "Mesa 6.2.1 src/mesa/drivers/glide, Glide3x/Glide2x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.3dfx.voodoo3",
@@ -3169,7 +3186,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3180,7 +3197,8 @@
      "label": "Voodoo3"
     }
    ],
-   "upstream": "M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"
+   "upstream": "M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.3dfx.vsa100",
@@ -3206,7 +3224,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3223,7 +3241,8 @@
      "label": "Voodoo5 (VSA-100)"
     }
    ],
-   "upstream": "M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"
+   "upstream": "M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.matrox.g200",
@@ -3249,7 +3268,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3266,7 +3285,8 @@
      "label": "G200 AGP"
     }
    ],
-   "upstream": "M7 mga/, Linux v6.1.100 drivers/gpu/drm/mga"
+   "upstream": "M7 mga/, Linux v6.1.100 drivers/gpu/drm/mga",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.matrox.g400-g550",
@@ -3288,11 +3308,11 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "same Mesa/MGA port; revisions, outputs, WARP and memory need board checks"
+     "basis": "same Mesa/MGA WARP/DMA port on the upstream chip/revision table; outputs and memory checked at bring-up, live faults quarantined"
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3318,7 +3338,7 @@
     }
    ],
    "upstream": "M7 mga/, Linux v6.1.100 drivers/gpu/drm/mga",
-   "notes": "G400 and G450 share 0525; X.Org mga treats revision 0x80 and above as G450."
+   "notes": "G400 and G450 share 0525; X.Org mga treats revision 0x80 and above as G450. fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.intel.i740",
@@ -3360,7 +3380,8 @@
      "device": "00d1",
      "label": "i740 PCI"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.intel.i810",
@@ -3386,7 +3407,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3415,7 +3436,8 @@
      "label": "i815"
     }
    ],
-   "upstream": "M7 i810/, Linux v6.1.100 drivers/gpu/drm/i810"
+   "upstream": "M7 i810/, Linux v6.1.100 drivers/gpu/drm/i810",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.intel.gen2",
@@ -3433,15 +3455,15 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d with BIOS GTT/publication prerequisites; 3577/2572 publication refusals documented"
+     "basis": "native intel2d with live BIOS GTT/publication checks on all gen2 IDs; no tested-board whitelist"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3469,7 +3491,8 @@
      "device": "2572",
      "label": "i865G"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.intel.i915g",
@@ -3491,11 +3514,11 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot functional bring-up and fault containment (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3512,7 +3535,8 @@
      "label": "E7221"
     }
    ],
-   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
+   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.intel.i915gm",
@@ -3534,11 +3558,11 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3549,7 +3573,8 @@
      "label": "i915GM"
     }
    ],
-   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
+   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.intel.i945g",
@@ -3571,11 +3596,11 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3588,7 +3613,8 @@
      "scope_basis": "945G/945GM/945GME, after 2004; retained gen3 driver match (docs/design/f7-family-intel-gen2-gen3.md)"
     }
    ],
-   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
+   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.intel.i945gm",
@@ -3610,11 +3636,11 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3635,7 +3661,8 @@
      "scope_basis": "945G/945GM/945GME, after 2004; retained gen3 driver match (docs/design/f7-family-intel-gen2-gen3.md)"
     }
    ],
-   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
+   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.sis.300",
@@ -3661,7 +3688,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3684,7 +3711,8 @@
      "label": "SiS 630/730"
     }
    ],
-   "upstream": "M7 sis/, Linux v6.1.100 drivers/gpu/drm/sis"
+   "upstream": "M7 sis/, Linux v6.1.100 drivers/gpu/drm/sis",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.sis.315",
@@ -3756,7 +3784,8 @@
      "device": "6330",
      "label": "SiS 661/741/760 (Mirage)"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.via.unichrome",
@@ -3782,7 +3811,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -3811,7 +3840,8 @@
      "label": "UniChrome Pro (CN400/PM800)"
     }
    ],
-   "upstream": "M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via"
+   "upstream": "M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.cirrus.gd54xx",
@@ -3878,7 +3908,8 @@
      "label": "CLGD5480"
     }
    ],
-   "upstream": "xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"
+   "upstream": "xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.cirrus.gd75xx",
@@ -3927,7 +3958,8 @@
      "label": "CL-GD7556"
     }
    ],
-   "upstream": "xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"
+   "upstream": "xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.cirrus.laguna",
@@ -3982,7 +4014,8 @@
      "label": "CL-GD5465"
     }
    ],
-   "upstream": "xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"
+   "upstream": "xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.trident.blade",
@@ -4085,7 +4118,8 @@
      "label": "XP5"
     }
    ],
-   "upstream": "xf86-video-trident 1.4.0 src/trident_driver.c TRIDENTChipsets/TRIDENTPciChipsets"
+   "upstream": "xf86-video-trident 1.4.0 src/trident_driver.c TRIDENTChipsets/TRIDENTPciChipsets",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.vmware.svga",
@@ -4111,7 +4145,7 @@
     },
     "direct3d": {
      "tier": "partial",
-     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
     }
    },
    "ids": [
@@ -4123,7 +4157,7 @@
     }
    ],
    "upstream": "xf86-video-vmware 13.4.0, Linux v6.1.100 drivers/gpu/drm/vmwgfx, MG21 svga",
-   "notes": "R3-4 (lead 2026-11-25, recorded as it is): the DDX attaches only at its default mode or larger (vmware.c:630-643, VMW_MIN_INITIAL 800x600); a smaller firmware desktop gets no 2D owner (software renderer, no 3D)."
+   "notes": "R3-4 (lead 2026-11-25, recorded as it is): the DDX attaches only at its default mode or larger (vmware.c:630-643, VMW_MIN_INITIAL 800x600); a smaller firmware desktop gets no 2D owner (software renderer, no 3D). fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.neomagic",
@@ -4198,7 +4232,8 @@
      "vendor": "10c8",
      "device": "0083"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.chips.hiqv",
@@ -4243,7 +4278,8 @@
      "vendor": "102c",
      "device": "00e5"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.vesa",
@@ -4274,7 +4310,8 @@
      "class": "0300",
      "label": "VGA-compatible display controller"
     }
-   ]
+   ],
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "audio.intel.ich-ac97",

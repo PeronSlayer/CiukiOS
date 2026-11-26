@@ -205,8 +205,9 @@ KMS_OWNER_KERNEL_IMPORTS = {"render3d_init", "render3d_device_lost", "render3d_c
 # statics, no FPU/SIMD). fx-gpuplat round 6: the kernel firmware hook (N6,
 # linuxdrm/firmware_kernel.c: /System/firmware/radeon/R300_cp.bin checked
 # against the folder's manifest.txt) and the default interrupt route
-# (linuxdrm/irq_kernel.c) are in the kernel platform, so this switch is the
-# whole link step: set it True (the lead's; then the boot-memory audit).
+# (linuxdrm/irq_kernel.c) are in the kernel platform.
+# fx-kmod K2 owns the RADEON.CKM integration and this switch. Preserve the
+# integration baseline here; fx-gpugates changes runtime admission only.
 RADEON_KMS_LINK = False
 # Upstream data the module keeps in .data above the boot-statics limit
 # (tests/host/test_kernel_boot_statics.py, 16 KiB): radeon_drv.c's
@@ -228,8 +229,9 @@ BOOT_STATICS_LIMIT = 16 * 1024
 # it stays bound until the 2D owner's stop (mode change, DOS hand-off), and
 # GL clients open and close files on it behind the layer's adapter
 # (CG_FAMILY_NV30: ciukigl-nv30.dll, sdk/gallium MODULE_FAMILIES; design
-# 20.4-20.5). Off until the lead's QEMU boot smoke and the owner's hardware
-# evidence of the bind.
+# 20.4-20.5). Owner decision 2026-11-25 (dev diary 2026-11-25-02):
+# NV30/NV40/G7x 3D turns on only when the X.Org nouveau DDX gives accelerated
+# 2D as well. Lift this hold when that DDX lands; board evidence is diagnostic.
 NOUVEAU61_LINK = False
 # fx-nv30 round 9 (lead decision: "the nouveau 6.1.100 rows in the About
 # credits come with the link switch"): what the image credits and ships
@@ -244,7 +246,7 @@ NOUVEAU61_LINK = False
 # these records disagree, so flipping it without the rows (and the About
 # goldens re-pinned) is caught.
 NOUVEAU61_CREDITS = (
-    ("Linux nouveau DRM module (GeForce FX-7)", "Linux v6.1.100", "MIT; GPL-2.0"),
+    ("Linux nouveau DRM (GeForce FX to 7)", "Linux v6.1.100", "MIT; GPL-2.0"),
 )
 NOUVEAU61_NOTICES = {
     "Nouveau61-NOTICE.txt": "third_party/linux-nouveau-6.1.100/NOTICE.txt",
@@ -532,13 +534,15 @@ I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i91
                        "intel2d_i915_takeback", "intel2d_i915_quarantine", "fbdev_render3d_enter",
                        "fbdev_render3d_leave", "render3d_init", "render3d_device_lost", "linuxdrm_ciuki_driver",
                        "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister", "linuxdrm_kernel_init",
-                       "pmm_total_usable", "klog",
+                       "pmm_total_usable", "klog", "task_create_kernel", "task_start", "task_reap",
+                       "fbdev_render3d_prepare", "fbdev_render3d_prepared", "fbdev_render3d_mode_refused",
                        # fx-i915 round 8: the present's view of the window
                        # (driver.c) and the client mappings' hooks
                        # (linuxdrm/kernel.c linuxdrm_kernel_owner_hooks).
                        "intel2d_i915_aperture_map", "intel2d_i915_aperture_unmap"}
 # The names it defines for the kernel: the module's seam and the backend.
-I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats"}
+I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats",
+                "intel_i915_desktop_presented"}
 
 
 def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dict:
