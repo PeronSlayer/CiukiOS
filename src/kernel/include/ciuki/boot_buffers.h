@@ -34,4 +34,17 @@ int bootlog_reserve(void);
 int blackbox_reserve(void);
 int serial_reserve(void);
 int audiomore_pnp_reserve(void);
+int hungtask_buffers_reserve(void);
+int at_buffers_reserve(void);
+int lwip_buffers_reserve(void);
+int fbdev_buffers_reserve(void);
+int voodoo_buffers_reserve(void);
+int i8042_buffers_reserve(void);
+int process_snapshot_buffers_reserve(void);
+int dos_image_buffers_reserve(void);
+int audio_aux_buffers_reserve(void);
+int socket_buffers_reserve(void);
+int bootinfo_probe_buffers_reserve(void);
+struct ciuki_boot_info;
+struct ciuki_boot_info *bootinfo_probe_buffer(void);
 #endif

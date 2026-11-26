@@ -38,7 +38,7 @@ void audio_playback_initialize(void)
 {
     /* One primary, at most two auxiliary PCI controllers. Every exposed row
      * owns its own qualified DMA ring, pins, claims and IRQ membership. */
-    if(auxiliary_count || !audio.ready || audio.error || audio.quarantined)return;
+    if(!auxiliary || auxiliary_count || !audio.ready || audio.error || audio.quarantined)return;
     for(unsigned n=0;n<pci_count() && auxiliary_count<AUDIO_AUX_MAX;n++){
         const struct pci_func *p=pci_get(n);
         if(playback_same(p,&audio.backend_pci))continue;
