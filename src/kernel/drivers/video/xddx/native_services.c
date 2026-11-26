@@ -7,11 +7,13 @@
 #include "xf86DDC.h"
 #include "fbdevhw.h"
 #include "mizerarc.h"
-static Bool primary_done;
 /* xf86ScreenKey and dixLookupPrivate: shared xserver.c / native_privates.c. */
-Bool xf86IsPrimInitDone(int index) { (void)index; return primary_done; }
-void xf86SetPrimInitDone(int index) { (void)index; primary_done=TRUE; }
-void xf86ClearPrimInitDone(int index) { (void)index; primary_done=FALSE; }
+Bool xf86IsPrimInitDone(int index)
+{ return xddx_current && index>=0 && index<(int)XDDX_MAX_SCREENS && (xddx_current->primary_init_done & (1u<<index)); }
+void xf86SetPrimInitDone(int index)
+{ if(xddx_current && index>=0 && index<(int)XDDX_MAX_SCREENS)xddx_current->primary_init_done|=1u<<index; }
+void xf86ClearPrimInitDone(int index)
+{ if(xddx_current && index>=0 && index<(int)XDDX_MAX_SCREENS)xddx_current->primary_init_done&=~(1u<<index); }
 void xf86SetLastScrnFlag(int index,int entity) { (void)index; (void)entity; }
 pointer xf86ReplaceBoolOption(pointer options,const char *name,const Bool value)
 { (void)name; (void)value; return options; }

@@ -18,7 +18,7 @@ static void event(unsigned v) { assert(count<16); sequence[count++]=v; }
 static void *allocate(void *c,size_t n) { (void)c; if(alloc_fail)return NULL; live++; return malloc(n); }
 static void release(void *c,void *p,size_t n) { (void)c;(void)n; assert(live); live--; free(p); }
 static uint64_t now(void *c) { (void)c;return 0; }
-static const struct xddx_services services={.alloc=allocate,.free=release,.now_us=now};
+static struct xddx_services services={.alloc=allocate,.free=release,.now_us=now};
 static int last_row(ScrnInfoPtr p) { (void)p;return 479; }
 static const struct xddx_driver driver={.last_row=last_row};
 static Bool prepare_solid(PixmapPtr pix,int alu,Pixel mask,Pixel fg)
@@ -31,8 +31,94 @@ static Bool prepare_copy(PixmapPtr src,PixmapPtr dst,int xd,int yd,int alu,Pixel
 { assert(src==dst && dst==&s->screen.pixmap && xd==expected_xdir && yd==expected_ydir && alu==GXcopy && mask==(Pixel)~0u);event(1);return prepare_ok; }
 static void copy(PixmapPtr pix,int sx,int sy,int dx,int dy,int w,int h)
 { (void)pix;(void)sx;(void)sy;(void)dx;(void)dy;assert(w==10 && h==5);event(2); }
-static int mark(ScreenPtr screen) { assert(screen==&s->screen);event(4);return 73; }
-static void wait(ScreenPtr screen,int marker) { assert(screen==&s->screen && marker==73);event(5); }
+static int mark_fault, wait_fault, idle_error, stop_error, resume_error;
+static unsigned idle_fault, stop_fault, resume_fault;
+static Bool supports_3d = TRUE;
+static int expected_marker = 73;
+static int mark(ScreenPtr screen)
+{ assert(screen==&s->screen);event(4);if(mark_fault)port.fault="marker_failed";return 73; }
+static void wait(ScreenPtr screen,int marker)
+{ assert(screen==&s->screen && marker==expected_marker);event(5);if(wait_fault)port.fault="wait_failed"; }
+static bool supports(void) { return supports_3d; }
+static int idle(ScrnInfoPtr p)
+{
+    assert(p==&scrn && port.state==XDDX_ACTIVE && !s->exa->needsSync);event(6);
+    if(idle_fault==1)port.fault="idle_failed";
+    if(idle_fault==2)port.engine_timeouts++;
+    return idle_error;
+}
+static int stopped(void *ctx)
+{ (void)ctx;assert(port.state==XDDX_BORROWED_3D);event(7);if(stop_fault)port.fault="stop_failed";return stop_error; }
+static int resume(ScrnInfoPtr p)
+{ assert(p==&scrn && port.state==XDDX_BORROWED_3D);event(8);if(resume_fault)port.fault="resume_failed";return resume_error; }
+static const struct xddx_hooks owner_hooks={.supported_3d=supports,.resume_2d=resume,.idle_2d=idle};
+static const struct xddx_hooks no_idle_hooks={.supported_3d=supports,.resume_2d=resume};
+static const struct xddx_hooks no_resume_hooks={.supported_3d=supports,.idle_2d=idle};
+static const struct xddx_driver no_resume_driver={.last_row=last_row,.hooks=&no_resume_hooks};
+static const struct xddx_driver owner_driver={.last_row=last_row,.hooks=&owner_hooks};
+static const struct xddx_driver no_idle_driver={.last_row=last_row,.hooks=&no_idle_hooks};
+static void expect(unsigned n, const unsigned *events)
+{ assert(count==n);for(unsigned i=0;i<n;i++)assert(sequence[i]==events[i]);count=0; }
+/* Only the isolated stopped model resets quarantine, never production recovery. */
+static void model_reset(ExaDriverPtr exa)
+{
+    port.state=XDDX_ACTIVE;port.fault=NULL;port.engine_timeouts=0;
+    s->exa_sync_failed=false;exa->needsSync=FALSE;mark_fault=wait_fault=idle_error=stop_error=resume_error=0;
+    idle_fault=stop_fault=resume_fault=0;count=0;
+}
+static void ownership(ExaDriverPtr exa)
+{
+    port.driver=&owner_driver;services.gpu_quiesce=stopped;
+    assert(xddx_handoff_3d(&port)==0 && port.state==XDDX_BORROWED_3D);
+    expect(3,(unsigned[]){4,5,6});
+    exaMarkSync(&s->screen);exaWaitSync(&s->screen);exaDriverFini(&s->screen);
+    assert(s->exa==exa && !count && xddx_sync(&port)==-22);
+    assert(xddx_handoff_3d(&port)==-16 && xddx_fill(&port,2,3,10,5,0x123456)==-22);
+    stop_error=-16;assert(xddx_handback_2d(&port)==-16 && port.state==XDDX_BORROWED_3D);
+    expect(1,(unsigned[]){7});stop_error=0;
+    resume_error=-5;assert(xddx_handback_2d(&port)==-5 && port.state==XDDX_BORROWED_3D);
+    expect(2,(unsigned[]){7,8});resume_error=0;
+    assert(xddx_handback_2d(&port)==0 && port.state==XDDX_ACTIVE);
+    expect(2,(unsigned[]){7,8});
+    assert(xddx_handback_2d(&port)==-16);
+    port.driver=&no_idle_driver;assert(xddx_handoff_3d(&port)==-95 && !count);port.driver=&owner_driver;
+    port.driver=&no_resume_driver;assert(xddx_handoff_3d(&port)==-95 && !count);port.driver=&owner_driver;
+    services.gpu_quiesce=NULL;assert(xddx_handoff_3d(&port)==-95 && !count);services.gpu_quiesce=stopped;
+    supports_3d=FALSE;assert(xddx_handoff_3d(&port)==-95 && !count);supports_3d=TRUE;
+    exa->WaitMarker=NULL;assert(xddx_handoff_3d(&port)==-95 && !count);exa->WaitMarker=wait;
+    port.engine_timeouts=1;assert(xddx_handoff_3d(&port)==-5 && !count);port.engine_timeouts=0;
+    port.fault="old_fault";assert(xddx_handoff_3d(&port)==-5 && !count);port.fault=NULL;
+    for(unsigned cut=0;cut<5;cut++) {
+        model_reset(exa);
+        mark_fault=cut==0;wait_fault=cut==1;idle_error=cut==2?-16:0;idle_fault=cut==3?1:cut==4?2:0;
+        assert(xddx_handoff_3d(&port)==(cut==2?-16:-5) && port.state==XDDX_ACTIVE);
+        expect(cut==0?1:cut==1?2:3,(unsigned[]){4,5,6});
+        if(cut<2) {
+            assert(s->exa_sync_failed && exa->needsSync);
+            port.fault=NULL;exaDriverFini(&s->screen);assert(s->exa==exa && port.fault && !count);
+            port.fault=NULL;exaMarkSync(&s->screen);exaWaitSync(&s->screen);
+            assert(port.fault && !count && s->exa_sync_failed && exa->needsSync);
+            port.fault=NULL;assert(xddx_fill(&port,2,3,10,5,0x123456)==-5 && !count);
+            port.fault=NULL;assert(xddx_copy(&port,20,20,10,10,10,5)==-5 && !count);
+        }
+    }
+    model_reset(exa);expected_marker=0;exa->MarkSync=NULL;
+    assert(xddx_handoff_3d(&port)==0);expect(2,(unsigned[]){5,6});
+    assert(xddx_handback_2d(&port)==0);expect(2,(unsigned[]){7,8});
+    exa->MarkSync=mark;expected_marker=73;
+    port.state=XDDX_AWAY;exa->needsSync=TRUE;
+    exaMarkSync(&s->screen);exaWaitSync(&s->screen);exaDriverFini(&s->screen);
+    assert(!count && exa->needsSync && s->exa==exa);
+    model_reset(exa);
+    exaMarkSync(&s->screen);expect(1,(unsigned[]){4});
+    exaDriverFini(&s->screen);expect(1,(unsigned[]){5});assert(!s->exa);
+    /* New, stopped generation: exercise missing WaitMarker after registration. */
+    assert(exaDriverInit(&s->screen,exa));exaMarkSync(&s->screen);expect(1,(unsigned[]){4});
+    exa->WaitMarker=NULL;exaDriverFini(&s->screen);
+    assert(s->exa==exa && s->exa_sync_failed && exa->needsSync && port.fault && !count);
+    exa->WaitMarker=wait;model_reset(exa);port.driver=&driver;
+}
+
 static void ordered(void) { assert(count==5);for(unsigned i=0;i<5;i++)assert(sequence[i]==i+1);count=0; }
 int main(void)
 {
@@ -77,6 +163,7 @@ int main(void)
     port.fault="engine_timeout";assert(xddx_fill(&port,2,3,10,5,0x123456)==-110 && count==0);port.fault=NULL;
     exaMarkSync(&s->screen);exaWaitSync(&s->screen);assert(count==2 && sequence[0]==4 && sequence[1]==5);count=0;
     exaWaitSync(&s->screen);assert(count==0);
+    ownership(exa);
     assert(!xf86AllocateOffscreenLinear(&s->screen,10,1,NULL,NULL,NULL));
     assert(!xf86InitFBManagerLinear(&s->screen,INT_MAX,1));
     assert(!xf86InitFBManagerLinear(&s->screen,0,INT_MAX));
@@ -97,6 +184,6 @@ int main(void)
     a=xf86AllocateOffscreenLinear(&s->screen,4096,1,NULL,NULL,NULL);assert(a && a->offset==128);
     xddx_fbman_fini(s);assert(!s->linears && !s->linear_end);
     exaDriverFini(&s->screen);assert(!s->exa);xfree(exa);assert(live==0);
-    puts("xddx EXA: registration, root pixmap, dispatch ordering, overlap, sync, fallback and bounded BO storage PASS");
+    puts("xddx EXA: registration, root pixmap, dispatch ordering, overlap, sync, checked EXA handoff/handback, failed-marker retention, fallback and bounded BO storage PASS");
     return 0;
 }

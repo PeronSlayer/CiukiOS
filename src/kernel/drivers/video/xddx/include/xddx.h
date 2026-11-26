@@ -51,6 +51,7 @@ struct xddx_screen {
     DisplayModePtr pool; /* default modes, the monitor's list */
     XAAInfoRecPtr xaa;
     ExaDriverPtr exa;
+    bool exa_sync_failed; /* retained until proven owner recovery/new generation */
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
     xf86LoadPaletteProc *load_palette;
@@ -70,6 +71,8 @@ struct xddx_screen {
      * (xddx_cursor_use; a CursorRec and its CursorBits on the server heap). */
     void (*shadow_pre)(ScrnInfoPtr, int, BoxPtr), (*shadow_post)(ScrnInfoPtr, int, BoxPtr);
     void *cursor_record;
+    bool crtc_cursor_loaded, crtc_cursor_argb;
+    void *extra_options; /* driver defaults collected before platform options */
 };
 /* A status register a driver polls in a wait loop, and the value that ends
  * the loop. engine: past the budget the wait latches a fault; otherwise (a
@@ -124,7 +127,7 @@ struct xddx_driver {
  *   driver_vram_kb, screen_dispose, wait_answer, driver_modules,
  *   wait_port, wait_keep, display_modes, individual_modes, indexed_wait,
  *   writes_allowed, driver_abort_start, release_ready, supported_3d (xddx_3d_supported),
- *   resume_2d: the functions of the same xddx_ name described below. */
+ *   resume_2d, idle_2d: the functions of the same xddx_ name described below. */
 struct xddx_hooks {
     bool (*driver_i2c)(void);
     bool (*driver_ddc)(void);
@@ -147,6 +150,14 @@ struct xddx_hooks {
     bool (*release_ready)(ScrnInfoPtr);
     bool (*supported_3d)(void);
     int (*resume_2d)(ScrnInfoPtr);
+    /* Optional multi-aperture wait decoding (OpenChrome status is in BAR1).
+     * Called only after validating a mapped physical access. NULL falls
+     * back to the existing BAR0-relative wait table. No register I/O here. */
+    const struct xddx_wait *(*physical_wait)(uint64_t address, unsigned width);
+    /* EXA handoff: checked whole-engine idle after MarkSync/WaitMarker.
+     * Called while ACTIVE; bounded, 0 on proof, negative errno on refusal.
+     * Marker completion alone is insufficient. NULL refuses EXA handoff. */
+    int (*idle_2d)(ScrnInfoPtr);
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -207,6 +218,7 @@ bool xddx_release_ready(ScrnInfoPtr);
  * platform mapping or reset belongs in the hook. Zero after refresh/flush. */
 bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
+int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
@@ -237,6 +249,7 @@ struct xddx {
     unsigned engine_timeouts, retrace_timeouts, messages;
     unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
+    uint32_t primary_init_done; /* bounded entity bitmap, owned by this server run */
     bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
     int entity_chipset; /* PciChipsets token, which need not equal the PCI device ID */
     void *pci_devices; /* discovered read-only catalogue records */

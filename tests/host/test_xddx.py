@@ -102,7 +102,10 @@ KERNEL_RECIPES = ('drivers/video/s3virge/build.py', 'drivers/video/vesa/build.py
 # with RENDER, registers ARGB entry points; the others leave them NULL in the
 # server's zeroed record).
 CONFIGURATION_DEPENDENT = {'XAACreateInfoRec', 'xf86CreateCursorInfoRec', 'xddx_cursor_load_argb',
-                           'xddx_cursor_decide', 'cursor_record'}
+                           'xddx_cursor_decide', 'cursor_record',
+                           # CRTC registration adds only the ARGB tail hooks
+                           # in a Render server; all core fields keep offsets.
+                           'xf86_cursors_init', 'cursor_use_argb', 'cursor_argb'}
 
 
 def quiet(argv, **kwargs):

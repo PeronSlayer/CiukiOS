@@ -35,7 +35,7 @@ static const struct xddx_services services = {
 
 /* Port A registers every hook; each answers with a value no default has and
  * counts its calls. */
-static unsigned calls[21];
+static unsigned calls[22];
 static ScrnInfoPtr seen_scrn;
 static const struct xddx_wait wait_a = {0x40, 32, true, 0x55, 0, 0};
 static const char *const modules_a[] = {"ddc", "port_a", NULL};
@@ -62,13 +62,14 @@ static int a_abort(ScrnInfoPtr s) { calls[17]++; seen_scrn = s; return -5; }
 static bool a_ready(ScrnInfoPtr s) { calls[18]++; seen_scrn = s; return false; }
 static bool a_3d(void) { calls[19]++; return true; }
 static int a_resume(ScrnInfoPtr s) { calls[20]++; seen_scrn = s; return 0; }
+static int a_idle(ScrnInfoPtr s) { calls[21]++; seen_scrn = s; return -16; }
 static const struct xddx_hooks hooks_a = {
     .driver_i2c = a_i2c, .driver_ddc = a_ddc, .driver_vbe_ddc = a_vbe_ddc, .driver_timeout_proof = a_timeout_proof,
     .driver_halt_on_fault = a_halt, .wait_preserve_write = a_preserve, .mapping_kind = a_mapping,
     .driver_vram_kb = a_vram, .screen_dispose = a_dispose, .wait_answer = a_answer, .driver_modules = a_modules,
     .wait_port = a_wait_port, .wait_keep = a_keep, .display_modes = a_modes, .individual_modes = a_individual,
     .indexed_wait = a_indexed, .writes_allowed = a_writes, .driver_abort_start = a_abort, .release_ready = a_ready,
-    .supported_3d = a_3d, .resume_2d = a_resume
+    .supported_3d = a_3d, .resume_2d = a_resume, .idle_2d = a_idle
 };
 /* Port B registers only its module list (a positional descriptor, as the
  * ports write theirs); port C registers none (hooks == NULL). */
@@ -101,7 +102,7 @@ static void defaults(const char *const *modules)
     assert(!xddx_display_modes(&l, &m) && !xddx_individual_modes());
     assert(!xddx_indexed_wait(0x3cf, 8) && xddx_writes_allowed());
     assert(xddx_driver_abort_start(NULL) == -95 && xddx_release_ready(NULL));
-    assert(!xddx_3d_supported() && xddx_resume_2d(NULL) == -95);
+    assert(!xddx_3d_supported() && xddx_resume_2d(NULL) == -95 && xddx_idle_2d(NULL) == -95);
 }
 
 int main(void)
@@ -131,6 +132,7 @@ int main(void)
     seen_scrn = NULL; assert(xddx_driver_abort_start(token) == -5 && seen_scrn == token);
     seen_scrn = NULL; assert(!xddx_release_ready(token) && seen_scrn == token);
     seen_scrn = NULL; assert(xddx_3d_supported() && xddx_resume_2d(token) == 0 && seen_scrn == token);
+    seen_scrn = NULL; assert(xddx_idle_2d(token) == -16 && seen_scrn == token);
     for (unsigned i = 0; i < sizeof(calls) / sizeof(*calls); i++) {
         if (!calls[i]) { fprintf(stderr, "FAIL hook member %u never dispatched\n", i); return 1; }
     }

@@ -7,6 +7,7 @@
  * beside it (xorg-server 1.7.7). It contains no register programming and
  * nothing specific to one driver: that comes through struct xddx_driver. */
 #include "xddx.h"
+#include "xf86Crtc.h"
 #include "shadowfb.h"
 #include <string.h>
 #include "xddx_objects.h"
@@ -264,6 +265,7 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
     if (p->driver->generation_end) p->driver->generation_end(s->scrn, failed_start);
     xddx_fbman_fini(s);
     (void)xf86GARTCloseScreen(s->scrn->scrnIndex); /* fx-ddxintel AGP ledger */
+    xf86_cursors_fini(&s->screen);
     if (s->cursor) xf86DestroyCursorInfoRec(s->cursor);
     xfree(s->cursor_bits);
     xddx_cursor_record_free(s); /* fx-svga round 2: UseHWCursor's record */
@@ -320,7 +322,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
     if (!driver || !driver->driver || !driver->mode_valid || !driver->last_row || !pci || !sv || !out || !sv->map ||
         !sv->unmap || !sv->reg_read || !sv->reg_write || !sv->port_in || !sv->port_out || !sv->delay_us ||
         !sv->now_us || !sv->alloc || !sv->free || (count && !options) ||
-        (!!sv->physical_read != !!sv->physical_write)) return -EINVAL_;
+        (!!sv->physical_read != !!sv->physical_write) || pci->domain || pci->dev>31 || pci->func>7) return -EINVAL_;
     if (xddx_current) return -EBUSY_; /* drivers keep per-process statics */
     struct xddx *p = sv->alloc(sv->ctx, sizeof(*p));
     if (!p) return -ENOMEM_;
@@ -329,6 +331,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
     p->driver = driver; p->entity_chipset = pci->device;
     p->sv = sv; p->pci = *pci; p->options = options; p->option_count = count;
     p->dev.vendor_id = pci->vendor; p->dev.device_id = pci->device; p->dev.revision = pci->revision;
+    p->dev.domain=pci->domain; p->dev.bus=pci->bus; p->dev.dev=pci->dev; p->dev.func=pci->func;
     p->dev.device_class = 0x030000;
     p->pci.bar[0] = pci->bar0;
     for (unsigned i = 0; i < 6; i++) {
@@ -560,6 +563,7 @@ static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, in
 {
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
+    if (s->exa && s->exa_sync_failed && !p->fault) p->fault = "xddx_exa_sync_failed";
     if (p->fault) { *error = result(p); return NULL; }
     xddx_wait_begin();
     if (!s->xaa && !s->exa) { *error = -EOPNOTSUPP_; return NULL; }
@@ -590,11 +594,22 @@ int xddx_handoff_3d(struct xddx *p)
 {
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
     if (p->state != XDDX_ACTIVE) return -EBUSY_;
-    if (!xddx_3d_supported() || !p->sv->gpu_quiesce ||
-        !p->current->xaa || !p->current->xaa->Sync) return -EOPNOTSUPP_;
+    struct xddx_screen *s = p->current;
+    if (!xddx_3d_supported() || !p->sv->gpu_quiesce) return -EOPNOTSUPP_;
+    if (s->exa) {
+        if (!s->exa->WaitMarker || !XDDX_HOOK(idle_2d) || !XDDX_HOOK(resume_2d))
+            return -EOPNOTSUPP_;
+    } else if (!s->xaa || !s->xaa->Sync) return -EOPNOTSUPP_;
     if (p->engine_timeouts) return -EIO_;
     int e = xddx_sync(p);
     if (e) return e;
+    if (s->exa) {
+        /* A completed fence may precede later work on another GPU engine.
+         * Keep ACTIVE until the port proves the full idle postcondition. */
+        e = xddx_idle_2d(s->scrn);
+        if (e || p->fault) return e ? e : result(p);
+        if (p->engine_timeouts || s->exa_sync_failed) return -EIO_;
+    }
     p->state = XDDX_BORROWED_3D;
     return 0;
 }
