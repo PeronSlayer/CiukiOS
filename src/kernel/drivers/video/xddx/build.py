@@ -40,6 +40,10 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
           XSERVER / "ciuki/native_xvclip.c", XSERVER / "ciuki/native_regions.c", XSERVER / "ciuki/native_region16.c",
           XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
           XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",
+          HERE / "fb.c", HERE / "gc.c", HERE / "gcstate.c", XSERVER / "ciuki/native_migc.c",
+          XSERVER / "ciuki/native_fbbitmap.c",
+          *[XSERVER / ("ciuki/native_" + n + ".c") for n in
+                           ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
           HERE / "math/rint.c")  # newlib s_rint.c as xddx_rint: GTF in monitor.c

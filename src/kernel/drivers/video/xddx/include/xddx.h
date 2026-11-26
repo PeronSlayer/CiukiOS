@@ -31,6 +31,7 @@ struct xddx_agp_allocation {
 };
 struct xddx_screen {
     struct xddx_pixmap_node *pixmaps;
+    struct xddx_gc_node *gcs;
     AgpInfo agp_info;
     struct xddx_agp_allocation agp[XDDX_AGP_ALLOCATIONS];
     bool used, preinit, open; /* open: between ScreenInit and CloseScreen */

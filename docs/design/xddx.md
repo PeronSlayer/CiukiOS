@@ -729,6 +729,15 @@ its actual relocatable link and nm/no-FPU audits. This does not admit Intel
 to the canonical build or replace the native owners before its AGP, DDC,
 UXA/KMS and 3D integration gates are complete.
 
+The Intel continuation on the unified server adds the pinned FB solid,
+blit, tile and stipple engines once, in the common source recipe. Native
+bitmap entry points validate geometry/storage and synchronize active scanout
+access, including aliased scratch headers; faults and VT/3D ownership prevent
+writes. They preserve clipping holes, every GX/plane-mask operation and
+packed 24 bpp. The native XVideo color-key helper now uses that shared bitmap
+fill. GC/window/Render/Damage/DRI2 services and complete UXA remain separate
+unfinished requirements; see [the Intel contract](intel-ddx-port.md).
+
 ## Intel continuation: native DDC and retained timeout cleanup
 
 Native drivers can opt into the pinned VBE initialization/DDC routines using
@@ -1027,3 +1036,46 @@ names are not kernel exports (they are declared in pristine X headers, which
 cannot carry `CKM_EXPORT`, and the soft-float names must stay private).
 `CIRRUS.CKM` therefore links the same server objects privately through
 `link_ports` (`module_port_object`), collected to what Cirrus reaches.
+
+
+### Shared GC rectangle/span CPU slice (fx-ddxintel round 6)
+
+The shared server now uses the complete pinned 1.7.7 GC/GCFuncs/GCOps
+records instead of the earlier MGA registration subset. The GC private
+resource offset is real. Pinned `fbPolyFillRect` and `fbFillSpans` clipping
+loops compile once with checked/error-returning native bitmap dispatch;
+`xddx_gc_fill_rects/spans` borrow GC/clip/pattern state synchronously and
+intersect composite clipping with pixmap storage before drawing. This
+preserves request order and clipping holes, including patterned GX drawing.
+Malformed batches and clip-allocation failures precede all pixel writes;
+a mid-batch ownership/access error aborts remaining boxes. Normal void FB
+entries latch failures. Full X client GC/window lifetime, remaining GC
+operations and Render/Damage/DRI2 remain unavailable, and no partial GC ops
+table is installed. Source decisions and primary links are in
+`intel-ddx-port.md`, with every compilation adaptation in the shared
+PATCHES.md. Both pointer widths and native GC bitfield bytes are checked
+against pristine declarations. Pixel truth-table, batch-order, overflow,
+OOM and existing display ownership tests cover the new boundary.
+
+### Native scratch GC clips (fx-ddxintel round 7)
+
+The checked CPU GC API now also owns per-screen scratch records and cloned
+client regions. It rebuilds the pinned MI pixmap composite clip before each
+fill, retaining failure atomicity and caller-owned region bytes. Screen
+teardown releases scratch GC regions/privates before pixmaps. These records
+borrow patterns/fonts/dashes and install no incomplete GC dispatch tables.
+The detailed contract and source references are in `intel-ddx-port.md`,
+Round 7; full protocol/window GC and UXA remain separate prerequisites.
+
+### Bitmap client clip conversion (fx-ddxintel round 8)
+
+Build the pinned `fbPixmapToRegion` scan/run/coalescing algorithm once in
+the shared server, from the already retained `fb/fbpixmap.c`. The checked
+native boundary accepts borrowed, local, padded depth/bpp-1 pixmaps, checks
+shared framebuffer access before reads, and returns an owned region only
+after successful conversion. Original FB and Screen.BitmapToRegion entry
+points return NULL on failure. Managed scratch-GC bitmap clips replace their
+old region atomically; source pixmaps stay borrowed and unchanged. NULL
+clears clipping; zero bits install an empty region. Source/contract links,
+OOM checks and evidence requirements are in `intel-ddx-port.md`, Round 8.
+Protocol GC/Window dispatch and whole UXA remain unfinished.
