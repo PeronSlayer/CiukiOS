@@ -268,10 +268,10 @@ definitions, not the SiS300 grammar.
 
 | Family | Recovered / verified here | Still partial or absent |
 | --- | --- | --- |
-| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider (60 exports), shared native GLX/window/protocol services, two-generation and bounded-lock tests; actual 22-import adapter on the shared DMA/SAREA device, kernel context/tag/file ownership, guarded client/screen teardown and idle/revoke retry; shared DRI screen/context lifetimes; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, original DDX and physical BO/MMIO/registry owner binding, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
+| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider, shared native GLX/window/protocol services, two-generation and bounded-lock tests; actual 24-import adapter on the shared DMA/SAREA device, kernel context/tag/file ownership, guarded client/screen teardown and idle/revoke retry; shared DRI screen/context lifetimes; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, original DDX and physical BO/MMIO/registry owner binding, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
-| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 22-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, original DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
+| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 24-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
 
@@ -1205,3 +1205,63 @@ registry authority and platform callbacks, SAREA-layout synchronization,
 complete D5 state/texture/depth validation, transport and 2D hand-back still
 need binding before hardware admission. No renderer, module/image inclusion
 or hardware capability is added by this server service work.
+
+## Round 12: original Trident DDX and immutable owner descriptors
+
+Research before implementation: the pinned [Trident DDX DRI unit](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.c)
+checks DRM 1.0 and registers an exact 128 KiB register descriptor before
+publishing its original GLX configurations. The corresponding retained
+[DRM module](https://github.com/freedesktop-unofficial-mirror/mesa__drm/blob/774076fdf65587255ff17e9fcd53b842775eadbf/linux/trident_drv.c)
+provides its version/name/date/description. Online pinned-source requests
+returned cache misses; the retained blob-verified units were inspected.
+[Linux DRM's version and lifetime contract](https://www.kernel.org/doc/html/v6.1/gpu/drm-internals.html)
+was available online: report the actual bound driver's version and retain
+owner-visible storage through teardown.
+
+Decision: extend the existing DRI1 server configuration with optional immutable
+version metadata and the already pinned owner's exact register extent. No
+client address becomes an ownership proof. AddMap may return the existing
+register token only for an exact extent/type/flags match; Map continues to
+refuse raw register and framebuffer aliases. Version queries return tracked
+copies, never writable owner metadata, and outstanding copies pin backend
+unbinding. Missing metadata is a refusal for the original DDX admission path.
+
+Compile the entire original Trident DRI translation unit as a checked build
+view, preserving its upstream bytes and every definition. A private adapter
+record supplies only its consumed DDX fields; it must never be cast from the
+newer native Trident driver's driverPrivate. Keep every upstream empty/disabled
+rendering callback explicit. Any required native cleanup and missing-declaration
+repair must be recorded as CiukiOS glue, not claimed as original hardware
+rendering. Whole-unit/no-section-GC links, real backend version/map services,
+allocation-failure and retained-close tests precede production admission.
+
+The original DDX also exposed a loader-order bug: module loading precedes
+ScreenInit, while extension initialization requires the DRI screen-private
+index. Native backend loading now stages the actual original ExtensionModule;
+the display frontend explicitly starts it after the original screen/finish
+callbacks. The original drimodule import validation still runs. Fixture
+providers can retain their previous immediate-start behavior. This follows
+the retained drimodule/xf86dri/dri units and the [X server porting specification](https://www.x.org/releases/X11R7.7/doc/xorg-server/Xserver-spec.html)
+(available online); the pinned xf86Init.c online request returned a cache
+miss. Staging does not publish a client protocol endpoint or manufacture a
+screen, visual, owner or device.
+
+The complete original Trident DRI DDX now links on this shared provider in
+host/target-object gates. Its version/map/GLX/context/setup/close paths execute,
+including all fifteen setup allocation failures, version refusal, busy/revoke
+retention and exact allocation ledgers. The additional reserved-context OOM
+case revealed an unchecked original tag allocation; the checked native server
+view now fails and unwinds it. Every build-copy adaptation is listed in
+`third_party/historical-dri1-ddx/trident/PATCHES.md`. Native DDX symbols resolve
+to the actual linked functions; no fixture substitutes its original callbacks.
+The original empty/disabled rendering callbacks remain unchanged. The added
+transition callbacks only prove shared-device quiescence; physical 2D ownership
+hand-back still requires the real owner transaction.
+
+`historical/trident_ddx.c` is compiled only by host and target-object tests
+until admission. It is not linked or registered by the production build.
+The production shared X server only stores/clears a deferred extension pointer;
+it does not install this adapter. K2's current MODULES list still has Cirrus
+only. No historical module or capability is added to an image, and the new
+host DDX closure does not establish physical BO/MMIO/registry leases, a full
+verifier or runtime hardware 3D.

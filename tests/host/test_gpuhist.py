@@ -39,6 +39,7 @@ class HistoricalGPU(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='gpuhist-native-dri-', dir=parent) as temp:
             out = Path(temp)
             view = generator['generate'](out, native_backend=True)
+            trident_ddx = generator['generate_trident'](view)
             flags = ['-std=gnu99', '-O1', '-g', '-fsanitize=address,undefined',
                      '-fno-sanitize-recover=all', '-fno-omit-frame-pointer',
                      '-I', str(view), '-I', str(historical),
@@ -46,12 +47,12 @@ class HistoricalGPU(unittest.TestCase):
             sources = [view / name for name in ('dri.c', 'xf86dri.c', 'drimodule.c')]
             sources += [historical / 'dri_frontend.c', ROOT / 'src/kernel/drivers/video/historical/dri_backend.c',
                         ROOT / 'src/kernel/drivers/video/drm/dri1_server.c', historical.parent / 'drm/dri1_dma.c',
-                        historical.parent / 'drm/dri1_irq.c']
+                        historical.parent / 'drm/dri1_irq.c', trident_ddx, ROOT / 'src/kernel/drivers/video/historical/trident_ddx.c']
             objects, symbols = [], set()
             for index, source in enumerate([*sources, *xddx['SHARED']]):
                 obj = out / f'native-{index}.o'
                 compile_flags = flags if index < len(sources) else flags[:6] + xddx['includes']([], False)
-                diagnostics = ['-Wall', '-Wextra', '-Werror'] if 3 <= index < len(sources) else ['-Wno-everything']
+                diagnostics = ['-Wall', '-Wextra', '-Werror'] if 3 <= index < len(sources) and source != trident_ddx else ['-Wno-everything']
                 subprocess.run(['clang', *compile_flags, *diagnostics, '-c', str(source), '-o', str(obj)], check=True)
                 exports = {n for n in RECIPE['strong_symbols'](obj) if not n.startswith('__odr_asan_gen_')}
                 self.assertFalse(symbols & exports, ('DRI/native duplicate', symbols & exports))
@@ -75,8 +76,8 @@ class HistoricalGPU(unittest.TestCase):
                 target_symbols |= exports
                 assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
                 self.assertEqual(kernel['audit_disassembly'](assembly, {}), [])
-            self.assertEqual(len([n for n in target_symbols if n.startswith('gpuhist_drm')]), 22)
-            print('Actual 22-import DRI1 device binding: ASan/UBSan, nm no duplicates, '
+            self.assertEqual(len([n for n in target_symbols if n.startswith('gpuhist_drm')]), 24)
+            print('Actual 24-import DRI1 device binding: ASan/UBSan, nm no duplicates, '
                   'whole-server no-GC link, canonical i686/no-FPU PASS', flush=True)
 
     def test_whole_historical_dri_server(self):

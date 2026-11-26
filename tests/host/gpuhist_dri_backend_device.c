@@ -10,7 +10,7 @@
 static drm_device_t device;
 static unsigned allocations, revokes;
 static bool busy, revoked, revoke_error;
-static unsigned char registers[65536];
+static unsigned char registers[131072];
 static int live(void *ctx, unsigned generation) { (void)ctx; return !revoked && generation == 7 ? 0 : -13; }
 static void *allocate(void *ctx, size_t bytes, unsigned alignment, bool dma, uint32_t *bus)
 {

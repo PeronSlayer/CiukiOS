@@ -51,13 +51,26 @@ pointer gpuhist_dri_load_submodule(pointer module, const char *name, const char 
     }
     return (pointer)l;
 }
+Bool gpuhist_dri_extension_start(void)
+{
+    const struct gpuhist_dri_loader *l = live();
+    ExtensionModule *module = xddx_current ? (ExtensionModule *)xddx_current->historical_dri_extension : NULL;
+    if (!l || !module || !gpuhist_dri_screens_ready() || (module->disablePtr && *module->disablePtr)) return FALSE;
+    if (!CheckExtension(module->name)) module->initFunc();
+    return CheckExtension(module->name) && xddx_extension_enable(module->name);
+}
 Bool gpuhist_dri_load_extension(ExtensionModule *module)
 {
-    if (!live() || !module || !module->initFunc || !module->name ||
-        (module->disablePtr && *module->disablePtr) || CheckExtension(module->name)) return FALSE;
+    const struct gpuhist_dri_loader *l = live();
+    if (!l || !module || !module->initFunc || !module->name ||
+        (module->disablePtr && *module->disablePtr) || CheckExtension(module->name) ||
+        xddx_current->historical_dri_extension) return FALSE;
     if (module->setupFunc) module->setupFunc();
-    module->initFunc();
-    return CheckExtension(module->name) && xddx_extension_enable(module->name);
+    xddx_current->historical_dri_extension = module;
+    if (l->defer_extension) return TRUE;
+    if (gpuhist_dri_extension_start()) return TRUE;
+    xddx_current->historical_dri_extension = NULL;
+    return FALSE;
 }
 void gpuhist_dri_loader_mark(void)
 { if (live()) xddx_current->historical_dri_loaded = true; }

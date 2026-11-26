@@ -17,9 +17,15 @@ struct dri1_server_context {
     bool live;
 };
 struct dri1_server_drawable { uint32_t id, owner; };
+struct dri1_server_version {
+    int major, minor, patchlevel;
+    const char *date, *description; /* immutable owner-pinned metadata */
+};
 struct dri1_server_config {
     uint32_t generation, owner;
     uint32_t framebuffer, framebuffer_bytes;
+    uint32_t registers, register_bytes; /* exact already pinned physical extent */
+    const struct dri1_server_version *version; /* absent means unavailable */
     const char *driver, *busid; /* immutable, owner-pinned strings */
     void *ctx;
     /* The transport's real authentication lookup. No magic is accepted

@@ -50,6 +50,14 @@ int dri1_server_bind(struct dri1_server *s, struct drm_device *d, const struct d
         !c->framebuffer_bytes || (c->framebuffer & 4095u) || (c->framebuffer_bytes & 4095u) ||
         c->framebuffer > UINT32_MAX - c->framebuffer_bytes ||
         c->generation != d->generation || d->server || dri1_dma_live(d)) return -EINVAL;
+    if (c->version && (c->version->major < 0 || c->version->minor < 0 ||
+        c->version->patchlevel < 0 || !c->version->date || !c->version->description ||
+        strlen(c->driver) > 63 || strlen(c->version->date) > 31 ||
+        strlen(c->version->description) > 127)) return -EINVAL;
+    if (c->register_bytes && ((c->registers & 4095u) ||
+        (c->register_bytes & 4095u) || c->registers > UINT32_MAX - c->register_bytes ||
+        c->register_bytes != d->maps[1].size || d->maps[1].offset <= 2 ||
+        d->maps[1].offset > UINT32_MAX)) return -EINVAL;
     memset(s, 0, sizeof(*s));
     s->device = d;
     s->config = *c;
@@ -101,6 +109,10 @@ int dri1_server_addmap(struct dri1_server *s, uint32_t offset, uint32_t bytes,
     } else if (!type && !flags && offset == s->config.framebuffer && bytes == s->config.framebuffer_bytes) {
         s->frame_added = true;
         *handle = 2; /* descriptor only: raw framebuffer MAP is refused */
+    } else if (type == 1 && !flags && s->config.register_bytes &&
+        offset == s->config.registers && bytes == s->config.register_bytes) {
+        *handle = (uint32_t)s->device->maps[1].offset;
+        /* Descriptor only. No client register alias or new mapping. */
     } else return -EACCES;
     return 0;
 }

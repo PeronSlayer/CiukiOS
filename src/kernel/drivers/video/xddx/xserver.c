@@ -1593,6 +1593,7 @@ void xddx_extensions_close(void)
         xfree(e);
     }
     P->extension_count = 0;
+    P->historical_dri_extension = NULL;
     P->historical_dri_loader = NULL;
     P->historical_dri_loaded = false;
     P->historical_dri_generation = 0;

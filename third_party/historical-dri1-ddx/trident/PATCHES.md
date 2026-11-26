@@ -125,3 +125,61 @@ revocation retry, corrupt shared lock and three Trident setup OOM rollbacks.
 The outer allocator/idle/auth/revoke/device services are a host fixture;
 actual family MMIO/BO/registry binding and D5 admission are still pending.
 The former fixture-only gate remains an independent regression gate.
+
+## Round 12: complete original Trident DRI DDX build view
+
+The generator now also verifies and compiles all of trident_dri.c and its
+original trident_dri.h/trident_dripriv.h. Every definition and notice stays;
+all three external family entry points are privately namespaced. No vendor
+byte or manifest changes. Native trident_ddx.[ch] supplies a separate adapter
+record for this unit's consumed fields, with explicit binding to the same
+backend/generation/screen. It never casts the newer 1.4.0 TridentRec. The
+adapter checks RGB565 geometry/storage extents and exact owner bus/register
+identity; no production owner is installed by these host/target-object gates.
+
+Every CiukiOS build-copy addition:
+
+- Use native/server headers and original matching DRI vocabulary, private
+  backend DRM functions and actual loader-resolved symbols. Preserve the
+  original public import strings while namespacing DRI identifiers.
+- Validate screen binding before init; refuse duplicate ScreenInit/Finish;
+  track successful finish; permit an idempotent or invalid-record close.
+- Check bus-string allocation; require a real DRM version result (including
+  OOM); keep the original 1.0 compatibility test and exact 128 KiB AddMap.
+- Track all three original visual arrays; check actual shared GLX staging
+  success and release both shared copies and original arrays after drain.
+- Preclose through shared idle/revoke before the original CloseScreen;
+  retain DDX info, callbacks, arrays and adapter while cleanup refuses.
+- Define the two declared-but-missing TRIDENTDRITransitionTo2d/3d callbacks
+  as checked shared-device quiescence operations; latch a native fault if
+  proof fails. These are CiukiOS glue, not full physical 2D hand-back.
+
+The original CreateContext returns TRUE; DestroyContext and SwapContext
+are empty; InitBuffers and MoveBuffers contain disabled rendering bodies;
+fullscreen callbacks return TRUE. These remain exactly upstream behavior.
+The new tests exercise this unit rather than fixture substitutes for these
+callbacks; they do not claim the disabled bodies render anything.
+
+Shared DRI additions: fail and unwind missing reserved-context private
+storage instead of silently accepting its allocation failure, and remove
+its redundant unchecked second context-tag attachment. Native module loading
+stages the original ExtensionModule before ScreenInit; explicit startup after
+screen setup checks the actual original generation/screen records. A staged
+module alone enables no protocol requests. Fixture providers may use immediate
+startup. This fixes the original DDX loader-order cycle without a name-only
+symbol success path.
+
+The shared backend implements GetVersion/FreeVersion as independently owned
+copies of immutable owner metadata; copies survive fd close/revoke and pin
+backend unbinding. Exact register AddMap returns the existing owner's token;
+Map still refuses raw registers/VRAM. No second map/PCI/DMA/IRQ owner is made.
+The whole original unit/server and all real shared server objects link without
+section GC; nm rejects duplicate strong definitions. Native sanitizer and
+canonical i686/no-FPU gates cover all fifteen original-DDX setup allocations,
+version refusal, real GLX visuals/contexts, repeated init/finish/close,
+register alias refusal, busy/revoke retention and exact allocation ledgers.
+
+Production descriptor/BO/MMIO/auth/revoke/registry integration, full D5,
+ViRGE DDX/SAREA synchronization, runtime transport and physical hand-back
+remain required. This adapter is not a new rendering implementation or an
+admitted module/image component.

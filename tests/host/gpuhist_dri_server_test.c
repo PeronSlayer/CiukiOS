@@ -217,7 +217,7 @@ static void generation(void)
     assert(gpuhist_DRIGetSAREAPrivate(screen) == (char *)sarea + sizeof(XF86DRISAREARec));
     int major = 0, minor = 0;
     assert(!gpuhist_driModuleData.setup(NULL, NULL, &major, &minor) && major == LDR_NOSUBENT);
-    struct gpuhist_dri_loader loader = {&port, loader_live, loader_resolve};
+    struct gpuhist_dri_loader loader = {.ctx=&port, .live=loader_live, .resolve=loader_resolve};
     loader_dead = TRUE; assert(!gpuhist_dri_loader_bind(&loader)); loader_dead = FALSE;
     assert(gpuhist_dri_loader_bind(&loader) && !gpuhist_dri_loader_bind(&loader));
     missing_import = "drmGetLock";

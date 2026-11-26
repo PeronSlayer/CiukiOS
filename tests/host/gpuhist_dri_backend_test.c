@@ -11,6 +11,7 @@
 #include "dri.h"
 #include "sarea.h"
 #include "dri_protocol.h"
+#include "trident_ddx.h"
 /* This TU deliberately never includes dri1_dma.h: its old private record
  * names and modern libdrm's public names are separate compilation domains. */
 extern struct drm_device *backend_device_open(unsigned private_offset);
@@ -186,6 +187,7 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     backend_sarea_offset(sizeof(XF86DRISAREARec));
     assert(gpuhist_DRIScreenInit(screen, info, &fd));
     assert(gpuhist_driModuleData.setup(NULL, NULL, &major, &minor));
+    assert(gpuhist_dri_extension_start());
     if (fail_finish) fail_at=attempts + fail_finish;
     Bool finished=gpuhist_DRIFinishScreenInit(screen);
     fail_at=0;
@@ -264,6 +266,119 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     assert(!native_allocations);
     puts("Whole historical DRI: REAL kernel-context list/tags, loader imports, FinishScreenInit, shared SAREA, failed CloseScreen pins all records then retries after revoke PASS");
 }
+static unsigned original_trident(unsigned failure, bool mismatch)
+{
+    serverGeneration++;
+    port=(struct xddx){.sv=&services}; xddx_current=&port;
+    backend_revoked(false); backend_device_quarantined(false);
+    static const struct dri1_server_version version = {1, 0, 0, "20030403", "Trident CyberBladeXP"};
+    static const struct dri1_server_version wrong_version = {2, 0, 0, "20030403", "incompatible test"};
+    struct drm_device *device = backend_device_open(sizeof(XF86DRISAREARec));
+    struct dri1_server_config config = {.generation=7, .owner=91,
+        .framebuffer=0xe0000000u, .framebuffer_bytes=4*1024*1024,
+        .registers=0xe1000000u, .register_bytes=0x20000,
+        .version=mismatch ? &wrong_version : &version,
+        .driver="trident_dri", .busid="PCI:1:0:0", .ctx=&port, .auth=auth, .revoke=backend_revoke};
+    assert(!dri1_server_bind(&server, device, &config));
+    assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
+    ScreenPtr screen=&port.screens[0].screen;
+    screen->myNum=0; screen->width=screen->height=64;
+    ScrnInfoRec scrn={.scrnIndex=0, .pScreen=screen, .depth=16, .bitsPerPixel=16,
+        .virtualX=64, .virtualY=64, .displayWidth=64, .videoRam=4096};
+    xf86Screens[0]=&scrn; screenInfo.screens[0]=screen; screenInfo.numScreens=1;
+    struct gpuhist_trident_ddx trident={0};
+    assert(!gpuhist_trident_ddx_bind(&trident, &backend, &scrn, 0x9910, 2, 0, 0));
+    assert(gpuhist_trident_ddx_bind(&trident, &backend, &scrn, 0x9910, 1, 0, 0));
+    assert(!gpuhist_dri_backend_unbind(&backend));
+    int major=0, minor=0;
+    assert(gpuhist_driModuleData.setup(NULL, NULL, &major, &minor));
+    assert(gpuhist_dri_loader_loaded() && !CheckExtension(XF86DRINAME));
+    assert(!gpuhist_dri_extension_start()); /* no screen in this generation yet */
+    assert(gpuhist_dri_loader_symbol("DRIScreenInit") == (void *)&gpuhist_DRIScreenInit);
+    assert(gpuhist_dri_loader_symbol("DRIQueryVersion") == (void *)&gpuhist_DRIQueryVersion);
+    port.alloc_owner=1;
+    unsigned start=attempts;
+    if (failure) fail_at=attempts + failure;
+    Bool initialized=gpuhist_TRIDENTDRIScreenInit(screen);
+    Bool finished=initialized && gpuhist_TRIDENTDRIFinishScreenInit(screen);
+    fail_at=0;
+    unsigned used=attempts-start;
+    if (failure || mismatch) assert(!finished);
+    else assert(finished);
+    if (finished) {
+        assert(!gpuhist_TRIDENTDRIScreenInit(screen));
+        assert(!gpuhist_TRIDENTDRIFinishScreenInit(screen));
+        assert(gpuhist_dri_extension_start());
+        assert(trident.pDRIInfo && trident.pDRIInfo->SwapContext &&
+            trident.pDRIInfo->CreateContext && trident.pDRIInfo->DestroyContext &&
+            trident.pDRIInfo->InitBuffers && trident.pDRIInfo->MoveBuffers);
+        assert(trident.pDRIInfo->driverSwapMethod == gpuhist_DRI_HIDE_X_CONTEXT);
+        assert(trident.numVisualConfigs == 16 && port.glx[0].pending == 16);
+        drmVersionPtr v1=gpuhist_drmGetVersion(trident.drmSubFD);
+        drmVersionPtr v2=gpuhist_drmGetVersion(trident.drmSubFD);
+        assert(v1 && v2 && v1 != v2 && v1->name != v2->name && v1->version_major == 1);
+        assert(!strcmp(v1->name, "trident_dri") && !strcmp(v1->date, "20030403") &&
+            !strcmp(v1->desc, "Trident CyberBladeXP"));
+        v1->name[0]='X'; v1->version_major=99;
+        assert(!strcmp(v2->name, "trident_dri") && v2->version_major == 1 && version.major == 1);
+        gpuhist_drmFreeVersion(v1);
+        drmVersion forged={0}; gpuhist_drmFreeVersion(&forged); /* never dereference a forged record */
+        void *raw=NULL; drm_handle_t handle=999;
+        assert(!gpuhist_drmMap(trident.drmSubFD, 1, 8192, &raw));
+        assert(gpuhist_drmMap(trident.drmSubFD, 0x1000, 0x20000, &raw) == -13);
+        assert(gpuhist_drmAddMap(trident.drmSubFD, 0xe1001000u, 0x20000, DRM_REGISTERS, 0, &handle) == -13 && handle == 999);
+        assert(gpuhist_drmAddMap(trident.drmSubFD, 0xe1000000u, 0x10000, DRM_REGISTERS, 0, &handle) == -13);
+        assert(gpuhist_drmAddMap(trident.drmSubFD, 0xe1000000u, 0x20000, DRM_REGISTERS, DRM_READ_ONLY, &handle) == -13);
+        assert(!gpuhist_drmAddMap(trident.drmSubFD, 0xe1000000u, 0x20000, DRM_REGISTERS, 0, &handle) && handle == 0x1000);
+        /* Drop the extra trusted server SAREA alias after preclose below. */
+        TRIDENTDRIPtr info=trident.pDRIInfo->devPrivate;
+        assert(info->regs == 0x1000 && info->deviceID == 0x9910 && info->cpp == 2);
+        assert(info->backOffset == 4*1024*1024 - 2*8192 - 4096);
+        VisualRec visuals[16]; VisualID ids[16];
+        for (unsigned i=0; i<16; ++i) {
+            ids[i]=i+1;
+            visuals[i]=(VisualRec){.vid=ids[i], .class=4, .nplanes=16,
+                .redMask=0xf800, .greenMask=0x7e0, .blueMask=0x1f};
+        }
+        screen->visuals=visuals; screen->numVisuals=16;
+        assert(xddx_glx_bind(screen, ids, 16));
+        ClientRec client={.index=3}; assert(InitClientResources(&client));
+        drmContext hw;
+        XID xid=FakeClientID(3);
+        assert(gpuhist_DRICreateContext(screen, &visuals[0], xid, &hw));
+        assert(!backend_context(&server, caller_id, (int)hw));
+        unsigned retained=native_allocations, dma_retained=backend_allocations();
+        backend_busy(true);
+        gpuhist_TRIDENTDRICloseScreen(screen);
+        assert(server.open && trident.pDRIInfo && trident.pVisualConfigs &&
+            native_allocations == retained && backend_allocations() == dma_retained);
+        assert(!gpuhist_trident_ddx_unbind(&trident));
+        backend_busy(false); backend_revoke_error(true);
+        gpuhist_TRIDENTDRICloseScreen(screen);
+        assert(server.open && trident.pDRIInfo && native_allocations == retained);
+        backend_revoke_error(false);
+        /* Retained close stopped requests; clean the original client first. */
+        assert(gpuhist_DRIDestroyContext(screen, xid));
+        FreeClientResources(&client);
+        assert(gpuhist_dri_backend_preclose(trident.drmSubFD));
+        assert(!gpuhist_drmUnmap(raw, 8192));
+        gpuhist_TRIDENTDRICloseScreen(screen);
+        /* Version is a self-contained copy, safe to free after fd close. */
+        assert(!server.open && backend.versions && !strcmp(v2->name, "trident_dri"));
+        backend_revoked(true); /* metadata copies survive lost owner liveness */
+        gpuhist_drmFreeVersion(v2);
+    } else gpuhist_TRIDENTDRICloseScreen(screen);
+    assert(!server.open && !trident.pDRIInfo && !trident.pVisualConfigs && !trident.visual_ptrs);
+    gpuhist_TRIDENTDRICloseScreen(screen); /* idempotent */
+    assert(gpuhist_trident_ddx_unbind(&trident));
+    xddx_extensions_close();
+    assert(gpuhist_dri_backend_unbind(&backend));
+    assert(!dri1_server_unbind(&server) && !backend_device_close());
+    xddx_free_all();
+    assert(!native_allocations && !backend_allocations());
+    serverGeneration++;
+    return used;
+}
 int main(void)
 {
     port.sv=&services; xddx_current=&port;
@@ -275,5 +390,9 @@ int main(void)
         whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, failure);
     }
     puts("Original Trident HIDE_X_CONTEXT: actual synchronous DRI/DDX swaps, three FinishScreenInit OOM rollbacks and exact allocation ledgers PASS");
+    unsigned stages=original_trident(0, false);
+    for (unsigned i=1; i<=stages; ++i) original_trident(i, false);
+    original_trident(0, true);
+    printf("Whole ORIGINAL Trident DDX -> whole original DRI -> real shared device: %u allocation failures, version refusal, real visuals/contexts, busy/revoke retention PASS\n", stages);
     return 0;
 }

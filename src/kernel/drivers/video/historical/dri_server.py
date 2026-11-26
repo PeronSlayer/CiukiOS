@@ -44,6 +44,18 @@ def generate(out, native_backend=False):
             # the 64-bit host oracle instead of truncating them to int.
             replace('typedef int DRIContextType;', 'typedef intptr_t DRIContextType;')
         if name == 'dri.c':
+            source += '''
+Bool gpuhist_dri_screens_ready(void)
+{
+    if (DRIGeneration != serverGeneration || DRIScreenPrivIndex < 0) return FALSE;
+    for (int i = 0; i < screenInfo.numScreens; ++i) {
+        ScreenPtr screen = screenInfo.screens[i];
+        DRIScreenPrivPtr p = screen ? DRI_SCREEN_PRIV(screen) : NULL;
+        if (p && p->directRenderingSupport) return TRUE;
+    }
+    return FALSE;
+}
+'''
             replace('static int lockRefCount=0;',
                     'static int lockRefCount=0;\nstatic Bool DRIExtensionReady = FALSE;')
             replace('    if (DRIGeneration != serverGeneration) {',
@@ -355,6 +367,12 @@ gpuhist_DrawableGuard(pointer value, XID id)
         xfree(pDRIPriv->hiddenContextStore);
         xfree(pDRIPriv->partial3DContextStore);
 \txfree(pDRIPriv);''')
+                replace('''	    drmAddContextTag(pDRIPriv->drmFD, reserved[i], tag);''',
+                    '''            if (!tag) {
+                drmFreeReservedContextList(reserved);
+                DRICloseScreen(pScreen);
+                return FALSE;
+            }''')
                 replace('''    drmAddContextTag(pDRIPriv->drmFD, hHWContext, pDRIContextPriv);''',
                     '''    if (drmAddContextTag(pDRIPriv->drmFD, hHWContext, pDRIContextPriv)) {
         if (!(flags & DRI_CONTEXT_RESERVED)) drmDestroyContext(pDRIPriv->drmFD, hHWContext);
@@ -384,3 +402,87 @@ gpuhist_DrawableGuard(pointer value, XID id)
             source = '#include "dri_backend.h"\n' + source
         (view / name).write_text(source)
     return view
+
+
+def generate_trident(view):
+    """Whole original family DRI DDX, alongside the matching whole server.
+
+    No rendering definitions are replaced or discarded. Private adapter
+    state is distinct from the native 1.4.0 driver's TridentRec.
+    """
+    directory = 'xc/programs/Xserver/hw/xfree86/drivers/trident/'
+    manifest = json.loads((VENDOR / 'UPSTREAM.json').read_text())
+    for name in ('trident_dri.c', 'trident_dri.h', 'trident_dripriv.h'):
+        entry, = (e for e in manifest['files'] if e['path'] == directory + name)
+        data = (VENDOR / 'upstream' / directory / name).read_bytes()
+        if hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() != entry['git_blob']:
+            raise ValueError(('historical Trident DDX original drift', name))
+        source = data.decode()
+        def replace(old, new, count=1):
+            nonlocal source
+            if source.count(old) != count:
+                raise ValueError(('historical Trident DDX view drift', name, old))
+            source = source.replace(old, new)
+        if name.endswith('.c'):
+            # The original declares these callbacks but defines different,
+            # disabled TDFX callbacks. Native additions prove quiescence.
+            source += '''
+static void TRIDENTDRITransitionTo2d(ScreenPtr screen)
+{
+    TRIDENTPtr t = TRIDENTPTR(xf86Screens[screen->myNum]);
+    if (!gpuhist_dri_backend_quiescent(t->drmSubFD)) gpuhist_dri_lock_fault();
+}
+static void TRIDENTDRITransitionTo3d(ScreenPtr screen)
+{
+    TRIDENTDRITransitionTo2d(screen);
+}
+'''
+            replace('Bool TRIDENTDRIScreenInit(ScreenPtr pScreen)\n{',
+                    '''Bool TRIDENTDRIScreenInit(ScreenPtr pScreen)
+{
+  if (!gpuhist_trident_ddx_ready(pScreen) || TRIDENTPTR(xf86Screens[pScreen->myNum])->pDRIInfo) return FALSE;''')
+            replace('''  pDRIInfo->busIdString = xalloc(64);
+  sprintf''', '''  pDRIInfo->busIdString = xalloc(64);
+  if (!pDRIInfo->busIdString) {
+    DRIDestroyInfoRec(pDRIInfo); pTrident->pDRIInfo = NULL; return FALSE;
+  }
+  sprintf''')
+            replace('''     if (version) {''', '''     if (!version) { TRIDENTDRICloseScreen(pScreen); return FALSE; }
+     if (version) {''')
+            replace('''  GlxSetVisualConfigs(numConfigs, pConfigs, (void**)pTRIDENTConfigPtrs);
+  return TRUE;''', '''  pTrident->visual_ptrs = (void **)pTRIDENTConfigPtrs;
+  GlxSetVisualConfigs(numConfigs, pConfigs, (void**)pTRIDENTConfigPtrs);
+  return gpuhist_trident_ddx_visuals_valid(pTrident);''')
+            replace('''TRIDENTDRICloseScreen(ScreenPtr pScreen)
+{''',
+                    '''TRIDENTDRICloseScreen(ScreenPtr pScreen)
+{
+  if (!pScreen || pScreen->myNum < 0 || pScreen->myNum >= (int)XDDX_MAX_SCREENS ||
+      !TRIDENTPTR(xf86Screens[pScreen->myNum])) return;''')
+            replace('''  DRICloseScreen(pScreen);
+
+  if (pTrident->pDRIInfo)''', '''  if (pTrident->backend->server->open &&
+      !gpuhist_dri_backend_preclose(pTrident->drmSubFD)) return;
+  DRICloseScreen(pScreen);
+  if (pTrident->backend->server->open) return;
+  gpuhist_trident_ddx_visuals_release(pTrident);
+
+  if (pTrident->pDRIInfo)''')
+            # A repeated close is safe even after its DRIInfoRec was freed.
+            replace('''  pTrident->pDRIInfo->driverSwapMethod = DRI_HIDE_X_CONTEXT;''',
+                    '''  if (!gpuhist_trident_ddx_ready(pScreen) || !pTrident->pDRIInfo || pTrident->finished) return FALSE;
+  pTrident->pDRIInfo->driverSwapMethod = DRI_HIDE_X_CONTEXT;''')
+            replace('  return DRIFinishScreenInit(pScreen);',
+                    '  pTrident->finished = DRIFinishScreenInit(pScreen);\n  return pTrident->finished;')
+            source = source.replace('xf86LoaderCheckSymbol(', 'gpuhist_trident_ddx_symbol(')
+            source = re.sub(r'\bdrm[A-Z]\w*(?=\s*\()', lambda m: 'gpuhist_' + m[0], source)
+            for function in ('ScreenInit', 'CloseScreen', 'FinishScreenInit'):
+                source = source.replace('TRIDENTDRI' + function, 'gpuhist_TRIDENTDRI' + function)
+        source = re.sub(r'^#include[^\n]*\n', '', source, flags=re.M)
+        source = re.sub(r'\bDRI\w*', lambda m: 'gpuhist_' + m[0], source)
+        for symbol in ('DRIScreenInit', 'DRIQueryVersion'):
+            source = source.replace('"gpuhist_' + symbol + '"', '"' + symbol + '"')
+        if name.endswith('.c'):
+            source = '#include "trident_ddx.h"\n#include "GL/glxtokens.h"\n' + source
+        (view / name).write_text(source)
+    return view / 'trident_dri.c'

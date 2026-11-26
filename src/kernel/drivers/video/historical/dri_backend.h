@@ -9,12 +9,14 @@
 struct gpuhist_dri_backend {
     struct gpuhist_dri_loader loader;
     struct dri1_server *server;
+    void *family; /* private original-DDX adapter pins backend teardown */
     struct xddx *port;
     unsigned long generation;
     void *ctx;
     /* Must resolve the real native transport's current process/file owner,
      * or zero on failure. An X ClientRec index is not this identity. */
     uint32_t (*caller)(void *);
+    struct gpuhist_dri_version *versions; /* self-contained libdrm copies */
     drm_context_t *reserved;
     drm_context_t reserved_storage[1]; /* no allocation in teardown */
 };
@@ -26,6 +28,8 @@ Bool gpuhist_dri_backend_sarea_layout(unsigned private_offset);
 int gpuhist_drmAvailable(void);
 int gpuhist_drmOpen(const char *, const char *);
 int gpuhist_drmClose(int);
+drmVersionPtr gpuhist_drmGetVersion(int);
+void gpuhist_drmFreeVersion(drmVersionPtr);
 int gpuhist_drmSetBusid(int, const char *);
 int gpuhist_drmAddMap(int, drm_handle_t, drmSize, drmMapType, drmMapFlags, drm_handle_t *);
 int gpuhist_drmMap(int, drm_handle_t, drmSize, drmAddressPtr);

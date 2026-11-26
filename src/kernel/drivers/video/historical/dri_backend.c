@@ -1,7 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 #include "dri_backend.h"
+#include "dri.h"
 #include "xddx_protocol.h"
 #include <string.h>
+struct gpuhist_dri_version {
+    struct gpuhist_dri_version *next;
+    drmVersion value;
+    char name[64], date[32], description[128];
+};
 static struct gpuhist_dri_backend *bound(void)
 {
     struct gpuhist_dri_backend *b = xddx_current ? xddx_current->historical_dri_backend : NULL;
@@ -22,12 +28,16 @@ static int live(void *ctx)
 static void *resolve(void *ctx, const char *name)
 {
     if (live(ctx) || !name) return NULL;
+    if (!strcmp(name, "GlxSetVisualConfigs")) return (void *)&GlxSetVisualConfigs;
+    if (!strcmp(name, "DRIScreenInit")) return (void *)&gpuhist_DRIScreenInit;
+    if (!strcmp(name, "DRIQueryVersion")) return (void *)&gpuhist_DRIQueryVersion;
 #define IMPORT(n) if (!strcmp(name, #n)) return (void *)&gpuhist_##n
     IMPORT(drmAddContextTag); IMPORT(drmAddMap); IMPORT(drmAuthMagic); IMPORT(drmAvailable);
     IMPORT(drmClose); IMPORT(drmCreateContext); IMPORT(drmCreateDrawable); IMPORT(drmDelContextTag);
     IMPORT(drmDestroyContext); IMPORT(drmDestroyDrawable); IMPORT(drmFreeReservedContextList);
     IMPORT(drmGetContextTag); IMPORT(drmGetLock); IMPORT(drmGetReservedContextList);
     IMPORT(drmInstallSIGIOHandler); IMPORT(drmMap); IMPORT(drmOpen); IMPORT(drmRemoveSIGIOHandler);
+    IMPORT(drmGetVersion); IMPORT(drmFreeVersion);
     IMPORT(drmSetBusid); IMPORT(drmSetContextFlags); IMPORT(drmUnlock); IMPORT(drmUnmap);
 #undef IMPORT
     return NULL;
@@ -47,7 +57,7 @@ Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *b, struct dri1_server 
         dri1_server_live(s)) return FALSE;
     *b = (struct gpuhist_dri_backend){.server = s, .port = xddx_current,
         .generation = serverGeneration, .ctx = ctx, .caller = caller};
-    b->loader = (struct gpuhist_dri_loader){b, live, resolve};
+    b->loader = (struct gpuhist_dri_loader){.ctx=b, .live=live, .resolve=resolve, .defer_extension=TRUE};
     xddx_current->historical_dri_backend = b;
     xddx_current->historical_dri_drain = drain;
     xddx_current->historical_dri_detach = detach;
@@ -63,12 +73,13 @@ Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *b, struct dri1_server 
 Bool gpuhist_dri_backend_unbind(struct gpuhist_dri_backend *b)
 {
     if (!b || bound() != b || xddx_extensions_busy() || xddx_resources_busy() || xddx_legacy_busy() ||
-        b->reserved || b->server->open || b->server->maps ||
+        b->family || b->versions || b->reserved || b->server->open || b->server->maps ||
         b->server->swap || b->server->locked) return FALSE;
     xddx_current->historical_dri_backend = NULL;
     xddx_current->historical_dri_drain = NULL;
     xddx_current->historical_dri_detach = NULL;
     if (xddx_current->historical_dri_loader == &b->loader) {
+        xddx_current->historical_dri_extension = NULL;
         xddx_current->historical_dri_loader = NULL;
         xddx_current->historical_dri_loaded = false;
         xddx_current->historical_dri_generation = 0;
@@ -99,6 +110,34 @@ int gpuhist_drmClose(int fd)
     struct gpuhist_dri_backend *b = bound();
     struct dri1_server *s = device(fd, TRUE);
     return !s ? -13 : b->reserved ? -16 : dri1_server_close(s);
+}
+drmVersionPtr gpuhist_drmGetVersion(int fd)
+{
+    struct dri1_server *s = device(fd, FALSE);
+    struct gpuhist_dri_backend *b = bound();
+    if (!s || !s->config.version) return NULL;
+    struct gpuhist_dri_version *v = xalloc(sizeof(*v));
+    if (!v) return NULL;
+    memset(v, 0, sizeof(*v));
+    const struct dri1_server_version *source = s->config.version;
+    /* Bounds were checked at server bind; the owner pins these strings. */
+    memcpy(v->name, s->config.driver, strlen(s->config.driver) + 1);
+    memcpy(v->date, source->date, strlen(source->date) + 1);
+    memcpy(v->description, source->description, strlen(source->description) + 1);
+    v->value = (drmVersion){source->major, source->minor, source->patchlevel,
+        (int)strlen(v->name), v->name, (int)strlen(v->date), v->date,
+        (int)strlen(v->description), v->description};
+    v->next = b->versions;
+    b->versions = v;
+    return &v->value;
+}
+void gpuhist_drmFreeVersion(drmVersionPtr version)
+{
+    struct gpuhist_dri_backend *b = bound();
+    if (!b || !version) return;
+    struct gpuhist_dri_version **slot = &b->versions;
+    while (*slot && &(*slot)->value != version) slot = &(*slot)->next;
+    if (*slot) { struct gpuhist_dri_version *v = *slot; *slot = v->next; xfree(v); }
 }
 int gpuhist_drmSetBusid(int fd, const char *bus)
 { struct dri1_server *s = device(fd, FALSE); return s ? dri1_server_busid(s, bus) : -13; }

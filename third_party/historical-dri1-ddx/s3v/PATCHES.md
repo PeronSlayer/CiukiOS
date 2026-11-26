@@ -54,3 +54,10 @@ server imports on the shared DRI1 DMA/SAREA device. See ../trident/PATCHES.md,
 allocation-scope and cleanup adaptation. The whole-server gate uses ViRGE's
 actual `s3v` kernel name and KERNEL_SWAP method. The outer hardware owner is
 still modeled; historical DDX/family/D5 admission remains unfinished.
+
+The next continuation adds mandatory reserved-context allocation rollback and
+native module/extension startup ordering to the shared whole DRI build view.
+See ../trident/PATCHES.md, “Round 12: complete original Trident DRI DDX build
+view”, for the complete adaptation list. The two new version imports and
+exact owner register descriptor service are shared. ViRGE's original family
+DDX unit is still unbound; no production admission is implied.
