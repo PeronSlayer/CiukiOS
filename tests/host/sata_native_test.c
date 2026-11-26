@@ -1,0 +1,180 @@
+/* Native ownership and blkdev adapter, with a separately tested controller
+ * engine replaced by a command boundary. SPDX-License-Identifier: GPL-2.0-only */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ciuki/kernel.h>
+#include <ciuki/task.h>
+#include <ciuki/ata.h>
+#include "../../src/kernel/drivers/sata_controller.h"
+#define CIUKI_CPU_H
+#define PAGE_SIZE 4096u
+static unsigned failures,claims_count,activations,pins_count,stops,commands,reads,writes,flushes,recoveries,unmaps;
+static bool route=true,stop_ok=true,read_fail,write_fail,flush_fail,raid_member,revoke_fail,pin_fail,compat_test,packet_test;
+static uint32_t cfgaddr,flags=0x200,generation_counter;static uint64_t ticks;
+static uint8_t config[256],mapped[4096];
+static struct resource resources[64];
+static struct {void *ptr;uint32_t phys,pages;} runs[32];
+static unsigned runs_count;
+static struct task actor={.id=1};struct task *g_current=&actor;
+#define CHECK(c) do {if(!(c)){fprintf(stderr,"FAIL %u %s\n",__LINE__,#c);failures++;}}while(0)
+static uint32_t irq_save(void) {uint32_t f=flags;flags=0;return f;}
+static void irq_restore(uint32_t f) {flags=f;}
+static void *host_p2v(uint32_t phys)
+{
+    for(unsigned i=0;i<runs_count;i++)if(runs[i].phys==phys)return runs[i].ptr;
+    CHECK(false);return NULL;
+}
+#define P2V(p) host_p2v(p)
+static void outl(uint16_t p,uint32_t v) {CHECK(p==0xcf8);cfgaddr=v;}
+static uint32_t inl(uint16_t p) {CHECK(p==0xcfc);return fs_rd32(config+(cfgaddr&252));}
+static uint16_t cpu_inw(uint16_t p) {CHECK(p>=0xcfc && p<=0xcfe);return fs_rd16(config+(cfgaddr&252)+(p-0xcfc));}
+static void cpu_outw(uint16_t p,uint16_t v) {CHECK(p==0xcfc);if(!revoke_fail || (v&4))fs_wr16(config+(cfgaddr&252),v);}
+static uint8_t inb(uint16_t p) {if(p>=0xc000 && p<0xc010)return (p&7)==2 ? 4 : 0;CHECK(p>=0xcfc && p<=0xcff);return config[(cfgaddr&252)+(p-0xcfc)];}
+static void outb(uint16_t p,uint8_t v) {if(p>=0xc000 && p<0xc010)return;CHECK(p>=0xcfc && p<=0xcff);config[(cfgaddr&252)+(p-0xcfc)]=v;}
+uint32_t pmm_alloc_contig(uint32_t pages)
+{
+    CHECK(runs_count<32);uint32_t phys=0x200000+runs_count*0x20000;
+    void *p=calloc(pages,4096);CHECK(p!=NULL);
+    runs[runs_count].ptr=p;runs[runs_count].phys=phys;runs[runs_count].pages=pages;runs_count++;return phys;
+}
+void pmm_free(uint32_t phys) {(void)phys;}
+int mm_pin(struct mm_pin *p) {if(pin_fail)return -FS_ENOMEM;p->ticket=++pins_count;return 0;}
+int mm_unpin(struct mm_pin *p,uint32_t generation) {CHECK(p->generation==generation);p->ticket=0;return 0;}
+gen_t gen_alloc(void) {return ++generation_counter;}
+void kmutex_init(struct kmutex *m) {memset(m,0,sizeof(*m));}
+void kmutex_lock(struct kmutex *m) {CHECK(!m->owner && flags==0x200);m->owner=g_current;}
+void kmutex_unlock(struct kmutex *m) {CHECK(m->owner==g_current);m->owner=NULL;}
+void kwait_wake_all(struct kwait *w) {(void)w;}
+uint64_t deadline_after_ms(uint32_t ms) {return ticks+ms;}
+void task_sleep_ms(uint32_t ms) {CHECK(flags==0x200);ticks+=ms;}
+int udelay(uint32_t us) {(void)us;return 0;}
+void klog(const char *fmt,...) {(void)fmt;}
+uint32_t pci_bar_bytes(const struct pci_func *pci,unsigned b) {(void)pci;return compat_test ? (b==4 ? 16 : 0) : (b==5 ? 4096 : 0);}
+bool pci_irq_routed(const struct pci_func *p) {(void)p;return route;}
+int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *owner,bool share)
+{
+    CHECK(end>start && claims_count<64);
+    unsigned n=claims_count++;resources[n]=(struct resource){type,start,end,owner,n+1,RS_CLAIMED,share};return (int)n;
+}
+const struct resource *registry_get(unsigned n) {CHECK(n<claims_count);return &resources[n];}
+int registry_activate(int h,gen_t gen) {CHECK(resources[h].generation==gen);resources[h].state=RS_ACTIVE;activations++;return 0;}
+int registry_quarantine(int h,gen_t gen) {CHECK(resources[h].generation==gen);resources[h].state=RS_QUARANTINED;return 0;}
+bool registry_valid(int h,gen_t gen) {return h>=0 && (unsigned)h<claims_count && resources[h].generation==gen && resources[h].state==RS_ACTIVE;}
+void *vmm_map_mmio(uint32_t p,uint32_t n,bool uncached) {CHECK(claims_count>=2 && p==0xf0000000 && n==4096 && uncached);return mapped;}
+void vmm_revoke_mmio(void *p,uint32_t n) {CHECK(p==mapped && n==4096);unmaps++;}
+int irq_chain_add(unsigned irq,irq_chain_handler_t handler,const char *owner)
+{CHECK(irq==11 && handler && owner && activations==claims_count);return 0;}
+int irq_chain_remove(unsigned irq,irq_chain_handler_t handler,const char *owner) {CHECK(irq==11 && handler && owner);return 0;}
+const char *ata_channel_owner(unsigned c) {(void)c;return "ata2";}
+int blkdev_read(struct blkdev *b,uint64_t l,uint32_t n,void *p) {return b->request_read(b,l,n,p);}
+int blkdev_write(struct blkdev *b,uint64_t l,uint32_t n,const void *p) {return b->request_write(b,l,n,p);}
+int blkdev_flush(struct blkdev *b) {return b->request_flush(b);}
+int blk_queue_start(struct blk_queue *q) {(void)q;CHECK(false);return -1;} /* ata_init owns publication */
+unsigned ata_raid_locations(uint64_t capacity,uint64_t *out,unsigned count) {CHECK(capacity==4096 && count>=1);out[0]=4095;return 1;}
+const char *ata_raid_signature(const uint8_t data[512]) {(void)data;return raid_member ? "host_raid_member" : NULL;}
+
+#include "../../src/kernel/drivers/sata_native.c"
+
+static const struct sata_id chip={0x1095,0x3112,SATA_SIL,2,"sata_sil"};
+static const struct sata_id ich={0x8086,0x24d1,SATA_ICH,2,"ata_piix-sata"};
+static irq_handler_t legacy_handlers[2];
+void irq_set_handler(unsigned irq,irq_handler_t handler) {CHECK(irq==14 || irq==15);legacy_handlers[irq-14]=handler;}
+void pic_unmask(unsigned irq) {CHECK(irq==14 || irq==15);}
+void pic_mask(unsigned irq) {CHECK(irq==14 || irq==15);}
+const struct sata_id *sata_match(const struct pci_func *p) {return p && p->vendor==0x1095 ? &chip : NULL;}
+int sata_host_plan(struct sata_host *h,const struct pci_func *p,const uint32_t sizes[6],const struct sata_io *io,void *ctx)
+{*h=(struct sata_host){.pci=p,.id=compat_test ? &ich : &chip,.io=io,.ctx=ctx,.implemented=3};memcpy(h->bar_bytes,sizes,sizeof(h->bar_bytes));h->required[compat_test ? 4 : 5]=compat_test ? 16 : 4096;return 0;}
+int sata_host_configure(struct sata_host *h) {CHECK(claims_count==(compat_test ? 7u : 2u) && !commands);h->configured=true;return 0;}
+int sata_port_layout(struct sata_port *p,struct sata_host *h,unsigned n) {
+    *p=(struct sata_port){.host=h,.number=n,.units=1,.max_sectors=15,.pata=packet_test};
+    if(compat_test) {p->tf[0]=(struct sata_reg){SATA_LEGACY,n ? 0x170 : 0x1f0};p->control=(struct sata_reg){SATA_LEGACY,n ? 0x376 : 0x3f6};}
+    return 0;
+}
+bool sata_port_stop(struct sata_port *p) {(void)p;stops++;return stop_ok;}
+void sata_port_interrupts(struct sata_port *p,bool enabled) {(void)p;(void)enabled;}
+int sata_port_start(struct sata_port *p,void *table,uint32_t tp,void *bounce,uint32_t bp)
+{CHECK(pins_count>=2 && stops>=2);p->table=table;p->table_phys=tp;p->bounce=bounce;p->bounce_phys=bp;return 0;}
+int sata_probe(struct sata_port *p,unsigned unit,uint8_t id[512])
+{
+    CHECK(p->table && pins_count>=2 && unit==0);memset(id,0,512);
+    if(packet_test)return SATA_PACKET;
+    fs_wr16(id+98,0x300);fs_wr16(id+166,0x7400);fs_wr16(id+174,0x4000);fs_wr32(id+200,4096);fs_wr32(id+120,4096);
+    return 0;
+}
+int sata_set_mode(struct sata_port *p,unsigned unit,const uint8_t id[512]) {(void)p;(void)unit;(void)id;return 5;}
+int sata_identify(struct sata_port *p,unsigned unit,uint8_t id[512]) {return sata_probe(p,unit,id);}
+int sata_rw(struct sata_port *p,unsigned unit,bool ext,uint64_t lba,uint32_t n,void *buf,bool write,bool dma)
+{
+    CHECK(p->table && pins_count>=2 && unit==0 && ext && n<=15 && lba<4096);
+    CHECK((fs_rd16(config+4)&4)!=0);commands++;
+    if(write) {writes++;return write_fail ? -FS_EIO : 0;}
+    reads++;if(dma)CHECK(p->host->ctx && ((struct sata_native_host *)p->host->ctx)->mutex.owner==g_current);
+    memset(buf,0x5a,n*512);return read_fail ? -FS_EIO : 0;
+}
+int sata_flush(struct sata_port *p,unsigned unit,bool ext) {(void)p;CHECK(unit==0 && ext);commands++;flushes++;return flush_fail ? -FS_EIO : 0;}
+int sata_recover(struct sata_port *p,unsigned unit,const uint8_t id[512]) {(void)p;(void)unit;(void)id;recoveries++;return 0;}
+bool sata_port_irq(struct sata_port *p) {return p->gone;}
+static unsigned handoffs,pata_irqs;
+int ata_sata_pata_discover(struct ata_channel *c)
+{
+    CHECK(c->sata_sff && c->base==0x1f0 && c->control==0x3f6 && c->dma.bounce && c->dma.prd);
+    CHECK(c->claims[0]>=0 && c->claims[1]>=0 && registry_valid(c->claims[2],c->generations[2]));
+    c->discovered=true;c->devices[0].identified=c->devices[0].atapi=true;handoffs++;return 1;
+}
+void ata_channel_irq(struct ata_channel *c) {CHECK(c->sata_sff);pata_irqs++;}
+static void clear_test(void)
+{
+    struct sata_native_host *h=sata_hosts;
+    while(h) {struct sata_native_host *next=h->next;free(h);h=next;}
+    sata_hosts=NULL;
+    sata_legacy_hosts[0]=sata_legacy_hosts[1]=NULL;legacy_handlers[0]=legacy_handlers[1]=NULL;
+    for(unsigned i=0;i<runs_count;i++)free(runs[i].ptr);
+    runs_count=claims_count=activations=pins_count=stops=commands=reads=writes=flushes=recoveries=unmaps=0;
+    route=stop_ok=true;read_fail=write_fail=flush_fail=raid_member=revoke_fail=pin_fail=compat_test=packet_test=false;fs_wr16(config+4,7);handoffs=pata_irqs=0;
+}
+static int bind_test(struct ata_channel *c,struct pci_func *pci)
+{
+    memset(c,0,sizeof(*c));c->index=2;
+    for(unsigned u=0;u<2;u++){c->devices[u].channel=c;c->devices[u].unit=u;}
+    *pci=(struct pci_func){.vendor=0x1095,.device=0x3112,.command=7,.irq_pin=1,.irq_line=11,.bar={0,0,0,0,0,0xf0000000}};
+    if(compat_test)*pci=(struct pci_func){.vendor=0x8086,.device=0x24d1,.class_code=1,.prog_if=0x80,.command=5,.irq_line=255,.bar={0,0,0,0,0xc001,0}};
+    return sata_native_bind(c,pci,0);
+}
+int main(void)
+{
+    struct ata_channel c;struct pci_func pci;uint8_t data[32*512];
+    clear_test();CHECK(bind_test(&c,&pci)==1);struct ata_device *d=&c.devices[0];
+    CHECK(d->identified && d->raid_checked && !d->raid_member && !d->write_commands && !writes && !flushes);
+    CHECK(d->block.queue==&c.requests && d->dma_enabled && d->block.capacity==4096 && blkdev_durable(&d->block));
+    CHECK(!d->block.read(&d->block,0,32,data) && reads==4); /* one metadata read plus 15+15+2 */
+    CHECK(!d->block.write(&d->block,0,32,data) && writes==3 && d->write_commands==3);
+    CHECK(!d->block.flush(&d->block) && flushes==1 && d->write_commands==4);
+    read_fail=true;CHECK(d->block.read(&d->block,0,1,data)==-FS_EIO && recoveries==1 && !d->block.quarantined);
+    read_fail=false;CHECK(!d->block.read(&d->block,0,1,data));
+    write_fail=true;CHECK(d->block.write(&d->block,0,1,data)==-FS_EIO && c.stopped && d->block.quarantined);
+    unsigned issued=commands;CHECK(d->block.read(&d->block,0,1,data)==-FS_EQUARANTINED && commands==issued);
+    clear_test();raid_member=true;CHECK(bind_test(&c,&pci)==1 && c.devices[0].raid_member && c.devices[0].block.quarantined && !c.devices[0].block.write && !writes);
+    clear_test();route=false;CHECK(bind_test(&c,&pci)<0 && !claims_count && !pins_count && !commands);
+    clear_test();stop_ok=false;revoke_fail=true;CHECK(bind_test(&c,&pci)<0 && !pins_count && !commands && sata_hosts->failed);
+    clear_test();pin_fail=true;CHECK(bind_test(&c,&pci)<0 && !pins_count && !commands);
+    clear_test();CHECK(bind_test(&c,&pci)==1);flush_fail=true;
+    CHECK(c.devices[0].block.flush(&c.devices[0].block)==-FS_EIO && c.devices[0].block.quarantined && flushes==1 && !recoveries);
+    clear_test();CHECK(bind_test(&c,&pci)==1);struct sata_native_host *h=sata_hosts;
+    CHECK(sata_native_registry_idle(h->claims[0],h->generations[0])==1 && unmaps==1);
+    CHECK(sata_native_registry_idle(h->claims[1],h->generations[1])==1 && unmaps==1);
+    clear_test();CHECK(bind_test(&c,&pci)==1);c.sata->port.gone=true;
+    char copied_owner[]="ata2";CHECK(sata_interrupt(11,copied_owner) && c.devices[0].block.quarantined);
+    clear_test();CHECK(bind_test(&c,&pci)==1);sata_hosts->ports[1].port.gone=true;
+    CHECK(sata_interrupt(11,sata_hosts->owner) && !c.devices[0].block.quarantined); /* unbound peer source */
+    clear_test();CHECK(bind_test(&c,&pci)==1);stop_ok=false;revoke_fail=true;
+    CHECK(!sata_native_fence(&c) && c.stopped && c.devices[0].block.quarantined && pins_count==2 && sata_hosts->failed);
+    clear_test();compat_test=true;route=false;CHECK(bind_test(&c,&pci)==1 && c.irq==14 && !c.native_irq);
+    CHECK(legacy_handlers[0] && legacy_handlers[1] && sata_hosts->legacy_lines==((1u<<14)|(1u<<15)));
+    c.sata->port.gone=true;legacy_handlers[0](NULL);CHECK(c.devices[0].block.quarantined);
+    clear_test();compat_test=packet_test=true;route=false;CHECK(bind_test(&c,&pci)==1 && handoffs==1 && c.sata_sff && c.devices[0].atapi);
+    legacy_handlers[0](NULL);CHECK(pata_irqs==1);
+    c.stopped=true;
+    CHECK(sata_native_power_fence(&c) && !sata_hosts->failed); /* contained, read-only optical fault */
+    clear_test();printf("sata native owner/blkdev: %s (%u failures)\n",failures ? "FAIL" : "PASS",failures);return failures ? 1 : 0;
+}

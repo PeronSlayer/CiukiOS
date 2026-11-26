@@ -529,6 +529,9 @@ for family in piix via sis ali nv amd amd-timing amd-power resources transaction
     "$out/ata_test" "$family"
 done
 
+# fx-sata: real register/packet engines, native ownership and pinned donor tables.
+bash "$root/tests/host/sata_run.sh"
+
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/sha256_test.c" \
     "$root/src/kernel/lib/sha256.c" -o "$out/sha256_test"
