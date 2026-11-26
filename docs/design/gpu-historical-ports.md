@@ -156,10 +156,10 @@ definitions, not the SiS300 grammar.
 
 | Family | Recovered / verified here | Still partial or absent |
 | --- | --- | --- |
-| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; shared DRI screen/context lifetimes; colour primitive model and narrow packet validator; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, old xddx/DRM bridge, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
+| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; shared DRI screen/context lifetimes; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, old xddx/DRM bridge, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
-| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths | Hardware texture/depth, other Blade encodings, target/WGL packaging, historical xddx/DRM binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
+| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, historical xddx/DRM binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
 
@@ -912,3 +912,94 @@ ignores the dormant two-sided-stencil capability bit only when stencil itself
 is disabled. CPU readback must complete any pending copied hardware triangle
 through the owner hook before accessing framebuffer bytes. The host model
 checks that ordering without granting runtime hardware admission.
+
+## fx-integfix6: the held verifier in the nomination test (2026-11-26)
+
+`tests/host/test_display_driver_model.py` (`test_integrated_nomination_tables`)
+lists `historical/s3v_verify.c` as an admission hold: it must stay out of every
+production object, be compiled by `tests/host/test_gpuhist.py`, and this
+document must keep stating that it is not linked or registered by the
+production build. The family's admission removes the entry when the complete
+D5 verifier and its owner are built.
+
+## Round 12: copied ViRGE and Trident command verification
+
+Research before implementation: the retained [Mesa 6.5.3 source](https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz)
+(`trident_tris.c`, application quad) defines the XP register sequence. The
+[VIA VT8601A rev.1.82 manual](https://device.report/m/d3fa37cfc12b4eea6a4ad0b70eec9e76c7680b123496f8cabcf911099bc34730),
+pp.110, 115–118, 126, 128 and 133, defines i1 setup limits, sequential loading,
+polygon control, inclusive clips and surface encoding. The original DDX
+`trident_dri.c` defines pixel-pitch/byte-offset units. These interfaces differ:
+an i1 sequential-load address must never be interpreted as an XP vertex port
+or as an environment register halfway through a primitive.
+
+Decision: implement a separate kernel verifier for exactly the colour-triangle
+grammars emitted by the retained client additions. Verify all packets before
+any execution; require complete state on each triangle, exact opcodes/order/
+access widths, authenticated owner/generation on every referenced surface,
+nonoverlapping colour/depth extents, exact pitches/formats/bases/clips and
+finite, bounded IEEE binary32 vertices. Parse IEEE quantities with integers;
+no kernel floating point. Enforce the i1 setup extent and colour-delta limits
+independently of the client builder. Reject unknown state, DMA controls,
+texture/depth additions, trailing/partial primitives and undocumented chips.
+The XP grammar references a depth surface even for this colour path, so that
+surface must be independently owned and validated too.
+
+`historical/trident_verify.c` is compiled only by host and target-object tests
+until admission. It is not linked or registered by the production build.
+This closes the validation of these two narrow packet grammars only. It does
+not supply a DRI server, a display lease, general texture/depth/state rendering,
+runtime transport, idle/revoke/2D hand-back or module admission. The existing
+ViRGE verifier admission hold remains in force.
+`historical/s3v_dma.c` and `drm/dri1_dma.c` are also explicit admission holds:
+their recipe's complete source list is checked and compiled by the historical
+host/target-object gate. Neither is a production object or a second DRM core.
+The nomination test accounts for these real held units instead of treating
+unadmitted source as if it were shipped.
+
+For ViRGE, the retained `s3v_tris.c:s3vRenderPrimitive` emits a twelve-register
+state record at `0xb4d4..0xb500`; `s3v_regs.h` defines bases, clips, byte
+strides and command bits. The [original kernel module](https://github.com/freedesktop-unofficial-mirror/mesa__drm/blob/b41983cae938f50772f2aabed6a3502101505b96/linux/s3v_dma.c)
+dispatches the entire DMA buffer without interpreting those commands. Decision:
+the kernel colour-stream verifier requires this complete state prefix before
+any geometry, matching the kernel owner's surface/clip snapshot. For exactly
+PCI 5631 and 1555, command `0x83000007` enables autoexecute/hardware clips and
+disables texture, fog, alpha and Z; disabled address/state registers are zero.
+Only validated colour triangles and identical `CMDCHANGE` records may follow.
+A hostile suffix refuses the entire buffer before original DMA dispatch. The
+original DMA host gate now uses this verifier instead of admitting a bare
+18-word primitive with unspecified inherited destination state. This is still
+a colour-only grammar, not the full family D5/resource/runtime implementation.
+
+The [Intel740 datasheet 290618-002](https://www.vgamuseum.info/images/doc/intel/i740.pdf)
+is readable, but section 3 explicitly omits the graphics register/instruction
+interface. It does not replace Software Developer's Manual 290617; the
+[manual attachment](https://bugs.freedesktop.org/attachment.cgi?id=143001)
+still returns HTTP 403. The [DRI Intel record](https://dri.freedesktop.org/wiki/Intel/)
+and [SiS record](https://dri.freedesktop.org/wiki/SiS/) do not supply missing
+exact-engine client/register definitions. The [SiS DDX author's features](https://xorg.freedesktop.org/archive/X11R7.0/doc/html/SiS1.html)
+describe display/2D infrastructure, not a 315/330 GL client.
+
+[Utah upstream](https://utah-glx.sourceforge.net/) and its
+[FAQ](https://utah-glx.sourceforge.net/faq.html) distinguish the old/new CVS
+modules and the Mesa 3.2 dependency; the FAQ explicitly says the Riva path
+does not support DMA. The [SourceForge release listing](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/)
+remains readable, but source payloads and the Debian NV directory remain
+unavailable here. No source hash, licence audit or exact-engine renderer is
+inferred from those failures. K2 family modules have not landed in this
+snapshot; packaging/admission stays dependent on their real interfaces and
+the runtime work above.
+
+The merged SiS hosted model unsets `__linux__` but deliberately omits the
+freestanding libc headers. Its newly shared DRI record unit consequently
+could not find `sys/ioccom.h`. A private XDDX include now forwards to the
+existing CiukiOS ioctl vocabulary for this profile too; it introduces no
+new encoding, host device operation, public header or upstream-byte change.
+
+A further i740 search found archive catalogue entries for Intel manual
+290617-001/-002/-003, including a separate hardware-capabilities excerpt.
+These are retrieval leads only: the linked PDF requests fail, so no manual
+register bytes or renderer are claimed from catalogue snippets. The readable
+290618-002 datasheet above remains a separate document. SourceForge's
+`utah-glx-nvworks-src.tar.gz` payload also fails shell DNS resolution; no
+archive or source files were added from metadata.

@@ -1,0 +1,225 @@
+/* SPDX-License-Identifier: MIT
+ * Actual client packets against an independent kernel decoder. No hardware,
+ * execution provider, owner lease or H1 result is implied by this test. */
+#include <assert.h>
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "../../sdk/mesa-historical/trident_render.h"
+#include "../../src/kernel/drivers/video/historical/trident_verify.h"
+
+static struct gpuhist_trident_binding binding(unsigned device, unsigned cpp)
+{
+    return (struct gpuhist_trident_binding){
+        .owner = 17, .generation = 7, .device = device,
+        .width = 32, .height = 32, .framebuffer_bytes = 8192, .x2 = 32, .y2 = 32,
+        .colour = {.owner = 17, .generation = 7, .pitch = 32 * cpp,
+                   .cpp = cpp, .bytes = 32 * 32 * cpp},
+        .depth = {.owner = 17, .generation = 7, .offset = 4096,
+                  .pitch = 128, .cpp = 4, .bytes = 4096}
+    };
+}
+
+static unsigned encode(const struct gpuhist_trident_binding *b,
+                       struct gpuhist_trident_pair *out)
+{
+    struct gpuhist_trident_target t = {.device = b->device,
+        .width = b->width, .height = b->height,
+        .pitch_pixels = b->colour.pitch / b->colour.cpp, .cpp = b->colour.cpp,
+        .offset = b->colour.offset, .depth_offset = b->depth.offset,
+        .depth_pitch_pixels = b->depth.pitch / b->depth.cpp,
+        .framebuffer_bytes = b->framebuffer_bytes,
+        .x1 = b->x1, .y1 = b->y1, .x2 = b->x2, .y2 = b->y2};
+    const struct gpuhist_trident_vertex v[3] = {
+        {4, 4, .25, 0xff804040}, {28, 4, .5, 0xff406040}, {4, 28, .75, 0xff404080}
+    };
+    struct gpuhist_pair p[23];
+    int n = b->device == 0x8500 ? gpuhist_trident_i1_packet(&t, v, p, 23) :
+                                gpuhist_trident_xp_packet(&t, v, p, 23);
+    assert(n == (b->device == 0x8500 ? 15 : 23));
+    for (int i = 0; i < n; ++i)
+        out[i] = (struct gpuhist_trident_pair){p[i].reg, p[i].value, p[i].width};
+    return (unsigned)n;
+}
+
+static uint32_t bits(float x) { uint32_t n; memcpy(&n, &x, 4); return n; }
+static float value(uint32_t n) { float x; memcpy(&x, &n, 4); return x; }
+
+/* Independent host-FP oracle for every accepted mutated packet. Reserved
+ * state, access widths and order are exercised separately below. */
+static void accepted(const struct gpuhist_trident_binding *b,
+                     const struct gpuhist_trident_pair *p)
+{
+    float x[3], y[3];
+    unsigned c[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const struct gpuhist_trident_pair *v = p + (b->device == 0x8500 ? 6 + i * 3 : 11 + i * 4);
+        x[i] = value(v[b->device == 0x8500 ? 1 : 0].value);
+        y[i] = value(v[b->device == 0x8500 ? 2 : 1].value);
+        c[i] = v[b->device == 0x8500 ? 0 : 3].value;
+        assert(isfinite(x[i]) && x[i] >= 0 && x[i] <= b->width);
+        assert(isfinite(y[i]) && y[i] >= 0 && y[i] <= b->height + .125);
+        if (b->device == 0x9910) {
+            float z = value(v[2].value);
+            assert(isfinite(z) && z >= 0 && z <= 1);
+        }
+    }
+    if (b->device == 0x9910) return;
+    double dx = fmax(x[0], fmax(x[1], x[2])) - (double)fmin(x[0], fmin(x[1], x[2]));
+    double dy = fmax(y[0], fmax(y[1], y[2])) - (double)fmin(y[0], fmin(y[1], y[2]));
+    assert((dx < 64 && dy < 128) || (dx < 128 && dy < 64));
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        unsigned low = 255, high = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            unsigned a = (c[i] >> shift) & 255;
+            if (a < low) low = a;
+            if (a > high) high = a;
+        }
+        assert(high - low < 128);
+    }
+}
+
+static void packet_tests(unsigned device, unsigned cpp)
+{
+    struct gpuhist_trident_binding b = binding(device, cpp), saved = b;
+    struct gpuhist_trident_pair p[46] = {{0}}, bad[46], before[46];
+    unsigned n = encode(&b, p), refused = 0, valid = 0;
+    assert(!gpuhist_trident_verify(&b, p, n));
+    assert(gpuhist_trident_verify(NULL, p, n) == -EINVAL);
+    assert(gpuhist_trident_verify(&b, NULL, n) == -EINVAL);
+    assert(gpuhist_trident_verify(&b, p, 0) == -EINVAL);
+    assert(gpuhist_trident_verify(&b, p, GPUHIST_TRIDENT_MAX_PAIRS + 1) == -EINVAL);
+    for (unsigned i = 1; i < n; ++i) assert(gpuhist_trident_verify(&b, p, i) == -EINVAL);
+    memcpy(p + n, p, n * sizeof(*p));
+    assert(!gpuhist_trident_verify(&b, p, 2 * n));
+    p[2 * n - 1].reg ^= 4;
+    assert(gpuhist_trident_verify(&b, p, 2 * n) == -EINVAL); /* valid prefix, hostile suffix */
+    p[2 * n - 1].reg ^= 4;
+    /* All address/width bits are significant, including setup-load aliases. */
+    for (unsigned i = 0; i < n; ++i) for (unsigned bit = 0; bit < 32; ++bit) {
+        memcpy(bad, p, sizeof(p)); bad[i].reg ^= 1u << bit;
+        assert(gpuhist_trident_verify(&b, bad, n) == -EINVAL); ++refused;
+        memcpy(bad, p, sizeof(p)); bad[i].width ^= 1u << bit;
+        assert(gpuhist_trident_verify(&b, bad, n) == -EINVAL); ++refused;
+        if (i < (device == 0x8500 ? 6u : 11u)) {
+            memcpy(bad, p, sizeof(p)); bad[i].value ^= 1u << bit;
+            assert(gpuhist_trident_verify(&b, bad, n) == -EINVAL); ++refused;
+        }
+    }
+#define BAD(field, val) do { b = saved; b.field = (val); \
+    assert(gpuhist_trident_verify(&b, p, n) < 0); ++refused; } while (0)
+    BAD(owner, 0); BAD(owner, 18); BAD(generation, 0); BAD(generation, 8);
+    BAD(device, 0x8400); BAD(device, 0x9880);
+    BAD(width, 0); BAD(width, 4096); BAD(height, 0); BAD(height, 4096);
+    BAD(framebuffer_bytes, 1); BAD(x1, 32); BAD(y1, 32); BAD(x2, 33); BAD(y2, 33);
+    BAD(colour.owner, 0); BAD(colour.owner, 18); BAD(colour.generation, 8);
+    BAD(colour.offset, 1); BAD(colour.offset, UINT32_MAX); BAD(colour.offset, 0x800000);
+    BAD(colour.bytes, 0); BAD(colour.bytes, 32 * 32 * cpp - 1); BAD(colour.bytes, UINT32_MAX);
+    BAD(colour.pitch, 0); BAD(colour.pitch, 31 * cpp); BAD(colour.pitch, UINT32_MAX);
+    BAD(colour.cpp, 0); BAD(colour.cpp, 3);
+    if (device == 0x9910) {
+        BAD(depth.owner, 18); BAD(depth.generation, 8); BAD(depth.cpp, 2);
+        BAD(depth.offset, 0); BAD(depth.offset, 4097); BAD(depth.offset, 0x100000);
+        BAD(depth.bytes, 4095); BAD(depth.pitch, 0); BAD(depth.pitch, UINT32_MAX);
+        BAD(width, 2048); BAD(height, 2048); BAD(x1, 1); BAD(y1, 1);
+        BAD(colour.cpp, 2);
+    }
+#undef BAD
+    b = saved;
+    const uint32_t malformed[] = {0x7f800000, 0xff800000, 0x7fffffff, 0x7f800001,
+        0xbf800000, 0xffffffff, 0x80000001, bits(4096)};
+    for (unsigned i = 0; i < 3; ++i) for (unsigned axis = 0; axis < (device == 0x8500 ? 2u : 3u); ++axis)
+        for (unsigned j = 0; j < sizeof(malformed) / sizeof(*malformed); ++j) {
+            unsigned at = device == 0x8500 ? 7 + i * 3 + axis : 11 + i * 4 + axis;
+            memcpy(bad, p, sizeof(p)); bad[at].value = malformed[j];
+            assert(gpuhist_trident_verify(&b, bad, n) == -EINVAL); ++refused;
+        }
+    /* Check exact finite maxima, the next representable value, and tiny
+     * positive coordinates without FP in the kernel decoder. */
+    for (unsigned axis = 0; axis < (device == 0x8500 ? 2u : 3u); ++axis) {
+        unsigned at = (device == 0x8500 ? 7 : 11) + axis;
+        uint32_t limit = bits(axis == 0 ? 32 : axis == 1 ? 32.125 : 1);
+        for (unsigned i = 0; i < 6; ++i) {
+            memcpy(bad, p, sizeof(p));
+            bad[at].value = i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 0x007fffff :
+                           i == 3 ? 0x80000000u : i == 4 ? limit : limit + 1;
+            assert((gpuhist_trident_verify(&b, bad, n) == 0) == (i != 5));
+        }
+    }
+    uint32_t seed = 0x54524456;
+    for (unsigned i = 0; i < 20000; ++i) {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+        memcpy(bad, p, sizeof(p));
+        bad[i % n].value = seed;
+        memcpy(before, bad, sizeof(bad));
+        int e = gpuhist_trident_verify(&b, bad, n);
+        assert(!memcmp(before, bad, sizeof(bad)) && !memcmp(&b, &saved, sizeof(b)));
+        if (!e) { accepted(&b, bad); ++valid; } else { assert(e == -EINVAL); ++refused; }
+    }
+    printf("Trident %04x/%u kernel grammar: %u refusals, %u accepted mutations checked independently PASS\n",
+           device, cpp, refused, valid);
+}
+
+static void surface_boundaries(void)
+{
+    const unsigned chips[] = {0x8500, 0x9910};
+    for (unsigned i = 0; i < 2; ++i) {
+        struct gpuhist_trident_binding b = binding(chips[i], 4);
+        b.colour.offset = i ? 0xffff0 : 0x7ffff8;
+        b.depth.offset = 0;
+        b.framebuffer_bytes = b.colour.offset + b.colour.bytes;
+        if (!i) { b.x1 = b.y1 = 1; b.x2 = b.y2 = 31; }
+        struct gpuhist_trident_pair p[23];
+        unsigned n = encode(&b, p);
+        assert(!gpuhist_trident_verify(&b, p, n));
+        --b.framebuffer_bytes;
+        assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        ++b.framebuffer_bytes;
+        ++b.colour.bytes;
+        assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        --b.colour.bytes;
+        b.colour.offset += i ? 16 : 8;
+        assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+    }
+    puts("Trident surface base limits, exact allocation ends, independent depth and inclusive clips PASS");
+}
+
+static void i1_limits(void)
+{
+    struct gpuhist_trident_binding b = binding(0x8500, 4);
+    b.width = b.height = 256; b.x2 = b.y2 = 256;
+    b.colour.pitch = 1024; b.colour.bytes = 256 * 1024;
+    b.framebuffer_bytes = b.colour.bytes;
+    struct gpuhist_trident_pair p[23];
+    unsigned n = encode(&b, p);
+    p[7].value = p[8].value = bits(0);
+    p[10].value = bits(64); p[11].value = bits(0);
+    p[13].value = bits(0); p[14].value = bits(128);
+    assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+    p[10].value = bits(63.99); p[14].value = bits(127.99);
+    assert(!gpuhist_trident_verify(&b, p, n));
+    p[10].value = bits(128); p[14].value = bits(64);
+    assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+    p[10].value = bits(127.99); p[14].value = bits(63.99);
+    assert(!gpuhist_trident_verify(&b, p, n));
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        p[6].value = p[9].value = 0; p[12].value = 127u << shift;
+        assert(!gpuhist_trident_verify(&b, p, n));
+        p[12].value = 128u << shift;
+        assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+    }
+    /* Huge forged surfaces must not overflow extent arithmetic. */
+    b.colour.pitch = UINT32_MAX - 3;
+    b.colour.bytes = b.framebuffer_bytes = UINT32_MAX;
+    assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+    puts("Trident i1 setup extent/colour delta boundaries, overflow refusal PASS");
+}
+
+int main(void)
+{
+    packet_tests(0x8500, 2); packet_tests(0x8500, 4); packet_tests(0x9910, 4);
+    i1_limits();
+    surface_boundaries();
+    return 0;
+}

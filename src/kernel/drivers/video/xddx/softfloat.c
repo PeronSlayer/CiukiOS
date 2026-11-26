@@ -346,4 +346,3 @@ int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuk
 int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 #endif
-

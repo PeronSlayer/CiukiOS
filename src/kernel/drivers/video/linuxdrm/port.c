@@ -864,7 +864,9 @@ static void run_deferred(int at_wait);
 void ldrm_wait_step(void)
 {
     if (ldrm.in_irq) BUG();      /* "scheduling while atomic": a handler never waits */
-    if (ldrm.platform && ldrm.platform->step) ldrm.platform->step(ldrm.platform->ctx);
+    struct linuxdrm_device *dev = ldrm.frame ? ldrm.frame->device : ldrm.bound;
+    if (dev && dev->owner.step) dev->owner.step(dev->owner.step_ctx);
+    else if (ldrm.platform && ldrm.platform->step) ldrm.platform->step(ldrm.platform->ctx);
     ldrm_irq_poll();             /* round 3: polled handlers, retried detaches (irq.c) */
     if (!ldrm.rcu_nesting && only_sleeping_locks()) run_deferred(1);
 }
@@ -1438,7 +1440,11 @@ struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
 }
 
 void ldrm_pagevec_release(struct pagevec *pv) { WARN_ON(pv->nr); pv->nr = 0; }
-void ldrm_put_page(struct page *p) { WARN_ON(p); }
+void ldrm_put_page(struct page *p)
+{
+    if (p && !p->run_ciuki && p->private) ldrm_unpin_user_pages(&p, 1);
+    else WARN_ON(p);
+}
 
 /* fx-i915 round 8: anonymous files (fs/anon_inodes.c anon_inode_getfile,
  * i915_gem_mman.c mmap_singleton): one allocation with its own inode and

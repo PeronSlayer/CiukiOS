@@ -299,3 +299,18 @@ collision, including source units included once through private wrappers.
   `application_primitive`; a subsequent state switch cannot resume copied
   submission while that error remains. Runtime revoke/quarantine is still
   the production owner's responsibility.
+
+## Round 12 kernel verification additions
+
+No original archive, exposed source, notice or build-copy adaptation changes
+in this round. `src/kernel/drivers/video/historical/trident_verify.[ch]` is
+CiukiOS code, separate from the upstream renderer. Every function in that
+unit is a CiukiOS addition: `surface`, `float_bound`, `coordinate`, `vertices`,
+`pair`, `i1`, `xp`, `gpuhist_trident_verify`. It independently decodes the two
+existing copied colour packet grammars against trusted owner surfaces; it
+does not render, map registers, provide a lease or register a runtime backend.
+Tests check actual GL-generated streams as well as hostile copied records.
+The new `gpuhist_s3v_verify_stream` in the existing kernel verifier is also a
+CiukiOS addition. It validates original-format colour state plus primitive
+records, not the complete texture/depth/state grammar. See the Round 12
+design section for register sources and exact limits.

@@ -16,6 +16,11 @@ enum cache_ordered_stage { CACHE_DATA=1, CACHE_CHAIN=2, CACHE_DIRECTORY=3 };
 #define CACHE_STEP_PAGES 64u
 #define CACHE_PREFETCH_MIN 16384u
 #define CACHE_PREFETCH_MAX 65536u
+/* fx-dosdisk: while a stream's queued read-ahead has not been issued, the
+ * storage writer's wait is bounded by this retry, the writer's poll period
+ * when the C4 read-ahead policy was qualified (f1-85, cache_writer_wait(c,10)
+ * until fx-idle43). An idle cache keeps the housekeeping wait. */
+#define CACHE_PREFETCH_RETRY_MS 10u
 /* Sector index (fx-launch, T23 trial 2ca3b0b6): at least one bucket per two
  * slots the cache may hold, in whole pages of bucket heads. F1 hashed every
  * slot into 256 fixed buckets, sized for its 8 MiB cache (13,440 slots, about
@@ -102,6 +107,11 @@ struct block_cache {
      * kicks=1558309 in 2 s, a 1788 ms storage-writer stretch). */
     bool writer_kick_pending;
     bool writer_requested; /* explicit service demand, retained until the next writer turn */
+    /* fx-dosdisk: a stream holds queued read-ahead that no writer pass has
+     * issued (cache_stream_queue sets it; cache_prefetch_tick republishes it
+     * under the cache lock). Read without the lock by cache_writer_wait_ms;
+     * a stale true costs one bounded writer pass, never a missed window. */
+    bool prefetch_owed;
     uint32_t writer_wakes;
     struct cache_fill *fills;
     struct cache_page inline_page;  /* first page header: no descriptor page needed */
@@ -267,7 +277,8 @@ bool cache_writeback_due(const struct block_cache *, uint32_t now_ms);
 /* Writer event sleep (bounded safety poll), never a volume reservation.
  * Set writer_online only with a live service; standalone caches need none. */
 void cache_writer_wait(struct block_cache *, uint32_t max_ms);
-/* Housekeeping delay capped by dirty data or an explicit request; zero means due. */
+/* Housekeeping delay capped by dirty data, an explicit request (zero means
+ * due) or read-ahead a stream still waits for (CACHE_PREFETCH_RETRY_MS). */
 uint32_t cache_writer_wait_ms(const struct block_cache *, uint32_t now, uint32_t max_ms);
 /* RAM/event notification only: latch explicit work and wake the writer.
  * Unlike ordinary dirty-block kicks, this survives publication before wait. */

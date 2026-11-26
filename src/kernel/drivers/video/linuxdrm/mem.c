@@ -491,15 +491,20 @@ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
 {
     const struct linuxdrm_device *d = owner_device();
     const struct linuxdrm_platform *p = ldrm.platform;
-    if (!d || !size) return NULL;
-    for (unsigned b = 0; b < 6; b++) {
-        u64 base = d->owner.bar[b], end = base + d->owner.bar_bytes[b];
-        if (!d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
+    if (!d || !size || (u64)addr + size < (u64)addr) return NULL;
+    for (unsigned b = 0; b <= 6; b++) {
+        bool aperture = b == 6;
+        u64 base = aperture ? 0 : d->owner.bar[b];
+        if (aperture) {
+            if (!ldrm_agp_aperture(addr, size)) continue;
+        } else if (!d->owner.bar_bytes[b] || addr < base ||
+                   (u64)addr + size > base + d->owner.bar_bytes[b]) continue;
         /* A BAR the owner does not map whole is mapped on demand, only the
          * range asked for, as Linux ioremap does: by the owner (linuxdrm.h
          * io_map, fx-r300 round 7), else by the platform's freeable ioremap
          * (fx-r300 round 8, lead decision D24). */
-        unsigned maker = d->owner.bar_map[b] ? LDRM_IOMAP_BAR
+        unsigned maker = aperture ? (p && p->ioremap && p->iounmap ? LDRM_IOMAP_PLATFORM : ~0u)
+                     : d->owner.bar_map[b] ? LDRM_IOMAP_BAR
                      : d->owner.io_map && d->owner.io_unmap ? LDRM_IOMAP_OWNER
                      : p && p->ioremap && p->iounmap ? LDRM_IOMAP_PLATFORM : ~0u;
         if (maker == ~0u || (maker != LDRM_IOMAP_BAR && size > UINT32_MAX)) continue;
@@ -680,6 +685,37 @@ struct mm_struct *ldrm_mm_of(uint32_t pid)
     return NULL;
 }
 
+/* A real process-mm identity is needed before Radeon stores usermm in
+ * its TTM object (before it registers the notifier). i915 inserts first.
+ * A short reference spans USERPTR; the object's notifier keeps it alive. */
+struct mm_struct *ldrm_mm_get(void)
+{
+    if (!ldrm.platform || !ldrm.platform->user_pin || !ldrm.platform->user_unpin) return ERR_PTR(-ENODEV);
+    struct mm_struct *mm = ldrm_mm_of((uint32_t)ldrm.task.pid);
+    if (!mm) {
+        mm = ldrm_kmalloc(sizeof(*mm), GFP_KERNEL | __GFP_ZERO);
+        if (!mm) return ERR_PTR(-ENOMEM);
+        mm->pid_ciuki = (uint32_t)ldrm.task.pid;
+        mm->seq_ciuki = 2;
+        INIT_LIST_HEAD(&mm->notifiers_ciuki);
+        list_add(&mm->link_ciuki, &user_mms);
+        __atomic_add_fetch(&user_mm_count, 1, __ATOMIC_RELEASE);
+    }
+    mm->refs_ciuki++;
+    ldrm.task.mm = mm;
+    return mm;
+}
+
+void ldrm_mm_put(struct mm_struct *mm)
+{
+    if (mm->refs_ciuki) mm->refs_ciuki--;
+    if (mm->refs_ciuki || !list_empty(&mm->notifiers_ciuki)) return;
+    list_del(&mm->link_ciuki);
+    __atomic_sub_fetch(&user_mm_count, 1, __ATOMIC_RELEASE);
+    if (ldrm.task.mm == mm) ldrm.task.mm = NULL;
+    ldrm_kfree(mm);
+}
+
 /* mm/mmu_notifier.c mmu_interval_notifier_insert: without the platform's
  * user memory there is no USERPTR (-ENODEV, as a kernel without
  * CONFIG_MMU_NOTIFIER answers i915_gem_userptr_ioctl). */
@@ -689,15 +725,9 @@ int ldrm_mmu_interval_notifier_insert(struct mmu_interval_notifier *s, struct mm
     if (!ldrm.platform || !ldrm.platform->user_pin || !ldrm.platform->user_unpin) return -ENODEV;
     if (!length || start + length - 1 < start) return -EOVERFLOW;
     if (!mm) {
-        /* The process's first notifier: its record (current->mm from now). */
-        mm = ldrm_kmalloc(sizeof(*mm), GFP_KERNEL | __GFP_ZERO);
-        if (!mm) return -ENOMEM;
-        mm->pid_ciuki = (uint32_t)ldrm.task.pid;
-        mm->seq_ciuki = 2;                 /* mm/mmu_notifier.c: invalidate_seq starts at 2, odd while invalidating */
-        INIT_LIST_HEAD(&mm->notifiers_ciuki);
-        list_add(&mm->link_ciuki, &user_mms);
-        __atomic_add_fetch(&user_mm_count, 1, __ATOMIC_RELEASE);
-        ldrm.task.mm = mm;
+        mm = ldrm_mm_get();
+        if (IS_ERR(mm)) return PTR_ERR(mm);
+        mm->refs_ciuki--; /* the notifier takes over the identity */
     }
     s->mm = mm;
     s->ops = ops;
@@ -713,12 +743,8 @@ void ldrm_mmu_interval_notifier_remove(struct mmu_interval_notifier *s)
     struct mm_struct *mm = s->mm;
     if (!mm) return;
     list_del_init(&s->link_ciuki);
-    if (list_empty(&mm->notifiers_ciuki)) {
-        list_del(&mm->link_ciuki);
-        __atomic_sub_fetch(&user_mm_count, 1, __ATOMIC_RELEASE);
-        if (ldrm.task.mm == mm) ldrm.task.mm = NULL;
-        ldrm_kfree(mm);
-    }
+    if (!mm->refs_ciuki && list_empty(&mm->notifiers_ciuki)) ldrm_mm_put(mm);
+    s->mm = NULL;
 }
 
 struct invalidate_args { uint32_t pid; linuxdrm_u64 start, end; int exiting; };
@@ -832,4 +858,25 @@ void ldrm_mem_unbind_check(void)
 {
     if (mem.pages_live)
         ldrm_record("[linuxdrm] unbind: %u pages in %u runs still allocated", mem.pages_live, mem.runs_live);
+}
+
+
+/* drivers/gpu/drm/drm_prime.c drm_prime_sg_to_dma_addr_array: expand
+ * mapped SG segments to page DMA addresses. Shared by USERPTR, independent
+ * of dma-buf descriptor sharing. The layer's SG layout has no chains;
+ * this is the sg_dma_page_iter walk over that representation. */
+int drm_prime_sg_to_dma_addr_array(struct sg_table *sgt, dma_addr_t *addrs, int max_entries)
+{
+    struct scatterlist *sg;
+    unsigned i;
+    dma_addr_t *a = addrs;
+    for_each_sgtable_dma_sg(sgt, sg, i) {
+        unsigned long pages = (offset_in_page(sg_dma_address(sg)) + sg_dma_len(sg) + PAGE_SIZE - 1) >> PAGE_SHIFT;
+        dma_addr_t base = sg_dma_address(sg) & PAGE_MASK;
+        for (unsigned long page = 0; page < pages; page++) {
+            if (WARN_ON(a - addrs >= max_entries)) return -1;
+            *a++ = base + (page << PAGE_SHIFT);
+        }
+    }
+    return 0;
 }

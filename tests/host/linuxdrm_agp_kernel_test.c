@@ -4,7 +4,7 @@
  * a whole module being bound, with its owner function as the requester,
  * then pci_set_master; the port's DRM calls for acquire/release/info/
  * enable, its user-memory calls for alloc/bind/unbind/free, its flush;
- * cant_use_aperture 1; a refused bring-up answers -ENODEV for the boot
+ * cant_use_aperture 0; a refused bring-up answers -ENODEV for the boot
  * (upstream radeon then takes the PCI GART); no request before a module is
  * being bound reaches the port.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -121,7 +121,7 @@ int main(int argc, char **argv)
           port.requester.bar[0] == 0xd0000008u && port.requester.class_code == 3);
     CHECK(info.mode == 0x1f000a1bu && info.aperture_base == 0xe0000000u && info.aperture_bytes == 128u << 20 &&
           info.max_memory_pages == (112u << 20) / 4096u && info.current_memory_pages == 2 && info.vendor == 0x8086 &&
-          info.device == 0x2570 && info.version_major == 3 && info.cant_use_aperture == 1);
+          info.device == 0x2570 && info.version_major == 3 && info.cant_use_aperture == 0);
     /* acquire/enable/release: the port's DRM calls; a second acquire (a
      * classic DRI1 user holds it) answers -EBUSY. */
     CHECK(a->acquire(a->ctx) == 0 && port.acquires == 1 && a->acquire(a->ctx) == -EBUSY);
@@ -142,7 +142,7 @@ int main(int argc, char **argv)
     linuxdrm_kernel_agp_stats(&st);
     CHECK(st.up && st.bringups == 1 && st.masters == 1 && !strcmp(st.reason, "up"));
     printf("agp seam: no request before a module is bound; bring-up for the owner function (01:00.0 1002:4e48) at the "
-           "first info, pci_set_master once; info with cant_use_aperture 1; acquire (-EBUSY when held), enable, "
+           "first info, pci_set_master once; info with cant_use_aperture 0; acquire (-EBUSY when held), enable, "
            "release; alloc/bind/unbind/free/flush through the port's user-memory calls PASS\n");
     if (failures) { printf("linuxdrm_agp_kernel_test: %d/%d checks failed\n", failures, checks); return 1; }
     printf("linuxdrm_agp_kernel_test: %d checks PASS\n", checks);

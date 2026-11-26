@@ -31,3 +31,43 @@ int gpuhist_s3v_verify_triangle(const uint32_t *copy, unsigned words,
     }
     return 0;
 }
+
+int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
+                            const uint32_t *copy, unsigned words)
+{
+    /* Original s3vRenderPrimitive: twelve contiguous state registers from
+     * 0xb4d4 to 0xb500. S3 databook 19.4; s3v_regs.h command definitions.
+     * Colour-only: autoexecute, hardware clip, 1555, no texture/fog/alpha/Z.
+     * All disabled address registers are zero instead of inherited state. */
+    const uint32_t command = 0x83000007u;
+    if (!b || !copy || words < 31 || words > 16384 ||
+        !b->owner || !b->generation || b->owner != b->surface_owner ||
+        b->generation != b->surface_generation || b->device != 0x5631 ||
+        !b->width || !b->height || b->width > 1024 || b->height > 1024 ||
+        b->cpp != 2 || b->pitch < b->width * 2 || b->pitch > 4096 ||
+        (b->pitch & 7) || (b->offset & 7) || b->offset >= 0x400000 ||
+        !b->bytes || (uint64_t)b->pitch * b->height > b->bytes ||
+        b->framebuffer_bytes > 0x400000 || b->offset > b->framebuffer_bytes ||
+        b->bytes > b->framebuffer_bytes - b->offset ||
+        b->x1 >= b->x2 || b->y1 >= b->y2 || b->x2 > b->width || b->y2 > b->height)
+        return -22;
+    const uint32_t state[13] = {(0xb4d4u << 14) | 12u,
+        0, b->offset, (b->x1 << 16) | (b->x2 - 1),
+        (b->y1 << 16) | (b->y2 - 1), b->pitch << 16, b->pitch,
+        0, 0, 0, 0, 0, command};
+    for (unsigned i = 0; i < 13; ++i) if (copy[i] != state[i]) return -22;
+    unsigned triangles = 0;
+    for (unsigned at = 13; at < words;) {
+        if (copy[at] == ((0xb500u << 14) | 1u)) {
+            /* The original CMDCHANGE emits this complete command record. */
+            if (words - at < 2 || copy[at + 1] != command) return -22;
+            at += 2;
+        } else {
+            if (words - at < 18 || gpuhist_s3v_verify_triangle(copy + at, 18, b->width, b->height))
+                return -22;
+            ++triangles;
+            at += 18;
+        }
+    }
+    return triangles ? 0 : -22;
+}

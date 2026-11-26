@@ -43,7 +43,9 @@
 #include <ciuki/abi.h>
 #include <ciuki/cpu.h>
 #include <ciuki/display.h>
+#include <ciuki/display_addin.h>
 #include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/process.h>
@@ -67,7 +69,13 @@ static const struct voodoo_match matches[] = {
 #define UC_BYTES (2u << 20)                /* FBI/TMU registers and their aliases */
 #define READ_BAND_BYTES 16384u            /* window copy rows per pass */
 
-static struct voodoo_owner owner;
+static struct voodoo_owner *owner_storage;
+int voodoo_buffers_reserve(void)
+{
+    if (!owner_storage) owner_storage=kpages_alloc(sizeof(*owner_storage));
+    return owner_storage ? 0 : -ENOMEM;
+}
+int addin3d_buffers_reserve(void) { return voodoo_buffers_reserve(); }
 static struct kmutex lock;
 static struct pci_func board;
 static bool present;
@@ -87,9 +95,9 @@ bool display_present_holder(uint32_t pid);     /* core/display_present.c */
 static const char *volatile pending_reason;
 static void apply_revoke(const char *reason)
 {
-    if (!owner.fullscreen) return;
-    voodoo_owner_revoke(&owner, reason, false);
-    klog("[voodoo] relay revoked pid=%u reason=%s", owner.session, reason ? reason : "-");
+    if (!owner_storage->fullscreen) return;
+    voodoo_owner_revoke(owner_storage, reason, false);
+    klog("[voodoo] relay revoked pid=%u reason=%s", owner_storage->session, reason ? reason : "-");
 }
 static void relay_unlock(void)
 {
@@ -207,19 +215,20 @@ static int display_acquire(void *ctx)
      * owns the screen or another program holds a full-screen lease (or a
      * lease is changing hands): the session then stays windowed (point 9). */
     if (display_dos_fullscreen_active()) return -EBUSY;
-    if (display_present_active() && !display_present_holder(owner.session)) return -EBUSY;
-    klog("[voodoo] relay 3d pid=%u", owner.session);
+    if (display_present_active() && !display_present_holder(owner_storage->session)) return -EBUSY;
+    klog("[voodoo] relay 3d pid=%u", owner_storage->session);
     return 0;
 }
 static void display_release(void *ctx)
 {
     (void)ctx;
-    klog("[voodoo] relay vga pid=%u monitor=%d", owner.session, owner.board.monitor);
+    klog("[voodoo] relay vga pid=%u monitor=%d", owner_storage->session, owner_storage->board.monitor);
 }
 
 /* ---- boot: identity ---- */
 void voodoo_boot(void)
 {
+    if (!owner_storage) return;
     struct voodoo_pci_id ids[32];
     const struct pci_func *fns[32];
     unsigned n = 0;
@@ -268,7 +277,7 @@ void voodoo_boot(void)
     kmutex_init_named(&lock, "voodoo");
     const struct voodoo_io io = {0, io_cfg_read, io_cfg_write, io_read, io_write, io_write16, io_now, io_delay};
     const struct voodoo_display display = {0, display_acquire, display_release};
-    if (voodoo_owner_claim(&owner, &io, board.device, board.revision, &display)) return;
+    if (voodoo_owner_claim(owner_storage, &io, board.device, board.revision, &display)) return;
     present = true;
     klog("[voodoo] board pci=121a:%04x rev=%u at=%02x:%02x.%u bar0=%08x cache=%s others=%u detect=first-query bringup=per-program shutdown=per-program",
          board.device, board.revision, board.bus, board.dev, board.fn, phys,
@@ -293,11 +302,11 @@ static uint32_t max_bytes(unsigned command)
 }
 static void log_open(int e, uint32_t pid, const struct cm_voodoo_info *i)
 {
-    const struct voodoo_board *b = &owner.board;
+    const struct voodoo_board *b = &owner_storage->board;
     if (e) { klog("[voodoo] open pid=%u result=%d reason=%s", pid, e, b->reason ? b->reason : "-"); return; }
     klog("[voodoo] start pci=121a:%04x dac=%u fbi=%uMB tmus=%u tmu=%u/%uMB grx=%uMHz mode=%ux%u@%u video=%ubpp "
          "vclk=m%u/n%u/p%u/l%u/ib%u nand=%u nor=%u ft=%u tf=%u/%u fullscreen=%u monitor=%d texclear=%u pid=%u",
-         owner.device, i->dac, i->fbi_mb, i->tmus, i->tmu_mb[0], i->tmu_mb[1], b->grx_mhz, i->width, i->height,
+         owner_storage->device, i->dac, i->fbi_mb, i->tmus, i->tmu_mb[0], i->tmu_mb[1], b->grx_mhz, i->width, i->height,
          i->refresh, b->video16 ? 16u : 24u, b->vid_pll.m, b->vid_pll.n, b->vid_pll.p, b->vid_pll.l, b->vid_pll.ib,
          b->nand_tree, b->nor_tree, b->ft_clkdel, b->tf_clkdel[0], b->tf_clkdel[1], i->fullscreen, b->monitor,
          b->texture_cleared, pid);
@@ -305,9 +314,9 @@ static void log_open(int e, uint32_t pid, const struct cm_voodoo_info *i)
 /* Round 3: Glide's detection at the first QUERY (voodoo_owner_detect). */
 static void log_detect(int e, uint32_t pid)
 {
-    const struct voodoo_found *f = &owner.found;
-    if (e) { klog("[voodoo] detect pid=%u result=%d reason=%s", pid, e, owner.board.reason ? owner.board.reason : "-"); return; }
-    klog("[voodoo] detect pci=121a:%04x dac=%u fbi=%uMB tmus=%u tmu=%u/%uMB pid=%u", owner.device, f->dac, f->fbi_mb,
+    const struct voodoo_found *f = &owner_storage->found;
+    if (e) { klog("[voodoo] detect pid=%u result=%d reason=%s", pid, e, owner_storage->board.reason ? owner_storage->board.reason : "-"); return; }
+    klog("[voodoo] detect pci=121a:%04x dac=%u fbi=%uMB tmus=%u tmu=%u/%uMB pid=%u", owner_storage->device, f->dac, f->fbi_mb,
          f->tmus, f->tmu_mb[0], f->tmu_mb[1], pid);
 }
 /* READ and READ_BUFFER in bands: the record is x, y, width, height (and
@@ -331,7 +340,7 @@ static int read_banded(uint32_t pid, struct process *p, unsigned command, uint32
         uint32_t pixels = part[2] * part[3] * 2u;
         for (uint32_t i = 0; i < head; i++) band[i] = ((const uint8_t *)part)[i];
         kmutex_lock(&lock);
-        e = voodoo_owner_control(&owner, pid, command, band, head + pixels);
+        e = voodoo_owner_control(owner_storage, pid, command, band, head + pixels);
         relay_unlock();
         if (!e && ua_write(p->memory, at, band + head, pixels)) e = -EFAULT;
         at += pixels;
@@ -350,7 +359,7 @@ uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_a
     else if (command == CM_VOODOO_READ || command == CM_VOODOO_READ_BUFFER) e = read_banded(pid, p, command, a->address, bytes);
     else if (bare) {
         kmutex_lock(&lock);
-        e = voodoo_owner_control(&owner, pid, command, 0, 0);
+        e = voodoo_owner_control(owner_storage, pid, command, 0, 0);
         relay_unlock();
     } else {
         void *k = kpages_alloc(bytes);
@@ -358,15 +367,15 @@ uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_a
         else if (ua_read(p->memory, k, a->address, bytes)) e = -EFAULT;
         else {
             kmutex_lock(&lock);
-            uint64_t detects = owner.stats.detects;
-            e = voodoo_owner_control(&owner, pid, command, k, bytes);
+            uint64_t detects = owner_storage->stats.detects;
+            e = voodoo_owner_control(owner_storage, pid, command, k, bytes);
             if (command == CM_VOODOO_OPEN) log_open(e, pid, k);
-            if (owner.stats.detects != detects) log_detect(e, pid);
-            if (owner.state == VOODOO_LOST && owner.session == pid && !lost_logged) {
-                klog("[voodoo] lost pid=%u reason=%s", pid, owner.lost_reason ? owner.lost_reason : "-");
+            if (owner_storage->stats.detects != detects) log_detect(e, pid);
+            if (owner_storage->state == VOODOO_LOST && owner_storage->session == pid && !lost_logged) {
+                klog("[voodoo] lost pid=%u reason=%s", pid, owner_storage->lost_reason ? owner_storage->lost_reason : "-");
                 lost_logged = true;
             }
-            if (owner.state != VOODOO_LOST) lost_logged = false;
+            if (owner_storage->state != VOODOO_LOST) lost_logged = false;
             relay_unlock();
             /* The record goes back after every request, also after an
              * error (abi.h CIUKI_DRM_VOODOO_TOKEN). */
@@ -387,8 +396,8 @@ void voodoo_process_exit(struct process *p)
     /* Exit or crash: the relay goes back to the VGA first, then the board
      * is shut down as Glide's DllMain DLL_PROCESS_DETACH -> grGlideShutdown
      * does (round 5 point 1) or, faulted, only made safe. */
-    if ((owner.state == VOODOO_SESSION || owner.state == VOODOO_LOST) && owner.session == p->pid) {
-        int e = voodoo_owner_close(&owner, p->pid);
+    if ((owner_storage->state == VOODOO_SESSION || owner_storage->state == VOODOO_LOST) && owner_storage->session == p->pid) {
+        int e = voodoo_owner_close(owner_storage, p->pid);
         klog("[voodoo] close pid=%u reason=exit result=%d", p->pid, e);
     }
     relay_unlock();
@@ -398,7 +407,7 @@ void voodoo_display_event(uint32_t pid, const char *reason)
     if (!present) return;
     /* A lease granted to the board's own program is no reason to give the
      * monitor back; anything else that changes the screen is. */
-    if (pid && pid == owner.session && reason && reason[0] == 'g') return;
+    if (pid && pid == owner_storage->session && reason && reason[0] == 'g') return;
     if (!kmutex_lock_until(&lock, deadline_after_ms(1))) {
         __atomic_store_n(&pending_reason, reason ? reason : "display", __ATOMIC_RELEASE);
         return;
@@ -424,9 +433,27 @@ void voodoo_power_down(void)
         klog("[voodoo] power shutdown result=busy");
         return;
     }
-    uint32_t pid = owner.session;
-    uint64_t shutdowns = owner.stats.shutdowns;
-    int e = voodoo_owner_power_down(&owner);
-    klog("[voodoo] power shutdown pid=%u shutdown=%u result=%d", pid, (unsigned)(owner.stats.shutdowns - shutdowns), e);
+    uint32_t pid = owner_storage->session;
+    uint64_t shutdowns = owner_storage->stats.shutdowns;
+    int e = voodoo_owner_power_down(owner_storage);
+    klog("[voodoo] power shutdown pid=%u shutdown=%u result=%d", pid, (unsigned)(owner_storage->stats.shutdowns - shutdowns), e);
     relay_unlock();
 }
+
+/* fx-integfix6 (display-driver-model.md DM12): the binding's descriptor,
+ * listed by drivers/video/addin.c; the kernel's lifecycle events reach the
+ * board only through it. Standby is not among them (round 5 point 1): the
+ * 3dfx Windows 9x driver does nothing on APM suspend/resume (FXMEMMAP.VXD's
+ * control procedure answers only Sys_Dynamic_Device_Init/Exit and
+ * W32_DeviceIoControl; Glide has no power handling): a running session
+ * continues, and a board that lost its state ends it through its bounded
+ * waits (lost, monitor back to the VGA). */
+const struct display_addin voodoo_addin = {
+    .id = "voodoo",
+    .token = CIUKI_DRM_VOODOO_TOKEN,
+    .boot = voodoo_boot,
+    .call = voodoo_render3d_call,
+    .process_exit = voodoo_process_exit,
+    .display_event = voodoo_display_event,
+    .power_down = voodoo_power_down,
+};

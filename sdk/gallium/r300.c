@@ -17,15 +17,12 @@
  *    the lane's thin drm_thin.c with it) and stays open while the screen
  *    lives: screen->destroy is wrapped to close it after the upstream
  *    destroy (the winsys keeps and closes its own duplicate). cg_drm_open
- *    keeps the cm_display POINTER it is given, and the frontend passes its
- *    caller's display (cm_create's argument, a local of cm_device_context),
- *    so this file opens the device on its own copy of the display, which
- *    lives in the screen's slot until the device is closed;
+ *    owns a copy of cm_display, including for the frontend's stack argument;
  *  - buffer objects are mapped through the personality: the radeon winsys
  *    units are compiled with drm_platform.h forced in (sdk/gallium/build.py
  *    LIBRARY_FORCED_INCLUDE), so radeon_bo_do_map's os_mmap of the DRM
  *    descriptor (radeon_drm_bo.c:473) is a CG_DRM_IOCTL_MAP request;
- *  - three probes refuse a device before the upstream code runs, because
+ *  - two probes refuse a device before the upstream code runs, because
  *    upstream does not fail boundedly there:
  *      DRM_IOCTL_VERSION must answer: the winsys dereferences drmGetVersion's
  *        result unchecked (radeon_drm_winsys.c:155-157);
@@ -34,12 +31,7 @@
  *        (radeon_drm_winsys.c:179-197) and r300_parse_chipset abort()s on any
  *        ID outside the r300 table (r300_chipset.c:77-79); IGP (RS4xx/RS6xx)
  *        and R5xx IDs are outside this lane (design section 2);
- *      RADEON_INFO_ACCEL_WORKING2 must be non-zero: the kernel withdrew
- *        acceleration (firmware, ring or IB test failure; design section 5).
- *        Upstream Mesa does not ask for r300 (only Hawaii,
- *        radeon_drm_winsys.c:548-556); the X.Org DDX of the same chips asks
- *        and falls back to unaccelerated output
- *        (xf86-video-ati 6.14.6 src/radeon_kms.c RADEONIsAccelWorking).
+ *    D-G3: ACCEL_WORKING2 is the DDX's check, as upstream Mesa does it.
  *  - present (round 4; gpu-platform-complete.md 4.8, cg_drm.h): the
  *    colour attachment is blitted by the GPU (pipe->blit: r300_blit ->
  *    util_blitter_blit, a textured point sprite drawn by
@@ -139,8 +131,8 @@ static bool info(int fd, uint32_t request, uint32_t *value) {
     return drmCommandWriteRead(fd, DRM_RADEON_INFO, &q, sizeof(q)) == 0;
 }
 
-/* Open screens, their device descriptors and the display copy each
- * descriptor names (one per display device). A slot is reserved (busy)
+/* Open screens and their device descriptors (one per display device).
+ * cg_drm_open owns the display copy. A slot is reserved (busy)
  * from the start of screen_create until its screen is destroyed. */
 #define SCREENS 16
 static simple_mtx_t lock = _SIMPLE_MTX_INITIALIZER_NP;
@@ -149,7 +141,6 @@ static struct {
     struct pipe_screen *screen;
     void (*destroy)(struct pipe_screen *);
     int fd;
-    struct cm_display display;
     /* The linear GTT colour object present() blits into (NULL until the
      * first present; recreated when the drawable's size or format
      * changes). Released before the upstream destroy. */
@@ -186,7 +177,7 @@ static void screen_destroy(struct pipe_screen *screen) {
     /* The present target belongs to this screen: release it first (its
      * GEM handle is closed by the winsys, which still exists). The upstream
      * destroy still issues ioctls on the winsys' duplicate, which names this
-     * slot's display: close the device, then free the slot. */
+     * descriptor's display: close the device, then free the slot. */
     simple_mtx_lock(&present_lock);
     pipe_resource_reference(&screens[slot].target, NULL);
     pipe_resource_reference(&screens[slot].scanout, NULL);
@@ -205,22 +196,20 @@ static struct pipe_screen *screen_create(const struct cm_display *d) {
         slot++;
     if (slot < SCREENS) {
         screens[slot].busy = true;
-        screens[slot].display = *d;
         screens[slot].fd = -1;
     }
     simple_mtx_unlock(&lock);
     if (slot == SCREENS)
         return NULL;
-    int fd = cg_drm_open(&screens[slot].display);
+    int fd = cg_drm_open(d);
     if (fd < 0) {
         slot_release(slot);
         return NULL;
     }
     struct pipe_screen *screen = NULL;
     drmVersionPtr version = drmGetVersion(fd);
-    uint32_t id = 0, accel = 0;
-    if (version && info(fd, RADEON_INFO_DEVICE_ID, &id) && admitted(id) &&
-        info(fd, RADEON_INFO_ACCEL_WORKING2, &accel) && accel) {
+    uint32_t id = 0;
+    if (version && info(fd, RADEON_INFO_DEVICE_ID, &id) && admitted(id)) {
         struct pipe_screen_config config;
         memset(&config, 0, sizeof(config));
         struct radeon_winsys *rw = radeon_drm_winsys_create(fd, &config, r300_screen_create);

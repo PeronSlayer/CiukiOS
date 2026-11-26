@@ -1,2 +1,2 @@
-/* CiukiOS X server service shim shared by the DDX ports (xddx). SPDX-License-Identifier: MIT */
-#include "xddx_dix.h"
+/* Private consumed Render declarations. SPDX-License-Identifier: MIT */
+#include "xddx_render.h"

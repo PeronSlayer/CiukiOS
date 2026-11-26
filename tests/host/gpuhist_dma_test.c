@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT
  * Original ViRGE kernel dispatch, real upstream primitive, immutable-copy
  * verification and shared ownership against a register/DMA allocator model.
- * No hardware, H1 or runtime admission; the fixture verifier is colour-only. */
+ * No hardware, H1 or runtime admission; the verifier covers the copied
+ * colour-state/geometry grammar, not general texture/depth/state packets. */
 #define _POSIX_C_SOURCE 200112L
 #include <assert.h>
 #include <stdlib.h>
@@ -14,7 +15,7 @@
 
 static drm_device_t device, other;
 static unsigned char register_token[65536];
-static uint32_t packet[18];
+static uint32_t packet[31];
 struct allocation { void *ptr; size_t bytes; bool dma; };
 struct model {
     struct allocation allocations[80];
@@ -28,6 +29,13 @@ struct model {
     uint32_t expected_dirty;
     int expected_primitive;
 };
+static struct gpuhist_s3v_binding target(unsigned owner, unsigned generation)
+{
+    return (struct gpuhist_s3v_binding){.owner = owner, .generation = generation,
+        .surface_owner = 9, .surface_generation = 7, .device = 0x5631,
+        .width = 32, .height = 32, .framebuffer_bytes = 4096,
+        .bytes = 2048, .pitch = 64, .cpp = 2, .x2 = 32, .y2 = 32};
+}
 
 static int live(void *ctx, unsigned generation)
 { struct model *m = ctx; return m->alive && generation == 7 ? 0 : -EACCES; }
@@ -134,7 +142,8 @@ static int verify(void *ctx, unsigned owner, unsigned generation,
     const drm_s3v_sarea_t *s = shared;
     assert(s != (void *)((unsigned char *)device.maps[0].handle + device.sarea_offset));
     if (s->dirty != m->expected_dirty || s->vertex_prim != m->expected_primitive) return -EINVAL;
-    int e = gpuhist_s3v_verify_triangle(words, count, 32, 32);
+    struct gpuhist_s3v_binding binding = target(owner, generation);
+    int e = gpuhist_s3v_verify_stream(&binding, words, count);
     if (m->mutate) {
         memset(device.buffers[0].staging, 0xff, sizeof(packet));
         drm_s3v_sarea_t *client = (void *)((unsigned char *)device.maps[0].handle + device.sarea_offset);
@@ -356,10 +365,48 @@ static void allocations(void)
     assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -EINVAL && !m.live && !m.writes);
     puts("Shared DRI1 DMA: all 35 constructor allocation failures, required verifier and SAREA/MMIO admission cleanup PASS");
 }
+static void state_verifier(void)
+{
+    struct gpuhist_s3v_binding b = target(9, 7), saved = b;
+    uint32_t copy[64];
+    assert(!gpuhist_s3v_verify_stream(&b, packet, 31));
+    assert(gpuhist_s3v_verify_stream(&b, packet + 13, 18) == -EINVAL);
+    assert(gpuhist_s3v_verify_stream(NULL, packet, 31) == -EINVAL);
+    assert(gpuhist_s3v_verify_stream(&b, NULL, 31) == -EINVAL);
+    assert(gpuhist_s3v_verify_stream(&b, packet, 16385) == -EINVAL);
+    for (unsigned i = 0; i < 31; ++i) assert(gpuhist_s3v_verify_stream(&b, packet, i) == -EINVAL);
+    for (unsigned i = 0; i < 13; ++i) for (unsigned bit = 0; bit < 32; ++bit) {
+        memcpy(copy, packet, sizeof(packet)); copy[i] ^= 1u << bit;
+        assert(gpuhist_s3v_verify_stream(&b, copy, 31) == -EINVAL);
+    }
+    memcpy(copy, packet, sizeof(packet));
+    copy[31] = (0xb500u << 14) | 1; copy[32] = packet[12];
+    memcpy(copy + 33, packet + 13, 18 * 4);
+    assert(!gpuhist_s3v_verify_stream(&b, copy, 51));
+    copy[32] ^= 0x00800000; /* Z update cannot escape the colour grammar. */
+    assert(gpuhist_s3v_verify_stream(&b, copy, 51) == -EINVAL);
+    copy[32] = packet[12]; copy[50] |= 0x08000000; /* hostile suffix */
+    assert(gpuhist_s3v_verify_stream(&b, copy, 51) == -EINVAL);
+#define BAD(field, val) do { b = saved; b.field = (val); \
+    assert(gpuhist_s3v_verify_stream(&b, packet, 31) == -EINVAL); } while (0)
+    BAD(owner, 0); BAD(owner, 8); BAD(generation, 0); BAD(generation, 8);
+    BAD(surface_owner, 8); BAD(surface_generation, 8); BAD(device, 0x8a01);
+    BAD(cpp, 4); BAD(pitch, 0); BAD(pitch, 63); BAD(pitch, UINT32_MAX);
+    BAD(offset, 1); BAD(offset, 0x400000); BAD(bytes, 2047); BAD(bytes, UINT32_MAX);
+    BAD(framebuffer_bytes, 2047); BAD(framebuffer_bytes, UINT32_MAX);
+    BAD(width, 0); BAD(width, 1025); BAD(height, 0); BAD(height, 1025);
+    BAD(x1, 32); BAD(y1, 32); BAD(x2, 33); BAD(y2, 33);
+#undef BAD
+    puts("ViRGE complete colour-state stream: all 416 state-bit mutations, mandatory state, owner/surface/extents, CMDCHANGE and hostile suffix refusal PASS");
+}
 int main(void)
 {
     struct gpuhist_vertex v[3] = {{4,4,0xffff8040}, {28,4,0xffff8040}, {4,28,0xffff8040}};
-    assert(gpuhist_s3v_triangle(32, 32, v, packet, 18) == 18);
+    const uint32_t state[13] = {(0xb4d4u << 14) | 12, 0, 0, 31, 31,
+        64u << 16, 64, 0, 0, 0, 0, 0, 0x83000007u};
+    memcpy(packet, state, sizeof(state));
+    assert(gpuhist_s3v_triangle(32, 32, v, packet + 13, 18) == 18);
+    state_verifier();
     dispatch();
     refusals();
     faults();

@@ -579,6 +579,11 @@ struct dosvm {
      * the last reason (negative errno), e.g. the QEMU std-VGA readback (f3-29). */
     uint32_t fullscreen_refusals;
     int fullscreen_refusal;
+    /* fx-vbefull: the running program's last VESA mode set (4F02h) was
+     * refused the full screen with the windowed continuation. Its next VBE
+     * discovery is VGA only (dosvm_vga_vbe.c); cleared by an entry and when
+     * a program starts (INT 21h 4B00h). */
+    bool vbe_set_refused;
     uint32_t continuation;
     struct kwait wake;
     struct kwait present_wait; /* request dependency on the VM worker */
@@ -1107,6 +1112,7 @@ int dosvm_vbe_present(struct dosvm *, int (*)(void *, unsigned, const void *, un
  * dosvm_vga_bank_collect() moves the open window's D bits to the buffer. */
 #define DOSVM_VBE_WINDOW_FUNCTION 0x0104u /* F000:0104, 4F01h WinFuncPtr */
 #define DOSVM_VBE_PM_TABLE 0x3D00u        /* F000:3D00, beyond the complete mode list */
+#define DOSVM_VBE_FIRMWARE_TEXT 0x3E00u   /* F000:3E00, four 64-byte firmware strings (fx-vbefull) */
 bool dosvm_vbe_window(const struct dosvm *, uint32_t linear, uint32_t *buffer);
 uint32_t dosvm_vbe_frame(struct dosvm *, unsigned page);
 void dosvm_vbe_mark(struct dosvm *, unsigned page, uint32_t pages);

@@ -158,6 +158,11 @@ CKM_EXPORT int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const
  * not-mine. Completion must match the exact claim generation and token. */
 bool irq_chain_pending(unsigned irq,int handle,gen_t,uint32_t delivery_token);
 bool irq_chain_resolve_pending(unsigned irq,int handle,gen_t,uint32_t delivery_token,bool recognized);
+/* Linux IRQF_ONESHOT shared-line hold. Publish only from the currently
+ * executing member; complete matches its token. The last live hold rearms
+ * after EOI and any chain continuation, preserving healthy peers. */
+bool irq_chain_thread_hold(unsigned irq, const char *owner, uint32_t token);
+bool irq_chain_thread_complete(unsigned irq, const char *owner, uint32_t token, bool recognized);
 bool irq_chain_snapshot(unsigned irq, struct irq_chain_stats *out);
 void irq_chain_spurious(unsigned irq);
 

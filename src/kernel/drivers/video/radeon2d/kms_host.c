@@ -16,6 +16,7 @@
 #include <ciuki/registry.h>
 #include <ciuki/display_driver.h>
 #include <ciuki/task.h>
+#include <ciuki/system_settings.h>
 #include "../../../fs/fs_port.h"
 #include "../attempt_session.h"
 #include "../render3d.h"
@@ -37,6 +38,7 @@ extern int radeon_kms_owner_stop(void) __attribute__((weak));
  * round 8: mtrr.c's PAT state (fx-gpuplat round 4). */
 extern bool mtrr_framebuffer_extend(uint32_t, uint32_t) __attribute__((weak));
 extern bool mtrr_pat_write_combining(void) __attribute__((weak));
+int radeon_kms_display_restore_scratch(void *ctx, const unsigned int scratch[8]);
 int radeon_mesa_display_write_byte(unsigned reg, uint8_t value);   /* driver.c */
 
 #define PCI_COMMAND_MASTER 4u
@@ -277,6 +279,47 @@ static int marker(void *ctx, bool clear, bool *previous)
     return e;
 }
 
+static int agp_marker(void *ctx, bool clear, bool *previous)
+{
+    (void)ctx;
+    if (!k.started || !marker_vfs || !k.engine || !k.engine->io.now) return -ENODEV;
+    struct vfs_request request = {.arg = k.engine, .deadline = marker_now(k.engine) + RADEON_KMS_MARKER_US,
+        .now = marker_now, .pause = marker_pause, .operation = "agp-r300kms-marker", .site = "native", .background = true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope, &request);
+    int e = display_attempt_marker(marker_vfs, "agp-r300kms", k.pci.vendor, k.pci.device, NULL, clear, previous, NULL);
+    fs_request_leave(&scope);
+    klog("[agp] r300kms attempt %s previous=%u error=%d", clear ? "end" : "begin", previous && *previous ? 1u : 0u, e);
+    return e;
+}
+
+extern int sysvc_system_edit(const char *, size_t,
+    size_t (*)(void *, const char *, size_t, bool, char *, size_t), void *, char *, size_t) __attribute__((weak));
+static size_t agp_off_apply(void *ctx, const char *current, size_t length, bool readable, char *out, size_t size)
+{
+    (void)ctx;
+    struct system_display3d d;
+    if (!readable || !system_display3d_parse(current, length, &d))
+        d = (struct system_display3d){system_agp_mode(), system_present_overlap_switch(), system_shadow_switch()};
+    d.agp = SYSTEM_AGP_OFF;
+    return system_display3d_format(&d, "AGP bring-up failed; retry: ciuki-update display3d agp=auto",
+                                    true, out, size);
+}
+
+static int agp_fallback(void *ctx)
+{
+    (void)ctx;
+    char path[96], text[192];
+    if (!sysvc_system_edit || !system_settings_path(path, sizeof(path), "", SYSTEM_DISPLAY3D_FILE)) return -ENODEV;
+    struct vfs_request request = {.arg = k.engine, .deadline = marker_now(k.engine) + RADEON_KMS_MARKER_US,
+        .now = marker_now, .pause = marker_pause, .operation = "agp-r300kms-fallback", .site = "native", .background = true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope, &request);
+    int e = sysvc_system_edit(path, 1023, agp_off_apply, NULL, text, sizeof(text));
+    fs_request_leave(&scope);
+    return e;
+}
+
 /* ---- radeon2d's side ------------------------------------------------------------ */
 void radeon_kms_host_start(struct radeon_engine *engine, const struct fb_device *fb, const struct pci_func *pci,
                            void *registers, uint32_t register_bytes, uint32_t vram)
@@ -305,12 +348,14 @@ void radeon_kms_host_start(struct radeon_engine *engine, const struct fb_device 
     k.cpp = fb->bpp / 8u;
     k.reason = "configured";
     const struct radeon_kms_backend_host host = {
+        .firmware_restore = radeon_kms_display_restore_scratch,
         .ctx = NULL, .engine = engine, .generation = fb->generation, .vendor = pci->vendor, .device = pci->device,
         .irq = pci->irq_line, .aperture_base = bar0, .register_base = pci->bar[2] & ~15u,
         .register_window = registers, .register_bytes = register_bytes, .config = config, .rom = rom,
         .rom_release = rom_release, .write8 = write8, .services = linuxdrm_kernel_platform(),
         .vram_hold = vram_hold, .vram_release = vram_release, .marker = marker,
-        .subsystem_vendor = pci->sub_vendor, .subsystem_device = pci->sub_device};   /* round 8: AGP quirks */
+        .subsystem_vendor = pci->sub_vendor, .subsystem_device = pci->sub_device,
+        .agp_mode = system_agp_mode(), .agp_marker = agp_marker, .agp_fallback = agp_fallback};
     radeon_kms_backend_configure(&host);
 }
 

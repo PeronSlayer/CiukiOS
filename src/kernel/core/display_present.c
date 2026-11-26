@@ -823,7 +823,8 @@ static bool valid(struct process *p, const struct ciuki_w32_display_args *a)
         grants_display_owner(proc_find(desktop_pid)) &&
         fbdev_get()->present && fbdev_get()->generation==fb_generation;
 }
-extern void voodoo_display_event(uint32_t pid, const char *reason) __attribute__((weak)); /* fx-voodoo12 */
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_display_event   /* fx-integfix6 (DM12): 3D add-in boards */
 static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_t expected_holder)
 {
     kmutex_lock(&lease_lock);
@@ -947,7 +948,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     if (record) klog("[display] present_lease=revoke token=%u result=%d",key,e);
     /* fx-voodoo12: the screen changes hands; a 3D add-in board's relay goes
      * back to the VGA (its session continues windowed). */
-    if (voodoo_display_event) voodoo_display_event(0,"revoke");
+    if (display_addin_display_event) display_addin_display_event(0,"revoke");
     return e ? e : 1;
 }
 int display_present_revoke_kernel(void) { return revoke(0,0,0); }
@@ -1010,7 +1011,7 @@ void display_present_poll(void)
     if (!active && !restore_pending) attention_revoke=false;
     kmutex_unlock(&lease_lock);
     if (attention) klog("[display] present_lease=attention holder=%u active=%d restore_pending=%d",pid,(int)was_active,(int)was_pending);
-    if (attention && voodoo_display_event) voodoo_display_event(0,"attention"); /* fx-voodoo12: Ctrl+Alt+Del shows the desktop */
+    if (attention && display_addin_display_event) display_addin_display_event(0,"attention"); /* fx-voodoo12: Ctrl+Alt+Del shows the desktop */
     if (fault) klog("[display] present_lease=holder-fault pid=%u token=%u",pid,key);
     if (needed) (void)revoke(key,generation,pid);
     else dac_fallback(); /* fx-wormsflick */
@@ -1113,7 +1114,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     kmutex_unlock(&lease_lock);
     klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d stage=%s mode=%u desktop_mode=%u format=%u",
         a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",a->mode,saved_mode,leased.format);
-    if (!e && voodoo_display_event) voodoo_display_event(a->pid,"grant"); /* fx-voodoo12: another program's mode */
+    if (!e && display_addin_display_event) display_addin_display_event(a->pid,"grant"); /* fx-voodoo12: another program's mode */
     return e;
 }
 /* fx-selftest2: the display half of a Win32 lease without a client (the

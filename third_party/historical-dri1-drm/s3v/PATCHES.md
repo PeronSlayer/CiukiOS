@@ -39,3 +39,10 @@ canonical i686 objects. This is not a registered runtime backend: the full D5
 state/resource grammar, display-owner binding and historical X-server module
 remain open. ViRGE upstream explicitly has no DMA IRQ handler; no invented IRQ
 hook or second PCI owner is supplied.
+
+Round 12 adds no change to original source or the temporary compilation view.
+The DMA host gate's required verifier now calls the CiukiOS
+`gpuhist_s3v_verify_stream`, which requires complete owned colour-target
+state before original primitive words. The six original dispatch writes and
+shared immutable command/SAREA-copy boundary remain exercised. This is not
+production owner binding or full family D5 admission.

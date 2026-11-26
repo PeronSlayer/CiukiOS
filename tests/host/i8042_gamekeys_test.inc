@@ -35,14 +35,14 @@ static void test_gamekeys_queue(void)
     input_key_snapshot(&b);
     CHECK(b.presses - a.presses == 1 && b.releases - a.releases == 1);
     CHECK(b.repeats - a.repeats == 40 && b.coalesced - a.coalesced == 39 && !b.keys_down);
-    CHECK(!native.queue.stats.overflow && b.resync == a.resync);
+    CHECK(!native_storage->queue.stats.overflow && b.resync == a.resync);
     /* The 40 autorepeats would have filled the 256-record queue with
      * KEY+TEXT pairs after 128 of them; 300 now stay one record. */
     gamekeys_key(0x1C, true);
     for (unsigned i = 0; i < 300; i++) gamekeys_key(0x1C, true);
     gamekeys_key(0x1C, false);
     n = gamekeys_drain(ev, ARRAY_SIZE(ev));
-    CHECK(n == 5 && ev[2].repeats == 299 && ev[4].value == 0 && !native.queue.stats.overflow);
+    CHECK(n == 5 && ev[2].repeats == 299 && ev[4].value == 0 && !native_storage->queue.stats.overflow);
     /* 2. A reader that keeps up sees every autorepeat on its own. */
     gamekeys_key(0x1C, true);
     CHECK(gamekeys_drain(ev, ARRAY_SIZE(ev)) == 2);
@@ -83,7 +83,7 @@ static void test_gamekeys_queue(void)
     irq_restore(flags);
     n = gamekeys_drain(ev, ARRAY_SIZE(ev));
     CHECK(n == 2 && ev[0].code == 0x11D && ev[0].value == 1 && ev[1].code == 0x11D && !ev[1].value);
-    CHECK(!native.queue.stats.keys_down && !native.queue.extended && !native.queue.breaking);
+    CHECK(!native_storage->queue.stats.keys_down && !native_storage->queue.extended && !native_storage->queue.breaking);
     puts("PASS fx-gamekeys queue: autorepeats folded for a stalled reader (count, no TEXT burst, no capacity RESYNC), separate for a live one, presses/releases/other keys never folded, SMI-like stalls keep E0/F0 prefixes");
 }
 static void test_gamekeys_overrun(void)
@@ -99,7 +99,7 @@ static void test_gamekeys_overrun(void)
         unsigned n = gamekeys_drain(ev, ARRAY_SIZE(ev));
         CHECK(n == 3 && ev[0].type == INPUT_KEY && ev[0].value == 1 && ev[1].type == INPUT_TEXT &&
               ev[2].type == INPUT_RESYNC);
-        CHECK(native.queue.stats.overruns == 1 && native.queue.stats.forgotten == 1 && !native.queue.stats.keys_down);
+        CHECK(native_storage->queue.stats.overruns == 1 && native_storage->queue.stats.forgotten == 1 && !native_storage->queue.stats.keys_down);
         /* Still held: the next typematic make is a press again, for every
          * consumer (the DOS VM's keyboard drops a repeat of a released key). */
         gamekeys_key(0x1D, true);
@@ -111,17 +111,17 @@ static void test_gamekeys_overrun(void)
         /* Released during the overrun: its late break is a duplicate. */
         gamekeys_key(0x1D, true); replay_byte(false, overrun);
         gamekeys_drain(ev, ARRAY_SIZE(ev));
-        uint64_t dup = native.queue.stats.duplicates;
+        uint64_t dup = native_storage->queue.stats.duplicates;
         gamekeys_key(0x1D, false);
-        CHECK(!gamekeys_drain(ev, ARRAY_SIZE(ev)) && native.queue.stats.duplicates == dup + 1);
+        CHECK(!gamekeys_drain(ev, ARRAY_SIZE(ev)) && native_storage->queue.stats.duplicates == dup + 1);
         /* A key a USB interface holds is not forgotten. */
         input_usb_event(INPUT_KEY, INPUT_KEY_A, 1, 7, g_ticks);
         replay_byte(false, overrun);
-        CHECK(native.queue.down[INPUT_KEY_A] && native.queue.stats.keys_down == 1);
+        CHECK(native_storage->queue.down[INPUT_KEY_A] && native_storage->queue.stats.keys_down == 1);
         gamekeys_drain(ev, ARRAY_SIZE(ev));
         input_usb_event(INPUT_KEY, INPUT_KEY_A, 0, 7, g_ticks);
         CHECK(gamekeys_drain(ev, ARRAY_SIZE(ev)) == 1 && ev[0].code == INPUT_KEY_A && !ev[0].value);
-        CHECK(!native.queue.stats.keys_down);
+        CHECK(!native_storage->queue.stats.keys_down);
         dukekeys_input_watch = false;
     }
     /* A corrupt byte (parity) forgets the native keys too. */
@@ -132,7 +132,7 @@ static void test_gamekeys_overrun(void)
     uint32_t flags = irq_save();
     struct trap_frame frame = {.vector=0x21}; host_handlers[1](&frame);
     irq_restore(flags);
-    CHECK(native.queue.stats.forgotten == 1 && !native.queue.stats.keys_down);
+    CHECK(native_storage->queue.stats.forgotten == 1 && !native_storage->queue.stats.keys_down);
     gamekeys_drain(ev, ARRAY_SIZE(ev));
     gamekeys_key(0x1D, true);
     CHECK(gamekeys_drain(ev, ARRAY_SIZE(ev)) == 2 && ev[0].value == 1);

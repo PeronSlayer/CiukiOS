@@ -482,7 +482,11 @@ static void device_donation_recovery(void)
  * storage-io executor that serves the worker's disk requests. Before the
  * change the worker sat at 7 and only ran on the 100 ms anti-starvation
  * step, and its request donated 7 to storage-io, so each request also
- * waited for the step (404 ms barriers on the T23 log). */
+ * waited for the step (404 ms barriers on the T23 log).
+ * fx-dosdisk: the executor is a device-class task since then (blkreq.c
+ * BLK_EXECUTOR_CLASS; replay tests/host/fs/wait_latency_test.c). The task
+ * modelled here stays an ordinary base-7 holder: the donation it checks is
+ * what the executor runs on while the device budget has demoted it. */
 static struct process fg_process_a, fg_process_b;
 static struct task storage_io, background;
 static char io_queue;

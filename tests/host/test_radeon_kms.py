@@ -446,6 +446,15 @@ def model_tier():
     run([binary], cwd=ROOT, env=ENV)
 
 
+def display3d_tier():
+    binary = out / "display3d_test"
+    run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-macro-redefined",
+         "-fsanitize=" + san, "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections",
+         "-Wl,--gc-sections", "-I", ROOT, "-I", ROOT / "src/kernel/include", "-idirafter",
+         ROOT / "sdk/sysroot-overlay/include", ROOT / "tests/host/radeon_kms_display3d_test.c", "-o", binary])
+    run([binary], cwd=ROOT, env=ENV)
+
+
 pins()
 r4xx_ids()
 kernel_tier()
@@ -453,5 +462,6 @@ if "--compile-only" in sys.argv:
     sys.exit(0)
 vram_tier()
 model_tier()
+display3d_tier()
 host_tier()
 print("test_radeon_kms: PASS")

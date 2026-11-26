@@ -1,0 +1,51 @@
+/* Round 9: the production update CLI's AGP policy and settings preservation.
+ * SPDX-License-Identifier: MIT */
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <ciuki/abi.h>
+#include "sdk/private/machine_folders.h"
+
+static const char *current;
+static char written[128];
+static unsigned writes;
+static FILE *settings_open(const char *path, const char *mode)
+{
+    (void)path;
+    assert(!strcmp(mode, "r"));
+    return current ? fmemopen((void *)current, strlen(current), "r") : NULL;
+}
+static const char *settings_path(const char *path, char *out, size_t size)
+{ (void)out; (void)size; return path; }
+static int settings_set(unsigned setting, const char *text, size_t bytes)
+{
+    assert(setting == CIUKI_SYSTEM_SETTING_DISPLAY3D && bytes < sizeof(written));
+    memcpy(written, text, bytes);
+    written[bytes] = 0;
+    writes++;
+    return 0;
+}
+#define fopen settings_open
+#define ciuki_settings_path settings_path
+#define ciuki_system_setting_set settings_set
+#define main unused_update_main
+#include "apps/update/update_main.c"
+#undef main
+
+int main(void)
+{
+    char *automatic[] = {"agp=auto"}, *off[] = {"agp=0"}, *on[] = {"agp=1"};
+    char *overlap[] = {"present_overlap=1"}, *bad[] = {"agp=2"};
+    assert(!display3d(0, NULL) && !strcmp(written, "agp=auto\npresent_overlap=0\n"));
+    current = "agp=0\npresent_overlap=1\nshadow=1\n";
+    assert(!display3d(1, automatic) && !strcmp(written, "agp=auto\npresent_overlap=1\nshadow=1\n"));
+    assert(!display3d(1, on) && !strcmp(written, "agp=1\npresent_overlap=1\nshadow=1\n"));
+    current = "agp=auto\npresent_overlap=0\nshadow=0\n";
+    assert(!display3d(1, overlap) && !strcmp(written, "agp=auto\npresent_overlap=1\nshadow=0\n"));
+    assert(!display3d(1, off) && !strcmp(written, "agp=0\npresent_overlap=0\nshadow=0\n"));
+    unsigned before = writes;
+    assert(display3d(1, bad) == 2 && writes == before);
+    puts("round 9 display3d CLI: auto/on/off, default, preserve overlap/shadow, invalid value refused PASS");
+}

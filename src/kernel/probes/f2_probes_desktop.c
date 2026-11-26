@@ -144,7 +144,7 @@ static bool desktop_ledgers_equal(const struct desktop_ledger *a, const struct d
 struct native_handle_baseline {uint32_t pid;uint8_t kind[CIUKI_OPEN_MAX];};
 static struct desktop_probe_buffers {
     struct native_handle_baseline handles[CIUKI_PROCESS_MAX];
-    struct ciuki_proc_record snapshots[10][CIUKI_PROCESS_MAX];
+    struct ciuki_proc_record snapshots[11][CIUKI_PROCESS_MAX];
     uint8_t installer_bytes[4096], restart_link_bytes[4096];
     char title_identity[4096];
 } *desktop_probe_storage;

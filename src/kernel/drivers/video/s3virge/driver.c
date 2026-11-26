@@ -635,5 +635,5 @@ const struct display_driver s3virge_driver = {
     .attempt_begin = begin, .attempt_end = end, .attempt_failed = failed, .record = record,
     .quarantine = quarantine, .summary = summary, .snapshot = snapshot,
     .modes = &modes, .mode_adapter = mode_adapter, .cursor_test = video_cursor_test,
-    /* .render3d stays NULL: no upstream 3D driver exists for this family. */
+    /* .render3d stays NULL until historical DRI/D5 owner admission. */
 };

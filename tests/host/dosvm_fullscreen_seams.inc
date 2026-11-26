@@ -197,6 +197,22 @@ int display_fullscreen_vbe_prepare(uint16_t mode)
 int display_fullscreen_vbe_mode(uint16_t mode,const uint8_t crtc[59])
 { if (crtc) { memcpy(fs_bios_crtc,crtc,59);fs_bios_crtc_sets++; }return display_fullscreen_set_mode(mode); }
 static int (*fs_bios_hook)(struct biosvm_regs *); /* register state at the firmware boundary */
+/* fx-vbefull: the firmware's ModeInfoBlock (VBE Function 01h). One builder
+ * for the answer of a full-screen call and for the loader's boot capture of
+ * the same firmware (dos_video_firmware_info in dosvm_test.c). */
+static void (*fs_bios_info_hook)(const struct dos_video_mode *,uint8_t *);
+static void fs_bios_mode_info(const struct dos_video_mode *m,uint8_t *p)
+{
+    memset(p,0,256);vm_w16(p,fs_bios_mode_flags);
+    if (g_boot.flags&CBI_F_VBE_CTRL_VALID) for (unsigned i=0;i<g_boot.display.mode_count;i++)
+        if (g_boot.display.modes[i].id==m->number && !g_boot.display.modes[i].linear)
+            vm_w16(p,vm_u16(p)&~0x80u);
+    unsigned pages=DOS_VBE_BYTES/(((unsigned)m->pitch*m->height+65535u)&~65535u);
+    if (fs_bios_page_limit && pages>fs_bios_page_limit) pages=fs_bios_page_limit;
+    p[29]=p[52]=p[53]=(uint8_t)(pages>256 ? 255 : pages-1);
+    vm_w32(p+62,fs_bios_max_clock); /* triple buffering, no stereo */
+    if (fs_bios_info_hook) fs_bios_info_hook(m,p);
+}
 int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {
     CHECK(fs_display && fs_vbe_passthrough && fs_expected_owner);
@@ -210,14 +226,7 @@ int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
     const struct dos_video_mode *m=dos_video_mode(fs_expected_owner->vbe_mode);
     if (ax==0x4F01) {
         m=dos_video_mode((uint16_t)r->ecx);CHECK(bytes==256 && m);
-        uint8_t *p=data;memset(p,0,256);vm_w16(p,fs_bios_mode_flags);
-        if (g_boot.flags&CBI_F_VBE_CTRL_VALID) for (unsigned i=0;i<g_boot.display.mode_count;i++)
-            if (g_boot.display.modes[i].id==m->number && !g_boot.display.modes[i].linear)
-                vm_w16(p,vm_u16(p)&~0x80u);
-        unsigned pages=DOS_VBE_BYTES/(((unsigned)m->pitch*m->height+65535u)&~65535u);
-        if (fs_bios_page_limit && pages>fs_bios_page_limit) pages=fs_bios_page_limit;
-        p[29]=p[52]=p[53]=(uint8_t)(pages>256 ? 255 : pages-1);
-        vm_w32(p+62,fs_bios_max_clock); /* triple buffering, no stereo */
+        fs_bios_mode_info(m,data);
     } else if (ax==0x4F06) {
         if (!fs_bios_pitch) fs_bios_pitch=m->pitch;
         if (bl==0 || bl==2) {

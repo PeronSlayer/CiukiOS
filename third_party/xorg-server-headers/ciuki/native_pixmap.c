@@ -60,6 +60,9 @@ GetScratchPixmapHeader(ScreenPtr pScreen, int width, int height, int depth,
 void
 FreeScratchPixmapHeader(PixmapPtr pPixmap)
 {
+    if (!pPixmap) return;
+    xddx_shadow_forget(&pPixmap->drawable);
+    xddx_damage_forget(&pPixmap->drawable);
     if (pPixmap)
     {
 	ScreenPtr pScreen = pPixmap->drawable.pScreen;

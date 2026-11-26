@@ -12,6 +12,10 @@ EXPORTS = {'gpuhist_s3v_dma_open', 'gpuhist_s3v_dma_command',
            'gpuhist_s3v_dma_close', 'gpuhist_s3v_dma_reclaim'}
 
 
+def sources():
+    return HERE.parent / 'drm/dri1_dma.c', HERE / 's3v_dma.c'
+
+
 def generate(out):
     view = out / 's3v-kernel-view'
     view.mkdir()
@@ -66,8 +70,7 @@ def generate(out):
 def build(out, cflags, *, target=False):
     view = generate(out)
     objects = []
-    for name, source in (('core', HERE.parent / 'drm/dri1_dma.c'),
-                         ('module', HERE / 's3v_dma.c')):
+    for name, source in zip(('core', 'module'), sources(), strict=True):
         obj = out / ('s3v-kernel-' + name + '.o')
         subprocess.run(['clang', *cflags, '-I', str(view), '-I', str(HERE),
                         '-I', str(ROOT / 'src/kernel/include'),

@@ -25,13 +25,9 @@
  * bring-up (no AGP chipset driver, a requester without the AGP capability):
  * every request then answers -ENODEV and upstream radeon takes the PCI GART
  * (radeon_agp_head_init NULL -> radeon_agp_init -ENODEV -> radeon_agp_disable).
- * cant_use_aperture: 1. CiukiOS reaches TT pages through the kernel's linear
- * map (write-combined through PAT, lead decision N7), never through the
- * aperture: the layer's ioremap serves only the owner's BARs. Linux's x86
- * chipset drivers report 0, and TTM would then ioremap the aperture
- * (radeon_ttm_io_mem_reserve: is_iomem = !cant_use_aperture), which the
- * layer refuses (radeon then falls back to the PCI GART through
- * radeon_device_init's retry). */
+ * Round 9: cant_use_aperture=0, as Linux x86. The layer admits ioremap of
+ * the acquired bridge's aperture through the platform's freeable device
+ * mappings (radeon_ttm_io_mem_reserve: is_iomem = !cant_use_aperture). */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/agp.h>
@@ -110,7 +106,7 @@ static int ka_info(void *ctx, struct linuxdrm_agp_info *out)
     *out = (struct linuxdrm_agp_info){.mode = i.mode, .aperture_base = i.aperture_base,
         .aperture_bytes = i.aperture_bytes, .max_memory_pages = i.memory_allowed / LDK_AGP_PAGE,
         .current_memory_pages = i.memory_used / LDK_AGP_PAGE, .vendor = i.bridge_vendor, .device = i.bridge_device,
-        .version_major = i.version_major, .version_minor = i.version_minor, .cant_use_aperture = 1};
+        .version_major = i.version_major, .version_minor = i.version_minor, .cant_use_aperture = 0};
     return 0;
 }
 static int ka_enable(void *ctx, uint32_t mode) { (void)ctx; return ka.up ? ciuki_agp_drm_enable(mode) : -ENODEV; }

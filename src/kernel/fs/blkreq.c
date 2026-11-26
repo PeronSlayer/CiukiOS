@@ -126,6 +126,30 @@ static bool terminal(const struct blk_request *r) {
     return r->state==BLK_COMPLETED || r->state==BLK_CANCELLED;
 }
 #ifndef FS_HOST
+/* fx-dosdisk: a controller queue's executor is device service (P_DEVICE:
+ * the reserved high band of contract R2, under the shared 4 ms per 10 ms
+ * device budget and its max-min demotion, f1-90). It issues each command and
+ * continues it after the completion interrupt, which is service of a device
+ * event and not ordinary-thread work (Win95 DDK, Multitasking: "The VMM
+ * often raises the execution priority for a virtual machine that needs to
+ * service a high-priority device event"; the reading already taken in
+ * docs/validation/t23-theme-music-hang-2026-10-25.md).
+ * As an ordinary-priority task (P_NORMAL until fx-dosdisk) it ran at the
+ * level its requester lent, so each of its dispatches for a command (issue,
+ * continuation after the interrupt, and in PIO again after every 2 KiB
+ * burst, ata.c transfer_block) waited its turn among the ready tasks of
+ * that level, or for the 100 ms starvation dispatch below a busier level
+ * (tests/host/fs/wait_latency_test.c). QEMU acc-t23, where the PIIX3
+ * channel is PIO: `[storage] vfs_hold ... task=dosvm op=read ... scope=file`
+ * of 125-350 ms for a 4 KiB read and 50-60 ms for 512 bytes on image
+ * 5cfff0de (50-370 ms on build 04876b55 of 2026-11-05), while barriers of
+ * up to 8 KiB by the storage writer, whose requests are lent 24, took 2 ms
+ * (median). Record: docs/validation/fx-dosdisk.md. A demoted executor keeps
+ * the requester's donation (executor_lend below). The negative control of
+ * the replay builds with -DBLK_EXECUTOR_CLASS=P_NORMAL. */
+#ifndef BLK_EXECUTOR_CLASS
+#define BLK_EXECUTOR_CLASS P_DEVICE
+#endif
 static void queue_timer(void *,uint32_t,unsigned);
 static void queue_worker(void *arg) {
     struct blk_queue *q=arg;
@@ -162,7 +186,7 @@ int blk_queue_start(struct blk_queue *q) {
     initialize(); if (!pool) return -FS_ENOMEM;
 #ifndef FS_HOST
     if (q->worker) return 0;
-    q->worker=task_create_kernel("storage-io",queue_worker,q,P_NORMAL);
+    q->worker=task_create_kernel("storage-io",queue_worker,q,BLK_EXECUTOR_CLASS);
     if (!q->worker) return -FS_ENOMEM;
     q->report_generation=q->worker->generation;
     task_start(q->worker);
@@ -468,8 +492,10 @@ bool blk_queue_run_one(struct blk_queue *q) {
     return true;
 }
 /* T23 trial 2ca3b0b6 (R2 request donation): a queued request is executed
- * by its controller's "storage-io" task, an ordinary-priority (7) worker
- * that must run twice per command (issue, then the continuation after the
+ * by its controller's "storage-io" task, then an ordinary-priority (7)
+ * worker (device class since fx-dosdisk, BLK_EXECUTOR_CLASS above; the
+ * donation now matters while the device budget has demoted it), which
+ * must run twice per command (issue, then the continuation after the
  * completion interrupt). Its waiters slept on an event without an owner, so
  * under a busy CPU the worker waited for the 100 ms starvation dispatch at
  * each step: the trial's ata0 svc_max_ms=105 and usb-storage svc_max_ms=1079

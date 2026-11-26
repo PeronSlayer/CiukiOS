@@ -908,6 +908,26 @@ uint32_t cache_stream_end(struct cache_stream *s, uint64_t offset, size_t done, 
     uint32_t window=!s->pending && !s->outstanding && s->resident<s->window_bytes/2 ? s->window_bytes : 0;
     fs_lock_drop(&c->lock); return window;
 }
+/* fx-dosdisk: the read-ahead a stream queued and no writer pass has issued
+ * yet (cache lock held). Windows 98's file systems "can use the
+ * protected-mode cache (VCACHE) for read-ahead" (Resource Kit ch. 10, "File
+ * System Management"); contract C4 keeps a 16-64 KiB window per sequential
+ * stream. Here the storage writer issues it, so an owed window bounds the
+ * writer's wait (cache_writer_wait_ms) instead of depending on one kick: a
+ * kick wakes the writer at the reader's next blocking point, which is
+ * normally the same stream's next demand read, and that pass finds
+ * demand_active and issues nothing. Until fx-idle43 the writer polled every
+ * 10 ms and retried; with the 250 ms housekeeping wait the window stayed
+ * queued and each 4 KiB of a sequential DOS load became the reader's own
+ * device command (docs/validation/fx-dosdisk.md). */
+static void prefetch_owed_publish(struct block_cache *c) {
+    bool owed=false;
+    /* Dirty debt over the budget defers read-ahead to the write-back the
+     * writer's own deadlines schedule; that pass publishes again. */
+    if (c->writeback_buffer && !c->pressure && c->dirty_bytes<=c->dirty_budget)
+        for (struct cache_stream *s=c->streams;s && !owed;s=s->next) owed=s->pending && !s->outstanding;
+    __atomic_store_n(&c->prefetch_owed,owed,__ATOMIC_RELEASE);
+}
 void cache_stream_queue(struct cache_stream *s, uint64_t lba, uint32_t count) {
     struct block_cache *c=s->cache; if (!c || !count) return;
     fs_lock_take(&c->lock);
@@ -917,7 +937,7 @@ void cache_stream_queue(struct cache_stream *s, uint64_t lba, uint32_t count) {
         /* fx-23: skip the writer pass when the window is already resident
          * (a cached sequential file); otherwise only the writer is woken. */
         while (s->pending && find(c,s->dev,s->lba)) { s->lba++; s->pending--; }
-        if (s->pending) kick_writer(c);
+        if (s->pending) { prefetch_owed_publish(c); kick_writer(c); }
     }
     fs_lock_drop(&c->lock);
 }
@@ -961,12 +981,15 @@ bool cache_prefetch_tick(struct block_cache *c) {
     struct cache_stream *s=c->streams;
     while (s && (!s->pending || s->outstanding)) s=s->next;
     if (!s || c->pressure || c->demand_active || c->batch_busy || !c->writeback_buffer || c->dirty_bytes>c->dirty_budget) {
-        fs_lock_drop(&c->lock); return false;
+        /* fx-dosdisk: deferred behind a demand read or a batch, the window
+         * stays owed and the writer retries; nothing queued, pressure
+         * (which decayed every stream) or dirty debt ends the retry. */
+        prefetch_owed_publish(c); fs_lock_drop(&c->lock); return false;
     }
     struct blkdev *d=s->dev;
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     if (d->logical || d->sector_size!=512 || s->media_generation!=d->media_generation || d->quarantined) {
-        stream_decay(s); fs_lock_drop(&c->lock); return false;
+        stream_decay(s); prefetch_owed_publish(c); fs_lock_drop(&c->lock); return false;
     }
     /* Skip shared hits, including dirty data, without touching or crediting
      * them. Only genuinely missing, cleanly reservable blocks are speculative. */
@@ -983,7 +1006,7 @@ bool cache_prefetch_tick(struct block_cache *c) {
         b->sector_size=512; b->invalid=false; b->io_error=0; b->busy=true;
         struct cache_block **head=slot(c,bucket(c,d,b->lba)); b->hash_next=*head; *head=b; blocks[n++]=b;
     }
-    if (!n) { s->pending=0; fs_lock_drop(&c->lock); return false; }
+    if (!n) { s->pending=0; prefetch_owed_publish(c); fs_lock_drop(&c->lock); return false; }
     uint64_t lba=s->lba; s->lba+=n; s->pending-=n; s->outstanding++; c->batch_busy=true;
     /* In-flight bytes also consume the speculation cap, not just completions. */
     c->speculative_bytes+=n*512; s->resident+=n*512;
@@ -1013,6 +1036,7 @@ bool cache_prefetch_tick(struct block_cache *c) {
     }
     if (e) stream_decay(s);
     s->outstanding--; c->batch_busy=false; fs_event_wake(&c->changed);
+    prefetch_owed_publish(c); /* the rest of this window, or another stream's */
     fs_lock_drop(&c->lock); return true;
 }
 
@@ -1798,6 +1822,10 @@ bool cache_writeback_due(const struct block_cache *c, uint32_t now) {
 }
 uint32_t cache_writer_wait_ms(const struct block_cache *c, uint32_t now, uint32_t max_ms) {
     if (__atomic_load_n(&c->writer_requested,__ATOMIC_ACQUIRE)) return 0;
+    /* fx-dosdisk: queued read-ahead is the writer's work too (see
+     * prefetch_owed_publish); dirty-data deadlines below may be sooner. */
+    if (max_ms>CACHE_PREFETCH_RETRY_MS && __atomic_load_n(&c->prefetch_owed,__ATOMIC_ACQUIRE))
+        max_ms=CACHE_PREFETCH_RETRY_MS;
     if (__atomic_load_n(&c->writeback_pending,__ATOMIC_ACQUIRE)) {
         int32_t left=(int32_t)(__atomic_load_n(&c->next_writeback,__ATOMIC_ACQUIRE)-now);
         if (left<=0) return 0;

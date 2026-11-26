@@ -23,6 +23,33 @@ DDX = ROOT / 'third_party/historical-dri1-ddx'
 
 
 class HistoricalGPU(unittest.TestCase):
+    def test_trident_kernel_verifier(self):
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='gpuhist-verifier-', dir=parent) as temp:
+            out = Path(temp)
+            source = ROOT / 'src/kernel/drivers/video/historical/trident_verify.c'
+            flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', '-I', str(ROOT / 'src/kernel/include')]
+            binary = out / 'verifier'
+            subprocess.run(['clang', *flags, str(source),
+                            str(ROOT / 'sdk/mesa-historical/trident_render.c'),
+                            str(ROOT / 'tests/host/gpuhist_trident_verify_test.c'),
+                            '-lm', '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+            obj = out / 'trident_verify_i686.o'
+            kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+            subprocess.run(['clang', *kernel['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
+                            '-c', str(source), '-o', str(obj)], check=True)
+            self.assertEqual(RECIPE['strong_symbols'](obj), {'gpuhist_trident_verify'})
+            imports = subprocess.check_output(['nm', '-u', str(obj)], text=True)
+            self.assertLessEqual({line.split()[-1] for line in imports.splitlines()},
+                                 {'__stack_chk_guard', '__stack_chk_fail'})
+            assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
+            self.assertFalse(re.search(r'\b(?:xmm\d+|mm[0-7]|st\([0-7]\)|fld\w*|fst\w*|fadd\w*|fmul\w*)\b', assembly))
+            print('Trident kernel decoder: canonical i686, nm closure, no FPU/SIMD PASS', flush=True)
+
     def test_sources(self):
         for root in (MESA, DRM / 's3v', DRM / 'trident', DDX / 's3v', DDX / 'trident'):
             for line in (root / 'SHA256SUMS').read_text().splitlines():
@@ -159,6 +186,9 @@ class HistoricalGPU(unittest.TestCase):
 
     def check_kernel_dma(self, out, modules):
         recipe = runpy.run_path(str(ROOT / 'src/kernel/drivers/video/historical/build.py'))
+        self.assertEqual([p.relative_to(ROOT).as_posix() for p in recipe['sources']()],
+                         ['src/kernel/drivers/video/drm/dri1_dma.c',
+                          'src/kernel/drivers/video/historical/s3v_dma.c'])
         native = out / 'dma-native'
         native.mkdir()
         flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
@@ -228,6 +258,7 @@ class HistoricalGPU(unittest.TestCase):
                             '-include', str(header), str(ROOT / 'tests/host/gpuhist_module_test.c'),
                             str(linked),
                             str(ROOT / 'src/kernel/drivers/video/historical/s3v_verify.c'),
+                            str(ROOT / 'src/kernel/drivers/video/historical/trident_verify.c'),
                             '-lm', '-lexpat',
                             *wrap_flags,
                             '-Wl,--wrap=malloc,--wrap=calloc,--wrap=free,--wrap=ioctl',

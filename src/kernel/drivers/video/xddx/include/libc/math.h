@@ -6,6 +6,9 @@ double sin(double);  /* pow, sin, cos: newlib (xddx/build.py libm()) */
 double cos(double);
 double floor(double);
 double ceil(double);
+double fmod(double, double);
+float frexpf(float, int *);
+long lrint(double);
 double fabs(double);
 double scalbn(double, int);
 double sqrt(double);

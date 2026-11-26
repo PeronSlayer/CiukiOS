@@ -884,6 +884,17 @@ build/host/fs/test_cache_adaptive build/host/fs/fat16.img
 
 }
 host_run_group cache-adaptive group_cache_adaptive
+group_cache_readahead_wait() {
+# fx-dosdisk: queued read-ahead bounds the storage writer's wait (10 ms retry, not the 250 ms housekeeping wait).
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -fno-omit-frame-pointer -pthread -Isrc/kernel/include -Isrc/kernel/fs \
+    src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+    tests/host/fs/cache_readahead_wait_test.c -o build/host/fs/cache_readahead_wait_test
+build/host/fs/cache_readahead_wait_test
+
+}
+host_run_group cache-readahead-wait group_cache_readahead_wait
 group_publication() {
 # F1-84: common file/page identities and all native/Win32/DOS lock pairs.
 build_publication_model

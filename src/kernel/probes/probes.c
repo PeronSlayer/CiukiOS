@@ -3,6 +3,7 @@
  * The host-side `runner` probe lives in scripts/test/.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/kmod.h>
 #include "selector.h"
 #include <ciuki/selftest.h>
@@ -224,13 +225,13 @@ static int probe_boot(void)
 /* ------------------------------------------------------------------ */
 /* 2 bootinfo                                                          */
 
-static struct ciuki_boot_info scratch;
-
 static int probe_bootinfo(void)
 {
+    struct ciuki_boot_info *scratch=bootinfo_probe_buffer();
     bool ok = true;
     const char *why;
     rec_emit("bootinfo", "BEGIN", 0);
+    if (!scratch) return verdict("bootinfo",false,"nomem");
     uint32_t digest0 = fnv1a32(g_boot.e820, sizeof(g_boot.e820[0]) * g_boot.e820_count, 0);
     for (uint32_t i = 0; i < g_boot.e820_count; i++) {
         const struct ciuki_e820 *e = &g_boot.e820[i];
@@ -302,20 +303,20 @@ static int probe_bootinfo(void)
         { "malformed_entry", 4 }, { "illegal_overlap", 5 }, { "undefined_flag", 6 },
     };
     for (unsigned n = 0; n < ARRAY_SIZE(negs); n++) {
-        memcpy(&scratch, &g_boot, sizeof(scratch));
+        memcpy(scratch, &g_boot, sizeof(*scratch));
         switch (negs[n].field) {
-        case 0: scratch.version = CIUKI_BOOT_INFO_VER + 1; break;
-        case 1: scratch.size = 0x1000; break;
-        case 2: scratch.e820_count = CIUKI_E820_MAX + 1; break;
-        case 3: scratch.e820[0].base = 0xFFFFFFFFFFFFF000ull; scratch.e820[0].length = 0x2000; break;
-        case 4: scratch.e820[0].length = 0; break;
+        case 0: scratch->version = CIUKI_BOOT_INFO_VER + 1; break;
+        case 1: scratch->size = 0x1000; break;
+        case 2: scratch->e820_count = CIUKI_E820_MAX + 1; break;
+        case 3: scratch->e820[0].base = 0xFFFFFFFFFFFFF000ull; scratch->e820[0].length = 0x2000; break;
+        case 4: scratch->e820[0].length = 0; break;
         case 5:
-            if (scratch.e820_count >= 2)
-                scratch.e820[1].base = scratch.e820[0].base;
+            if (scratch->e820_count >= 2)
+                scratch->e820[1].base = scratch->e820[0].base;
             break;
-        case 6: scratch.flags |= 1u << 20; break;
+        case 6: scratch->flags |= 1u << 20; break;
         }
-        int rc = bootinfo_validate(&scratch, &why);
+        int rc = bootinfo_validate(scratch, &why);
         uint32_t d = fnv1a32(g_boot.e820, sizeof(g_boot.e820[0]) * g_boot.e820_count, 0);
         rec_emit("bootinfo", "DATA", "case=%s rejected=%u error=%d live_map_changed=%u why=%s",
                  negs[n].name, rc != 0, rc ? -rc : 0, d != digest0, why);

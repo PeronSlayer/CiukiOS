@@ -73,22 +73,22 @@ class InstalledKernelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "limit not found"):
             image.loader_kernel_limit(inc)
 
-    # The 75 % guard --------------------------------------------------------
-    def test_budget_guard_accepts_up_to_75_percent_and_refuses_one_byte_more(self):
-        self.assertEqual(image.KERNEL_BUDGET_PERCENT, 75)
-        ok = self.write("ok", bytes(750))
-        self.assertEqual(image.check_kernel_budget(ok, 1000), (750, 1000))
-        over = self.write("over", bytes(751))
-        with self.assertRaisesRegex(ValueError, "above 75 % of the loader limit"):
+    # The budget guard (80 % until fx-kmod K2, then 75 %) ------------------
+    def test_budget_guard_accepts_up_to_the_budget_and_refuses_one_byte_more(self):
+        self.assertEqual(image.KERNEL_BUDGET_PERCENT, 80)
+        ok = self.write("ok", bytes(800))
+        self.assertEqual(image.check_kernel_budget(ok, 1000), (800, 1000))
+        over = self.write("over", bytes(801))
+        with self.assertRaisesRegex(ValueError, "above 80 % of the loader limit"):
             image.check_kernel_budget(over, 1000)
 
     def test_budget_guard_uses_the_loader_limit_by_default(self):
         limit = image.loader_kernel_limit()
         with patch.object(Path, "stat") as stat:
-            stat.return_value.st_size = limit * 75 // 100 + 1
+            stat.return_value.st_size = limit * image.KERNEL_BUDGET_PERCENT // 100 + 1
             with self.assertRaises(ValueError):
                 image.check_kernel_budget(self.work / "kernel")
-            stat.return_value.st_size = limit * 75 // 100
+            stat.return_value.st_size = limit * image.KERNEL_BUDGET_PERCENT // 100
             self.assertEqual(image.check_kernel_budget(self.work / "kernel")[1], limit)
 
     def test_the_trial_kernel_failed_the_guard_and_its_stripped_form_passes(self):

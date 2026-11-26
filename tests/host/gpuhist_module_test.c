@@ -19,6 +19,7 @@
 #include "trident_dri.h"
 #include "trident_context.h"
 #include "../../sdk/mesa-historical/trident_render.h"
+#include "../../src/kernel/drivers/video/historical/trident_verify.h"
 #include "gpuhist_trident_model.h"
 #define RECORD TRIDENTDRIRec
 #define API gpuhist_trident_api
@@ -860,6 +861,23 @@ static void gl_triangle_test(s3vContextPtr driver)
     puts("Actual ViRGE glDrawArrays: six permutations, copied original packets, no software fallback, 300 matching colour pixels PASS");
 }
 #else
+static void verify_gl_capture(const struct gpuhist_trident_capture *sink, unsigned chip)
+{
+    /* Trusted fixture surfaces, separate from all client register values.
+     * Host storage only: this test does not supply a display owner's lease. */
+    struct gpuhist_trident_binding b = {.owner = 17, .generation = 7,
+        .device = chip, .width = 32, .height = 32, .framebuffer_bytes = 8192,
+        .x2 = 32, .y2 = 32,
+        .colour = {.owner = 17, .generation = 7, .pitch = 128, .cpp = 4, .bytes = 4096},
+        .depth = {.owner = 17, .generation = 7, .offset = 4096,
+                  .pitch = 128, .cpp = 4, .bytes = 4096}};
+    struct gpuhist_trident_pair copy[46];
+    assert(sink->count <= 46);
+    for (unsigned i = 0; i < sink->count; ++i)
+        copy[i] = (struct gpuhist_trident_pair){sink->pairs[i].reg,
+            sink->pairs[i].value, sink->pairs[i].width};
+    assert(!gpuhist_trident_verify(&b, copy, sink->count));
+}
 static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
 {
     /* Real API and original transform/clip/TNL; only the missing hardware
@@ -905,6 +923,7 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
         assert(error == GL_NO_ERROR);
         assert(driver->vertex_stride_shift == 4);
         assert(!driver->Fallback && !sink.error && sink.count == (chip == 0x8500 ? 15 : 23));
+        verify_gl_capture(&sink, chip);
         /* Decode the FIFO independently: viewport scale/flip and application
          * colour must survive real Mesa vertex generation, in every order. */
         struct gpuhist_trident_model_vertex raster[3];
@@ -939,6 +958,7 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
     glDrawArrays(GL_TRIANGLES, 0, 3);
     assert(glGetError() == GL_NO_ERROR && !sink.error);
     assert(sink.count == (chip == 0x8500 ? 15 : 23));
+    verify_gl_capture(&sink, chip);
     /* The loop-local permuted arrays have expired; these later fault draws
      * must point at the function-lifetime source instead. */
     glVertexPointer(3, GL_FLOAT, 0, source);
@@ -955,6 +975,7 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
     glEnd(); glFlush();
     unsigned words = chip == 0x8500 ? 15 : 23;
     assert(glGetError() == GL_NO_ERROR && !sink.error && sink.count == 2 * words);
+    verify_gl_capture(&sink, chip);
     for (unsigned tri = 0; tri < 2; ++tri) for (unsigned i = 0; i < 3; ++i) {
         unsigned colour = tri * words + (chip == 0x8500 ? 6 + i * 3 : 14 + i * 4);
         assert(pairs[colour].value == 0xff7f3f1fu);

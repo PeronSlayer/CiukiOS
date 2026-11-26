@@ -258,7 +258,8 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ldrm_set_pid(pid);
-    struct drm_minor *minor = render ? dev->drm->render : dev->drm->primary;
+    struct drm_minor *minor = render && drm_core_check_feature(dev->drm, DRIVER_RENDER)
+                            ? dev->drm->render : dev->drm->primary;
     if (!minor) { ldrm_leave(&f); return -ENODEV; }
     file = ldrm_kmalloc(sizeof(*file), GFP_KERNEL | __GFP_ZERO);
     if (!file) { ldrm_leave(&f); return -ENOMEM; }

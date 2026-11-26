@@ -87,6 +87,10 @@ static void fixture_seed(void) { }
 #define chains fixture_chains
 #define same_owner fixture_same_owner
 #define chain_mask fixture_chain_mask
+#define chain_threads_pending fixture_chain_threads_pending
+#define chain_thread_rearm fixture_chain_thread_rearm
+#define irq_chain_thread_hold fixture_irq_chain_thread_hold
+#define irq_chain_thread_complete fixture_irq_chain_thread_complete
 #define chain_detach fixture_chain_detach
 #define chain_detached_report fixture_chain_detached_report
 #define chain_quarantine fixture_chain_quarantine
@@ -181,6 +185,10 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef chains
 #undef same_owner
 #undef chain_mask
+#undef chain_threads_pending
+#undef chain_thread_rearm
+#undef irq_chain_thread_hold
+#undef irq_chain_thread_complete
 #undef chain_detach
 #undef chain_detached_report
 #undef chain_quarantine

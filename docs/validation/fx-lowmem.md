@@ -174,3 +174,23 @@ the full integration suites require the lead's outside-sandbox rerun.
 Detailed sizes, commands, outcomes and two pre-existing broader-suite issues
 are recorded in `build/codex/bootmap2-report.md`; machine-readable measurements
 are in `build/codex/bootmap2-bss.json`.
+
+
+## fx-bootmap3 — additional permanent backing
+
+Research before implementation: the Linux v6.12 two-level paging definitions,
+lwIP 2.2.1 `mem.c` and
+[`memp.c`](https://github.com/lwip-tcpip/lwip/blob/STABLE-2_2_1_RELEASE/src/core/memp.c),
+and Linux v6.12 generic IRQ documentation
+linked above were checked again. The owner's read-only Resource Kit chapter 28
+(`wrkc28_4.htm`, Memory Paging, lines 57–73) was also read. Keep the four-PDE
+bootstrap mapping, all pool counts, allocator alignment and lifetime. Reserve
+zeroed NORMAL/MM_KERNEL storage after the final map and heap, before workers
+or interrupts. Failure leaves the affected service unavailable; IRQ callbacks
+never allocate. Network backing transferred to MM_NET at stack admission must
+still count against its existing 4 MiB ceiling.
+
+The port may replace lwIP pool declarations through a shadow `lwip/memp.h`:
+the upstream allocator and pool geometry remain unchanged; mutable descriptors
+receive their backing once, before `memp_init`. No upstream source edit is
+needed for this seam. Measurement and verification: `build/codex/bootmap3-report.md`.
