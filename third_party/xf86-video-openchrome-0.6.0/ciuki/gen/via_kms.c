@@ -38,7 +38,9 @@
 #include "xf86cmap.h"
 #include "xf86DDC.h"
 
+#ifdef HAVE_DRI
 #include <xf86drm.h>
+#endif
 #include "xf86Crtc.h"
 #include "via_driver.h"
 
@@ -76,7 +78,7 @@ window_belongs_to_crtc(ScrnInfoPtr pScrn, int x, int y, int w, int h)
 
             area = (overlap.x2 - overlap.x1) * (overlap.y2 - overlap.y1);
             if (area > largest) {
-                area = largest;
+                largest = area;
                 best = crtc;
             }
         }
@@ -84,6 +86,7 @@ window_belongs_to_crtc(ScrnInfoPtr pScrn, int x, int y, int w, int h)
     return best;
 }
 
+#ifdef HAVE_DRI
 static void
 drmmode_ConvertFromKMode(ScrnInfoPtr pScrn, drmModeModeInfo *kmode,
                             DisplayModePtr mode)
@@ -877,3 +880,8 @@ void drmmode_uevent_fini(ScrnInfoPtr scrn, drmmode_ptr drmmode)
     }
 #endif
 }
+
+#else /* Native UMS: no DRM modesetting provider. */
+Bool KMSCrtcInit(ScrnInfoPtr scrn, drmmode_ptr drmmode)
+{ return FALSE; }
+#endif /* HAVE_DRI */

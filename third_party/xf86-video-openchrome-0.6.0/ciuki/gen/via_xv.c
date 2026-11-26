@@ -41,6 +41,8 @@
 #include "xf86Pci.h"
 #include "regionstr.h"
 #include "via_driver.h"
+#include "via_screen.h"
+#include <stddef.h>
 
 #include "xf86xv.h"
 #include <X11/extensions/Xv.h>
@@ -243,8 +245,7 @@ static char *XvAdaptorName[XV_ADAPT_NUM] = {
     "XV_SWOV"
 };
 
-static XF86VideoAdaptorPtr viaAdaptPtr[XV_ADAPT_NUM];
-static XF86VideoAdaptorPtr *allAdaptors;
+typedef char via_adaptor_count_is_one[(XV_ADAPT_NUM == 1) ? 1 : -1];
 static unsigned numAdaptPort[XV_ADAPT_NUM] = { 1 };
 
 /*
@@ -431,162 +432,161 @@ static void
 viaResetVideo(ScrnInfoPtr pScrn)
 {
     VIAPtr pVia = VIAPTR(pScrn);
-    vmmtr viaVidEng = (vmmtr) (pVia->MapBase + 0x200);
 
     DBG_DD(ErrorF(" via_xv.c : viaResetVideo: \n"));
 
-    viaVidEng->video1_ctl = 0;
-    viaVidEng->video3_ctl = 0;
-    viaVidEng->compose = V1_COMMAND_FIRE;
-    viaVidEng->compose = V3_COMMAND_FIRE;
-    viaVidEng->color_key = 0x821;
-    viaVidEng->snd_color_key = 0x821;
+    VIASETREG(0x200 + offsetof(video_via_regs, video1_ctl), 0);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_ctl), 0);
+    VIASETREG(0x200 + offsetof(video_via_regs, compose), V1_COMMAND_FIRE);
+    VIASETREG(0x200 + offsetof(video_via_regs, compose), V3_COMMAND_FIRE);
+    VIASETREG(0x200 + offsetof(video_via_regs, color_key), 0x821);
+    VIASETREG(0x200 + offsetof(video_via_regs, snd_color_key), 0x821);
 }
 
 void
 viaSaveVideo(ScrnInfoPtr pScrn)
 {
     VIAPtr pVia = VIAPTR(pScrn);
-    vmmtr viaVidEng = (vmmtr) (pVia->MapBase + 0x200);
 
     DBG_DD(ErrorF(" via_xv.c : viaSaveVideo : \n"));
     /* Save video registers */
-    memcpy(pVia->VideoRegs, (void*)viaVidEng, sizeof(video_via_regs));
+    if (!viaNativeVideoReady(pVia)) return;
+    pVia->video_regs_valid = FALSE;
+    if (!pVia->VideoRegs) {
+        viaNativeVideoFail(pVia, "openchrome_video_save_missing");
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(video_via_regs) / sizeof(CARD32); i++) {
+        ((CARD32 *)pVia->VideoRegs)[i] = VIAGETREG(0x200 + i * sizeof(CARD32));
+        if (!viaNativeVideoReady(pVia)) return;
+    }
 
-    pVia->dwV1 = ((vmmtr) viaVidEng)->video1_ctl;
-    pVia->dwV3 = ((vmmtr) viaVidEng)->video3_ctl;
-    viaVidEng->video1_ctl = 0;
-    viaVidEng->video3_ctl = 0;
-    viaVidEng->compose = V1_COMMAND_FIRE;
-    viaVidEng->compose = V3_COMMAND_FIRE;
+    pVia->dwV1 = VIAGETREG(0x200 + offsetof(video_via_regs, video1_ctl));
+    pVia->dwV3 = VIAGETREG(0x200 + offsetof(video_via_regs, video3_ctl));
+    VIASETREG(0x200 + offsetof(video_via_regs, video1_ctl), 0);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_ctl), 0);
+    VIASETREG(0x200 + offsetof(video_via_regs, compose), V1_COMMAND_FIRE);
+    VIASETREG(0x200 + offsetof(video_via_regs, compose), V3_COMMAND_FIRE);
+    pVia->video_regs_valid = viaNativeVideoReady(pVia);
 }
 
 void
 viaRestoreVideo(ScrnInfoPtr pScrn)
 {
     VIAPtr pVia = VIAPTR(pScrn);
-    vmmtr viaVidEng = (vmmtr) (pVia->MapBase + 0x200);
     video_via_regs  *localVidEng = pVia->VideoRegs;
+    if (!viaNativeVideoReady(pVia)) return;
+    if (!localVidEng || !pVia->video_regs_valid) {
+        viaNativeVideoFail(pVia, "openchrome_video_save_invalid");
+        return;
+    }
 
     DBG_DD(ErrorF(" via_xv.c : viaRestoreVideo : \n"));
 
     /* Restore video registers */
     /* flush restored video engines' setting to MapBase */
-    viaVidEng->alphawin_hvstart = localVidEng->alphawin_hvstart;
-    viaVidEng->alphawin_size   = localVidEng->alphawin_size;
-    viaVidEng->alphawin_ctl    = localVidEng->alphawin_ctl;
-    viaVidEng->alphafb_stride  = localVidEng->alphafb_stride;
-    viaVidEng->color_key       = localVidEng->color_key;
-    viaVidEng->alphafb_addr    = localVidEng->alphafb_addr;
-    viaVidEng->chroma_low      = localVidEng->chroma_low;
-    viaVidEng->chroma_up       = localVidEng->chroma_up;
-    viaVidEng->interruptflag   = localVidEng->interruptflag;
+    VIASETREG(0x200 + offsetof(video_via_regs, alphawin_hvstart), localVidEng->alphawin_hvstart);
+    VIASETREG(0x200 + offsetof(video_via_regs, alphawin_size), localVidEng->alphawin_size);
+    VIASETREG(0x200 + offsetof(video_via_regs, alphawin_ctl), localVidEng->alphawin_ctl);
+    VIASETREG(0x200 + offsetof(video_via_regs, alphafb_stride), localVidEng->alphafb_stride);
+    VIASETREG(0x200 + offsetof(video_via_regs, color_key), localVidEng->color_key);
+    VIASETREG(0x200 + offsetof(video_via_regs, alphafb_addr), localVidEng->alphafb_addr);
+    VIASETREG(0x200 + offsetof(video_via_regs, chroma_low), localVidEng->chroma_low);
+    VIASETREG(0x200 + offsetof(video_via_regs, chroma_up), localVidEng->chroma_up);
+    VIASETREG(0x200 + offsetof(video_via_regs, interruptflag), localVidEng->interruptflag);
 
     if (pVia->ChipId != PCI_CHIP_VT3314)
     {
         /*VT3314 only has V3*/
-        viaVidEng->video1_ctl      = localVidEng->video1_ctl;
-        viaVidEng->video1_fetch    = localVidEng->video1_fetch;
-        viaVidEng->video1y_addr1   = localVidEng->video1y_addr1;
-        viaVidEng->video1_stride   = localVidEng->video1_stride;
-        viaVidEng->video1_hvstart  = localVidEng->video1_hvstart;
-        viaVidEng->video1_size     = localVidEng->video1_size;
-        viaVidEng->video1y_addr2   = localVidEng->video1y_addr2;
-        viaVidEng->video1_zoom     = localVidEng->video1_zoom;
-        viaVidEng->video1_mictl    = localVidEng->video1_mictl;
-        viaVidEng->video1y_addr0   = localVidEng->video1y_addr0;
-        viaVidEng->video1_fifo     = localVidEng->video1_fifo;
-        viaVidEng->video1y_addr3   = localVidEng->video1y_addr3;
-        viaVidEng->v1_source_w_h   = localVidEng->v1_source_w_h;
-        viaVidEng->video1_CSC1     = localVidEng->video1_CSC1;
-        viaVidEng->video1_CSC2     = localVidEng->video1_CSC2;
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_ctl), localVidEng->video1_ctl);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_fetch), localVidEng->video1_fetch);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1y_addr1), localVidEng->video1y_addr1);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_stride), localVidEng->video1_stride);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_hvstart), localVidEng->video1_hvstart);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_size), localVidEng->video1_size);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1y_addr2), localVidEng->video1y_addr2);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_zoom), localVidEng->video1_zoom);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_mictl), localVidEng->video1_mictl);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1y_addr0), localVidEng->video1y_addr0);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_fifo), localVidEng->video1_fifo);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1y_addr3), localVidEng->video1y_addr3);
+        VIASETREG(0x200 + offsetof(video_via_regs, v1_source_w_h), localVidEng->v1_source_w_h);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_CSC1), localVidEng->video1_CSC1);
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_CSC2), localVidEng->video1_CSC2);
 
         /* Fix cursor garbage after suspend for VX855 and VX900 (#405) */
         /* 0x2E4 T Signature Data Result 1 */
-        viaVidEng->video1u_addr1         = localVidEng->video1u_addr1;
+        VIASETREG(0x200 + offsetof(video_via_regs, video1u_addr1), localVidEng->video1u_addr1);
         /* 0x2E8 HI for Primary Display FIFO Control Signal */
-        viaVidEng->video1u_addr2         = localVidEng->video1u_addr2;
+        VIASETREG(0x200 + offsetof(video_via_regs, video1u_addr2), localVidEng->video1u_addr2);
         /* 0x2EC HI for Primary Display FIFO Transparent color */
-        viaVidEng->video1u_addr3         = localVidEng->video1u_addr3;
+        VIASETREG(0x200 + offsetof(video_via_regs, video1u_addr3), localVidEng->video1u_addr3);
         /* 0x2F0 HI for Primary Display Control Signal */
-        viaVidEng->video1v_addr0         = localVidEng->video1v_addr0;
+        VIASETREG(0x200 + offsetof(video_via_regs, video1v_addr0), localVidEng->video1v_addr0);
         /* 0x2F4 HI for Primary Display Frame Buffer Starting Address */
-        viaVidEng->video1v_addr1         = localVidEng->video1v_addr1;
+        VIASETREG(0x200 + offsetof(video_via_regs, video1v_addr1), localVidEng->video1v_addr1);
         /* 0x2F8 HI for Primary Display Horizontal and Vertical Start */
-        viaVidEng->video1v_addr2         = localVidEng->video1v_addr2;
+        VIASETREG(0x200 + offsetof(video_via_regs, video1v_addr2), localVidEng->video1v_addr2);
         /* 0x2FC HI for Primary Display Center Offset */
-        viaVidEng->video1v_addr3         = localVidEng->video1v_addr3;
+        VIASETREG(0x200 + offsetof(video_via_regs, video1v_addr3), localVidEng->video1v_addr3);
     }
-    viaVidEng->snd_color_key   = localVidEng->snd_color_key;
-    viaVidEng->v3alpha_prefifo = localVidEng->v3alpha_prefifo;
-    viaVidEng->v3alpha_fifo    = localVidEng->v3alpha_fifo;
-    viaVidEng->video3_CSC2     = localVidEng->video3_CSC2;
-    viaVidEng->video3_CSC2     = localVidEng->video3_CSC2;
-    viaVidEng->v3_source_width = localVidEng->v3_source_width;
-    viaVidEng->video3_ctl      = localVidEng->video3_ctl;
-    viaVidEng->video3_addr0    = localVidEng->video3_addr0;
-    viaVidEng->video3_addr1    = localVidEng->video3_addr1;
-    viaVidEng->video3_stride   = localVidEng->video3_stride;
-    viaVidEng->video3_hvstart  = localVidEng->video3_hvstart;
-    viaVidEng->video3_size     = localVidEng->video3_size;
-    viaVidEng->v3alpha_fetch   = localVidEng->v3alpha_fetch;
-    viaVidEng->video3_zoom     = localVidEng->video3_zoom;
-    viaVidEng->video3_mictl    = localVidEng->video3_mictl;
-    viaVidEng->video3_CSC1     = localVidEng->video3_CSC1;
-    viaVidEng->video3_CSC2     = localVidEng->video3_CSC2;
-    viaVidEng->compose         = localVidEng->compose;
-    viaVidEng->video3_ctl      = pVia->dwV3;
+    VIASETREG(0x200 + offsetof(video_via_regs, snd_color_key), localVidEng->snd_color_key);
+    VIASETREG(0x200 + offsetof(video_via_regs, v3alpha_prefifo), localVidEng->v3alpha_prefifo);
+    VIASETREG(0x200 + offsetof(video_via_regs, v3alpha_fifo), localVidEng->v3alpha_fifo);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_CSC2), localVidEng->video3_CSC2);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_CSC2), localVidEng->video3_CSC2);
+    VIASETREG(0x200 + offsetof(video_via_regs, v3_source_width), localVidEng->v3_source_width);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_ctl), localVidEng->video3_ctl);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_addr0), localVidEng->video3_addr0);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_addr1), localVidEng->video3_addr1);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_stride), localVidEng->video3_stride);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_hvstart), localVidEng->video3_hvstart);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_size), localVidEng->video3_size);
+    VIASETREG(0x200 + offsetof(video_via_regs, v3alpha_fetch), localVidEng->v3alpha_fetch);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_zoom), localVidEng->video3_zoom);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_mictl), localVidEng->video3_mictl);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_CSC1), localVidEng->video3_CSC1);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_CSC2), localVidEng->video3_CSC2);
+    VIASETREG(0x200 + offsetof(video_via_regs, compose), localVidEng->compose);
+    VIASETREG(0x200 + offsetof(video_via_regs, video3_ctl), pVia->dwV3);
 
     if (pVia->ChipId != PCI_CHIP_VT3314) {
-        viaVidEng->video1_ctl = pVia->dwV1;
-        viaVidEng->compose = V1_COMMAND_FIRE;
+        VIASETREG(0x200 + offsetof(video_via_regs, video1_ctl), pVia->dwV1);
+        VIASETREG(0x200 + offsetof(video_via_regs, compose), V1_COMMAND_FIRE);
     }
-    viaVidEng->compose = V3_COMMAND_FIRE;
+    VIASETREG(0x200 + offsetof(video_via_regs, compose), V3_COMMAND_FIRE);
+    viaNativeVideoReady(pVia); /* retain live BOs on an access failure */
 }
+
+#include "via_xv_lifetime.h"
 
 void
 viaExitVideo(ScrnInfoPtr pScrn)
 {
     VIAPtr pVia = VIAPTR(pScrn);
-    vmmtr viaVidEng = (vmmtr) (pVia->MapBase + 0x200);
-    XF86VideoAdaptorPtr curAdapt;
-    int i, j, numPorts;
-
-    DBG_DD(ErrorF(" via_xv.c : viaExitVideo : \n"));
-
+    if (!viaNativeVideoReady(pVia)) return;
 #ifdef HAVE_DRI
-    ViaCleanupXVMC(pScrn, viaAdaptPtr, XV_ADAPT_NUM);
+    /* Still unadmitted: the shared provider must prove DMA/XvMC stop. */
+    ViaCleanupXVMC(pScrn, pVia->xv_adaptors, XV_ADAPT_NUM);
 #endif
-
-    viaVidEng->video1_ctl = 0;
-    viaVidEng->video3_ctl = 0;
-    viaVidEng->compose = V1_COMMAND_FIRE;
-    viaVidEng->compose = V3_COMMAND_FIRE;
-
-    /*
-     * Free all adaptor info allocated in viaInitVideo.
-     */
-
-    for (i = 0; i < XV_ADAPT_NUM; ++i) {
-        curAdapt = viaAdaptPtr[i];
-        if (curAdapt) {
-            if (curAdapt->pPortPrivates) {
-                if (curAdapt->pPortPrivates->ptr) {
-                    numPorts = numAdaptPort[i];
-                    for (j = 0; j < numPorts; ++j) {
-                        viaStopVideo(pScrn,
-                            (viaPortPrivPtr) curAdapt->pPortPrivates->ptr + j,
-                            TRUE);
-                    }
-                    free(curAdapt->pPortPrivates->ptr);
-                }
-                free(curAdapt->pPortPrivates);
-            }
-            free(curAdapt);
+    VIASETREG(V1_CONTROL, 0);
+    VIASETREG(V3_CONTROL, 0);
+    VIASETREG(V_COMPOSE_MODE, V1_COMMAND_FIRE);
+    VIASETREG(V_COMPOSE_MODE, V3_COMMAND_FIRE);
+    if (!viaNativeVideoWait(pVia, V_COMPOSE_MODE,
+            V1_COMMAND_FIRE | V3_COMMAND_FIRE, 0, 0, 50000, FALSE)) return;
+    for (int i = 0; i < XV_ADAPT_NUM; i++) {
+        XF86VideoAdaptorPtr a = pVia->xv_adaptors[i];
+        if (!a || !a->pPortPrivates || !a->pPortPrivates[0].ptr) continue;
+        for (int j = 0; j < a->nPorts; j++) {
+            viaStopVideo(pScrn, (viaPortPrivPtr)a->pPortPrivates[0].ptr + j, TRUE);
+            if (!viaNativeVideoReady(pVia)) return;
         }
     }
-    if (allAdaptors)
-        free(allAdaptors);
+    viaFreeAdaptors(pScrn);
+    free(pVia->VidRegBuffer);
+    pVia->VidRegBuffer = NULL;
+    pVia->VidRegCursor = 0;
 }
 
 void
@@ -599,7 +599,9 @@ viaInitVideo(ScreenPtr pScreen)
 
     DBG_DD(ErrorF(" via_xv.c : viaInitVideo, Screen[%d]\n", pScrn->scrnIndex));
 
-    allAdaptors = NULL;
+    if (!viaNativeVideoReady(pVia) || pVia->xv_adaptors[0] || pVia->xv_all_adaptors)
+        return;
+    pVia->xv_all_adaptors = NULL;
     newAdaptors = NULL;
     num_new = 0;
 
@@ -643,25 +645,36 @@ viaInitVideo(ScreenPtr pScreen)
         xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
                 "[Xv] Unsupported Chipset. X video functionality disabled.\n");
         num_adaptors = 0;
-        memset(viaAdaptPtr, 0, sizeof(viaAdaptPtr));
+        memset(pVia->xv_adaptors, 0, sizeof(pVia->xv_adaptors));
     }
 
     DBG_DD(ErrorF(" via_xv.c : num_adaptors : %d\n", num_adaptors));
     if (newAdaptors) {
-        allAdaptors = malloc((num_adaptors + num_new) *
+        pVia->xv_all_adaptors = malloc((num_adaptors + num_new) *
                 sizeof(XF86VideoAdaptorPtr *));
-        if (allAdaptors) {
+        if (pVia->xv_all_adaptors) {
             if (num_adaptors)
-                memcpy(allAdaptors, adaptors,
+                memcpy(pVia->xv_all_adaptors, adaptors,
                     num_adaptors * sizeof(XF86VideoAdaptorPtr));
-            memcpy(allAdaptors + num_adaptors, newAdaptors,
+            memcpy(pVia->xv_all_adaptors + num_adaptors, newAdaptors,
                     num_new * sizeof(XF86VideoAdaptorPtr));
             num_adaptors += num_new;
+        } else {
+            viaFreeAdaptors(pScrn);
+            return;
         }
+    } else if (num_adaptors) {
+        /* No private adaptors; the generic list is owned by the server. */
+        xf86XVScreenInit(pScreen, adaptors, num_adaptors);
+        return;
     }
 
     if (num_adaptors) {
-        xf86XVScreenInit(pScreen, allAdaptors, num_adaptors);
+        if (!viaNativeVideoReady(pVia) ||
+            !xf86XVScreenInit(pScreen, pVia->xv_all_adaptors, num_adaptors)) {
+            viaFreeAdaptors(pScrn);
+            return;
+        }
 #ifdef HAVE_DRI
         ViaInitXVMC(pScreen);
 #endif
@@ -677,6 +690,7 @@ static unsigned
 viaSetupAdaptors(ScreenPtr pScreen, XF86VideoAdaptorPtr ** adaptors)
 {
     ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+    VIAPtr pVia = VIAPTR(pScrn);
     int i, j, usedPorts, numPorts;
     viaPortPrivRec *viaPortPriv;
     DevUnion *pdevUnion;
@@ -692,49 +706,58 @@ viaSetupAdaptors(ScreenPtr pScreen, XF86VideoAdaptorPtr ** adaptors)
 
     *adaptors = NULL;
     usedPorts = 0;
+    if (!xvBrightness || !xvContrast || !xvColorKey || !xvHue ||
+        !xvSaturation || !xvAutoPaint) return 0;
 
     for (i = 0; i < XV_ADAPT_NUM; i++) {
-        if (!(viaAdaptPtr[i] = xf86XVAllocateVideoAdaptorRec(pScrn)))
+        if (!(pVia->xv_adaptors[i] = xf86XVAllocateVideoAdaptorRec(pScrn)))
             return 0;
         numPorts = numAdaptPort[i];
 
         viaPortPriv =
-            (viaPortPrivPtr) xnfcalloc(numPorts, sizeof(viaPortPrivRec));
-        pdevUnion = (DevUnion *) xnfcalloc(numPorts, sizeof(DevUnion));
+            (viaPortPrivPtr) xcalloc(numPorts, sizeof(viaPortPrivRec));
+        pdevUnion = (DevUnion *) xcalloc(numPorts, sizeof(DevUnion));
+        if (!viaPortPriv || !pdevUnion) {
+            free(viaPortPriv);
+            free(pdevUnion);
+            free(pVia->xv_adaptors[i]);
+            pVia->xv_adaptors[i] = NULL;
+            return 0;
+        }
 
         if (i == XV_ADAPT_SWOV) { /* Overlay engine */
-            viaAdaptPtr[i]->type = XvInputMask | XvWindowMask | XvImageMask |
+            pVia->xv_adaptors[i]->type = XvInputMask | XvWindowMask | XvImageMask |
             XvVideoMask | XvStillMask;
-            viaAdaptPtr[i]->flags =
+            pVia->xv_adaptors[i]->flags =
             VIDEO_OVERLAID_IMAGES | VIDEO_CLIP_TO_VIEWPORT;
         } else {
-            viaAdaptPtr[i]->type = XvInputMask | XvWindowMask | XvVideoMask;
-            viaAdaptPtr[i]->flags =
+            pVia->xv_adaptors[i]->type = XvInputMask | XvWindowMask | XvVideoMask;
+            pVia->xv_adaptors[i]->flags =
             VIDEO_OVERLAID_IMAGES | VIDEO_CLIP_TO_VIEWPORT;
         }
-        viaAdaptPtr[i]->name = XvAdaptorName[i];
-        viaAdaptPtr[i]->nEncodings = 1;
-        viaAdaptPtr[i]->pEncodings = DummyEncoding;
-        viaAdaptPtr[i]->nFormats = sizeof(FormatsG) / sizeof(FormatsG[0]);
-        viaAdaptPtr[i]->pFormats = FormatsG;
+        pVia->xv_adaptors[i]->name = XvAdaptorName[i];
+        pVia->xv_adaptors[i]->nEncodings = 1;
+        pVia->xv_adaptors[i]->pEncodings = DummyEncoding;
+        pVia->xv_adaptors[i]->nFormats = sizeof(FormatsG) / sizeof(FormatsG[0]);
+        pVia->xv_adaptors[i]->pFormats = FormatsG;
 
         /* The adapter can handle 1 port simultaneously */
-        viaAdaptPtr[i]->nPorts = numPorts;
-        viaAdaptPtr[i]->pPortPrivates = pdevUnion;
-        viaAdaptPtr[i]->pPortPrivates->ptr = (pointer) viaPortPriv;
-        viaAdaptPtr[i]->nAttributes = NUM_ATTRIBUTES_G;
-        viaAdaptPtr[i]->pAttributes = AttributesG;
+        pVia->xv_adaptors[i]->nPorts = numPorts;
+        pVia->xv_adaptors[i]->pPortPrivates = pdevUnion;
+        pVia->xv_adaptors[i]->pPortPrivates->ptr = (pointer) viaPortPriv;
+        pVia->xv_adaptors[i]->nAttributes = NUM_ATTRIBUTES_G;
+        pVia->xv_adaptors[i]->pAttributes = AttributesG;
 
-        viaAdaptPtr[i]->nImages = NUM_IMAGES_G;
-        viaAdaptPtr[i]->pImages = ImagesG;
-        viaAdaptPtr[i]->PutVideo = NULL;
-        viaAdaptPtr[i]->StopVideo = viaStopVideo;
-        viaAdaptPtr[i]->QueryBestSize = viaQueryBestSize;
-        viaAdaptPtr[i]->GetPortAttribute = viaGetPortAttribute;
-        viaAdaptPtr[i]->SetPortAttribute = viaSetPortAttribute;
-        viaAdaptPtr[i]->PutImage = viaPutImage;
-        viaAdaptPtr[i]->ReputImage = NULL;
-        viaAdaptPtr[i]->QueryImageAttributes = viaQueryImageAttributes;
+        pVia->xv_adaptors[i]->nImages = NUM_IMAGES_G;
+        pVia->xv_adaptors[i]->pImages = ImagesG;
+        pVia->xv_adaptors[i]->PutVideo = NULL;
+        pVia->xv_adaptors[i]->StopVideo = viaStopVideo;
+        pVia->xv_adaptors[i]->QueryBestSize = viaQueryBestSize;
+        pVia->xv_adaptors[i]->GetPortAttribute = viaGetPortAttribute;
+        pVia->xv_adaptors[i]->SetPortAttribute = viaSetPortAttribute;
+        pVia->xv_adaptors[i]->PutImage = viaPutImage;
+        pVia->xv_adaptors[i]->ReputImage = NULL;
+        pVia->xv_adaptors[i]->QueryImageAttributes = viaQueryImageAttributes;
         for (j = 0; j < numPorts; ++j) {
             viaPortPriv[j].dmaBounceBuffer = NULL;
             viaPortPriv[j].dmaBounceStride = 0;
@@ -758,12 +781,16 @@ viaSetupAdaptors(ScreenPtr pScreen, XF86VideoAdaptorPtr ** adaptors)
         usedPorts += j;
 
 #ifdef HAVE_DRI
-        viaXvMCInitXv(pScrn, viaAdaptPtr[i]);
+        viaXvMCInitXv(pScrn, pVia->xv_adaptors[i]);
 #endif
 
     } /* End of for */
     viaResetVideo(pScrn);
-    *adaptors = viaAdaptPtr;
+    if (!viaNativeVideoReady(pVia)) {
+        viaFreeAdaptors(pScrn);
+        return 0;
+    }
+    *adaptors = pVia->xv_adaptors;
     return XV_ADAPT_NUM;
 }
 
@@ -775,8 +802,10 @@ viaStopVideo(ScrnInfoPtr pScrn, pointer data, Bool exit)
 
     DBG_DD(ErrorF(" via_xv.c : viaStopVideo: exit=%d\n", exit));
 
+    if (!viaNativeVideoReady(pVia)) return;
     REGION_EMPTY(pScrn->pScreen, &pPriv->clip);
     ViaOverlayHide(pScrn);
+    if (!viaNativeVideoReady(pVia)) return;
     if (exit) {
         ViaSwovSurfaceDestroy(pScrn, pPriv);
         if (pPriv->dmaBounceBuffer)
@@ -797,11 +826,12 @@ viaSetPortAttribute(ScrnInfoPtr pScrn,
         Atom attribute, INT32 value, pointer data)
 {
     VIAPtr pVia = VIAPTR(pScrn);
-    vmmtr viaVidEng = (vmmtr) (pVia->MapBase + 0x200);
     viaPortPrivPtr pPriv = (viaPortPrivPtr) data;
     int attr, avalue;
 
     DBG_DD(ErrorF(" via_xv.c : viaSetPortAttribute : \n"));
+
+    if (!viaNativeVideoReady(pVia)) return BadAlloc;
 
     /* Color Key */
     if (attribute == xvColorKey) {
@@ -810,8 +840,8 @@ viaSetPortAttribute(ScrnInfoPtr pScrn,
         pPriv->colorKey = value;
         /* All assume color depth is 16 */
         value &= 0x00FFFFFF;
-        viaVidEng->color_key = value;
-        viaVidEng->snd_color_key = value;
+        VIASETREG(0x200 + offsetof(video_via_regs, color_key), value);
+        VIASETREG(0x200 + offsetof(video_via_regs, snd_color_key), value);
         REGION_EMPTY(pScrn->pScreen, &pPriv->clip);
         DBG_DD(ErrorF("  V4L Disable done  xvColorKey = %08lx\n", value));
 
@@ -850,7 +880,7 @@ viaSetPortAttribute(ScrnInfoPtr pScrn,
     (void)attr;
     (void)avalue;
 
-    return Success;
+    return viaNativeVideoReady(pVia) ? Success : BadAlloc;
 }
 
 static int
@@ -920,7 +950,7 @@ Flip(VIAPtr pVia, viaPortPrivPtr pPriv, int fourcc,
         unsigned long DisplayBufferIndex)
 {
     unsigned long proReg = 0;
-    unsigned count = 50000;
+    if (!viaNativeVideoReady(pVia) || DisplayBufferIndex > 1) return;
 
     if (pVia->ChipId == PCI_CHIP_VT3259
         && !(pVia->swov.gdwVideoFlagSW & VIDEO_1_INUSE))
@@ -932,8 +962,8 @@ Flip(VIAPtr pVia, viaPortPrivPtr pPriv, int fourcc,
         case FOURCC_RV15:
         case FOURCC_RV16:
         case FOURCC_RV32:
-            while ((VIAGETREG(HQV_CONTROL + proReg) & HQV_SW_FLIP)
-                    && --count);
+            if (!viaNativeVideoWait(pVia, HQV_CONTROL + proReg,
+                    HQV_SW_FLIP, 0, 0, 50000, FALSE)) return;
             VIASETREG(HQV_SRC_STARTADDR_Y + proReg,
                 pVia->swov.SWDevice.dwSWPhysicalAddr[DisplayBufferIndex]);
             VIASETREG(HQV_CONTROL + proReg, (VIAGETREG(HQV_CONTROL + proReg) & ~HQV_FLIP_ODD) | HQV_SW_FLIP | HQV_FLIP_STATUS);
@@ -941,8 +971,8 @@ Flip(VIAPtr pVia, viaPortPrivPtr pPriv, int fourcc,
         case FOURCC_YV12:
         case FOURCC_I420:
         default:
-            while ((VIAGETREG(HQV_CONTROL + proReg) & HQV_SW_FLIP)
-                    && --count);
+            if (!viaNativeVideoWait(pVia, HQV_CONTROL + proReg,
+                    HQV_SW_FLIP, 0, 0, 50000, FALSE)) return;
             VIASETREG(HQV_SRC_STARTADDR_Y + proReg,
                 pVia->swov.SWDevice.dwSWPhysicalAddr[DisplayBufferIndex]);
             if (pVia->VideoEngine == VIDEO_ENGINE_CME) {
@@ -1187,6 +1217,25 @@ viaPutImage(ScrnInfoPtr pScrn,
             drw_y, drw_w, drw_h);
 # endif
 
+    if (!viaNativeVideoReady(pVia)) return BadAlloc;
+#ifndef HAVE_DRI
+    if (!pPriv || !buf || !clipBoxes || !pDraw || !pScrn->currentMode ||
+        !viaFastVidCpy || width <= 0 || height <= 0 ||
+        width > VIA_MAX_XVIMAGE_X || height > VIA_MAX_XVIMAGE_Y ||
+        src_x < 0 || src_y < 0 || src_w <= 0 || src_h <= 0 ||
+        src_x > width - src_w || src_y > height - src_h ||
+        drw_w <= 0 || drw_h <= 0 || drw_x > 32767 - drw_w ||
+        drw_y > 32767 - drw_h) return BadValue;
+    switch (id) {
+    case FOURCC_YV12: case FOURCC_I420:
+        if ((width | height) & 1) return BadValue;
+        break;
+    case FOURCC_YUY2: case FOURCC_RV15: case FOURCC_RV16: case FOURCC_RV32:
+        break;
+    default: return BadMatch;
+    }
+#endif
+
     /* Find out which CRTC the surface will belong to */
     crtc = window_belongs_to_crtc(pScrn, drw_x, drw_y, drw_w, drw_h);
     if (!crtc) {
@@ -1208,8 +1257,11 @@ viaPutImage(ScrnInfoPtr pScrn,
             /*  Allocate video memory(CreateSurface),
              *  add codes to judge if need to re-create surface
              */
-            if ((pPriv->old_src_w != src_w) || (pPriv->old_src_h != src_h)) {
-                ViaSwovSurfaceDestroy(pScrn, pPriv);
+            if (pPriv->FourCC && (pPriv->FourCC != id ||
+                pVia->swov.overlayRecordV1.dwV1OriWidth != width ||
+                pVia->swov.overlayRecordV1.dwV1OriHeight != height)) {
+                viaStopVideo(pScrn, pPriv, TRUE);
+                if (!viaNativeVideoReady(pVia)) return BadAlloc;
             }
 
             if (Success != (retCode =
@@ -1319,6 +1371,7 @@ viaPutImage(ScrnInfoPtr pScrn,
 
                 DBG_DD(ErrorF("             : Flip\n"));
                 Flip(pVia, pPriv, id, pVia->dwFrameNum & 1);
+                if (!viaNativeVideoReady(pVia)) return BadAlloc;
             }
 
             pVia->dwFrameNum++;
@@ -1334,7 +1387,7 @@ viaPutImage(ScrnInfoPtr pScrn,
                     REGION_EQUAL(pScrn->pScreen, &pPriv->clip, clipBoxes)) {
                 DBG_DD(ErrorF(" via_xv.c : don't do UpdateOverlay! \n"));
                 viaXvError(pScrn, pPriv, xve_none);
-                return Success;
+                return viaNativeVideoReady(pVia) ? Success : BadAlloc;
             }
 
             pPriv->old_src_x = src_x;
@@ -1369,10 +1422,12 @@ viaPutImage(ScrnInfoPtr pScrn,
             if (!VIAVidUpdateOverlay(crtc, lpUpdateOverlay)) {
                 DBG_DD(ErrorF
                         (" via_xv.c : call v4l updateoverlay fail. \n"));
+                viaXvError(pScrn, pPriv, xve_general);
+                return BadAlloc;
             } else {
                 DBG_DD(ErrorF(" via_xv.c : PutImage done OK\n"));
                 viaXvError(pScrn, pPriv, xve_none);
-                return Success;
+                return viaNativeVideoReady(pVia) ? Success : BadAlloc;
             }
             break;
         }
@@ -1383,7 +1438,7 @@ viaPutImage(ScrnInfoPtr pScrn,
     }
     DBG_DD(ErrorF(" via_xv.c : PutImage done OK\n"));
     viaXvError(pScrn, pPriv, xve_none);
-    return Success;
+    return viaNativeVideoReady(pVia) ? Success : BadAlloc;
 }
 
 static int

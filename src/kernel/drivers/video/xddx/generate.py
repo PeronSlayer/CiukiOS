@@ -534,11 +534,11 @@ PATCHES += [('H1',
  ('H11',
   'xf86Cursors.c',
   '    cursor_info->UseHWCursor = xf86_use_hw_cursor;',
-  '    cursor_info->UseHWCursor = NULL; /* no X cursor resource registry */'),
+  '    cursor_info->UseHWCursor = xddx_crtc_use_cursor; /* borrowed native preflight */'),
  ('H12',
   'xf86Cursors.c',
   '\tcursor_info->UseHWCursorARGB = xf86_use_hw_cursor_argb;',
-  '        cursor_info->UseHWCursorARGB = NULL; /* borrowed native ARGB view */'),
+  '        cursor_info->UseHWCursorARGB = xddx_crtc_use_argb; /* borrowed native preflight */'),
  ('H13',
   'xf86Cursors.c',
   '    if (!crtc->cursor_shown && crtc->cursor_in_range)',
@@ -806,6 +806,10 @@ PATCHES += [('W3',
 PATCHES += [('H24', 'xf86Cursors.c',
     'xf86_config->cursor_image = xalloc (max_width * max_height * 4);',
     'xf86_config->cursor_image = xalloc (xddx_cursor_scratch_bytes(scrn, max_width, max_height, flags));')]
+
+PATCHES += [('H25', 'xf86Cursors.c',
+    'get_bit (src, stride, flags, xin, yin, ',
+    'xddx_cursor_get_bit (src, stride, flags, cursor_info->MaxHeight, xin, yin, ', 2)]
 
 SKIP = {'SHA256SUMS', 'UPSTREAM.json', 'PATCHES.md', 'NOTICE.txt', 'README.md'}
 FLAGS = {

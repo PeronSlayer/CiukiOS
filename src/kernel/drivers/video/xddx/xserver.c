@@ -431,6 +431,8 @@ __attribute__((weak)) bool xddx_3d_supported(void)
 { bool (*h)(void) = XDDX_HOOK(supported_3d); return h ? h() : false; }
 __attribute__((weak)) int xddx_resume_2d(ScrnInfoPtr scrn)
 { int (*h)(ScrnInfoPtr) = XDDX_HOOK(resume_2d); return h ? h(scrn) : -95; }
+__attribute__((weak)) int xddx_idle_2d(ScrnInfoPtr scrn)
+{ int (*h)(ScrnInfoPtr) = XDDX_HOOK(idle_2d); return h ? h(scrn) : -95; }
 __attribute__((weak)) bool xddx_driver_offscreen(void)
 { bool (*h)(void) = XDDX_HOOK(driver_offscreen); return h ? h() : false; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
@@ -478,8 +480,9 @@ CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
             uint32_t bytes = P->maps[i].bytes;
             if (!start || address < start || width / 8 > bytes || address - start > bytes - width / 8) continue;
             uint64_t physical = P->maps[i].physical + address - start;
-            const struct xddx_wait *w = NULL;
-            for (unsigned j = 0; j < P->driver->wait_count; j++)
+            const struct xddx_wait *(*resolve)(uint64_t, unsigned) = XDDX_HOOK(physical_wait);
+            const struct xddx_wait *w = resolve ? resolve(physical, width) : NULL;
+            for (unsigned j = 0; !w && j < P->driver->wait_count; j++)
                 if (physical >= P->pci.bar0 && physical - P->pci.bar0 == P->driver->waits[j].offset &&
                     width == P->driver->waits[j].width) w = &P->driver->waits[j];
             CARD32 value = 0xffffffffu;
@@ -735,14 +738,20 @@ int pci_device_cfg_read_u32(struct pci_device *dev, uint32_t *v, pciaddr_t o)
 {
     if (v) *v = 0;
     if (!P || !v || (o & 3) || o > 252) return 22;
+    uint32_t value = 0;
     /* fx-ddxintel: the host bridge (bus 0, device 0) through host_config_read. */
-    if (dev == &P->host_bridge && P->sv->host_config_read)
-        return P->sv->host_config_read(P->sv->ctx, (unsigned)o, v) ? 5 : 0;
-    if (dev == &P->dev && P->sv->config_read)
-        return P->sv->config_read(P->sv->ctx, (unsigned)o, v) ? 5 : 0;
+    if (dev == &P->host_bridge && P->sv->host_config_read) {
+        if (P->sv->host_config_read(P->sv->ctx, (unsigned)o, &value)) return 5;
+        *v = value; return 0;
+    }
+    if (dev == &P->dev && P->sv->config_read) {
+        if (P->sv->config_read(P->sv->ctx, (unsigned)o, &value)) return 5;
+        *v = value; return 0;
+    }
     for (struct pci_catalogue *c=P->pci_devices; c; c=c->next) if (dev == &c->dev) {
-        int e=P->sv->pci_read ? P->sv->pci_read(P->sv->ctx, dev->bus, dev->dev, dev->func, (unsigned)o, v) : -19;
+        int e=P->sv->pci_read ? P->sv->pci_read(P->sv->ctx, dev->bus, dev->dev, dev->func, (unsigned)o, &value) : -19;
         if (e && !P->fault) P->fault="pci_read_failed";
+        if (!e) *v = value;
         return e ? 5 : 0;
     }
     return 19;
@@ -987,7 +996,24 @@ pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
         if (!xf86NameCmp(name, *m)) return (pointer)1;
     return NULL;
 }
-void xf86CollectOptions(ScrnInfoPtr pScrn, pointer extraOpts) { pScrn->options = P; }
+#include "xf86Optrec.h"
+pointer xf86NewOption(char *name, char *value)
+{
+    if(!name || strlen(name)>255 || (value && strlen(value)>4095))return NULL;
+    size_t names=strlen(name)+1, values=value?strlen(value)+1:0;
+    XF86OptionPtr o=xcalloc(1,sizeof(*o)+names+values);
+    if(!o)return NULL;
+    o->opt_name=(char *)(o+1);memcpy(o->opt_name,name,names);
+    if(value){o->opt_val=o->opt_name+names;memcpy(o->opt_val,value,values);}
+    return o;
+}
+void xf86CollectOptions(ScrnInfoPtr pScrn, pointer extraOpts)
+{
+    struct xddx_screen *s=xddx_screen(pScrn);
+    if(!s)return;
+    s->extra_options=extraOpts;
+    pScrn->options=P;
+}
 pointer xf86FindOption(pointer options, const char *name) { return NULL; }
 void xf86MarkOptionUsedByName(pointer options, const char *name) {}
 /* ValueUnion's Bool member is named `bool`; all members share offset 0. */
@@ -1002,6 +1028,9 @@ static const char *option_value(const char *name)
 {
     for (unsigned i = 0; P && i < P->option_count; i++)
         if (!xf86NameCmp(P->options[i].name, name)) return P->options[i].value ? P->options[i].value : "";
+    if(P && P->alloc_owner && P->alloc_owner<=XDDX_MAX_SCREENS)
+        for(XF86OptionPtr o=P->screens[P->alloc_owner-1].extra_options;o;o=o->list.next)
+            if(!xf86NameCmp(o->opt_name,name))return o->opt_val?o->opt_val:"";
     return NULL;
 }
 static int number(const char *s, int *out)
@@ -1779,6 +1808,10 @@ struct pci_device *pci_device_next(struct pci_device_iterator *i)
     while (i->index < 512) {
         int e=P->sv->pci_at(P->sv->ctx,i->index++,&f);
         if (e) { if (e != -2 && !P->fault) P->fault="pci_catalogue_failed"; return NULL; }
+        if (f.device > 31 || f.function > 7 || f.vendor_id == 0xffff) {
+            if (!P->fault) P->fault="pci_catalogue_invalid";
+            return NULL;
+        }
         if (i->slot) {
             struct pci_slot_match *m=&i->by_slot;
             if ((m->domain != PCI_MATCH_ANY && m->domain != 0) ||
@@ -1809,6 +1842,37 @@ struct pci_device *pci_device_next(struct pci_device_iterator *i)
     return NULL;
 }
 void pci_iterator_destroy(struct pci_device_iterator *i) { xfree(i); }
+/* libpciaccess common_iterator.c: exact-slot lookup is a slot iterator;
+ * returned devices outlive it. The shared catalogue owns their allocation. */
+struct pci_device *pci_device_find_by_slot(uint32_t domain, uint32_t bus, uint32_t dev, uint32_t func)
+{
+    if (!P || !P->sv->pci_at || domain || bus > 255 || dev > 31 || func > 7) return NULL;
+    struct pci_device_iterator i = {.slot = true, .by_slot = {.domain=domain, .bus=bus, .dev=dev, .func=func}};
+    return pci_device_next(&i);
+}
+struct pci_device *pci_device_get_parent_bridge(struct pci_device *dev)
+{
+    if (!P || !dev || dev->domain || !dev->bus || !P->sv->pci_at || !P->sv->pci_read) return NULL;
+    bool known = dev == &P->dev;
+    for (struct pci_catalogue *c=P->pci_devices; c; c=c->next) if (dev == &c->dev) known = true;
+    if (!known) return NULL;
+    struct pci_device_iterator i = {.by_id = {.vendor_id=PCI_MATCH_ANY, .device_id=PCI_MATCH_ANY,
+        .subvendor_id=PCI_MATCH_ANY, .subdevice_id=PCI_MATCH_ANY, .device_class=0x060400, .device_class_mask=0xffff00}};
+    struct pci_device *bridge, *parent = NULL;
+    while ((bridge = pci_device_next(&i))) {
+        uint32_t buses = 0;
+        if (pci_device_cfg_read_u32(bridge, &buses, 0x18)) return NULL;
+        unsigned primary = buses & 255, secondary = buses >> 8 & 255, subordinate = buses >> 16 & 255;
+        if (primary != bridge->bus || secondary <= primary || subordinate < secondary) {
+            if (!P->fault) P->fault = "pci_bridge_invalid";
+            return NULL;
+        }
+        if (secondary != dev->bus) continue;
+        if (parent) { if (!P->fault) P->fault = "pci_parent_ambiguous"; return NULL; }
+        parent = bridge;
+    }
+    return P->fault ? NULL : parent;
+}
 int pci_device_cfg_write_u8(struct pci_device *dev, uint8_t v, pciaddr_t o)
 {
     if(!P || o>255) return 22;
@@ -1906,6 +1970,13 @@ pointer LoadSubModule(pointer mod, const char *name, const char **paths, const c
 void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}
 /* EXA registration, sync markers and pixmap offsets: exa.c; the linear
  * offscreen manager: fbman.c (fx-ddxchrome, shared since fx-xddxinteg). */
+int *xddx_errno_location(void);
+/* File-backed Linux mappings have no native provider. Private entry points
+ * preserve hosted libc/sanitizer mappings and the per-instance errno slot. */
+void *xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
+{ *xddx_errno_location()=38; return (void *)-1; }
+int xddx_munmap(void *address, size_t bytes)
+{ *xddx_errno_location()=38; return -1; }
 Bool xf86IsPc98(void) { return FALSE; }
 void xf86ShowClocks(ScrnInfoPtr scrn, MessageType from) {}
 void xf86GetClocks(ScrnInfoPtr scrn, int num, Bool (*clock)(ScrnInfoPtr,int),

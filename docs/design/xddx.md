@@ -1141,6 +1141,60 @@ The primary-source/lifecycle/KMS rationale and current gates are in
 [radeon-ddx-port.md](radeon-ddx-port.md); host evidence and exact provider
 interfaces are recorded in build/codex/ddxradeon-report.md.
 
+## OpenChrome continuation on the unified server
+
+The source-only OpenChrome recipe uses the single `server_sources()`
+composition. Its target audit compiles the server with `server_flags()` and
+`server_includes()` and the driver with its own configuration and
+`SECTION_FLAGS`; no driver configuration reaches the server. The ordinary
+undefined-symbol allowlist and missing-platform-boundary refusal still apply.
+See [the OpenChrome contract](openchrome-ddx-port.md) for scope and evidence.
+
+Shared additions are read-only exact-slot/PCI-parent discovery over the
+existing catalogue, real BDF input in the private `xddx_pci` record, per-run
+entity primary-init state, driver-default Option records, and the CRTC cursor
+image/color/reload/finalization service. ARGB conversion follows the pinned
+`xf86Cursors.c` bit layout. Mono-only CRTCs allocate no ARGB surface: the
+Rage 128 model retains its 256 KiB arena and both cursor/acceleration caps.
+The unified pinned CRTC ARGB helpers and their registration remain covered
+by the configuration comparison's existing cursor exceptions; core cursor
+records retain their offsets. Generation cleanup releases the CRTC cursor
+registration before the ordinary cursor cleanup, making driver fini plus
+server cleanup safe.
+
+`xddx_hooks.physical_wait(address, width)` optionally resolves a validated
+mapped read to a stable wait record before the existing BAR0-relative table.
+This lets a VIA port supervise its actual BAR1 status aperture without
+mislabeling BAR0 (its framebuffer). The existing bounded supervisor and fault
+exclusion apply unchanged; the original OpenChrome H2/H5 sync callbacks are
+tested against busy status on BAR1. A synthesized loop-exit value after a
+timeout never proves idle or releases a display/DRM owner.
+
+The native file-backed mapping entries fail with ENOSYS; their names and errno
+storage are private to xddx and cannot interpose hosted sanitizer/libc mmap.
+The unified `shadowUpdatePackedWeak` returns the checked packed updater;
+`shadowSetup` requires a complete Screen and real damage registration. Native
+file mappings remain explicitly unavailable.
+No DRI/KMS/XvMC provider or OpenChrome ownership admission is implied.
+
+
+## Checked EXA 3D handoff and failure retention
+
+The pinned `exa.h` distinguishes a driver marker from full hardware idle.
+Following the [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+EXA-only handoff uses the shared MarkSync/WaitMarker path, then requires the
+port's optional `idle_2d(ScrnInfoPtr)` hook to prove bounded whole-engine idle
+while ACTIVE. No hook means refusal; supported_3d and gpu_quiesce remain
+required. Fault, timeout or postcondition failure leaves the state ACTIVE.
+This hook is private to the shared server; it does not create an owner or
+admit any port. Existing XAA handoff retains its Sync contract.
+
+Shared EXA calls refuse away/borrowed states. Failed marker publication/wait
+retains pending state, a sticky per-screen failure flag and the EXA record;
+clearing the fault does not authorize reuse or Fini. A successful Fini drains
+pending work before detaching the record. Driver teardown must perform that
+drain before freeing any storage that WaitMarker reads. MarkSync remains
+optional and WaitMarker mandatory, with the exact pinned ExaDriverRec layout.
 ## Native scanline image uploads (fx-ddxmga round 7)
 
 Native image upload also dispatches registered XAA scanline image callbacks
@@ -1231,3 +1285,65 @@ The source authority is the retained [server 1.7.7 archive](https://www.x.org/re
 is contextual (version 1.9.3); it does not override the pinned declarations.
 This conflict resolution does not change Radeon runtime admission or the
 outstanding DRM/KMS provider contract in radeon-ddx-port.md.
+## DDX integration: EXA ownership and pinned offscreen areas
+
+Keep OpenChrome's checked EXA handoff, physical-aperture waits and sticky
+sync failures together with MGA's pinned offscreen allocation/image upload
+and Intel's shared GC services, each once in the shared server. Before
+saving or freeing offscreen areas during Fini, the existing usable/pending
+check must succeed after WaitSync. An unsuccessful wait retains both the
+EXA record and its areas; clearing the transport fault does not authorize
+teardown. Successful teardown saves/frees areas before detaching the record.
+
+Research: [pinned X server 1.7.7 release](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+`exa/exa.c:1037–1084` and `exa/exa_offscreen.c:55–70`, inspected from the local
+exact archive: upstream Fini is a no-op, and CPU reliance on offscreen bytes
+requires completed drawing. The save-before-free contract comes from the
+latter file. The added native Fini cleanup is Ciuki glue, preserving its
+checked completion boundary. The [X.Org lifecycle description](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+(version 1.9.3; pinned 1.7.7 decides ABI) requires generation/VT restoration.
+No runtime admission or additional hardware capability follows from resolving
+these integration conflicts. The host fixture combines failed-sync retention
+with live offscreen areas and retains all previous ownership/upload cases.
+
+MGA's legacy register-model VT fixture must still exercise restoration and
+release-proof retry, but report the retained EXA synchronization error when
+a final wait already failed. Its legacy (non-physical-transport) LeaveVT path
+restores the mode and reaches AWAY while returning EIO; it does not establish
+EXA recovery. Keep the XAA success expectation and all existing timeout,
+pixel, allocation and cleanup checks. Physical-owner recovery/admission is
+outside this integration correction. Compared with the pinned
+[MGA 2.0.1 release](https://www.x.org/releases/individual/driver/xf86-video-mga-2.0.1.tar.xz),
+`src/mga_driver.c:3715–3733` restores/locks VGA during LeaveVT;
+`src/mga_exa.c:749–761` waits for FIFO and idle. The native shared error
+retention augments these unchanged release sequences.
+
+## Radeon integration round 3
+
+Resolve the OpenChrome/Radeon overlap once in the common server. Keep the
+checked pinned cursor algorithms in cursors.c, including retained uploads,
+mixed heads and bounded mono scratch. Extend their native boundary to both
+32/64 square cursor geometries already supported by the presenter, and
+interpret planar source/mask buffers with the presenter's whole-plane layout.
+The incoming OpenChrome pixel/format/VT/OOM fixture and the Radeon mixed-head,
+retention and fault fixture must both pass; a retained upload may have a
+different pointer while preserving all bytes. Native borrowed cursor predicates reject unsupported VT/fault, dimensions
+and transforms without retaining X cursor resources. Hidden reload does no
+hardware work; visible reload replays one upload. Detach clears the previous
+ARGB upload type before a later mono registration. Keep one damage/shadow implementation; shadowUpdatePackedWeak exposes
+the checked packed updater, while an incomplete Screen still refuses setup.
+
+Keep the per-instance xddx_errno_location slot and native file-backed
+mmap/munmap refusal with ENOSYS. No second process-global errno or libc mmap
+symbol is introduced. OpenChrome's tests must check the same instance slot
+and the real shadow capability. Retain both sides' configuration coverage
+using the function names actually present in the selected cursor code.
+
+Source authority: the exact [X server 1.7.7 archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+`hw/xfree86/modes/xf86Cursors.c` conversion/init/reload and
+`hw/xfree86/ramdac/xf86HWCurs.c` realization. The latter realizes format 0
+as two whole planes; adapt the conversion view explicitly, retaining pristine
+inputs and documenting the change in PATCHES.md. The online
+[DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+is contextual (1.9.3), not the pinned ABI. Shared service resolution grants
+no Radeon/OpenChrome owner or DRM/KMS admission.

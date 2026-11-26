@@ -59,7 +59,40 @@ static unsigned long xddx_cursor_scratch_bytes(ScrnInfoPtr scrn, int width, int 
      * consume two bits per pixel; conversion/ARGB heads need four bytes. */
     return needs_argb ? (unsigned long)width * height * 4 : (unsigned long)width * height / 4;
 }
+/* Native preflight borrows the cursor only for this call; no X resource
+ * reference or devPrivates are installed. */
+static Bool xddx_crtc_use_cursor(ScreenPtr screen, CursorPtr cursor)
+{
+    if (!screen || screen->myNum < 0 || screen->myNum >= MAXSCREENS ||
+        !cursor || !cursor->bits) return FALSE;
+    ScrnInfoPtr scrn = xf86Screens[screen->myNum];
+    if (!cursor_ready(scrn, FALSE)) return FALSE;
+    xf86CursorInfoPtr info = XF86_CRTC_CONFIG_PTR(scrn)->cursor_info;
+    return info && cursor->bits->width && cursor->bits->height &&
+        cursor->bits->width <= info->MaxWidth && cursor->bits->height <= info->MaxHeight;
+}
+#ifdef ARGB_CURSOR
+static Bool xddx_crtc_use_argb(ScreenPtr screen, CursorPtr cursor)
+{
+    return xddx_crtc_use_cursor(screen, cursor) &&
+        cursor_ready(xf86Screens[screen->myNum], TRUE);
+}
+#endif
+static CARD8 xddx_cursor_get_bit(CARD8 *, int, int, int, int, int, Bool);
 #include "gen/xf86Cursors.c.inc"
+
+/* The native presenter also accepts two whole planes (Interleave0).
+ * Keep pinned interleaved decoding for every other format. */
+static CARD8 xddx_cursor_get_bit(CARD8 *image, int stride, int flags, int height, int x, int y, Bool mask)
+{
+    if (!(flags & (HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1 |
+        HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_8 | HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16 |
+        HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_32 | HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64))) {
+        stride /= 2;
+        if (mask != !!(flags & HARDWARE_CURSOR_SWAP_SOURCE_AND_MASK)) image += stride * height;
+    }
+    return get_bit(image, stride, flags, x, y, mask);
+}
 
 static void xf86_set_cursor_colors(ScrnInfoPtr scrn, int bg, int fg)
 {
@@ -80,7 +113,9 @@ static void xf86_load_cursor_image(ScrnInfoPtr scrn, unsigned char *image)
     struct xddx_native_cursor *s = find_cursor(scrn);
     if (!s || !image || !cursor_ready(scrn, FALSE)) return;
     Bool was_argb = s->argb_valid;
-    memmove(s->mono, image, sizeof(s->mono)); s->mono_valid = TRUE; s->argb_valid = FALSE;
+    xf86CursorInfoPtr info = XF86_CRTC_CONFIG_PTR(scrn)->cursor_info;
+    memmove(s->mono, image, (unsigned)info->MaxWidth * (unsigned)info->MaxHeight / 4);
+    s->mono_valid = TRUE; s->argb_valid = FALSE;
     xddx_xf86_load_cursor_image_core(scrn, s->mono);
     if (was_argb && s->colours_valid && !xddx_current->fault)
         xddx_xf86_set_cursor_colors_core(scrn, s->bg, s->fg);
@@ -90,7 +125,8 @@ static void xf86_load_cursor_argb(ScrnInfoPtr scrn, CursorPtr cursor)
     struct xddx_native_cursor *s = find_cursor(scrn);
     if (!s || !s->argb || !cursor || !cursor->bits || !cursor->bits->argb || !cursor_ready(scrn, TRUE)) return;
     unsigned w = cursor->bits->width, h = cursor->bits->height;
-    if (!w || !h || w > 64 || h > 64) return;
+    xf86CursorInfoPtr info = XF86_CRTC_CONFIG_PTR(scrn)->cursor_info;
+    if (!w || !h || w > (unsigned)info->MaxWidth || h > (unsigned)info->MaxHeight) return;
     memmove(s->argb, cursor->bits->argb, w * h * sizeof(CARD32));
     s->width = w; s->height = h; s->argb_valid = TRUE; s->mono_valid = FALSE;
     XddxCursorBits bits = {.width = w, .height = h, .argb = s->argb};
@@ -114,10 +150,17 @@ void xf86_reload_cursors(ScreenPtr screen)
     if (!s || !cursor_ready(scrn, s->argb_valid)) return;
     xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);
     Bool visible = cfg->cursor_on;
+    if (!visible) return;
     /* Reload using the new CRTC configuration without exposing a hidden
      * cursor. HideCursor clears cursor_on, so restore only after positioning. */
     xf86_hide_cursors(scrn);
+    /* Recolour mono heads before the one replayed upload. Suppress the
+     * retained bitmap during this stage so ARGB-only heads are not uploaded
+     * once for recolour and then again for the image itself. */
+    Bool mono_valid = s->mono_valid;
+    s->mono_valid = FALSE;
     if (s->colours_valid) xf86_set_cursor_colors(scrn, s->bg, s->fg);
+    s->mono_valid = mono_valid;
     if (s->mono_valid) xf86_load_cursor_image(scrn, s->mono);
     else if (s->argb_valid) {
         XddxCursorBits bits = {.width = s->width, .height = s->height, .argb = s->argb};
@@ -140,6 +183,9 @@ void xddx_cursors_detach(ScrnInfoPtr scrn)
     if (screen && screen->cursor == cfg->cursor_info) screen->cursor = NULL;
     xfree(cfg->cursor_image); xfree(cfg->cursor_info);
     cfg->cursor_image = NULL; cfg->cursor_info = NULL; cfg->cursor = NULL;
+    /* A later mono registration must not inherit the previous ARGB upload
+     * type and skip its colour callbacks. */
+    for (int c = 0; c < cfg->num_crtc; c++) cfg->crtc[c]->cursor_argb = FALSE;
     xfree(s->argb);
     xfree(s);
 }
@@ -159,7 +205,7 @@ void xf86_cursors_fini(ScreenPtr screen)
 }
 Bool xf86_cursors_init(ScreenPtr screen, int width, int height, int flags)
 {
-    if (!screen || screen->myNum < 0 || screen->myNum >= MAXSCREENS || width != 64 || height != 64) return FALSE;
+    if (!screen || screen->myNum < 0 || screen->myNum >= MAXSCREENS || (width != 32 && width != 64) || height != width) return FALSE;
     ScrnInfoPtr scrn = xf86Screens[screen->myNum];
     if (!cursor_ready(scrn, !!(flags & HARDWARE_CURSOR_ARGB)) || find_cursor(scrn)) return FALSE;
     xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);

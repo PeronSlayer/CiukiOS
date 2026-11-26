@@ -55,7 +55,13 @@ int main(void)
     a->rotation = RR_Rotate_90; assert(!xf86_cursors_init(&screen, 64, 64, flags)); a->rotation = RR_Rotate_0;
     assert(xf86_cursors_init(&screen, 64, 64, flags));
     xf86CursorInfoPtr info = cfg->cursor_info;
-    assert(info && instance.screens[0].cursor == info && !info->UseHWCursor && !info->UseHWCursorARGB);
+    assert(info && instance.screens[0].cursor == info && info->UseHWCursor && info->UseHWCursorARGB);
+    XddxCursorBits probe_bits = {.width=64,.height=64};
+    struct _CursorStub probe = {.bits=&probe_bits};
+    assert(info->UseHWCursor(&screen,&probe) && info->UseHWCursorARGB(&screen,&probe));
+    assert(!cfg->cursor); /* native preflight retains no X cursor resource */
+    probe_bits.width=65;
+    assert(!info->UseHWCursor(&screen,&probe) && !info->UseHWCursorARGB(&screen,&probe));
     assert(!xf86_cursors_init(&screen, 64, 64, flags));
     CARD8 mono[1024] = {0x0b};
     info->SetCursorPosition(&scrn, 1, 1); info->ShowCursor(&scrn);

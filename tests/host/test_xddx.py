@@ -111,7 +111,9 @@ KERNEL_RECIPES = ('drivers/video/s3virge/build.py', 'drivers/video/vesa/build.py
 CONFIGURATION_DEPENDENT = {'XAACreateInfoRec', 'xf86CreateCursorInfoRec', 'xddx_cursor_load_argb',
                            'xddx_cursor_decide', 'cursor_record', 'xddx_xf86_cursors_init_core',
                            'xf86_crtc_convert_cursor_to_argb', 'xf86_load_cursor_argb',
-                           'xf86_load_cursor_image', 'xf86_reload_cursors'}
+                           'xf86_load_cursor_image', 'xf86_reload_cursors',
+                           # Native ARGB preflight is referenced only by the Render cursor core.
+                           'xddx_crtc_use_argb'}
 
 
 def quiet(argv, **kwargs):

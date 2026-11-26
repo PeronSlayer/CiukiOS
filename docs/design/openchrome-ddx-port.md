@@ -1,5 +1,336 @@
 # OpenChrome 0.6.0 DDX platform contract
 
+## Round 8 EXA ownership and pending teardown
+
+Checked the [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and the pinned server's `include/exa.h:547–576`: MarkSync is optional,
+WaitMarker is required, and a marker denotes completion of earlier rendering,
+not necessarily whole-engine idle. The online 1.7.7 EXA source fetch failed;
+the authenticated cached 1.7.7 archive (exa.c:1037–1087) and local headers
+control actual behavior/signatures. Its exaDriverFini is a no-op; the native
+server deliberately adds a final pending wait. Keep the original
+OpenChrome marker and full-idle predicates; no new register sequence.
+
+Extend the single shared server handoff for EXA with an optional per-port
+`idle_2d(ScrnInfoPtr)` hook. EXA handoff requires this checked, bounded,
+chip-specific whole-engine idle postcondition in addition to MarkSync/
+WaitMarker, supported_3d and the existing GPU-owner stop/resume capability.
+The default refuses. Run it while ACTIVE, after marker completion, before
+publishing BORROWED_3D. Any error, transport fault or timeout retains ACTIVE.
+Existing XAA admission remains unchanged. A private VIA adapter provides
+its already checked release idle predicate for future boundary wiring; this
+does not supply the missing generation-checked VIA owner or enable admission.
+
+Shared EXA marker publication/wait/finish must refuse foreign VT/3D access.
+A failed MarkSync or WaitMarker keeps pending state and quarantines that
+screen's EXA record across fault clearing. Fini cannot detach a record whose
+wait failed. Only a proven owner recovery/new generation may retire it.
+Callbacks' void return is not completion proof. This is platform failure
+propagation, not a change to the pinned EXA record or public SDK ABI.
+
+The release's viaExitAccel frees the sync BO before calling exaDriverFini;
+the native server's added pending wait makes that ordering unsafe. Drain and
+finish EXA while command/VQ/marker storage is still live, before releasing
+any engine resource. On a pending wait failure
+retain every resource and latch the private acceleration quarantine; do not
+let a later whole-engine idle answer hide that failure. Preserve successful
+release order after this precondition. Read-only Resource Kit wrkc24_3.htm,
+Display Driver Overview, supports generic initialization fallback; it does
+not establish a VIA stop/reset sequence. Production admission remains refused.
+
+## Round 7 checked EXA completion
+
+The authenticated [OpenChrome 0.6.0 release](https://www.x.org/releases/individual/driver/xf86-video-openchrome-0.6.0.tar.bz2)
+`via_exa.c:478–528` returns from a void engine sync after MAXLOOP and reads
+the AGP marker through a non-volatile, unbounded loop. Preserve the original
+chipset-specific queue-then-idle predicates and unsigned marker wrap test.
+Bound each sync transaction by the shared engine deadline and an independent
+iteration limit; check the shared transport fault after every status read.
+An answer synthesized to unwind an upstream loop cannot establish idle.
+Require the checked transport and clock, refuse foreign VT/3D ownership, and
+retain acceleration resources on failed sync/exit. A private acceleration
+quarantine survives clearing the server fault; only the future owner recovery
+provider can authorize reuse. Screen/video operations must respect it too.
+
+Marker polling requires a live, mapped, aligned sync BO and reloads its word
+with volatile semantics. The completion comparison stays exactly the release's
+unsigned subtraction against `1 << 24`, including rollover. Missing storage,
+stalled progress, missing clock and elapsed/iteration exhaustion fail closed.
+Marker completion is a fence observation, not a full GPU idle/DRM stop proof.
+Do not enable native AGP/DRI or EXA 3D handoff merely because this wait is now
+bounded. Those still need shared providers and generation-checked ownership.
+
+Apply the same checked engine predicates (excluding the 3D busy bits as in
+the release) before PCI command writes. Validate the complete CPU packet
+stream first: header-1 address/value pairs, header-2 selector/payload and the
+release's vertex-data exception. Reject truncated or unknown packets before
+any write, and stop immediately on checked access failure. Preserve selector,
+payload and register-write order for valid packets. Discard the failed CPU
+batch while retaining its storage and GPU BOs; fault/quarantine prevents
+resubmission. This parser is for the DDX's private generated batches, not an
+untrusted DRM command verifier or admission of the missing AGP provider.
+
+Native CloseScreen must recheck screen/fault/quarantine state after video
+exit, acceleration exit and VT restore, before proceeding to the next release
+stage. The upstream void callbacks cannot communicate failed stop by return
+value. In particular a failed EXA exit must retain the front BO and maps as
+well as VQ/sync/command resources. Screen-resource operations and close
+refuse away/3D state before any access. These local stop guards do not supply
+the missing production owner recovery or qualify the complete VT lifecycle.
+
+The source audit also finds that release `viaAccelMarkSync_H6` programs
+`VIA_REG_DSTBASE_M1` from `curMarker >> 3`, whereas H2 uses `markerOffset >> 3`.
+Keep this release code unchanged and unadmitted pending upstream-source and
+DRM-owner qualification of the H6 destination address. Host marker-wait tests
+write the modeled BO directly and do not establish that either engine really
+executes its AGP marker blit, raises an IRQ or stops DMA.
+
+The [X.Org DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+provides generation/VT requirements (the publication is 1.9.3; the pinned
+1.7.7 source controls signatures). Read-only Resource Kit `wrkc24_3.htm`,
+Display Driver Overview, supports common software drawing and generic display
+fallback after initialization failure, but supplies no VIA stop/reset proof.
+No new hardware register sequence or successful missing service is introduced.
+
+## Round 6 checked overlay transport
+
+The authenticated release's `via_xv_overlay.c` waits directly on volatile
+BAR1 pointers, continues after several exhausted 50,000-read loops, and has
+unbounded VBI/HQV-idle loops. `via_xv.c` also accesses the video register
+struct directly and returns success after an overlay update fails. Compare
+the [release archive](https://www.x.org/releases/individual/driver/xf86-video-openchrome-0.6.0.tar.bz2)
+with the [X.Org lifecycle and Xv contract](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The latter publication describes 1.9.3; pinned 1.7.7 controls signatures.
+The Resource Kit `wrkc24_3.htm` Display Driver Overview supports software
+drawing/fallback, and supplies no VIA register recovery sequence.
+
+Route video register accesses through shared checked 32-bit MMIO. Preserve
+the release's offsets, masks, ordered writes, secondary-HQV choice and
+retry writes. Bound each overlay wait by its original attempt limit (50,000
+where specified), plus the shared engine time budget; bound previously
+unbounded loops too. A retry write must not restart the time budget. Refuse
+an absent clock/checked transport, away VT or 3D borrow. Inspect the fault
+latch after every access: a supervisor's synthetic loop-ending value never
+proves completion. An exhausted wait latches timeout and retains live SW/HQV
+BOs for owner recovery. Never report a successful flip/update or free their
+backing after a failed stop. Keep generic rendering fallback available.
+
+Make the CPU register buffer fallible and generation-owned, validate its
+cursor before any indexing and stop flushing on the first access failure.
+Successful hide must drain its command-fire bits and require the release's
+HQV-idle/flip-clear predicates before surface destruction; these local
+predicates are not a DRM/DMA stop proof. Adaptor registration and
+full DMA/DRI/owner recovery still require shared providers and full lifecycle
+qualification before admission. Do not add a private server or successful
+placeholder for those providers.
+
+Native video save/restore uses the original 256-byte register image and
+ordered per-field restores through checked MMIO; partial saves are invalid.
+Adaptor pointers belong to each VIARec, port/DevUnion/list allocation failures
+unwind unpublished records, and successful exit clears every pointer and the
+CPU register buffer. PutImage validates inputs and propagates actual flip or
+update refusal. Surface replacement stops the old video first. Compare
+allocation geometry against `dwV1OriWidth/Height`, since the release mutates
+SWDevice source dimensions while clipping. Merely allocating a surface must
+not set VIDEO_SWOV_ON. A failed stop retains BOs and adaptor records even
+after the server fault is cleared; only owner recovery may resolve that state.
+The host fixture calls the real copy/flip/update paths for six formats, but
+the common Xv service's lack of client dispatch still blocks runtime use.
+
+Owner integration must also close a shared handoff gap: `xddx_sync` already
+dispatches EXA, but `xddx_handoff_3d` still requires an XAA Sync callback.
+The shared owner lane must admit an EXA-only screen through its real
+MarkSync/WaitMarker path, with a checked idle postcondition and fault refusal,
+before setting BORROWED_3D. OpenChrome's void `viaAccelSync` has a MAXLOOP exit
+and its AGP marker path waits on mapped memory; neither return nor marker
+storage alone proves idle. Keep the current missing-capability refusal until
+the generation-checked VIA stop/resume provider and these original EXA/DRI
+wait semantics are qualified. No false supported_3d hook is introduced here.
+
+## Round 5 native screen-resource transaction
+
+The pinned release's `via_xf86crtc_resize` frees the replacement front BO on
+failure without restoring the root pixmap or any CRTC already programmed to
+that BO. Its shadow branch also frees the old pixels before success. The
+[X.Org DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+requires mode/VT restoration and per-generation ownership; the native server
+has no Shadow/Damage provider (`shadowSetup` refuses). Refuse a requested
+shadow screen before allocating or programming anything, rather than silently
+dropping the requested shadow path. DRI/KMS resize remains upstream and
+unadmitted until the shared provider exists.
+
+For native UMS resize, validate the screen, dimensions and callbacks before
+allocation. Keep the old BO, root header, dimensions and pitch until a new BO
+is allocated/mapped and the header accepted. Drain the actual EXA engine
+before changing a live front buffer, and verify the original chipset-specific
+idle predicate after the void sync routine returns: exhausting its MAXLOOP
+bound is not proof of idle. A still
+busy status latches timeout before any header or scanout change. Resize is
+permitted only in the active 2D state, never during a 3D borrow.
+Use the driver's original CRTC callbacks through the shared mode service. On
+failure restore the old software header
+and retry the old modes; free the replacement only when every attempted CRTC
+has restored successfully. A transport/restore failure retains both BOs and
+latches a fault. No subsequent resize or CloseScreen may release the retained
+BO: generation-checked owner stop/restore recovery is still required before
+runtime admission. No fabricated idle or successful restore is acceptable.
+
+Front-buffer pitch must describe complete pixels as well as the driver's
+16-byte row alignment. In particular RGB888 needs a multiple of 48 bytes;
+rounding to 16 alone and truncating `pitch / 3` loses bytes on every row.
+ScreenInit and resize use the actual BO pitch. Root resource creation always
+reinstalls its wrapper after the chained callback, including a failure, and
+rejects absent front/shadow storage before publishing a pixel pointer.
+
+The release notes explicitly list early-chip hardware cursor support as
+unimplemented. Upstream subsequently tried mono support in commit
+`9dec320b2868a42765bc9467970b8372a3fd2897` and reverted it in
+`0f5de30afc448aa6b0c231d1104f3fc4baeb307c` on the same day
+([author's patch announcement](https://mail-archive.com/openchrome-devel%40lists.freedesktop.org/msg03326.html),
+[revert announcement](https://mail-archive.com/openchrome-devel%40lists.freedesktop.org/msg03327.html)).
+These sources do not qualify that path; retain explicit software fallback.
+The Resource Kit Display Driver Overview (`wrkc24_3.htm`, read-only) supports
+common software drawing and fallback after failed initialization. It does not
+provide a VIA-specific recovery implementation.
+
+The same BO audit covers Xv's `CreateSurface`/`AddHQVSurface` allocation
+transaction. Keep upstream FOURCC pitches, plane offsets, HQV address registers
+and buffer counts. Reject unknown formats, zero/odd planar dimensions and
+overflow before allocation; refuse XvMC without DRI. Check maps before fills.
+`ViaYUVFillBlack` must treat its length as bytes, fill exactly the allocated
+surface BO, and never write the release's two bytes per one-byte count. A
+failed second BO allocation/map unwinds both unpublished BOs and metadata.
+Do not replace an existing live surface implicitly; the caller must stop and
+destroy it first. Destruction clears BO pointers and is idempotent. An access
+failure while publishing HQV addresses retains both BOs and marks the private
+surface quarantined; native screen operations and surface destruction refuse
+release pending owner stop/restore recovery. This qualifies allocation and
+retention, not the Xv dispatch, DMA, overlay waits or the unavailable XvMC
+provider, which still block admission.
+
+## Round 4 BO and cursor lifetime contract
+
+The [pinned release](https://www.x.org/releases/individual/driver/xf86-video-openchrome-0.6.0.tar.bz2)
+controls allocation and register sequences. Its `umsCreate` puts the linear
+interval after the framebuffer area, leaving no bytes for the subsequent
+front-buffer BO in the non-DRI path. In CiukiOS's native EXA profile there
+are no independently allocated X pixmaps: initialize the shared nonmoving
+linear manager over the measured `[FBFreeStart, FBFreeEnd)` interval instead.
+The front buffer is allocated first; VQ, sync and cursor BOs then occupy
+disjoint allocations. Validate bpp, aperture and interval before division.
+The original DRI heap split remains untouched and unadmitted.
+
+Keep upstream BO formats and pitch alignment, but reject unknown formats,
+zero dimensions, non-power-of-two alignment and overflowing pitch/size before
+allocation. Check allocation and map failures before dereferencing. Native
+BO mappings must fit the measured VRAM aperture; do not manufacture a memory
+size. Honor requested byte alignment through the pixel-based fbman service.
+Remove the duplicated sync BO allocation in `umsAccelInit`; null freed BO
+and marker fields so failed initialization can be cleaned up and retried.
+EXA record/command-buffer initialization must also roll back either
+allocation and a refused shared registration before returning failure.
+Faulted engines still require the owner's stop proof before production frees.
+
+Cursor setup uses a small private lifetime helper around the release's real
+IGA callbacks and shared cursor registration. Allocate and validate every BO
+before registration; any failure frees all cursor BOs and keeps software
+cursor fallback. The 0.6.0 CLE266/KM400 path allocates a 256-byte mono BO but
+registers only ARGB loaders. Explicitly refuse that inconsistent hardware
+cursor setup until an upstream mono implementation is provided; do not invent
+register programming or relabel it complete. Later chips use the release's
+64x64 ARGB geometry and register sequences. Bound uploads to that image size,
+check maps, and never copy page-rounded BO padding from a smaller image.
+
+Audit fallible record/panel/clock allocation in generated views and document
+every change. Tests use actual release functions, allocation cuts, measured
+intervals, guard bytes and original register writes. This follows the
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and the Resource Kit Display Driver Overview's drawing/fallback model
+(`wrkc24_3.htm`, read-only research). It supplies neither DRI nor admission.
+Correction to the previous report: `VIACloseScreen` does not unmap persistent
+PreInit mappings; `viaUnmapMMIO` is called on PreInit failure. Repeated screen
+generations still need BO/pointer reset and complete lifecycle qualification.
+
+## Continuation on the unified server
+
+All server services in this continuation belong to the single xddx server.
+The source-only audit must compile `server_sources()` with `server_flags()`
+and `server_includes()`, separately from OpenChrome's driver configuration.
+It must inspect the uncollected objects with nm, including duplicate external
+definitions, before collection can hide unreachable code. Report driver-only
+and shared-server sizes separately; neither is an admitted kernel-size delta.
+
+The existing read-only `pci_at`/`pci_read` catalogue is sufficient for VIA UMA
+discovery. Implement exact-slot lookup with stable generation-owned records,
+bounded enumeration and explicit NULL on absence. Discover a PCI-to-PCI parent
+from its actual secondary/subordinate bus registers, never by assuming that
+the host bridge parents every GPU. Unknown functions, domains other than zero,
+failed configuration reads and ambiguous topology must refuse discovery.
+The native catalogue currently represents domain zero only. Configuration
+read failures must zero the result even when a failing provider wrote it.
+Reference: libpciaccess's upstream
+[iterator source](https://chromium.googlesource.com/chromiumos/third_party/libpciaccess/+/refs/heads/master/src/common_iterator.c),
+and the pinned server/DDX sources. This reuses the established platform seam;
+it neither invents PCI records nor authorizes configuration writes.
+
+Complete the shared CRTC cursor multiplexer against the pinned server's
+`hw/xfree86/modes/xf86Cursors.c`: validate callback availability before
+registration, retain cursor format/image/colors/position, convert realized
+source/mask bits to ARGB for an ARGB-only CRTC, restore them after mode/VT
+changes, and release registration and backing exactly once. Support native
+32/64-pixel identity cursors; reject rotation before programming. Inactive
+CRTCs and away VTs receive no cursor traffic. Allocation failure must leave
+the old registration intact. A CRTC lacking a required callback must use the
+existing software-cursor refusal, never dereference a NULL callback. This is
+the native presenter service, not an X pointer-device or RandR protocol port.
+Allocate the ARGB working image only for a CRTC that needs conversion or for
+explicit ARGB support. A mono-only family keeps its original arena budget;
+the Rage 128 model must still admit both acceleration and its hardware cursor.
+
+The [X.Org DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+is the lifecycle reference (its published version is 1.9.3; pinned 1.7.7 code
+controls exact signatures). The Resource Kit's `wrkc24_3.htm`, Display Driver
+Overview, supports retaining the common software fallback on failed device
+initialization. The complete DRI/KMS/XvMC path and serialized VIA DRM handback
+remain mandatory before runtime admission; neither symbol closure nor a
+cursor/UMA fixture grants ownership to the source-only port.
+
+The no-DRI release has two unconditional references into `via_kms.c`, even
+though its Makefile excludes that unit without DRI. Build its common window
+selection function in the UMS profile; enclose only its DRM modesetting part
+in HAVE_DRI and explicitly refuse KMSCrtcInit without that facility. This
+does not substitute a KMS implementation. Correct the common function's
+reversed largest-area assignment, retaining the first CRTC on equal overlap.
+Test disjoint, disabled and competing CRTC rectangles through the actual
+release function. The 1.7.7 native server also supplies fallible option-record
+creation and driver-default collection; explicit platform options take
+precedence. File-backed mmap has no native provider and must fail with ENOSYS,
+as shadowSetup does, rather than accept an unimplemented DRM mapping.
+
+Qualify the release's actual `umsPreInit` UMA switch and `viaMapMMIO` resource
+transaction through the shared catalogue/multi-aperture services. A missing
+required host or memory-controller function must fail before its unchecked
+upstream dereference, with no substitute memory size. Keep the original UMA
+bit decoding and 256 MiB aperture clamp. Exercise each of the three mapping
+failure cuts (register, BLT, VRAM) and require balanced unmaps. The host model
+can prove these sequences and refusal; it cannot measure a physical board's
+UMA reservation or qualify its BIOS handoff.
+
+The private xddx PCI input must carry the bound function's actual BDF/domain
+into libpciaccess. Existing callers default to domain/BDF zero; the VIA owner
+must populate the trailing identity fields before using parent discovery.
+Only domain zero is served by the present catalogue. Primary-init bookkeeping
+belongs to each server run's entity, rather than an unreset process-global
+flag that could leak between families on the unified server.
+
+OpenChrome polls status in BAR1, whereas earlier ports' wait tables are
+relative to BAR0. Add an optional per-port `physical_wait(address, width)`
+hook to the shared server before its existing BAR0 table fallback. Only
+validated mapped accesses reach it. It returns the port's stable wait record;
+the existing 500 ms supervisor, fault latch and write exclusion still control
+timeouts. Exercise the original `viaAccelSync` for H2/H5 with BAR0 deliberately
+different from BAR1; a timeout must unwind without granting an idle proof.
+
 The fx-ddxchrome directive pins the complete
 [xf86-video-openchrome 0.6.0 release](https://www.x.org/releases/individual/driver/xf86-video-openchrome-0.6.0.tar.bz2).
 Archive SHA-256: `da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75`.

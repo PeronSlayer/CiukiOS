@@ -757,8 +757,8 @@ remain the unified server records.
 | H8 | xf86Cursors.c | Rename mono image dispatch core; native wrapper snapshots the source. |
 | H9 | xf86Cursors.c | Rename ARGB image dispatch core; native wrapper snapshots the borrowed view. |
 | H10 | xf86Cursors.c | Rename initialization core; native wrapper handles allocation/registration rollback. |
-| H11 | xf86Cursors.c | Omit the X mono cursor-resource callback at the native boundary. |
-| H12 | xf86Cursors.c | Omit the X ARGB cursor-resource callback at the native boundary. |
+| H11 | xf86Cursors.c | Replace the X mono cursor-resource callback with borrowed native dimension/VT/fault preflight. |
+| H12 | xf86Cursors.c | Replace the X ARGB cursor-resource callback with borrowed native dimension/VT/fault/ARGB-head preflight. |
 | H13 | xf86Cursors.c | Respect cursor_on when positioning; never expose a hidden native cursor. |
 | H14 | xf86Cursors.c | Stop ARGB upload helpers at a fault (two sites). |
 | H15 | xf86Cursors.c | Stop colour programming at a fault. |
@@ -1025,3 +1025,39 @@ no longer adds a second modulus definition; no FB algorithm changes.
 SHA256SUMS retains the exact source archive alongside the extracted inputs;
 the inventory verifier validates both without treating the archive as a
 member of its own original_paths mapping. All pristine inputs are unchanged.
+
+## Radeon/OpenChrome integration round 3
+
+Use the single pinned cursor selection in cursors.c rather than keeping a
+second native multiplexer in crtc.c. Its checked wrapper accepts 32/64 square
+geometries, snapshots exactly their realized byte count and rejects ARGB
+images exceeding the registered dimensions. Hidden reload leaves hardware
+untouched. Pure mono CRTCs keep their packed scratch allocation (H24).
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| H25 | xf86Cursors.c | Route the two mono-to-ARGB bit reads through a native helper that handles Interleave0 whole planes; all interleaved formats retain pinned get_bit decoding. |
+
+The presenter realizes format 0 as two whole planes, following pinned
+ramdac/xf86HWCurs.c:RealizeCursorInterleave0; xf86Cursors.c's conversion
+assumes interleaved rows. The helper selects the source/mask plane and its
+row stride before the unchanged bit-order decoding. It uses the registered
+height; pristine inputs remain untouched. Both incoming format/pixel tests
+and existing retained/mixed-head/fault tests remain mandatory.
+
+Retain the shared damage.c/shadow.c services (including the checked packed
+updater returned by shadowUpdatePackedWeak), not overlapping refusal stubs.
+Private file-backed mmap/munmap refuse with ENOSYS in the one per-instance
+xddx_errno_location slot; no hosted mmap/errno symbol is interposed.
+
+H11/H12 now register native UseHWCursor/ARGB predicates: no X resource
+reference is retained, but the presenter receives explicit refusal for
+unsupported dimensions, VT/fault state or rotated/transformed heads.
+Reload restores mono colours without a redundant ARGB conversion before
+replaying the one retained upload. The OpenChrome CRTC fixture supplies
+actual mode dimensions for the pinned viewport check.
+
+Detach clears the previous CRTC ARGB upload type so re-registering mono
+cursors restores hardware colours. The configuration audit's ARGB predicate
+exception uses the native callback name xddx_crtc_use_argb; other incoming
+exceptions refer to the retained pinned helper names.
