@@ -1454,8 +1454,11 @@ via_lvds_init(ScrnInfoPtr pScrn)
     CARD8 cr3b_mask = 0x00;
     char outputNameBuffer[32];
 
-    if (!Panel)
+    if (!Panel || !Options) {
+        free(Panel);
+        free(Options);
         return;
+    }
 
     /* Apparently this is the way VIA Technologies passes */
     /* the presence of a flat panel to the device driver */
@@ -1469,6 +1472,8 @@ via_lvds_init(ScrnInfoPtr pScrn)
     cr3b = hwp->readCrtc(hwp, 0x3B) & cr3b_mask;
 
     if (!cr3b) {
+        free(Panel);
+        free(Options);
         return;
     }
 
@@ -1483,6 +1488,8 @@ via_lvds_init(ScrnInfoPtr pScrn)
             ? X_CONFIG : X_DEFAULT;
     xf86DrvMsg(pScrn->scrnIndex, from, "LVDS-0 : DVI Center is %s.\n",
                Panel->Center ? "enabled" : "disabled");
+
+    free(Options);
 
     /* The code to dynamically designate a particular FP (i.e., FP-1,
      * FP-2, etc.) for xrandr was borrowed from xf86-video-r128 DDX. */

@@ -46,6 +46,7 @@
 #include "xf86_OSproc.h"
 #include "compiler.h"
 #include "xf86Cursor.h"
+#include "xf86xv.h"
 #include "mipointer.h"
 #include "micmap.h"
 #include "fourcc.h"
@@ -304,6 +305,12 @@ typedef struct _VIA {
     Bool                SAMM;
 
     drmmode_rec         drmmode;
+    struct buffer_object *resize_retained_bo; /* failed native scanout restore */
+    Bool xv_surface_quarantined;
+    Bool accel_quarantined;
+    Bool video_regs_valid;
+    XF86VideoAdaptorPtr xv_adaptors[1];
+    XF86VideoAdaptorPtr *xv_all_adaptors;
     enum dri_type       directRenderingType;
 #ifdef HAVE_DRI
     Bool                XvMCEnabled;
@@ -510,7 +517,7 @@ Bool VIADRIBufferInit(ScrnInfoPtr pScrn);
 
 #endif /* HAVE_DRI */
 
-int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size);
+int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size, unsigned int alignment);
 void viaShowCursor(ScrnInfoPtr pScrn);
 void viaHideCursor(ScrnInfoPtr pScrn);
 Bool viaHWCursorInit(ScreenPtr pScreen);

@@ -7,6 +7,7 @@
 #undef realloc
 #undef free
 #include "via_driver.h"
+#include "xddx.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,6 +20,16 @@ static struct { uint32_t reg, value; } trace[256];
 static unsigned writes, reads;
 static int h6;
 static const unsigned char aperture[4096];
+static struct xddx port;
+struct xddx *xddx_current=&port;
+void xddx_wait_begin(void) {}
+static uint64_t now(void *ctx) { (void)ctx;static uint64_t n;return ++n; }
+static int physical_read(void *ctx,uint64_t at,unsigned width,uint32_t *value)
+{ (void)ctx;*value=xddx_mmio_read(aperture,(unsigned long)at,width);return 0; }
+static int physical_write(void *ctx,uint64_t at,unsigned width,uint32_t value)
+{ (void)ctx;xddx_mmio_write((void *)aperture,(unsigned long)at,width,value);return 0; }
+static const struct xddx_services services={.now_us=now,.physical_read=physical_read,.physical_write=physical_write};
+static const struct xddx_driver driver={0};
 
 extern void viaFlushPCI(ViaCommandBuffer *);
 static ScrnInfoPtr screens[MAXSCREENS];
@@ -45,6 +56,7 @@ static void reset(unsigned bpp, PixmapPtr pix)
     memset(&via, 0, sizeof(via));
     memset(&scrn, 0, sizeof(scrn));
     memset(pix, 0, sizeof(*pix));
+    memset(&port,0,sizeof(port));port.sv=&services;port.driver=&driver;port.state=XDDX_ACTIVE;
     xf86Screens[0] = &scrn;
     scrn.driverPrivate = &via;
     scrn.pScreen = &screen;

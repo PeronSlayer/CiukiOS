@@ -36,6 +36,8 @@
 #include "via_drm.h"
 #endif
 #include "via_driver.h"
+#include "via_screen.h"
+#include <limits.h>
 
 #include <math.h>
 #include <unistd.h>
@@ -54,7 +56,6 @@
  * Old via_regrec code.
  */
 #define VIDREG_BUFFER_SIZE  100  /* Number of entries in the VidRegBuffer. */
-#define IN_VIDEO_DISPLAY (*((unsigned long volatile *)(pVia->MapBase + V_FLAGS)) & VBI_STATUS)
 #define VIA_FIRETIMEOUT 40000
 
 enum HQV_CME_Regs {
@@ -82,131 +83,7 @@ static const unsigned hqv_cme_regs_409[] = {
 
 #define HQV_CME_REG(HWDiff, name) (HWDiff)->HQVCmeRegs[name]
 
-static void
-viaWaitVideoCommandFire(VIAPtr pVia)
-{
-/*
- * Uncached PCI reading throughput is about 9 MB/s; so 8 bytes/loop means about
- * 1M loops/second.  We want to time out after 50 ms, which means 50000 loops.
- */
-    unsigned count = 50000;
-    CARD32 volatile *pdwState =
-            (CARD32 volatile *)(pVia->MapBase + V_COMPOSE_MODE);
-
-    while (--count && ((*pdwState & V1_COMMAND_FIRE)
-                       || (*pdwState & V3_COMMAND_FIRE))) ;
-    if (!count) {
-        ErrorF("viaWaitVideoCommandFire: Timeout.\n");
-    }
-}
-
-static void
-viaWaitHQVFlip(VIAPtr pVia)
-{
-    unsigned long proReg = 0;
-    CARD32 volatile *pdwState;
-    unsigned count = 50000;
-
-    if (pVia->ChipId == PCI_CHIP_VT3259
-        && !(pVia->swov.gdwVideoFlagSW & VIDEO_1_INUSE))
-        proReg = PRO_HQV1_OFFSET;
-
-    pdwState = (CARD32 volatile *)(pVia->MapBase + (HQV_CONTROL + proReg));
-
-    if (pVia->VideoEngine == VIDEO_ENGINE_CME) {
-		while (--count && (*pdwState & HQV_SUBPIC_FLIP));
-    } else {
-        while (--count && !(*pdwState & HQV_FLIP_STATUS)) ;
-    }
-}
-
-static void
-viaWaitHQVFlipClear(VIAPtr pVia, unsigned long dwData)
-{
-    CARD32 volatile *pdwState =
-            (CARD32 volatile *)(pVia->MapBase + HQV_CONTROL);
-    *pdwState = dwData;
-    unsigned count = 50000;
-
-    while (--count && (*pdwState & HQV_FLIP_STATUS)) {
-        VIASETREG(HQV_CONTROL, *pdwState | HQV_FLIP_STATUS);
-    }
-}
-
-static void
-viaWaitVBI(VIAPtr pVia)
-{
-    while (IN_VIDEO_DISPLAY) ;
-}
-
-static void
-viaWaitHQVDone(VIAPtr pVia)
-{
-    CARD32 volatile *pdwState;
-    unsigned long proReg = 0;
-    unsigned count = 50000;
-
-    if (pVia->ChipId == PCI_CHIP_VT3259
-        && !(pVia->swov.gdwVideoFlagSW & VIDEO_1_INUSE))
-        proReg = PRO_HQV1_OFFSET;
-
-    pdwState = (CARD32 volatile *)(pVia->MapBase + (HQV_CONTROL + proReg));
-    if (pVia->swov.MPEG_ON) {
-        while (--count && (*pdwState & HQV_SW_FLIP)) ;
-    }
-}
-
-/*
- * Send all data in VidRegBuffer to the hardware.
- */
-static void
-FlushVidRegBuffer(VIAPtr pVia)
-{
-    unsigned int i;
-
-    viaWaitVideoCommandFire(pVia);
-
-    for (i = 0; i < pVia->VidRegCursor; i += 2) {
-        VIASETREG(pVia->VidRegBuffer[i], pVia->VidRegBuffer[i + 1]);
-        DBG_DD(ErrorF("FlushVideoRegs: [%i] %08lx %08lx\n",
-                      i >> 1, pVia->VidRegBuffer[i] + 0x200,
-                      pVia->VidRegBuffer[i + 1]));
-    }
-
-    /* BUG: (?) VIA never resets the cursor.
-     * My fix is commented out for now, in case they had a reason for that. /A
-     */
-    /* pVia->VidRegCursor = 0; */
-}
-
-/*
- * Initialize and clear VidRegBuffer.
- */
-static void
-ResetVidRegBuffer(VIAPtr pVia)
-{
-    /* BUG: (Memory leak) This allocation may need have a corresponding free somewhere... /A */
-    if (!pVia->VidRegBuffer)
-        pVia->VidRegBuffer =
-                xnfcalloc(VIDREG_BUFFER_SIZE, sizeof(CARD32) * 2);
-    pVia->VidRegCursor = 0;
-}
-
-/*
- * Save a video register and data in VidRegBuffer.
- */
-static void
-SaveVideoRegister(VIAPtr pVia, CARD32 index, CARD32 data)
-{
-    if (pVia->VidRegCursor >= VIDREG_BUFFER_SIZE) {
-        DBG_DD(ErrorF("SaveVideoRegister: Out of video register space flushing"));
-        FlushVidRegBuffer(pVia);
-        ResetVidRegBuffer(pVia);
-    }
-
-    pVia->VidRegBuffer[pVia->VidRegCursor++] = index;
-    pVia->VidRegBuffer[pVia->VidRegCursor++] = data;
-}
+#include "via_overlay.h"
 
 /*
  * HW Difference Flag (moved here from via_hwdiff.c)
@@ -1110,7 +987,7 @@ ViaYUVFillBlack(VIAPtr pVia, void *buf, int num)
 {
     CARD16 *ptr = (CARD16 *) buf;
 
-    while (num-- > 0)
+    for (; num >= 2; num -= 2)
 #if X_BYTE_ORDER == X_LITTLE_ENDIAN
         *ptr++ = 0x0080;
 #else
@@ -1135,6 +1012,8 @@ AddHQVSurface(ScrnInfoPtr pScrn, unsigned int numbuf, CARD32 fourcc)
             HQV_DST_STARTADDR2 };
     unsigned long proReg = 0;
 
+    if (numbuf < 1 || numbuf > 3 || pVia->swov.HQVMem)
+        return BadValue;
     if (pVia->ChipId == PCI_CHIP_VT3259 &&
         !(pVia->swov.gdwVideoFlagSW & VIDEO_1_INUSE))
         proReg = PRO_HQV1_OFFSET;
@@ -1145,21 +1024,34 @@ AddHQVSurface(ScrnInfoPtr pScrn, unsigned int numbuf, CARD32 fourcc)
     width = pVia->swov.SWDevice.gdwSWSrcWidth;
     height = pVia->swov.SWDevice.gdwSWSrcHeight;
     pitch = pVia->swov.SWDevice.dwPitch;
+    if (!width || !height || !pitch || height > INT_MAX / pitch / (isplanar ? 2 : 1))
+        return BadValue;
     fbsize = pitch * height * (isplanar ? 2 : 1);
+    if (numbuf > INT_MAX / fbsize) return BadAlloc;
 
     pVia->swov.HQVMem = drm_bo_alloc(pScrn, fbsize * numbuf, 1, TTM_PL_FLAG_VRAM);
     if (!pVia->swov.HQVMem)
         return BadAlloc;
     addr = pVia->swov.HQVMem->offset;
     buf = drm_bo_map(pScrn, pVia->swov.HQVMem);
-
-    ViaYUVFillBlack(pVia, buf, fbsize);
+    if (!buf) {
+        drm_bo_free(pScrn, pVia->swov.HQVMem);
+        pVia->swov.HQVMem = NULL;
+        return BadAlloc;
+    }
+    ViaYUVFillBlack(pVia, buf, pVia->swov.HQVMem->size);
 
     for (i = 0; i < numbuf; i++) {
         pVia->swov.overlayRecordV1.dwHQVAddr[i] = addr;
         VIASETREG(AddrReg[i] + proReg, addr);
         addr += fbsize;
     }
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) {
+        pVia->xv_surface_quarantined = TRUE;
+        return BadAlloc;
+    }
+#endif
     drm_bo_unmap(pScrn, pVia->swov.HQVMem);
     return Success;
 }
@@ -1177,6 +1069,10 @@ CreateSurface(ScrnInfoPtr pScrn, CARD32 FourCC, CARD16 Width,
     BOOL isplanar;
     void *buf;
 
+    if (!Width || !Height || pVia->swov.SWfbMem) return BadValue;
+#ifndef HAVE_DRI
+    if (FourCC == FOURCC_XVMC) return BadMatch;
+#endif
     pVia->swov.SrcFourCC = FourCC;
     pVia->swov.gdwVideoFlagSW = ViaInitVideoStatusFlag(pVia);
 
@@ -1185,19 +1081,28 @@ CreateSurface(ScrnInfoPtr pScrn, CARD32 FourCC, CARD16 Width,
         case FOURCC_YV12:
         case FOURCC_I420:
         case FOURCC_XVMC:
+            if ((Width | Height) & 1) return BadValue;
             isplanar = TRUE;
             pitch = ALIGN_TO(Width, 32);
-            fbsize = pitch * Height * 1.5;
+            if (Height > INT_MAX / pitch / 3) return BadValue;
+            fbsize = (unsigned long) pitch * Height + (unsigned long) (pitch >> 1) * (Height >> 1) * 2;
             break;
         case FOURCC_RV32:
             pitch = ALIGN_TO(Width << 2, 32);
+            if (Height > INT_MAX / pitch / 2) return BadValue;
+            fbsize = pitch * Height;
+            break;
+        case FOURCC_YUY2:
+        case FOURCC_RV15:
+        case FOURCC_RV16:
+            pitch = ALIGN_TO(Width << 1, 32);
+            if (Height > INT_MAX / pitch / 2) return BadValue;
             fbsize = pitch * Height;
             break;
         default:
-            pitch = ALIGN_TO(Width << 1, 32);
-            fbsize = pitch * Height;
-            break;
+            return BadMatch;
     }
+    if (fbsize > INT_MAX / 2) return BadValue;
 
     if (doalloc) {
         pVia->swov.SWfbMem = drm_bo_alloc(pScrn, fbsize * 2, 1, TTM_PL_FLAG_VRAM);
@@ -1205,8 +1110,12 @@ CreateSurface(ScrnInfoPtr pScrn, CARD32 FourCC, CARD16 Width,
             return BadAlloc;
         addr = pVia->swov.SWfbMem->offset;
         buf = drm_bo_map(pScrn, pVia->swov.SWfbMem);
-
-        ViaYUVFillBlack(pVia, buf, fbsize);
+        if (!buf) {
+            drm_bo_free(pScrn, pVia->swov.SWfbMem);
+            pVia->swov.SWfbMem = NULL;
+            return BadAlloc;
+        }
+        ViaYUVFillBlack(pVia, buf, pVia->swov.SWfbMem->size);
 
         pVia->swov.SWDevice.dwSWPhysicalAddr[0] = addr;
         pVia->swov.SWDevice.dwSWPhysicalAddr[1] = addr + fbsize;
@@ -1253,9 +1162,15 @@ ViaSwovSurfaceCreate(ScrnInfoPtr pScrn, viaPortPrivPtr pPriv,
 
     DBG_DD(ErrorF("ViaSwovSurfaceCreate: FourCC =0x%08lx\n", FourCC));
 
-    if ((pVia->VideoStatus & VIDEO_SWOV_SURFACE_CREATED)
-        && (FourCC == pPriv->FourCC))
-        return Success;
+#ifndef HAVE_DRI
+    if (!viaNativeVideoReady(pVia)) return BadAlloc;
+#endif
+    if (pVia->VideoStatus & VIDEO_SWOV_SURFACE_CREATED)
+        return FourCC == pPriv->FourCC && Width == pVia->swov.overlayRecordV1.dwV1OriWidth &&
+               Height == pVia->swov.overlayRecordV1.dwV1OriHeight ? Success : BadMatch;
+    if (pVia->swov.SWfbMem || pVia->swov.HQVMem) return BadAlloc;
+    typeof(pVia->swov) saved_swov = pVia->swov;
+    CARD32 saved_fourcc = pPriv->FourCC;
 
     pPriv->FourCC = FourCC;
     switch (FourCC) {
@@ -1288,6 +1203,7 @@ ViaSwovSurfaceCreate(ScrnInfoPtr pScrn, viaPortPrivPtr pPriv,
             break;
 
         default:
+            retCode = BadMatch;
             break;
     }
 
@@ -1297,7 +1213,17 @@ ViaSwovSurfaceCreate(ScrnInfoPtr pScrn, viaPortPrivPtr pPriv,
         DBG_DD(ErrorF(" lpSWOverlaySurface[1]: %p\n",
                       pVia->swov.SWDevice.lpSWOverlaySurface[1]));
 
+#ifdef HAVE_DRI
         pVia->VideoStatus |= VIDEO_SWOV_SURFACE_CREATED | VIDEO_SWOV_ON;
+#else
+        pVia->VideoStatus |= VIDEO_SWOV_SURFACE_CREATED;
+#endif
+    }
+    if (retCode != Success && !pVia->xv_surface_quarantined) {
+        drm_bo_free(pScrn, pVia->swov.SWfbMem);
+        drm_bo_free(pScrn, pVia->swov.HQVMem);
+        pVia->swov = saved_swov;
+        pPriv->FourCC = saved_fourcc;
     }
     return retCode;
 }
@@ -1310,6 +1236,13 @@ ViaSwovSurfaceDestroy(ScrnInfoPtr pScrn, viaPortPrivPtr pPriv)
 {
     VIAPtr pVia = VIAPTR(pScrn);
 
+#ifndef HAVE_DRI
+    if (!viaNativeVideoReady(pVia)) return;
+    if ((pVia->VideoStatus & VIDEO_SWOV_ON) || pVia->swov.SWVideo_ON) {
+        viaNativeVideoFail(pVia, "openchrome_video_stop_required");
+        return;
+    }
+#endif
     DBG_DD(ErrorF("ViaSwovSurfaceDestroy: FourCC =0x%08lx\n", pPriv->FourCC));
 
     if (pVia->VideoStatus & VIDEO_SWOV_SURFACE_CREATED) {
@@ -1349,8 +1282,11 @@ ViaSwovSurfaceDestroy(ScrnInfoPtr pScrn, viaPortPrivPtr pPriv)
                 break;
         }
 
+        pVia->swov.SWfbMem = pVia->swov.HQVMem = NULL;
+        memset(&pVia->swov.SWDevice, 0, sizeof(pVia->swov.SWDevice));
+        memset(&pVia->swov.overlayRecordV1, 0, sizeof(pVia->swov.overlayRecordV1));
         pPriv->FourCC = 0;
-        pVia->VideoStatus &= ~VIDEO_SWOV_SURFACE_CREATED;
+        pVia->VideoStatus &= ~(VIDEO_SWOV_SURFACE_CREATED | VIDEO_SWOV_ON);
 
     } else
         DBG_DD(ErrorF("ViaSwovSurfaceDestroy: No SW Surface Destroyed, "
@@ -2021,7 +1957,7 @@ Upd_Video(xf86CrtcPtr crtc, unsigned long videoFlag,
         /* Need to scale (minify) too much - can't handle it. */
         SetFetch(pVia, videoFlag, fetch);
         FireVideoCommand(pVia, videoFlag, compose);
-        FlushVidRegBuffer(pVia);
+        if (!FlushVidRegBuffer(pVia)) return FALSE;
         return FALSE;
     }
 
@@ -2059,7 +1995,7 @@ Upd_Video(xf86CrtcPtr crtc, unsigned long videoFlag,
                                      &hqvScaleCtlV, &haveHQVzoomV)) {
         /* Need to scale (minify) too much - can't handle it. */
         FireVideoCommand(pVia, videoFlag, compose);
-        FlushVidRegBuffer(pVia);
+        if (!FlushVidRegBuffer(pVia)) return FALSE;
         return FALSE;
     }
 
@@ -2158,47 +2094,36 @@ Upd_Video(xf86CrtcPtr crtc, unsigned long videoFlag,
         if (!pVia->swov.SWVideo_ON) {
             DBG_DD(ErrorF("    First HQV\n"));
 
-            FlushVidRegBuffer(pVia);
+            if (!FlushVidRegBuffer(pVia)) return FALSE;
 
             DBG_DD(ErrorF(" Wait flips"));
 
             if (hwDiff->dwHQVInitPatch) {
                 DBG_DD(ErrorF(" Initializing HQV twice ..."));
                 for (i = 0; i < 2; i++) {
-                    viaWaitHQVFlipClear(pVia,
+                    if (!viaWaitHQVFlipClear(pVia,
                                         ((hqvCtl & ~HQV_SW_FLIP) |
-                                         HQV_FLIP_STATUS) & ~HQV_ENABLE);
+                                         HQV_FLIP_STATUS) & ~HQV_ENABLE)) return FALSE;
                     VIASETREG(HQV_CONTROL + proReg, hqvCtl);
-                    viaWaitHQVFlip(pVia);
+                    if (!viaWaitHQVFlip(pVia)) return FALSE;
                 }
                 DBG_DD(ErrorF(" done.\n"));
             } else {               /* CLE_C0 */
-                CARD32 volatile *HQVCtrl =
-                        (CARD32 volatile *)(pVia->MapBase + HQV_CONTROL +
-                                            proReg);
-
-                /* Check that HQV is idle */
-                DBG_DD(ErrorF("HQV control wf - %08lx\n", *HQVCtrl));
-                while (!(*HQVCtrl & HQV_IDLE)) {
-                    DBG_DD(ErrorF("HQV control busy - %08lx\n", *HQVCtrl));
-                    usleep(1);
-                }
+                if (!viaNativeVideoWait(pVia, HQV_CONTROL + proReg,
+                        HQV_IDLE, HQV_IDLE, 0, 50000, TRUE)) return FALSE;
 
                 VIASETREG(HQV_CONTROL + proReg, hqvCtl & ~HQV_SW_FLIP);
                 VIASETREG(HQV_CONTROL + proReg, hqvCtl | HQV_SW_FLIP);
 
-                DBG_DD(ErrorF("HQV control wf5 - %08lx\n", *HQVCtrl));
+                DBG_DD(ErrorF("HQV control wf5 - %08lx\n", VIAGETREG(HQV_CONTROL + proReg)));
                 DBG_DD(ErrorF(" Wait flips5"));
 
                 if (pVia->VideoEngine != VIDEO_ENGINE_CME) {
-                    for (i = 0; (i < 50) && !(*HQVCtrl & HQV_FLIP_STATUS);
-                         i++) {
-                        DBG_DD(ErrorF(" HQV wait %d %08lx\n", i, *HQVCtrl));
-                        *HQVCtrl |= HQV_SW_FLIP | HQV_FLIP_STATUS;
-                        usleep(1);
-                    }
+                    if (!viaNativeVideoWait(pVia, HQV_CONTROL + proReg,
+                            HQV_FLIP_STATUS, HQV_FLIP_STATUS,
+                            HQV_SW_FLIP | HQV_FLIP_STATUS, 50, TRUE)) return FALSE;
                 } else {
-                    viaWaitHQVFlip(pVia);
+                    if (!viaWaitHQVFlip(pVia)) return FALSE;
                 }
 
                 DBG_DD(ErrorF(" Wait flips6"));
@@ -2210,7 +2135,7 @@ Upd_Video(xf86CrtcPtr crtc, unsigned long videoFlag,
                 if (pVia->swov.gdwUseExtendedFIFO) {
                     /* Set Display FIFO */
                     DBG_DD(ErrorF(" Wait flips7"));
-                    viaWaitVBI(pVia);
+                    if (!viaWaitVBI(pVia)) return FALSE;
                     DBG_DD(ErrorF(" Wait flips 8"));
                     hwp->writeSeq(hwp, 0x17, 0x2F);
                     ViaSeqMask(hwp, 0x16, 0x14, 0x1F);
@@ -2229,15 +2154,16 @@ Upd_Video(xf86CrtcPtr crtc, unsigned long videoFlag,
                               hqvCtl | HQV_FLIP_STATUS);
             SetVideoControl(pVia, videoFlag, vidCtl);
             FireVideoCommand(pVia, videoFlag, compose);
-            viaWaitHQVDone(pVia);
-            FlushVidRegBuffer(pVia);
+            if (!viaWaitHQVDone(pVia)) return FALSE;
+            if (!FlushVidRegBuffer(pVia)) return FALSE;
         }
     } else {
         SetVideoControl(pVia, videoFlag, vidCtl);
         FireVideoCommand(pVia, videoFlag, compose);
-        viaWaitHQVDone(pVia);
-        FlushVidRegBuffer(pVia);
+        if (!viaWaitHQVDone(pVia)) return FALSE;
+        if (!FlushVidRegBuffer(pVia)) return FALSE;
     }
+    if (!viaNativeVideoReady(pVia)) return FALSE;
     pVia->swov.SWVideo_ON = TRUE;
 
     DBG_DD(ErrorF(" Done Upd_Video"));
@@ -2310,7 +2236,7 @@ VIAVidUpdateOverlay(xf86CrtcPtr crtc, LPDDUPDATEOVERLAY pUpdate)
     if (pVia->swov.gdwAlphaEnabled)
         flags &= ~DDOVER_KEYDEST;
 
-    ResetVidRegBuffer(pVia);
+    if (!ResetVidRegBuffer(pVia)) return FALSE;
 
     /* For SW decode HW overlay use */
     startAddr = VIAGETREG(HQV_SRC_STARTADDR_Y + proReg);
@@ -2438,7 +2364,7 @@ ViaOverlayHide(ScrnInfoPtr pScrn)
     if (pVia->ChipId == PCI_CHIP_VT3259 && !(videoFlag & VIDEO_1_INUSE))
         proReg = PRO_HQV1_OFFSET;
 
-    ResetVidRegBuffer(pVia);
+    if (!ResetVidRegBuffer(pVia)) return;
 
     if (pVia->HWDiff.dwHQVDisablePatch)
         ViaSeqMask(hwp, 0x2E, 0x00, 0x10);
@@ -2459,7 +2385,7 @@ ViaOverlayHide(ScrnInfoPtr pScrn)
         SaveVideoRegister(pVia, V3_CONTROL, VIAGETREG(V3_CONTROL) & ~V3_ENABLE);
 
     FireVideoCommand(pVia, videoFlag, VIAGETREG(V_COMPOSE_MODE));
-    FlushVidRegBuffer(pVia);
+    if (!FlushVidRegBuffer(pVia) || !viaWaitVideoStopped(pVia, videoFlag)) return;
 
     if (pVia->HWDiff.dwHQVDisablePatch)
         ViaSeqMask(hwp, 0x2E, 0x10, 0x10);

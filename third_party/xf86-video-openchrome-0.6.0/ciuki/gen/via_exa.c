@@ -43,6 +43,7 @@
 #include "via_regs.h"
 #include "via_dmabuffer.h"
 #include "via_rop.h"
+#include "via_accel.h"
 
 /*
  * Use PCI MMIO to flush the command buffer when AGP DMA is not available.
@@ -65,73 +66,7 @@ viaDumpDMA(ViaCommandBuffer *cb)
 void
 viaFlushPCI(ViaCommandBuffer *cb)
 {
-    register CARD32 *bp = cb->buf;
-    CARD32 transSetting;
-    CARD32 *endp = bp + cb->pos;
-    unsigned loop = 0;
-    register CARD32 offset = 0;
-    register CARD32 value;
-    VIAPtr pVia = VIAPTR(cb->pScrn);
-
-    while (bp < endp) {
-        if (*bp == HALCYON_HEADER2) {
-            if (++bp == endp)
-                return;
-            VIASETREG(VIA_REG_TRANSET, transSetting = *bp++);
-            while (bp < endp) {
-                if ((transSetting != HC_ParaType_CmdVdata)
-                    && ((*bp == HALCYON_HEADER2)
-                        || (*bp & HALCYON_HEADER1MASK) == HALCYON_HEADER1))
-                    break;
-                VIASETREG(VIA_REG_TRANSPACE, *bp++);
-            }
-        } else if ((*bp & HALCYON_HEADER1MASK) == HALCYON_HEADER1) {
-
-            while (bp < endp) {
-                if (*bp == HALCYON_HEADER2)
-                    break;
-                if (offset == 0) {
-                    /*
-                     * Not doing this wait will probably stall the processor
-                     * for an unacceptable amount of time in VIASETREG while
-                     * other high priority interrupts may be pending.
-                     */
-                    switch (pVia->Chipset) {
-                    case VIA_VX800:
-                    case VIA_VX855:
-                    case VIA_VX900:
-                        while ((VIAGETREG(VIA_REG_STATUS) &
-                                (VIA_CMD_RGTR_BUSY_H5 | VIA_2D_ENG_BUSY_H5)) &&
-                                (loop++ < MAXLOOP)) ;
-                        break;
-
-                    case VIA_P4M890:
-                    case VIA_K8M890:
-                    case VIA_P4M900:
-                        while ((VIAGETREG(VIA_REG_STATUS) &
-                                (VIA_CMD_RGTR_BUSY | VIA_2D_ENG_BUSY)) &&
-                                (loop++ < MAXLOOP)) ;
-                        break;
-
-                    default:
-                        while (!(VIAGETREG(VIA_REG_STATUS) & VIA_VR_QUEUE_EMPTY) &&
-                                (loop++ < MAXLOOP)) ;
-                        while ((VIAGETREG(VIA_REG_STATUS) &
-                                (VIA_CMD_RGTR_BUSY | VIA_2D_ENG_BUSY)) &&
-                                (loop++ < MAXLOOP)) ;
-                    }
-                }
-                offset = (*bp++ & 0x0FFFFFFF) << 2;
-                value = *bp++;
-                VIASETREG(offset, value);
-            }
-        } else {
-            ErrorF("Command stream parser error.\n");
-        }
-    }
-    cb->pos = 0;
-    cb->mode = 0;
-    cb->has3dState = FALSE;
+    viaNativeFlushPCI(cb);
 }
 
 #ifdef HAVE_DRI
@@ -477,35 +412,7 @@ viaExaPrintCompositeInfo(char *info, CARD8 op, PicturePtr pSrc, PicturePtr pMask
 void
 viaAccelSync(ScrnInfoPtr pScrn)
 {
-    VIAPtr pVia = VIAPTR(pScrn);
-    int loop = 0;
-
-    mem_barrier();
-
-    switch (pVia->Chipset) {
-        case VIA_VX800:
-        case VIA_VX855:
-        case VIA_VX900:
-            while ((VIAGETREG(VIA_REG_STATUS) &
-                    (VIA_CMD_RGTR_BUSY_H5 | VIA_2D_ENG_BUSY_H5 | VIA_3D_ENG_BUSY_H5))
-                   && (loop++ < MAXLOOP)) ;
-            break;
-        case VIA_P4M890:
-        case VIA_K8M890:
-        case VIA_P4M900:
-            while ((VIAGETREG(VIA_REG_STATUS) &
-                    (VIA_CMD_RGTR_BUSY | VIA_2D_ENG_BUSY | VIA_3D_ENG_BUSY))
-                   && (loop++ < MAXLOOP)) ;
-            break;
-        default:
-            while (!(VIAGETREG(VIA_REG_STATUS) & VIA_VR_QUEUE_EMPTY)
-                   && (loop++ < MAXLOOP)) ;
-
-            while ((VIAGETREG(VIA_REG_STATUS) &
-                    (VIA_CMD_RGTR_BUSY | VIA_2D_ENG_BUSY | VIA_3D_ENG_BUSY))
-                   && (loop++ < MAXLOOP)) ;
-            break;
-    }
+    (void)viaNativeAccelIdle(pScrn, TRUE);
 }
 
 /*
@@ -514,16 +421,7 @@ viaAccelSync(ScrnInfoPtr pScrn)
 static void
 viaAccelWaitMarker(ScreenPtr pScreen, int marker)
 {
-    ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
-    VIAPtr pVia = VIAPTR(pScrn);
-    CARD32 uMarker = marker;
-
-    if (pVia->agpDMA) {
-        while ((pVia->lastMarkerRead - uMarker) > (1 << 24))
-            pVia->lastMarkerRead = *(CARD32 *) pVia->markerBuf;
-    } else {
-        viaAccelSync(pScrn);
-    }
+    (void)viaNativeAccelWaitMarker(xf86ScreenToScrn(pScreen), (CARD32)marker);
 }
 
 #ifdef HAVE_DRI
@@ -795,9 +693,11 @@ Bool
 viaInitExa(ScreenPtr pScreen)
 {
     ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
-    ExaDriverPtr pExa = exaDriverAlloc();
+    ExaDriverPtr pExa;
     Bool nPOTSupported = TRUE;
     VIAPtr pVia = VIAPTR(pScrn);
+    if (!viaNativeAccelReady(pVia) || pVia->cb.buf || pVia->exaDriverPtr) return FALSE;
+    pExa = exaDriverAlloc();
 
     /*
      * nPOT textures. DRM versions below 2.11.0 don't allow them.
@@ -812,13 +712,13 @@ viaInitExa(ScreenPtr pScreen)
     pVia->nPOT[0] = nPOTSupported;
     pVia->nPOT[1] = nPOTSupported;
 
+    if (!pExa)
+        return FALSE;
     if (Success != viaSetupCBuffer(pScrn, &pVia->cb, 0)) {
+        free(pExa);
         pVia->NoAccel = TRUE;
         return FALSE;
     }
-
-    if (!pExa)
-        return FALSE;
 
     memset(pExa, 0, sizeof(*pExa));
 
@@ -916,6 +816,7 @@ viaInitExa(ScreenPtr pScreen)
     }
 
     if (!exaDriverInit(pScreen, pExa)) {
+        viaTearDownCBuffer(&pVia->cb);
         free(pExa);
         return FALSE;
     }
@@ -991,13 +892,32 @@ viaFinishInitAccel(ScreenPtr pScreen)
 /*
  * Free the used acceleration resources.
  */
+/* Future production boundary idle_2d hook; does not enable 3D ownership. */
+int
+viaNativeHandoffIdle(ScrnInfoPtr pScrn)
+{
+    if (!xddx_current || xddx_current->state != XDDX_ACTIVE ||
+        !xddx_current->current || xddx_current->current->scrn != pScrn)
+        return -22;
+    if (viaNativeAccelIdle(pScrn, TRUE)) return 0;
+    return xddx_current->engine_timeouts ? -110 : -5;
+}
+
 void
 viaExitAccel(ScreenPtr pScreen)
 {
     ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
     VIAPtr pVia = VIAPTR(pScrn);
 
-    viaAccelSync(pScrn);
+    if (!viaNativeAccelIdle(pScrn, TRUE)) return;
+    if (pVia->exaDriverPtr) {
+        struct xddx_screen *screen = xddx_screen(pScrn);
+        exaDriverFini(pScreen);
+        if (!screen || screen->exa || xddx_current->fault) {
+            viaNativeAccelFail(pVia, "openchrome_exa_stop_failed");
+            return;
+        }
+    }
     viaTearDownCBuffer(&pVia->cb);
 
     if (pVia->useEXA) {
@@ -1023,13 +943,18 @@ viaExitAccel(ScreenPtr pScreen)
         if (pVia->vq_bo) {
             drm_bo_unmap(pScrn, pVia->vq_bo);
             drm_bo_free(pScrn, pVia->vq_bo);
+            pVia->vq_bo = NULL;
+            pVia->VQStart = pVia->VQEnd = 0;
         }
         if (pVia->exa_sync_bo) {
             drm_bo_unmap(pScrn, pVia->exa_sync_bo);
             drm_bo_free(pScrn, pVia->exa_sync_bo);
+            pVia->exa_sync_bo = NULL;
+            pVia->markerBuf = NULL;
+            pVia->markerOffset = 0;
         }
         if (pVia->exaDriverPtr) {
-            exaDriverFini(pScreen);
+            /* EXA was drained/detached before releasing any engine BO. */
         }
         free(pVia->exaDriverPtr);
         pVia->exaDriverPtr = NULL;

@@ -25,6 +25,7 @@
 #include "config.h"
 #endif
 #include <sys/mman.h>
+#include <limits.h>
 
 #include "xf86.h"
 #include "xf86_OSproc.h"
@@ -53,17 +54,28 @@
  */
 int
 viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn,
-                   unsigned long size)
+                   unsigned long size, unsigned int alignment)
 {
     int depth = pScrn->bitsPerPixel >> 3;
+    unsigned int granularity = 32, divisor;
+    unsigned long pixels;
     FBLinearPtr linear;
 
+    if (pScrn->bitsPerPixel < 8 || pScrn->bitsPerPixel > 32 ||
+        (pScrn->bitsPerPixel & 7) || !size)
+        return BadAlloc;
+    pixels = size / depth + !!(size % depth);
+    if (pixels > INT_MAX) return BadAlloc;
+    /* alignment is a power of two; depth may be three bytes. */
+    divisor = depth & -depth;
+    if (alignment / divisor > granularity) granularity = alignment / divisor;
+
     linear = xf86AllocateOffscreenLinear(pScrn->pScreen,
-                                        (size + depth - 1) / depth,
-                                        32, NULL, NULL, NULL);
+                                        pixels,
+                                        granularity, NULL, NULL, NULL);
     if (!linear)
         return BadAlloc;
-    obj->offset = linear->offset * depth;
+    obj->offset = (unsigned long) linear->offset * depth;
     obj->handle = (unsigned long) linear;
     obj->domain = TTM_PL_FLAG_VRAM;
     obj->size = size;
@@ -75,31 +87,43 @@ drm_bo_alloc_surface(ScrnInfoPtr pScrn, unsigned int width, unsigned int height,
                     int format, unsigned int alignment, int domain)
 {
     struct buffer_object *obj = NULL;
-    int pitch;
+    unsigned int pitch, cpp;
 
+    if (!width || !height || !alignment || (alignment & (alignment - 1)) || alignment > INT_MAX)
+        return NULL;
     switch (format) {
     case DRM_FORMAT_C8:
-        pitch = width;
+        cpp = 1;
         break;
 
     case DRM_FORMAT_XRGB1555:
     case DRM_FORMAT_RGB565:
-        pitch = width * 2;
+        cpp = 2;
         break;
 
     case DRM_FORMAT_RGB888:
-        pitch = width * 3;
+        cpp = 3;
         break;
 
     case DRM_FORMAT_XRGB2101010:
     case DRM_FORMAT_XRGB8888:
-        pitch = width * 4;
+        cpp = 4;
         break;
+    default:
+        return NULL;
     }
 
-    pitch = ALIGN_TO(pitch, alignment);
+    if (width > (INT_MAX - (alignment - 1)) / cpp) return NULL;
+    /* RGB888 rows must also contain complete pixels (LCM(alignment, 3)). */
+    if (cpp == 3) {
+        if (alignment > INT_MAX / 3 || width > INT_MAX / 3 - (alignment - 1)) return NULL;
+        pitch = ALIGN_TO(width, alignment) * 3;
+    } else {
+        pitch = ALIGN_TO(width * cpp, alignment);
+    }
+    if (height > UINT_MAX / pitch) return NULL;
     obj = drm_bo_alloc(pScrn, pitch * height, alignment, domain);
-    if (!obj->pitch)
+    if (obj && !obj->pitch)
         obj->pitch = pitch;
     return obj;
 }
@@ -111,13 +135,18 @@ drm_bo_alloc(ScrnInfoPtr pScrn, unsigned int size, unsigned int alignment, int d
     VIAPtr pVia = VIAPTR(pScrn);
     int ret = 0;
 
+    if (!size || !alignment || (alignment & (alignment - 1)) || alignment > INT_MAX)
+        return NULL;
+#ifndef HAVE_DRI
+    if (pVia->directRenderingType != DRI_NONE) return NULL;
+#endif
     obj = xnfcalloc(1, sizeof(*obj));
     if (obj) {
         switch (domain) {
         case TTM_PL_FLAG_TT:
         case TTM_PL_FLAG_VRAM:
             if (pVia->directRenderingType == DRI_NONE) {
-                if (Success != viaOffScreenLinear(obj, pScrn, size)) {
+                if (Success != viaOffScreenLinear(obj, pScrn, size, alignment)) {
                     ErrorF("Linear memory allocation failed\n");
                     ret = -ENOMEM;
                 } else
@@ -189,6 +218,11 @@ drm_bo_map(ScrnInfoPtr pScrn, struct buffer_object *obj)
 {
     VIAPtr pVia = VIAPTR(pScrn);
 
+#ifndef HAVE_DRI
+    if (pVia->directRenderingType != DRI_NONE) return NULL;
+#endif
+    if (!obj || !obj->size) return NULL;
+    if (obj->ptr) return obj->ptr;
     if (pVia->directRenderingType == DRI_2) {
         obj->ptr = mmap(0, obj->size, PROT_READ | PROT_WRITE,
                         MAP_SHARED, pVia->drmmode.fd, obj->map_offset);
@@ -204,6 +238,9 @@ drm_bo_map(ScrnInfoPtr pScrn, struct buffer_object *obj)
             break;
 #endif
         case TTM_PL_FLAG_VRAM:
+            if (!pVia->FBBase || obj->offset > pVia->videoRambytes ||
+                obj->size > pVia->videoRambytes - obj->offset)
+                return NULL;
             obj->ptr = (pVia->FBBase + obj->offset);
             break;
         default:
@@ -219,6 +256,7 @@ drm_bo_unmap(ScrnInfoPtr pScrn, struct buffer_object *obj)
 {
     VIAPtr pVia = VIAPTR(pScrn);
 
+    if (!obj || !obj->ptr) return;
     if (pVia->directRenderingType == DRI_2) {
         munmap(obj->ptr, obj->size);
     }
@@ -232,6 +270,7 @@ drm_bo_free(ScrnInfoPtr pScrn, struct buffer_object *obj)
     VIAPtr pVia = VIAPTR(pScrn);
 
     if (obj) {
+        drm_bo_unmap(pScrn, obj);
         DEBUG(ErrorF("Freed %lu (pool %d)\n", obj->offset, obj->domain));
         switch (obj->domain) {
         case TTM_PL_FLAG_VRAM:
@@ -271,6 +310,9 @@ drm_bo_manager_init(ScrnInfoPtr pScrn)
     VIAPtr pVia = VIAPTR(pScrn);
     Bool ret = TRUE;
 
+#ifndef HAVE_DRI
+    if (pVia->directRenderingType != DRI_NONE) return FALSE;
+#endif
     if (pVia->directRenderingType == DRI_2)
         return ret;
     ret = umsCreate(pScrn);
