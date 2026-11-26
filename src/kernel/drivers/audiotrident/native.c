@@ -132,7 +132,7 @@ bool at_ack(struct audio_dma_device *d)
 }
 static bool at_dma_idle_proof(int handle,gen_t generation)
 {
-    for(unsigned n=0;n<AT_CONTEXTS;n++)for(unsigned i=0;i<AT_ALLOCATIONS;i++) {
+    for(unsigned n=0;at_contexts && n<AT_CONTEXTS;n++)for(unsigned i=0;i<AT_ALLOCATIONS;i++) {
         struct at_context *c=&at_contexts[n];
         if(c->owner && c->allocations[i].dma && c->allocations[i].claim==handle && c->allocations[i].generation==generation)
             return !c->owner->state.quarantine && !c->allocations[i].pin.ticket && c->dma_idle;
@@ -197,6 +197,7 @@ static int at_power(struct audio_dma_device *d)
 }
 int at_prepare(struct audio_dma_device *d)
 {
+    if(!at_contexts)return -ENOMEM;
     struct at_context *c=at_select(d);
     if(c) {int e=at_release(d);if(e)return e;}
     if(!d->base || !d->phys || !d->pcm || (d->bytes!=64 && d->bytes!=256))return -EINVAL;
@@ -210,7 +211,7 @@ int at_prepare(struct audio_dma_device *d)
     if(ens ? (run&0x7c)!=0 : run!=0 || audio_hw_read(d,0xb4,4)!=0 || audio_hw_read(d,0xc4,1)!=0) {
         d->reason="firmware_engine_active";return -EBUSY;
     }
-    for(unsigned i=0;i<AT_CONTEXTS;i++)if(!at_contexts[i].owner){c=&at_contexts[i];break;}
+    for(unsigned i=0;at_contexts && i<AT_CONTEXTS;i++)if(!at_contexts[i].owner){c=&at_contexts[i];break;}
     if(!c)return -EBUSY;
     c->owner=d;at_set_active(c);
     c->pci=(struct pci_dev){.dev={c},.irq=d->state.irq,.vendor=d->pci.vendor,.device=d->pci.device,

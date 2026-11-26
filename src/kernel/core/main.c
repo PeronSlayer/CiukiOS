@@ -82,6 +82,17 @@ void kmain(uint32_t magic, uint32_t bi_phys)
      * are zeroed and published. Active backing precedes diagnostic workspaces;
      * failed subsystems keep their unavailable state. */
     static const struct {int (*reserve)(void);const char *name;} residents[] = {
+        {hungtask_buffers_reserve, "hungtask"},
+        {at_buffers_reserve, "audiotrident"},
+        {lwip_buffers_reserve, "lwip"},
+        {fbdev_buffers_reserve, "fbdev_buffers"},
+        {voodoo_buffers_reserve, "voodoo_buffers"},
+        {i8042_buffers_reserve, "i8042"},
+        {process_snapshot_buffers_reserve, "process_snapshot_buffers"},
+        {dos_image_buffers_reserve, "dos_image_buffers"},
+        {audio_aux_buffers_reserve, "audio_aux_buffers"},
+        {socket_buffers_reserve, "socket_buffers"},
+        {bootinfo_probe_buffers_reserve, "bootinfo_probe"},
         {bootlog_reserve, "bootlog"},
         {blackbox_reserve, "blackbox"},
         {serial_reserve, "serial"},

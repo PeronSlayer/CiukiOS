@@ -20,6 +20,7 @@
 #include <string.h>
 #include "voodoo_model.h"
 #include <ciuki/abi.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/kernel.h>
 #include <ciuki/display.h>
 #include <ciuki/mm.h>
@@ -192,6 +193,7 @@ static int no_pat(bool refused)
 
 int main(int argc, char **argv)
 {
+    if (voodoo_buffers_reserve()) return 1;
     if (argc > 1 && !strcmp(argv[1], "nopat")) return no_pat(false);
     if (argc > 1 && !strcmp(argv[1], "nopat-refused")) return no_pat(true);
     proc_a.pid = 41; proc_b.pid = 42;

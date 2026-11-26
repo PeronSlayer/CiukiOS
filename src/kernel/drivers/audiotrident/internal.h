@@ -28,7 +28,7 @@ struct at_context {
     int (*idle)(struct at_context *,unsigned);
     int (*quiesce)(struct at_context *);
 };
-extern struct at_context at_contexts[AT_CONTEXTS];
+extern struct at_context *at_contexts;
 struct at_context *at_active_context(void);
 void at_set_active(struct at_context *);
 #define at_active at_active_context()

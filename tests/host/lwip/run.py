@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import re
 import json
+import struct
 import subprocess
 import sys
 sys.dont_write_bytecode = True
@@ -15,6 +16,35 @@ source = recipe['source']()
 PORT = ROOT / 'src/kernel/net/lwip'
 OUT = ROOT / 'build/host/lwip'
 OUT.mkdir(parents=True, exist_ok=True)
+def backing_geometry(path):
+    """Read compiler-evaluated pool sizes from the i686 relocatable ELF.
+
+    These values use the very same declaration as the upstream descriptors,
+    including private PPP pools, target sizeof, debug overhead and alignment.
+    """
+    data = path.read_bytes()
+    assert data[:6] == b'\x7fELF\x01\x01'
+    shoff = struct.unpack_from('<I', data, 32)[0]
+    entsize, count = struct.unpack_from('<HH', data, 46)
+    sections = [struct.unpack_from('<10I', data, shoff+i*entsize) for i in range(count)]
+    sizes = {}
+    for symtab in sections:
+        if symtab[1] != 2:
+            continue
+        strings = sections[symtab[6]]
+        names = data[strings[4]:strings[4]+strings[5]]
+        for offset in range(symtab[4], symtab[4]+symtab[5], symtab[9]):
+            name, value, size, _, _, index = struct.unpack_from('<IIIBBH', data, offset)
+            label = names[name:names.index(0, name)].decode()
+            if not label.startswith('ciuki_pool_bytes_'):
+                continue
+            assert size == 4 and index < len(sections)
+            assert label not in sizes
+            sizes[label] = struct.unpack_from('<I', data, sections[index][4]+value)[0]
+    assert 'ciuki_pool_bytes_PBUF_POOL' in sizes and 'ciuki_pool_bytes_PPP_PCB' in sizes
+    return sizes
+
+
 parser = argparse.ArgumentParser()
 parser.add_argument('--netctl', action='store_true', help='focused syscall 90 configuration checks')
 parser.add_argument('--kernel', action='store_true')
@@ -84,7 +114,7 @@ if args.kernel:
         if name and size:
             sizes[name[1]] = {'bytes': int(size[1]), 'alignment': int(size[2])}
     wanted = ('pbuf', 'tcp_pcb', 'udp_pcb', 'netconn', 'socket_object', 'cu_mbox',
-              'cu_sem', 'cu_mutex', 'request', 'user_operation', 'poll_operation',
+              'cu_sem', 'cu_mutex', 'cu_sync_backing', 'request', 'user_operation', 'poll_operation',
               'dns_request', 'ethernet_port', 'task', 'mem', 'cu_workspace')
     measured = {n: sizes[n] for n in wanted if n in sizes}
     workspace_layout = re.search(
@@ -118,6 +148,15 @@ if args.kernel:
     workspace_pages = (workspace_bytes + 4095) // 4096
     measured['runtime_workspace_pages'] = workspace_pages
     upper += workspace_pages * 4096
+    # fx-bootmap3: charge the exact target pool backing and synchronization
+    # run, rather than losing their residency when they leave static BSS.
+    pool_geometry = backing_geometry(OUT / 'network.o')
+    pool_bytes = sum(pool_geometry.values())
+    measured['runtime_fixed_pool_geometry'] = pool_geometry
+    measured['runtime_fixed_pool_bytes'] = pool_bytes
+    upper += (pool_bytes + 4095) // 4096 * 4096
+    upper += (48 * sizes['socket_object']['bytes'] + 4095) // 4096 * 4096
+    upper += (sizes['cu_sync_backing']['bytes'] + 4095) // 4096 * 4096
     upper += 320 * 1024 + 256 * 1024 + 256 * 1024
     # fx-netport: two bounded original-driver owners. The 64 KiB private
     # allocation cap includes netdev/PHY records; firmware is one optional
@@ -140,12 +179,12 @@ if args.kernel:
     required_heap_bytes = 1048576 + 2 * record_bytes + 3
     if not required_heap_bytes <= heap_bytes <= 1028 * 1024:
         raise ValueError('network heap backing does not fit upstream geometry/bucket')
-    if sum(n for name, n in bss.items() if name.startswith('memp_memory_')) > 508 * 1024:
+    if pool_bytes > 508 * 1024:
         raise ValueError('network fixed-pool bucket exceeded')
     if 8 * 32768 + io_slots * io_max != 512 * 1024:
         raise ValueError('copied I/O exceeds the 512 KiB bucket')
-    metadata = sum(bss[name] for name in ('sems', 'mutexes', 'mboxes', 'threads',
-        'sockets', 'lookups', 'operations')) + bss['requests'] - 8 * 32768 + 4096
+    metadata = sum(bss[name] for name in ('sync_backing', 'mboxes', 'threads',
+        'sockets', 'lookups', 'operations')) + bss['requests'] + sizes['cu_sync_backing']['bytes'] + 48 * sizes['socket_object']['bytes'] - 8 * 32768 + 4096
     measured['port_metadata_with_global_rounding'] = metadata
     if metadata > 256 * 1024:
         raise ValueError('sys_arch/socket metadata bucket exceeded')

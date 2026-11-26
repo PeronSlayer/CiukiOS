@@ -185,6 +185,8 @@ static void play(void)
 }
 void audiotrident_model_test(void)
 {
+    extern int at_buffers_reserve(void);
+    CHECK(!at_buffers_reserve());
     const struct {u16 vendor,device;u8 rev;} chips[]={
         {0x1023,0x2000,0},{0x1023,0x2001,0},{0x1039,0x7018,0},{0x1274,0x5000,0},
         {0x1274,0x1371,0},{0x1274,0x1371,4},{0x1274,0x1371,6},{0x1274,0x1371,7},

@@ -263,8 +263,9 @@ static const char *touchpad_name(const struct controller *c)
 void i8042_touchpad_snapshot(struct touchpad_info *out)
 {
     if (!out) return;
+    if (!native_storage) { memset(out,0,sizeof(*out)); return; }
     uint32_t f = irq_save();
-    *out = native.touchpad.info;
+    *out = native_storage->touchpad.info;
     irq_restore(f);
 }
 
@@ -280,14 +281,15 @@ int input_touchpad_settings(struct ciuki_touchpad_settings *s, bool set)
 {
     if (!s || s->version!=1 || s->size!=sizeof(*s) || s->reserved ||
         (set && (s->tapping>1 || s->scrolling>1 || s->supported))) return -EINVAL;
+    if (!native_storage) return -ENOMEM;
     uint32_t f=irq_save();
     if (set && (touchpad_tapping!=!!s->tapping || touchpad_scrolling!=!!s->scrolling)) {
         touchpad_tapping=!!s->tapping; touchpad_scrolling=!!s->scrolling;
-        touchpad_loss(&native); /* never complete a gesture under two policies */
+        touchpad_loss(native_storage); /* never complete a gesture under two policies */
     }
     *s=(struct ciuki_touchpad_settings){.version=1,.size=sizeof(*s),
         .tapping=touchpad_tapping,.scrolling=touchpad_scrolling,
-        .supported=native.stats.active && !native.stats.quarantined && native.touchpad.info.protocol!=TOUCHPAD_NONE};
+        .supported=native_storage->stats.active && !native_storage->stats.quarantined && native_storage->touchpad.info.protocol!=TOUCHPAD_NONE};
     irq_restore(f); return 0;
 }
 
