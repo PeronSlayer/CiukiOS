@@ -149,6 +149,7 @@ static int preferences_merge(struct cp_app *a,struct ciuki_settings *now)
     memcpy(&now->field,&mine->field,sizeof(mine->field)); } while(0)
     if(a->page==CP_MOUSE) {
         PREF(mouse_speed); PREF(mouse_spi_speed); PREF(double_click_ms);
+        PREF(mouse_threshold1); PREF(mouse_threshold2); PREF(mouse_acceleration);
         PREF(touchpad_tapping); PREF(touchpad_scrolling); PREF(mouse_swap);
         PREF(mouse_trails); PREF(wheel_lines); PREF(pointer_scheme); PREF(pointer_name);
         for(unsigned k=0;k<CFG_POINTER_ROLES;k++) { PREF(pointer_file[k]); }
