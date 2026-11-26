@@ -16,6 +16,48 @@ PATCHES = [
      '    err = xddx_video_bios(pScrn, bios_data, 0x20000) < 0x8000;'),
     ('mga_merge.c', 'sscanf(strnum,"%f",&num)',
      'xddx_scan_float(strnum,&num)'),
+    ('mga_exa.c', 'while (INREG (MGAREG_Status) & 0x10000);',
+     'while (INREG8(MGAREG_Status + 2) & 0x01);'),
+    ('mga_exa.c', '#include "exa.h"', '#include "exa.h"\n#include "xddx.h"'),
+    ('mga_exa.c', '''    QUIESCE_DMA(pDst);
+
+    mgaSetup(pMga, pDst, NULL, 10);''', '''    QUIESCE_DMA(pDst);
+    if (xddx_fault(xddx_current)) return FALSE;
+
+    mgaSetup(pMga, pDst, NULL, 10);
+    if (xddx_fault(xddx_current)) return FALSE;'''),
+    ('mga_exa.c', '''    while (h--) {
+        int i = 0;
+
+        if (sizeof(long) == 8) {
+            for (; i + 4 < bytes_padded; i += 8)
+                *(volatile uint64_t *)(pMga->ILOADBase + i) = ((struct unaligned_64 *)(src + i))->val;
+        }
+
+        for (; i < bytes_padded; i += 4)
+            *(volatile uint32_t *)(pMga->ILOADBase + i) = ((struct unaligned_32 *)(src + i))->val;
+        src += src_pitch;
+    }''', '''    /* Checked MMIO fallback: same FIFO chunks as the upstream XAA image
+     * transfer; native sources do not promise readable dword tail padding. */
+    while (h--) {
+        int bytes = w * (pDst->drawable.bitsPerPixel / 8);
+        for (int at = 0; at < bytes_padded;) {
+            int dwords = (bytes_padded - at) / 4;
+            if (dwords > pMga->FifoSize) dwords = pMga->FifoSize;
+            WAITFIFO(dwords);
+            if (xddx_fault(xddx_current)) return FALSE;
+            for (int i = 0; i < dwords; i++) {
+                CARD32 word = 0;
+                for (int b = 0; b < 4; b++)
+                    if (at + i * 4 + b < bytes)
+                        word |= (CARD32)(unsigned char)src[at + i * 4 + b] << (8 * b);
+                MMIO_OUT32(pMga->ColorExpandBase, i * 4, word);
+                if (xddx_fault(xddx_current)) return FALSE;
+            }
+            at += dwords * 4;
+        }
+        if (h) src += src_pitch;
+    }'''),
 ]
 
 

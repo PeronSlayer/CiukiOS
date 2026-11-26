@@ -951,7 +951,7 @@ pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
      * (xddx_driver_vbe_ddc, fx-ddxintel); the firmware profile owns every
      * other VBE operation. */
     if (!xf86NameCmp(name, "ddc") && xddx_driver_ddc()) return (pointer)1;
-    static const char *const present[] = {"vgahw", "fb", "xaa", "ramdac", "shadowfb", "i2c"};
+    static const char *const present[] = {"vgahw", "fb", "xaa", "exa", "ramdac", "shadowfb", "i2c"};
     for (unsigned i = 0; i < sizeof(present) / sizeof(*present); i++)
         if (!xf86NameCmp(name, present[i])) return (pointer)1;
     if (xddx_vbe_ddc_available() && (!xf86NameCmp(name, "vbe") || !xf86NameCmp(name, "int10") || !xf86NameCmp(name, "ddc")))

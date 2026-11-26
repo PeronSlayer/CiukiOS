@@ -1,5 +1,28 @@
 # xorg-server 1.7.7 files vendored for the DDX ports: changes to upstream
 
+## MGA continuation on the unified server
+
+No pristine server file changes. The one native vocabulary adds
+`PictTransformPtr` and filter indices `PictFilterNearest=0`,
+`PictFilterBilinear=1` from 1.7.7 `render/picturestr.h` (57, 200-201).
+`xddx/xserver.c` registers the already built EXA service through
+`xf86LoadSubModule` as well as `LoadSubModule`. `xddx/exa.c` adds resident,
+locked-only `exaOffscreenAlloc`/`exaOffscreenFree` over the driver's byte
+interval, matching the allocation/alignment, explicit free and teardown-save
+contracts of `exa/exa_offscreen.c`; unavailable space or unlocked/migratable
+pixmaps return NULL. No eviction/migration/Render implementation is claimed.
+The original declarations/records remain in pristine `include/exa.h`.
+The MGA and common EXA tests cover non-power-of-two alignment, reuse, bounds,
+OOM, callback ordering and cleanup. Server code remains linked once.
+
+Round 6 adds no pristine changes: the native XAA scanline dispatcher sends
+device buffers through checked dword MMIO writes in both single- and multi-
+aperture profiles; RAM scratch remains ordinary memory. The native
+`XAAMoveDWORDS` uses that same service for the original MGA driver's
+indirect uploads. FIFO and blit splitting stay in the driver. The board
+model verifies bit order, clipping, partial-byte/stride padding, rebinds and
+direct/indirect/split transfers; EXA keeps explicit unsupported responses.
+
 ## Native multi-aperture and NV03 additions
 
 The pristine inventory additionally imports `hw/xfree86/i2c/xf86i2c.c` and
@@ -690,3 +713,27 @@ include/xddx.h` `struct xddx_hooks`), because the kernel now links one server
 for every native port (`xddx/build.py` `link_ports`, `docs/design/xddx.md`).
 The server is compiled with the default `xorg-server.h` configuration
 (`RENDER`, `PANORAMIX`; `include/cursor.h` 57-60 then defines `ARGB_CURSOR`).
+
+## fx-ddxmga round 7: native XAA scanline images (no view change)
+
+The one native server dispatches registered scanline image callbacks using
+the pinned 1.7.7 `xaaImage.c:XAAWritePixmapScanline` contract. Buffer-index
+rotation, a pointer reread per row and final synchronization remain shared.
+Unaligned native input is staged bytewise with zero dword padding without
+reading past its final pixel. Device buffers use checked 32-bit MMIO in both
+aperture profiles; RAM buffers use ordinary writes. Honor `NO_GXCOPY` and
+`GXCOPY_ONLY` before calling the selected direct or scanline callback family.
+This adds no upstream source, compilation view or public ABI changes and no
+X GC or EXA migration implementation. Host tests check callback order,
+rotated/replaced buffers, tails, device transfers and fault suppression.
+
+## fx-ddxmga round 8: native resident EXA uploads (no view change)
+
+The shared native image service dispatches the existing UploadToScreen
+callback on the resident screen pixmap for GXcopy/full planemask, following
+pinned 1.7.7 exa_accel.c:exaDoPutImage. Source span/address and signed pitch
+checks precede dispatch; missing/refused callbacks return unsupported, faults
+take precedence and success uses the existing synchronous mark/wait path.
+The existing pristine exa.h callback layout is unchanged. This supplies no
+pixmap migration, X GC or software-success placeholder. Shared host tests
+exercise ordering, callback refusal/faults and rejected inputs.

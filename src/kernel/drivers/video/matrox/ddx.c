@@ -21,6 +21,7 @@ static volatile uint8_t *vga;
 static int vga_claim=-1,mono_claim=-1,colour_claim=-1;
 static gen_t vga_gen,mono_gen,colour_gen;
 static bool published,detached;
+static bool mode_claims_pending(void);
 static bool owned_idle(int h,gen_t g)
 { (void)h;(void)g;return owner && owner->cpu_safe && owner->cursor_hidden && (!port || detached); }
 static int drop(int *h,gen_t g)
@@ -134,7 +135,7 @@ static int cursor_result(struct matrox_engine *s,int e)
     s->operations++;return 0;
 }
 static int sync_op(void *ctx)
-{ struct matrox_engine *s=ctx;if(s->quarantined)return matrox_engine_prove(s);return result(s,mga_port_sync(port)); }
+{ struct matrox_engine *s=ctx;if(!s->active || s->quarantined)return matrox_engine_prove(s);return result(s,mga_port_sync(port)); }
 static bool inside(const struct matrox_engine *s,const struct fb_rect *r)
 { return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 && (uint64_t)r->x+r->width<=s->fb.width && (uint64_t)r->y+r->height<=s->fb.height; }
 static int fill(void *ctx,const struct fb_rect *r,uint32_t colour)
@@ -146,6 +147,7 @@ static uint32_t rgb(const struct fb_device *f,uint32_t c)
 static int cursor_set(void *ctx,const struct accel_cursor *c)
 {
     struct matrox_engine *s=ctx;if(!s->active||s->quarantined)return -ENODEV;if(!c)return -EINVAL;
+    if(s->fb.bpp==8 && !c->exact_rgb)return -EOPNOTSUPP;
     uint8_t src[512]={0},mask[512]={0};
     /* Native cursors are 32x32, MSB-left; X uses 64x64 LSB-left. */
     for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++)if(c->mask[y]&(1u<<(31-x))){mask[y*8+x/8]|=1u<<(x&7);if(c->image[y]&(1u<<(31-x)))src[y*8+x/8]|=1u<<(x&7);}
@@ -164,7 +166,7 @@ static unsigned capabilities(void *ctx){struct matrox_engine *s=ctx;return s->ac
 static bool cpu_ready(void *ctx){return ((struct matrox_engine *)ctx)->cpu_safe;}
 static void set_pause(void *ctx,int (*fn)(void *),void *arg){struct matrox_engine *s=ctx;s->pause=fn;s->pause_arg=arg;}
 static int restore(struct matrox_engine *s)
-{if(s!=owner || s->dma_pending || s->quarantined || !s->cpu_safe)return -EIO;return result(s,mga_port_restore(port));}
+{if(s!=owner || !s->active || detached || s->dma_pending || s->quarantined || !s->cpu_safe)return -EIO;return result(s,mga_port_restore(port));}
 static int video_acquire(void)
 {
     int e=0;
@@ -188,8 +190,11 @@ static int detach(struct matrox_engine *s)
     s->cursor_hidden=true;
     e=matrox_engine_prove(s);if(e)return e;
     detached=true;
+    /* Release may fail after aliases have already gone. No caller may draw
+     * through the dormant port while its claims await stop/end retry. */
+    s->active=false;s->shape=false;
     e=video_release();
-    if(!e){s->ddx_restore=0;s->active=false;s->shape=false;}
+    if(!e)s->ddx_restore=0;
     return e;
 }
 int matrox_ddx_stop(struct matrox_engine *s)
@@ -197,17 +202,46 @@ int matrox_ddx_stop(struct matrox_engine *s)
     if(s!=owner)return -EINVAL;
     if(published)return detach(s); /* provider end owns the desktop snapshot */
     int e=matrox_engine_prove(s);if(e)return e;
-    if(port){e=mga_port_leave(port);if(e)return e;mga_port_destroy(port);port=0;}
+    if(port){
+        struct mga_info info;mga_port_info(port,&info);
+        if(info.state==XDDX_ACTIVE){e=mga_port_leave(port);if(e)return e;}
+        s->active=false;s->shape=false;
+        e=mga_port_destroy(port);if(e)return e;port=0;
+    }
     e=matrox_engine_prove(s);if(e)return e;
     e=video_release();
     if(!e){s->ddx_restore=0;s->active=false;s->shape=false;detached=false;}
     return e;
+}
+/* Match the shared server's packed pixel formats before any lease or I/O.
+ * The driver's DAC/engine layout cannot represent arbitrary firmware masks. */
+static bool framebuffer_layout(const struct fb_device *f,const struct pci_func *p,uint32_t bytes,
+                               struct xddx_layout *l,struct xddx_mode *m)
+{
+    unsigned depth;
+    if(!f->present || f->windowed || p->vendor!=0x102b || f->phys!=(p->bar[0]&~15u) ||
+       !p->bar[1] || (p->bar[1]&15u) || (bytes&4095) || bytes>16u*1024*1024)return false;
+    if(f->bpp==8)depth=8;
+    else if(f->blue_pos)return false;
+    else if(f->bpp==16 && f->blue_size==5 && f->green_pos==5 && f->red_size==5 &&
+            ((f->green_size==6 && f->red_pos==11) || (f->green_size==5 && f->red_pos==10)))
+        depth=f->green_size==5?15:16;
+    else if((f->bpp==24 || f->bpp==32) && f->blue_size==8 && f->green_size==8 &&
+            f->green_pos==8 && f->red_size==8 && f->red_pos==16)depth=24;
+    else return false;
+    unsigned cpp=f->bpp/8;
+    uint64_t visible=(uint64_t)f->pitch*f->height;
+    if(f->pitch%cpp || visible>f->size || visible>bytes-4096)return false;
+    *l=(struct xddx_layout){f->bpp,depth,f->pitch/cpp};
+    *m=(struct xddx_mode){f->width,f->height,0};
+    return !mga_port_mode_valid(p->device,l,m,bytes/1024);
 }
 int matrox_ddx_start(struct matrox_engine *s,const struct fb_device *f,const struct matrox_io *io,
                     volatile uint8_t *registers,volatile uint8_t *image,uint32_t page,
                     const struct pci_func *p,uint32_t bytes)
 {
     if((port && (!published || !detached)) || !s || !f || !io || !p || !registers || !image || bytes<4096 || page!=bytes-4096)return -EINVAL;
+    if(!io->read32 || !io->write32 || !io->read8 || !io->write8 || !io->now_us || !io->drain)return -EINVAL;
     bool retained=port!=0;
     if(retained){
         struct mga_info i;mga_port_info(port,&i);
@@ -217,14 +251,17 @@ int matrox_ddx_start(struct matrox_engine *s,const struct fb_device *f,const str
            i.bpp!=f->bpp || i.pitch_bytes!=f->pitch ||
            (f->bpp==16 && i.depth!=(f->green_size==5?15u:16u)))return -EBUSY;
     }
+    struct xddx_layout l;struct xddx_mode m;
+    if(!framebuffer_layout(f,p,bytes,&l,&m))return -EOPNOTSUPP;
+    /* A refused stop/publication owns these until its checked retry. Do
+     * not adopt a CLAIMED/QUIESCING guard or replace the release authority. */
+    if(vga || vga_claim>=0 || mono_claim>=0 || colour_claim>=0 || (retained && mode_claims_pending()))return -EBUSY;
     log_count=0;owner=s;pci=p;regs=registers;cursor=image;cursor_page=page;ram=bytes;
     s->io=*io;s->fb=*f;s->touched=true;s->cpu_safe=false;s->cursor_hidden=true;s->ddx_restore=restore;
     int e=matrox_engine_prove(s);if(e)return e;
     e=video_acquire();
     struct xddx_pci xp={.vendor=p->vendor,.device=p->device,.revision=p->revision,.bar0=f->phys,.primary=true,
         .bar={f->phys,p->bar[1]&~15u},.bar_bytes={bytes,MATROX_MMIO_BYTES}};
-    struct xddx_layout l={f->bpp,f->bpp==8?8u:f->bpp==16?(f->green_size==5?15u:16u):24u,f->pitch/(f->bpp/8)};
-    struct xddx_mode m={f->width,f->height,0};
     if(!e && retained)e=mga_port_rebind(port,(void *)regs,(void *)((uintptr_t)cursor-cursor_page),(void *)vga);
     if(!e && !retained)e=mga_port_open(&xp,&services,0,0,&port);
     if(!e && !retained)e=mga_port_enter(port,&l,&m);
@@ -249,6 +286,9 @@ static volatile uint8_t *mode_regs,*mode_cursor,*linear;
 static uint32_t frame_phys,mode_ram;
 static uint16_t current_mode;
 static unsigned mode_strikes;
+static bool indexed_lease;
+static bool mode_claims_pending(void)
+{ return mode_regs || mode_cursor || mode_regs_claim>=0 || mode_cursor_claim>=0; }
 static uint32_t mode_read(void *ctx,unsigned o){(void)ctx;return *(volatile uint32_t *)(mode_regs+o);}
 static void mode_write(void *ctx,unsigned o,uint32_t v){(void)ctx;*(volatile uint32_t *)(mode_regs+o)=v;}
 static uint8_t mode_read8(void *ctx,unsigned o){(void)ctx;return mode_regs[o];}
@@ -294,7 +334,11 @@ static bool frame_borrowed(void)
 static int mode_prepare(const struct fb_device *f,uint16_t number)
 {
     if(!mode_supported(f,number))return -EOPNOTSUPP;
-    if(current_mode || linear)return -EBUSY;
+    /* Prepare precedes desktop stop, so an ordinary desktop port is valid.
+     * A provider's retained screen or partial cleanup is still its authority. */
+    if(current_mode || linear || published || detached || mode_claims_pending() ||
+       (port && owner==&mode_engine))return -EBUSY;
+    indexed_lease=false;
     mode_pci=mode_adapter();frame_claim=f->handle;frame_gen=f->generation;frame_phys=f->phys;
     mode_ram=g_boot.display.vram_bytes;if(mode_ram>16u*1024*1024)mode_ram=16u*1024*1024;
     if(!linear_window)linear_window=vmm_reserve_mmio(DOS_VBE_LEGACY_BYTES);
@@ -325,13 +369,14 @@ static int mode_acquire(void)
 }
 static int mode_end(void)
 {
+    /* Refusing the attached application's return must preserve its lease. */
+    if(published && port && !detached)return -EBUSY;
     current_mode=0;
     if(linear){vmm_revoke_mmio((void *)linear,DOS_VBE_LEGACY_BYTES);linear=0;}
     int e=0;
     if(published && port){
         /* The application's engine stop detached without LeaveVT. Restore
          * under fresh mode claims, with the original snapshot still intact. */
-        if(!detached)return -EBUSY;
         owner=&mode_engine;mode_engine.io=mode_io;mode_engine.cpu_safe=true;mode_engine.cursor_hidden=true;
         /* Finish any partial release from publication or a failed restore
          * before creating fresh ACTIVE claims for hardware access. */
@@ -351,7 +396,8 @@ static int mode_end(void)
 static int mode_set(uint16_t number)
 {
     const struct dos_video_mode *m=dos_video_mode(number);
-    if(published || !port || owner!=&mode_engine || !frame_borrowed() || !m || !dos_video_native_legacy(number))return -EOPNOTSUPP;
+    if(published || !current_mode || !linear || detached || !mode_engine.active || mode_engine.quarantined ||
+       !port || owner!=&mode_engine || !frame_borrowed() || !m || !dos_video_native_legacy(number))return -EOPNOTSUPP;
     struct xddx_layout l={m->bpp,m->bpp,m->pitch/(m->bpp/8)};struct xddx_mode mode={m->width,m->height,60};
     /* A frame the DDX's pitch rules refuse stays with the firmware path,
      * without tearing down the active mode (fx-xddxinteg). */
@@ -367,6 +413,8 @@ static int mode_begin(uint16_t number)
 {
     const struct dos_video_mode *m=dos_video_mode(number);
     if(!mode_pci || !linear_window || port || current_mode || !m || !dos_video_native_legacy(number))return -EOPNOTSUPP;
+    if(published || detached || mode_claims_pending() ||
+       vga || vga_claim>=0 || mono_claim>=0 || colour_claim>=0)return -EBUSY;
     int e=display_fullscreen_checkpoint("native-mga-claim",0);if(e)return e;
     if(!frame_borrowed())return -EIO;
     owner=&mode_engine;mode_engine.cpu_safe=true;mode_engine.cursor_hidden=true;
@@ -381,7 +429,7 @@ static int mode_begin(uint16_t number)
 }
 static int mode_write_frame(uint32_t offset,const void *data,uint32_t bytes)
 {
-    if(!linear || !current_mode || !data || offset>DOS_VBE_LEGACY_BYTES || bytes>DOS_VBE_LEGACY_BYTES-offset ||
+    if(!linear || !current_mode || !frame_borrowed() || !data || offset>DOS_VBE_LEGACY_BYTES || bytes>DOS_VBE_LEGACY_BYTES-offset ||
        !mode_engine.cpu_safe || mga_port_fault(port))return -EIO;
     const uint8_t *p=data;for(unsigned i=0;i<bytes;i++)linear[offset+i]=p[i];return 0;
 }
@@ -400,7 +448,7 @@ static int mode_publish(struct fb_device *f)
 {
     const struct dos_video_mode *m=dos_video_mode(current_mode);
     struct display_lfb lfb;
-    if(!f || published || !m || m->bpp!=16 || mode_lfb(&lfb))return -EOPNOTSUPP;
+    if(!f || published || !m || (m->bpp!=16 && !(m->bpp==8 && indexed_lease)) || mode_lfb(&lfb))return -EOPNOTSUPP;
     int e=detach(&mode_engine);
     /* Once aliases start withdrawing, end must reacquire them before
      * LeaveVT, including a partial resource-release failure. */
@@ -409,11 +457,69 @@ static int mode_publish(struct fb_device *f)
     vmm_revoke_mmio((void *)linear,DOS_VBE_LEGACY_BYTES);linear=0;
     e=mode_release();if(e)return e;
     *f=(struct fb_device){.phys=lfb.physical,.size=m->pitch*m->height,.pitch=m->pitch,
-        .width=m->width,.height=m->height,.bpp=m->bpp,.red_size=5,.red_pos=11,
-        .green_size=6,.green_pos=5,.blue_size=5,.mode_id=m->number};
+        .width=m->width,.height=m->height,.bpp=m->bpp,.red_size=m->bpp==16?5:0,.red_pos=m->bpp==16?11:0,
+        .green_size=m->bpp==16?6:0,.green_pos=m->bpp==16?5:0,.blue_size=m->bpp==16?5:0,.mode_id=m->number};
     return 0;
 }
-static void mode_complete(bool recovered){if(recovered)current_mode=0;}
+static int lease_prepare(const struct fb_device *f,uint16_t number)
+{
+    const struct dos_video_mode *m=dos_video_mode(number);
+    if(!m || m->bpp!=8)return -EOPNOTSUPP;
+    int e=mode_prepare(f,number);if(!e)indexed_lease=true;return e;
+}
+static unsigned lease_dac_bits(void)
+{ return indexed_lease && published && current_mode ? 8 : 0; }
+static int lease_release(void);
+static int lease_registers(void)
+{
+    const struct dos_video_mode *m=dos_video_mode(current_mode);
+    if(!indexed_lease || !published || !detached || !port || owner!=&mode_engine ||
+       !m || m->bpp!=8 || mode_regs_claim>=0 || mode_regs || mga_port_fault(port))return -EBUSY;
+    int e=claim(&mode_regs_claim,&mode_regs_gen,RES_MMIO,mode_pci->bar[1]&~15u,MATROX_MMIO_BYTES);
+    if(!e){
+        mode_regs=vmm_replace_mmio(mode_regs_window,MATROX_MMIO_BYTES,mode_pci->bar[1]&~15u,MATROX_MMIO_BYTES);
+        if(!mode_regs)e=-ENOMEM;
+    }
+    if(e && mode_regs_claim>=0){int released=lease_release();if(released)return released;}
+    return e;
+}
+static int lease_release(void)
+{
+    if(mode_regs){vmm_revoke_mmio((void *)mode_regs,MATROX_MMIO_BYTES);mode_regs=0;}
+    return drop(&mode_regs_claim,mode_regs_gen);
+}
+static int lease_palette(unsigned first,unsigned count,const uint8_t *bgr0)
+{
+    if(!bgr0 || !count || first>255 || count>256-first)return -EINVAL;
+    int e=lease_registers();
+    if(e)return e;
+    if(!e){
+        uint8_t rgb[768];
+        for(unsigned i=0;i<count;i++){rgb[i*3]=bgr0[i*4+2];rgb[i*3+1]=bgr0[i*4+1];rgb[i*3+2]=bgr0[i*4];}
+        e=mga_port_palette_mapped(port,(void *)mode_regs,first,count,rgb);
+    }
+    int released=lease_release();return e ? e : released;
+}
+static int lease_vblank(void)
+{
+    int e=lease_registers();
+    if(e)return e;
+    if(!e){
+        /* MGAAdjustFrame: leave retrace, then observe its next rising edge.
+         * No engine/DMA register, framebuffer access or safe point. */
+        uint64_t start=mode_io.now_us(mode_io.ctx);bool outside=false;
+        e=-ETIMEDOUT;
+        for(unsigned polls=0;polls<1000000;polls++){
+            bool retrace=(mode_io.read8(mode_io.ctx,0x1fda)&8)!=0;
+            if(!retrace)outside=true;
+            else if(outside){e=0;break;}
+            if(mode_io.now_us(mode_io.ctx)-start>=40000)break;
+        }
+    }
+    int released=lease_release();return released ? released : e;
+}
+static void mode_complete(bool recovered){if(recovered){current_mode=0;indexed_lease=false;}}
 const struct display_mode_provider matrox_ddx_modes={.supported=mode_supported,.prepare=mode_prepare,
     .begin=mode_begin,.write=mode_write_frame,.end=mode_end,.complete=mode_complete,.lfb=mode_lfb,.set_mode=mode_set,
-    .publish=mode_publish,.indexed_dac_bits=8};
+    .publish=mode_publish,.indexed_dac_bits=8,.lease_prepare=lease_prepare,.lease_palette=lease_palette,
+    .lease_dac_bits=lease_dac_bits,.lease_vblank=lease_vblank};
