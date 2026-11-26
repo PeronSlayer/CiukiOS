@@ -75,6 +75,7 @@ int voodoo_buffers_reserve(void)
     if (!owner_storage) owner_storage=kpages_alloc(sizeof(*owner_storage));
     return owner_storage ? 0 : -ENOMEM;
 }
+int addin3d_buffers_reserve(void) { return voodoo_buffers_reserve(); }
 static struct kmutex lock;
 static struct pci_func board;
 static bool present;

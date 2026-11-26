@@ -256,7 +256,8 @@ procfs, hwdep, sequencer and rawmidi endpoints are not published.
 
 The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/linux-drm-6.1.100`, `third_party/linux-forcedeth`,
-`third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`,
+`third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`, `third_party/linux-sata`,
+`third_party/xf86-video-ati-6.14.6` (host-tested Radeon DDX, not yet in the image),
 `third_party/linux-sis900`, `third_party/mesa-21.3.9`,
 `third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`; the
 GeForce FX to 7 stack, not in the image until its kernel switch

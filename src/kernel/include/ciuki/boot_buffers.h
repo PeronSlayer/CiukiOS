@@ -38,7 +38,8 @@ int hungtask_buffers_reserve(void);
 int at_buffers_reserve(void);
 int lwip_buffers_reserve(void);
 int fbdev_buffers_reserve(void);
-int voodoo_buffers_reserve(void);
+/* The 3D add-in board family's resident backing, reached by generic code under a neutral name (DM12). */
+int addin3d_buffers_reserve(void);
 int i8042_buffers_reserve(void);
 int process_snapshot_buffers_reserve(void);
 int dos_image_buffers_reserve(void);

@@ -29,4 +29,7 @@ void voodoo_display_event(uint32_t pid, const char *reason);
 void voodoo_power_down(void);
 /* The PCI configuration registers the upstream sequences write. */
 bool voodoo_config_write_allowed(uint32_t offset);
+/* fx-bootmap3: the binding's resident backing (generic code calls addin3d_buffers_reserve). */
+int voodoo_buffers_reserve(void);
+
 #endif
