@@ -372,7 +372,20 @@ class RepositoryInventoryTests(unittest.TestCase):
             self.assertIn("6.1.100", vendored[name]["licence"])
             self.assertEqual(vendored[name]["source"], "CIUKIOS.TXZ")
         for name in [n for n in vendored if n.startswith("xf86-video-")] + ["xorg-server-headers"]:
+            if name == "xf86-video-nouveau-1.0.1":
+                self.assertEqual(vendored[name]["shipped"], "no")
+                self.assertIn("NOUVEAU61_LINK", vendored[name]["reason"])
+                continue
             self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
+
+    def test_intel_sources_and_installed_notices(self):
+        import build_image
+        installed = set(build_image.desktop_license_payloads().values())
+        for name in ("libdrm-intel", "linux-i915-6.1.100"):
+            row = self.inventory["vendored"][name]
+            self.assertEqual((row["shipped"], row["source"]), ("binary", "CIUKIOS.TXZ"))
+            for notice in row["notices"]:
+                self.assertIn(ROOT / notice, installed)
 
     def test_binary_imports_are_carried_by_the_cd_catalogue(self):
         includes = self.config["source_tree"]["include"]

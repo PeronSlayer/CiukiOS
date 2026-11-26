@@ -558,6 +558,7 @@
     "evidence_kind": "acceptance"
    },
    "id": "acc-quake3",
+   "private_payloads": ["/Programs/Quake III Arena Demo/Q3ADemo.exe"],
    "play_gate": {
     "manifest": "legacy/local/win32-play/workloads.json",
     "record": "play-11",
@@ -599,14 +600,14 @@
       "timeout": 30,
       "small_px": 16384
      },
-     "note": "Win+R opens Run; the installer is the protected installer store copy that the desktop folder's Install shortcut targets (scripts/q3a_demo.py, sec-user-02 A1-5; the desktop folder holds shortcuts only)"
+     "note": "Win+R opens Run; the installer comes only from an owner-local private payload at /Programs/Quake III Arena Demo/Q3ADemo.exe. Build with that payload via CIUKI_PRIVATE_PAYLOADS (docs/design/private-payloads.md); none disables discovery. No installer is bundled in the public disk or Setup CD."
     },
     {
      "name": "run-installer",
      "check": "install",
      "actions": [
       {
-       "text": "\"C:\\Programs\\Installers\\Quake III Arena Demo\\Q3ADemo.exe\""
+       "text": "\"C:\\Programs\\Quake III Arena Demo\\Q3ADemo.exe\""
       },
       {
        "keys": "ret"
