@@ -886,11 +886,17 @@ static void shell_stage_stamp_test(void)
     memset(&desktop_watchdog,0,sizeof(desktop_watchdog));
     puts("PASS fx-accellost watchdog: a turn after a 1 s idle sleep is no shell stall; a 600 ms block names its call");
 }
+#ifdef CIUKI_MOUSE_SETTINGS_HOST
+#include "mouse_settings_startup_test.inc"
+#endif
 int ciuki_intl_set_language(const char *);   /* fx-l10n: the expected LC_MESSAGES does not follow the host's locale */
 int main(int argc,char **argv)
 {
     ciuki_intl_set_language("en");
     gate_main_thread=pthread_self();
+#ifdef CIUKI_MOUSE_SETTINGS_HOST
+    if (argc==4 && !strcmp(argv[1],"--mouse-settings")) { mouse_settings_startup_test(argv[2],atoi(argv[3])); return 0; }
+#endif
     if (argc==2 && !strcmp(argv[1],"--common-links")) { links_policy_test(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--startup-timestamps")) {
         assert(!setenv("CIUKI_DESK_DIAG","1",1)); /* same 240-byte gate as native */

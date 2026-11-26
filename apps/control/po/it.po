@@ -9047,3 +9047,6 @@ msgstr "Elimina utente"
 #: apps/control/users.inc
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
+
+msgid "Pointer &acceleration:"
+msgstr "&Accelerazione puntatore:"

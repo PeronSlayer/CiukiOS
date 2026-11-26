@@ -931,13 +931,14 @@ int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t
     if (command==INPUT_LEASE_ROUTE) {
         /* fx-dinputdirect: the session desktop routes mouse input to the
          * full-screen lease holder (proc/lease_input.c checks the holder). */
-        struct ciuki_input_lease lease;
-        if (bytes!=sizeof(lease)) return -EINVAL;
+        struct ciuki_input_lease lease={0};
+        if (bytes!=sizeof(lease) && bytes!=CIUKI_INPUT_LEASE_V1_SIZE) return -EINVAL;
         if (!lease_input_route) return -ENOTTY;
         struct ua_pin pin;
         err=ua_pin(p->memory,&pin,address,bytes,true);
         if (err) return err;
         err=copy_from_user(&lease,address,bytes);
+        if (!err && lease.size!=bytes) err=-EINVAL;
         if (!err) err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
         if (!err && (!security_process_live(p) || desktop_fd(p,fd)->grant_trusted || grants_display_pid()!=p->pid)) err=-EACCES;
         if (!err) err=lease_input_route(p,&lease);
@@ -950,7 +951,7 @@ int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t
          * hardware pointer (drivers/pointer_track.c). */
         struct ciuki_pointer_track track={0};
         /* fx-gamecursor2: the record before the map fields is accepted too. */
-        if (bytes!=sizeof(track) && bytes!=CIUKI_POINTER_TRACK_V1_SIZE) return -EINVAL;
+        if (bytes!=sizeof(track) && bytes!=CIUKI_POINTER_TRACK_V1_SIZE && bytes!=CIUKI_POINTER_TRACK_V2_SIZE) return -EINVAL;
         struct ua_pin pin;
         err=ua_pin(p->memory,&pin,address,bytes,false);
         if (err) return err;
