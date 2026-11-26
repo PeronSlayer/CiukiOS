@@ -54,6 +54,8 @@ static void p_free(void *c, void *p) { (void)c; free(p); }
 static linuxdrm_u64 p_now(void *c) { (void)c; return clock_ns; }
 static void p_delay(void *c, unsigned us) { (void)c; clock_ns += us * 1000ull; }
 static void p_step(void *c) { (void)c; clock_ns += 50000; steps++; ciuki_test_gpu_step(); }
+static unsigned owner_steps;
+static void owner_step(void *c) { CHECK(c == &owner_steps); owner_steps++; p_step(NULL); }
 static void p_log(void *c, const char *line)
 {
     (void)c;
@@ -177,9 +179,12 @@ static void bind_refusals(void)
 static void generic_device(void)
 {
     struct linuxdrm_owner owner = { .size = sizeof(owner), .name = "0000:01:00.0", .vendor = 0x1234, .device = 0x5678,
-                                    .vram_first = 1u << 20, .vram_bytes = 8u << 20 };
+                                    .vram_first = 1u << 20, .vram_bytes = 8u << 20,
+                                    .step = owner_step, .step_ctx = &owner_steps };
     uint64_t live0 = stats().allocations_live;
     CHECK(!linuxdrm_bind(&ciuki_test_module, &owner, &dev) && dev && linuxdrm_bound() == dev);
+    unsigned before_steps = owner_steps;
+    CHECK(!linuxdrm_poll(dev) && owner_steps > before_steps);
     struct linuxdrm_device *other;
     CHECK(linuxdrm_bind(&ciuki_test_module, &owner, &other) == -16);
     CHECK(linuxdrm_owner_of(dev)->vram_bytes == 8u << 20 && linuxdrm_drm_device(dev));

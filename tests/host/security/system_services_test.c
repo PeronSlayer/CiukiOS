@@ -847,6 +847,9 @@ static void test_settings(void)
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=0\n",33));
     CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==33 && !memcmp(text+24,"shadow=0\n",9));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=auto\n",36));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=auto\npresent_overlap=1\n",27));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==27 &&
+          !memcmp(text,"agp=auto\npresent_overlap=1\n",27));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
     /* fx-hangdiag2: the hang detectors' switches, administrators only,
      * validated as the boot reader parses them. */

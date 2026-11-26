@@ -7,7 +7,8 @@
  * existing framework rules (reservation, lease generation, lifetime
  * exclusion, drm_transactions, quarantine; V/drm/drm.c) apply unchanged.
  *
- * Wire (one CiukiOS client = one Linux drm_file on the primary minor):
+ * Wire (one CiukiOS client = one Linux drm_file on the render minor for
+ * DRIVER_RENDER modules, otherwise primary):
  * - QUERY/OPEN: the owner's layout fills ciuki_drm_info (driver = the
  *   module's family, CG_FAMILY_*); OPEN opens the file (drm_open).
  * - CONTROL_REF with a ciuki_drm_ioctl_ref: resource is the Linux ioctl

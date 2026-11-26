@@ -68,6 +68,16 @@ are gone), and a 24-byte leak per pre-R500 context
 `r300_destroy_context` never frees; suppressed by name in
 `tests/host/test_gallium_r300.py`).
 
+fx-r300 Round 9 (2026-11-26), glue only: the extra ACCEL_WORKING2 screen
+gate in `sdk/gallium/r300.c` is removed (D-G3); the DDX keeps its upstream
+check. `cg_drm_open` already owns its display copy (D-G6), so r300's redundant
+copy is removed. The frontend correction, the leak suppression above and
+the global present lock are retained (D-G1/G2/G9). No upstream byte or new
+Mesa patch changed. D-G7/G8's asynchronous VRAM-back-buffer/DDX copy path
+still requires the integration's unified server; current waits remain until
+that reservation-aware path can replace them. D-G5's single libdrm tree is
+on the integration branch and has not been copied into another local tree.
+
 Round 3 (2026-11-25): the lane's thin libdrm personality (`sdk/gallium/drm_thin.[ch]`) is
 removed; `sdk/gallium/r300.c` opens its device through fx-gpuplat's `libdrm.c`/`cg_drm.h`, and
 the radeon winsys maps buffer objects through it (the forced include above). No vendored byte
@@ -214,3 +224,14 @@ Upstream behaviour recorded, not changed (host tests: `tests/host/test_gallium_i
   second, non-blocking query.
 - libdrm 2.4.110 submits every batch with `DRM_IOCTL_I915_GEM_EXECBUFFER2_WR`
   (`intel_bufmgr_gem.c:2369`), the `_IOWR` form of the same request number.
+
+
+## fx-r300 Round 10: one libdrm pin (2026-11-26)
+
+All Gallium core, glue and profile compilation now resolves libdrm headers
+from the integration's third_party/libdrm-2.4.110 tree, including its root
+xf86drm.h and include/drm. No Gallium compile recipe uses the separate
+libdrm-headers pin. Family subsets share the same tree. No Mesa byte
+changed. The ATI DDX's previous-front radeon_bo_wait is explicitly retained
+by the Round 10 contract; the actual DDX GPU-copy provider is not present
+in this merge, so no claim of that presentation path is added here.
