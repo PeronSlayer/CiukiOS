@@ -120,12 +120,18 @@ class LedgerTests(unittest.TestCase):
                 self.assertEqual(fams[fid]["functions"][name]["tier"], "not-applicable")
         fid = "display.3dfx.voodoo-graphics"   # one row for both 3D-only add-in boards (fx-tdfxold)
         fam = fams[fid]
-        self.assertFalse(fam["owner"]["driver"])
+        # fx-voodoo12 round 2: the kernel binding owns both IDs (voodoo/driver.c
+        # matches, Linux sstfb_id_tbl). Round 3: the Mesa 6.2.1 fxMesa modules
+        # and Direct3D's second adapter exist, host-tested, not yet staged in
+        # the image and without board evidence: partial.
+        self.assertEqual(fam["owner"]["driver"], "voodoo")
         self.assertEqual(fam["ids"], [hw.I("121a", "0001", "Voodoo Graphics"), hw.I("121a", "0002", "Voodoo2")])
         self.assertEqual([fam["functions"][n]["tier"] for n in ("2d", "opengl", "direct3d")],
-                         ["not-applicable", "absent", "absent"])
+                         ["not-applicable", "partial", "partial"])
         bad = copy.deepcopy(ledger)
-        next(f for f in bad["families"] if f["id"] == fid)["functions"]["opengl"]["tier"] = "implemented"
+        row = next(f for f in bad["families"] if f["id"] == fid)
+        row["functions"]["opengl"]["tier"] = "implemented"
+        row["owner"]["driver"] = None
         self.assertTrue(any("owning driver" in e for e in self.errors(bad)))
         banshee = fams["display.3dfx.banshee"]
         self.assertEqual(banshee["functions"]["opengl"]["tier"], "implemented")   # fx-tdfxold

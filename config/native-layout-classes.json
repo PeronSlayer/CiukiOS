@@ -1991,6 +1991,10 @@
          ["6b45f5541fd4925d8dab72ee0c528fe66b1b160f2f3a16720da073f4f369aa3e", [502]],
          ["3d5d5ff2278be5f59e4d03dfc6c449d9cc48c688ec60cebe0ec65be379e1a1c8", [506]],
          ["df382b9dee734c77d5aefcd175d8b2db4cc5f4524114cb896f1f68a837174177", [687]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["08532942cc6ed896c655397cee968c831807b7492cf35754a4456facbf3d0f3d", [337]]
        ]}
     ],
     "apps/control/datetime.inc": [
@@ -2314,6 +2318,16 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["82c815b0b6b36e1f591ae8b40719d0637322f45340091e256fbbf9159d7c43db", [165]],
          ["fbb6797108ce5faf07b457388a0504c7b7b11af77fc48721195f7febfe2e2b5f", [167]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["1a02d8036fc4e7b4d55ff9f03a7a8bc4a74b127a018e8149af8b59fafbbedb52", [1340]],
+         ["d0b7be0c6f04034df674cf66a503d96ed51db295e6afe73545442b3653f69cc4", [1341]],
+         ["561167691dbc85c6b13137a7a7eda628a58bbd6ebddc2568dae1fcf31d688379", [1342]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: the Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT, where 3dfx's 3DFXPS.DLL kept it and where the board's Win32 clients read it (windir, else GetWindowsDirectoryA's C:\\WINDOWS); the native Control Panel writes it through the Windows compatibility spelling, which the kernel's view serves on both layouts.", "hits": [
+         ["56d857514aab209f6ee19e6fcf0d3fd91902d12199391b51fa981c092053edd8", [1344]]
        ]}
     ],
     "apps/control/midisf.h": [
@@ -18039,6 +18053,10 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["3f8d48e96f2965a6d74a24f932d50d0e5f2f289ec2d860d3f35def2f45daa2a9", [2455]],
          ["cc46d41abcbd25914f869e571dea09a799308a3633f979e7cdbe4118c81bf7b2", [3344]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["42f08697929896bc09e56ca2dd4363eba9e4ae7b96f416daa2945a9adb755a88", [3125]]
        ]}
     ],
     "config/l10n.json": [
@@ -19447,6 +19465,10 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["ac46af73d274ccff75b77d6277b0ec880c2c47394c2683753412900674936544", [337]],
          ["fbab1bfce879ed6446b194ecde29a0943a44f91e57843158c4eed9747fe5b360", [439]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["d4046f5d049a1118bb4a6c831278bd28dc675f64ae568391866d230aeab6568c", [375]]
        ]}
     ],
     "scripts/inspect_input_snapshot.py": [
@@ -20627,6 +20649,10 @@
        ]}
     ],
     "scripts/test/host_kernel_tests.sh": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["76c4af38e88acd26133b1fdea6307a1c8623785bbbba1d9540b7e3370c3586f1", [246]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["05bdaaf3380a0a8769ee1d8752bc2b7cbae7c93247b5fa1214c88a16414ca40a", [741]],
@@ -24314,6 +24340,10 @@
     "sdk/win32/ddraw/device.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["fa147bd2ace40ae423f2122315539013f8c67ef4571d0dea5c87d1c92bc49893", [667]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["6933097ba0c23247c7fbd4ce6578483eccf085b03fcc81bc5b6ddd12849a1c60", [8]],
          ["c05fddb385c122d20e146a07759ad94ddb5a79d6b177786251b12c36d0ee9a11", [9]],
          ["d7bd12673220ab033644a7cdad73dc43f4d0d0f2bb2860aa3683e5738da1d8a8", [112]]
@@ -25127,6 +25157,16 @@
        ]}
     ],
     "sdk/win32/opengl32/mesa.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["af80afc35790dde701a4a157d79aea6a189b365820c2471de93827078cda67cf", [235]],
+         ["e477ddc07c9b279cb342390173a9df527aabaec694d6291ebb1a6b99939d365a", [342]],
+         ["837a8038fee2cf380b45eab7d7ddea5d3cdcf8dca5d20ac4b44dfe82700b97ed", [383]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["8c4f270e2b276a9ef90355356e391e885f74e59a1296c0bc162c91f93065e452", [346]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["3dffc41d88b5f7519508290ce6e8b67a1a08598ffaac4e2d8f3f3bc7d85b4155", [156]]
@@ -27451,6 +27491,10 @@
        ]}
     ],
     "src/kernel/core/display_present.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["6c2ab260389c4417e66c8ce21e8840b58726905f25c39d352d7e338b41a864f9", [1013]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["1a3abfcd8f83de720cda531ea731381d7862f8061ecb9218cc53c9893a888b92", [451]],
@@ -31456,6 +31500,10 @@
        ]}
     ],
     "src/kernel/include/ciuki/abi.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["e573069e70f0f3e90f11ad4f8e22d733559d5c49adf713ddc25aa9f7c27d25bc", [6515]]
+       ]},
       {"action": "move", "folders": ["DRIVERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["5fb9bbe172e12a8fdfa34f4cbb7412c84c8095308980ac21ed2eb22666279960", [3254]]
@@ -36794,6 +36842,310 @@
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["522e02a4b9e15adb8e36e0a4bad30e5806e85d62d2e4abdc866bd36baaf1a291", [38]]
+       ]}
+    ],
+    "scripts/win32/voodoo.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["824fcf6a35af8d8e35d9b14018941cb49534756a812c84948645b73a87309328", [19]],
+         ["d2435c45e72f77632e81390accbf79b83b02a87643dc0ba5ebb166b06c356f06", [196]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["b74f23123b49a10197846089073c71bd936fe82063123019a208e7ae065f07b2", [64]]
+       ]},
+      {"action": "move", "folders": ["LICENSES"],
+       "reason": "Integrated-base system payload backing; native builder conversion remains an explicit L4 gate.", "hits": [
+         ["8aa0ac0f6c01c8e07199eba892298224756e50bd25033f23d3efb51fb2538016", [66]],
+         ["8b6f89a33a2aeb62151e9c5d0d2ffb4436aed08361b1835a82e9084f3372ecb3", [67]],
+         ["934ca38cf7f2052fb20f73923881de175bb4f958e6ae450ae24faa7b0287752d", [68]],
+         ["c6c3509cd2873cccc946f7219f335142d5f244f45b4cd4a94c6659a2568cccda", [69]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/output pathname, not an installed namespace operation.", "hits": [
+         ["8c36670e56a04e081b9a3e30366d629caf1b948fc53b2ae3bdec9a7986c285cd", [93]]
+       ]}
+    ],
+    "src/kernel/core/mtrr.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["afe7dc59b09c03c4c7c58b4c5b46971a58fa389c427df49cc98c77d22f914315", [513]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/driver.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["b923b0b75827a9ecb6a5857b4c9498921c567e2c351afd6eb29f0ee24337a951", [22]],
+         ["2cfdcfe0c588978fdee83f991d03449e91630f04f18e862dbf5da853e67266e3", [203]],
+         ["a066c7da5e1d2c1c414c69c6ee07c3282982ccc32a4884aaec504b3cf3a942b3", [277]],
+         ["bb264f9858b4292c058207fe319fcc93420bf11eb28c5476db6cd61659ab9d14", [279]],
+         ["85efd4038014847ffc8923822d5228f2afd5b4b9950743f7430507d2c34f2800", [314]],
+         ["852c55bbbcc88f875dbbed124a3bc53397935a547c10f551bc4465ad8b9b54ad", [316]],
+         ["2e462ab011fdbdc1d43113cf7afc26c1d4bd4b131fa119a5698b754e348fdf0b", [331]],
+         ["60f39412476a86295d9b9fea9ca8af6d60487ff770b23ac9e70523cb8e09b3f7", [342]],
+         ["2a37f636939a1bb3bc6d49db245292b7f6ebaf5955393f35a1abeb12dea0109e", [344]],
+         ["0344ba7cf3e908725938b8f061b25f4f19e1ee1ffda1ac578f4638f69b540134", [346]],
+         ["0f43c8b6779273fcf559e78b3f58046e14a8ef55f35343a0cd64e02e2fb3ea0e", [347]],
+         ["41b1d47204baa2ccb4b03fb381a6109febf632b0b262ed3f73d919da1fbd3a04", [350]],
+         ["a974dd529fc82745fc758a8a4f9aa6846720524408e87a3a0ce2dbb7e32ada63", [359]],
+         ["9ed86ad7b7f9fded5fd554344c2ab68284c6a781af20e47da7cfe69c26056f08", [360]],
+         ["2884877df0162daaa944eff00c32d80721083c3f5c944d407d462d9c33e876a9", [39]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_hw.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0576588fc3f9cf3f66df2663db5a6859a03989cc727f064735c75799ffd5d368", [102]],
+         ["129cc838c33a91dfbad91df8dfd52da9fe55b45b2eb33b1ca22dbdde77e82ea3", [998]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_hw.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d9fb8b00b9bac53f5118b2d70e129e273a3a205baef5313666f13dd3bd87d36f", [7]],
+         ["5dc55e955d90afdfaae534688efa0842d016dfe18c49679f78ccd10ec1677881", [81]],
+         ["cd76ff2f27476b840a9beb1c7bb790555479246faa2a7e22a4edcd3d1cd8a02a", [120]],
+         ["29c3e934e521749031e9a82a83db4bc0ffa8e26481fe789f208e9d63982258c0", [130]],
+         ["f7fc6f260723e143e1c892492f4914c0394d37e3c0c961322af91367021cd576", [134]],
+         ["19a2c6c6d102e45c21f252f5a921648a33363589bda29bc9c6695865c3ff4aa6", [165]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9ade071c044507769cc7d907ddb05f872301d96799aedb33c6379b100ac549f8", [8]],
+         ["1a1d4878230ff7846959ec3b2c957904205072acdc80c76d3850c43fb52d75b2", [264]],
+         ["8cef1d16e6da88ad6e728d8a88ceb98678072617398921893b1e53d9792afe29", [301]],
+         ["fca7b5849b5c9fd86deee633017428145520274c5b448fa694b16ca23a6266aa", [405]],
+         ["bb264f9858b4292c058207fe319fcc93420bf11eb28c5476db6cd61659ab9d14", [408]],
+         ["959c8be938385dd7b3436d881e76da4c0e5e03008526de6e140300aea8455a23", [429]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["e39fb47ecbc38454d4bb19c7ff6e525e5643f8d7e9ace016b4d2cb72d6d53706", [8]],
+         ["b632eda0d49a0d85a22f7c432c8ba1be9fcc6023df5bbce98fdb6baa1565103b", [11]],
+         ["c4715e8a857aa8628b6d8e91f82b7559305cfbd73fdcf05bf1dbcc0070aa5c8f", [23]],
+         ["a963e4b6f08ca98f2da94e6681795e087b22f3cd4fa3bd22d0c555daf1bce0f8", [70]],
+         ["1ae956e9fa0282013a74c481c68aa493470089a7cb6274980772273f8f69f141", [103]],
+         ["3a04fb57a6840e1c3c684afc272aac9cb10d9f77f06e747a92a80c81544b70aa", [108]],
+         ["423f756b2a470df7d55ba3b6a75dad83b7ef01b21d65420930b3c951a6762a78", [93]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_regs.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c909a972e49bde07a4fb7db9f06404fcda33e2ccc0496aa1b4e301aa1005e686", [35]],
+         ["c4a8f1d267b0f148fc2c4e8bef5340b88b1b13a932576e19f26c60d2de02ada6", [316]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_verify.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f3ba8527425c37abfd77c4d6548e4057f75269eb11681e82d4b0ea3d93818435", [39]],
+         ["c17671ffebb7349ee3c1d33e185a013a09344360bea4b06fcd9a08fc7f7ee467", [55]],
+         ["4d585fae4f22ad13cb67cc9d714fd1d204a1864b943c9daadb3ab5ca4d576bfb", [58]],
+         ["8645b13d5755a612a032aaaf61ff196c2f50463b7771ae58d616561a32ff69b8", [96]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_verify.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["6f1acad5cd307a1be7b58a4e7674f0a00e0d9dd1f7a6729ac3513920f6018782", [13]],
+         ["3a75b149879205346f116bba91bd427b9742eec70e2e87b5436080d7842f761f", [19]],
+         ["95b4080aad4177584b3b17333faf778769b7325a53f520b9322a5fba4e2a3b9b", [21]],
+         ["3149e60b1b4130b3f90a5d6b33fe6bbc1faaf1cc24a041293d18e83d6d1d9897", [26]],
+         ["ec389515f64ab2fbe2c1913331836fe0923abfc86fc0897bfe090ed38163c265", [31]],
+         ["56f364f253d0cc6cab2bc34ede16141b4c7b63f2a9ac314f3883a61da06c5cb9", [63]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_wire.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c4afea483efee304643cf46f677707006b5c18d420c992135b1474ff6f2c229b", [11]],
+         ["0d35f5c23aaf88da82d969bc4229ea417d4c493dffa11f4914ecba25e21c4ce8", [22]]
+       ]}
+    ],
+    "apps/control/voodoo_page.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["715ed9e8559d720b9f01495ddd6834a73267f2b55bfd8559f7a17a64643308d7", [5]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["74ec17b1e966316b78d2b31589e7c482edc6468e8cdad5a02bbfe4e0cb541d28", [17]]
+       ]}
+    ],
+    "sdk/voodoo/glide/PATCHES.md": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["a546c143cd9105456b94dc322c19674735f131db828b6bc99e072d5e3bbf7cce", [31]],
+         ["9383560c93bfb8564016c582a146b5cc1819b235fb4973a1b1a2f522dbc73147", [33]],
+         ["1d8b746212a6b1f01a28a2e01d05d554c282f0ada2aa8445d54bac3d352b133d", [55]],
+         ["ae5bbba449736b51556d3f61384daa3ec0859408b2c923d00660b73686f06ac5", [106]]
+       ]}
+    ],
+    "sdk/voodoo/glide/ciuki_glide_seam.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["46e0d1ea3ac91f6f2b7cc93e40cf9626aec44acf322c0e60fd83d4c4a6016b56", [37]],
+         ["53fa7f0c35fe6fd93e96815d5ebe17db8190fd68b12a4456e293de6ed7e82ac4", [50]]
+       ]}
+    ],
+    "sdk/voodoo/glide/dll.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["847ceac3dc9cc4cdb1e3b725997a685a73cca5973bfd43cbd54c18239279c1a7", [170]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["415f6389734819ade7b762570b06d8549a980c6b0349b2b0dbed9c6bf10a79ce", [29]]
+       ]}
+    ],
+    "sdk/voodoo/glide/dll.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["c6135d0171a3764db0367f8deafe6eb7e023202510cfcf2d09c387ab6de68ec1", [7]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f7c31f4eb44c9a510776b7cea64d58f2ace53d8985491b566b22aba3ee56acc0", [88]]
+       ]}
+    ],
+    "sdk/voodoo/glide/glue.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["551a7f4d470b2da5aacc0352b3e4eaf0eeda909b60f2be56d20ca99e2dd152c4", [14]],
+         ["c01e875b5c79a7b8d04111a35fb9aa2ae2998c00f2ad57df01b453b33a70d9ac", [21]],
+         ["287ec49de19b79aedb68f5b5abf519c0b0b842c141a4250391f34a341c954a04", [114]],
+         ["d08bc895afff8ddffed38d1f47bcd107524b767f8a69ef72c3e855d2f7590a3d", [117]]
+       ]}
+    ],
+    "sdk/voodoo/glide/glue.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c40523eb5b62d367e7ab0d1735db5d7921b4101eafa81c65542fe239cbd206a7", [8]],
+         ["2e0a47186d064b8f60717ed780b2ee427f28d896f78956d3d4dd817a9368dee5", [11]],
+         ["c109c94da269fd5f424746e29a9a77905a8fd86c587e9f7698e3f1ff4124eb1b", [18]],
+         ["39598238e597343fe378d3280e8cf914b0f2a7f3166a25f0f7f5a38825bec956", [22]],
+         ["be57f0ab68c95234f0c58475ad303b88821d4495ef339cd8baaecf347ba3acb6", [41]],
+         ["641f0083d7b142c53d5450b778e7025564b4c1513174ff2b1c030bcfceb7fe68", [62]],
+         ["b4f9c5a8b50360d2b21c04ce393d188fb700449addfb278be86a77b272e8a654", [111]],
+         ["348a59015e4c68f447a9043cca49c9580665beca82471c6c935b80f1788033eb", [116]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["2d2e9abfd6ad0cf96106f6cd19471adee29cbd466301d691ae4f6dc1f9ed452b", [89]],
+         ["45b6299c38c3af3b9f17525739e09479819335f2ca537b2d5df2439bf502d1ac", [93]]
+       ]}
+    ],
+    "sdk/voodoo/glide/init_cvg.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9b2325e0b28c3a364c49ba3771e66731f941433316dba49cfdc729497c0ccd22", [45]],
+         ["b9a51e91d12bdab9de34f98b96fbfd17f3a1b5141df3293e655f30d8968c1d32", [189]]
+       ]}
+    ],
+    "sdk/voodoo/glide/patches/0004-cvg-lfb-window.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["2cdc2980d9237cc31f4bb32df20fe54973eb41ca4b15464fc2b5defad09f831c", [6]]
+       ]}
+    ],
+    "sdk/voodoo/glide/patches/0008-g2-cvg-lfb-window.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["f07ba86d4c522dc42bb2ca88fd7eb468440ffabe2add7797b6df47df1b295f32", [5]]
+       ]}
+    ],
+    "sdk/voodoo/glide/recipe.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4c287a501cd2392bbe649034cdfbf0cf9dd07897b837604faa15670cc316a640", [186]]
+       ]}
+    ],
+    "sdk/voodoo/glide/transport.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f6bbefcad53b6767809c7a55a48bf40d16bd5c3aeee115fc8ac7e3441df82fb5", [29]],
+         ["49c5667a5a2a6aa969e0f97d3bc452c3ac2e4666997262e2acf3fcd4dcf3063a", [38]]
+       ]}
+    ],
+    "sdk/voodoo/glide/window.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4c35bd17cda8b4f51cb25d0b87ba7c103bc3c58779a4c3723115ad3a3a975d8c", [9]],
+         ["d7ee9193f2da8bc0c2aa6c3607f0b6d1c77e8b4d58da8a0e9c2d3e8f2ab77eb3", [33]]
+       ]}
+    ],
+    "sdk/voodoo/mesa/build.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/output pathname, not an installed namespace operation.", "hits": [
+         ["3775339b3e776c6d9e34e4216faba79d7396abaa2bf4a876cd60cb43f513f8ae", [28]],
+         ["6ae31da3f53f87e49659a707d698dcb728fc5b13ee446c19866069683bb7f201", [46]],
+         ["432e98ab4657d8d697a625092aa7e41b9c277dc03cac50d9c27c0a02d20a7df9", [144]],
+         ["be2938312a612eb0741c0bfa9f6f409fd2df56ee95f4d19410e94c175f21ac41", [232]],
+         ["d4aca1b55e6262c2cad7aada8737f5ca08ae3ebda95004a1bc46d826340bff42", [320]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0274e20a60bd8f20c195e2fa642fe2cd59d87ecf4800b36947cd2a92c07bdfa2", [41]]
+       ]}
+    ],
+    "sdk/voodoo/mesa/frontend.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["db9b3d211a00f3dcb27e6c4fe90cd09bec2e1acc6badded12f2199860b9a9a3f", [98]],
+         ["c1cf57ed252cf5f0fa71188ed4ffcecd2756adccc73658a3396b4213b7fd9564", [101]],
+         ["84216ff2034c2965e44d1472338f4cd407a0e1a46f9c17a5e14c5ee60cf33ad0", [256]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["97855117ef687f14b4ee6daf5504c7f529d7bf0ca51d68546771c5fae25a809b", [182]]
+       ]}
+    ],
+    "sdk/voodoo/glide/glideenv.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["591d33cd373e5348b29ffc9f27cbcb23b320cbc28e738441dbe95fe4e27f0491", [18]],
+         ["6fe28736a65eb65724c93e6c2053094dc243901a53ac09b6777754903aa4cf19", [27]],
+         ["c21c6a21379d2450c08f614c61c59a9b1b9609a101f6b19ea2a0afb57476241e", [28]],
+         ["586e35da3cb8fe967d3ca745b5293492671ee84d45f56b948b6f6220ab1c5e04", [29]],
+         ["8b5b2fa3a1c286c7a68ada333eb22297e4f8e15b319a58d2bc95903b603841b1", [31]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["931a4ca5197bc67c65a26c553bd51a2e7f400d63c1873d953126ea1bf4d5e067", [9]],
+         ["978129852f9a10d4851a8cdfaa7d0a8fc578ef6cfa259d187b9132f7f80b7d97", [16]]
+       ]}
+    ],
+    "sdk/voodoo/glide/init_sst1.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["46cd81971ca53ceade71ffcffda3aa503fe6dc617e1561e1971292936d204f70", [44]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["6b244e03f65877e61c2f9af1759631c55ff4ed2302520a6ae4f8bd0ebe37214c", [40]],
+         ["9811c304611b2ac1deac982254eca8c4c7bc64ce6d6ac8a4d458a758defbda95", [41]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: the Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT, where 3dfx's 3DFXPS.DLL kept it and where the board's Win32 clients read it (windir, else GetWindowsDirectoryA's C:\\WINDOWS); the native Control Panel writes it through the Windows compatibility spelling, which the kernel's view serves on both layouts.", "hits": [
+         ["35a55435677e2132d4929bd395e2a6edbce88d355ac4bfa12adc70b6d3f1f6ab", [70]],
+         ["8a7922d41882f78110a344d1450e7e19f97411ee263de79ae4a0f858f3d5f3cc", [71]]
+       ]}
+    ],
+    "apps/control/voodoo_settings.h": [
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["a89354db791c29d55b04225551b8252126adc06dc7f0a9b9e42f5e09f86d4e84", [16]]
+       ]}
+    ],
+    "apps/control/voodoo_settings.inc": [
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
+         ["17339fe4e050e684261d4dcdbdf4a5b1dfac615d243556b1edca0a482d0dee83", [232]]
        ]}
     ]
   }

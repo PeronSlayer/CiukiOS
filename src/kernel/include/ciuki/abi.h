@@ -6510,6 +6510,18 @@ struct ciuki_drm_ages {
     uint32_t age[CIUKI_DRM_AGES_MAX];
 };
 _Static_assert(sizeof(struct ciuki_drm_ages) == 32, "ciuki_drm_ages frozen size");
+/* fx-voodoo12 round 2: the client of a 3D-only add-in board (3dfx Voodoo
+ * Graphics 121a:0001, Voodoo2 121a:0002; docs/design/f7-family-3dfx-
+ * voodoo.md "fx-voodoo12"). The board is not the display: the desktop stays
+ * on the primary adapter (Windows 98 Resource Kit, secondary displays) and
+ * the board shows its frames through the VGA pass-through relay. Its token
+ * is CIUKI_DRM_VOODOO_TOKEN, independent of any display lease or drawable
+ * (generation ignored); only kind CIUKI_DRM_CONTROL is accepted, resource is
+ * the board's private request and address/bytes name the request record,
+ * which the kernel copies in once and copies back after the request (also
+ * after an error). One session per board, owned by the opening process;
+ * ENODEV without a board, EBUSY while another process owns it. */
+#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

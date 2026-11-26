@@ -78,6 +78,8 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
 | libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
+| 3dfx Glide 2 and 3 (Voodoo, Voodoo2) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
+| Mesa 3D core and fxMesa (3dfx Glide) | 6.2.1 | MIT | `third_party/mesa-6.2.1/NOTICE.txt` | image |
 | X.Org xf86-video-mach64 | 6.9.7 | MIT/X11 | `third_party/xf86-video-mach64-6.9.7/NOTICE.txt` | image |
 | X.Org xf86-video-s3virge | 1.10.4 | MIT | `third_party/xf86-video-s3virge-1.10.4/NOTICE.txt` | image |
 | X.Org xf86-video-savage | 2.3.9 | MIT | `third_party/xf86-video-savage-2.3.9/upstream/COPYING` | image |

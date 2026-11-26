@@ -600,7 +600,115 @@
      caps.ddsCaps.dwCaps = winecaps.ddraw_caps.dds_caps;
      caps.dwSVBCaps = winecaps.ddraw_caps.svb_caps;
      caps.dwSVBCKeyCaps = winecaps.ddraw_caps.svb_color_key_caps;
-@@ -3441,6 +3656,15 @@
+@@ -2021,19 +2236,103 @@
+  *  DDERR_ALREADYINITIALIZED on repeated calls
+  *
+  *****************************************************************************/
++/* CiukiOS (fx-voodoo12 round 5): nothing of this object lives on its wined3d
++ * device or changed its output yet: no cooperative level (surfaces, palettes,
++ * the swapchain and Direct3D devices all need one), no display mode set, no
++ * vertex declaration (every vertex buffer makes one, ddraw_find_decl), no
++ * window taken. Upstream Wine lets an object created by the class factory be
++ * used before Initialize; the DirectX SDK says every such call returns
++ * DDERR_NOTINITIALIZED on Windows, so on Windows this always holds there. */
++static BOOL ddraw_ciuki_pristine(const struct ddraw *ddraw)
++{
++    return !ddraw->cooperative_level && !(ddraw->flags & (DDRAW_RESTORE_MODE | DDRAW_D3D_INITIALIZED))
++            && !ddraw->wined3d_swapchain && !ddraw->primary && !ddraw->gdi_surface && list_empty(&ddraw->surface_list)
++            && !ddraw->d3ddevice && !ddraw->numConvertedDecls && !ddraw->focuswindow && !ddraw->devicewindow;
++}
++
++/* CiukiOS (fx-voodoo12 round 5): move a pristine object to ADAPTER of its own
++ * wined3d object, as ddraw_init would have made it there: the device (same
++ * type, no focus window, no flags) and the primary stateblock are created on
++ * ADAPTER first, then the old ones are released, so a failure leaves the
++ * object as it was. The wined3d object (its creation flags and adapters), the
++ * COM interfaces, references and the global list entry stay. */
++static HRESULT ddraw_ciuki_rebind(struct ddraw *ddraw, struct wined3d_adapter *adapter)
++{
++    static const enum wined3d_feature_level feature_levels[] =
++    {
++        WINED3D_FEATURE_LEVEL_7,
++        WINED3D_FEATURE_LEVEL_6,
++        WINED3D_FEATURE_LEVEL_5,
++    };
++    struct wined3d_device_creation_parameters params;
++    struct wined3d_stateblock *state;
++    struct wined3d_device *device;
++    struct wined3d_output *output;
++    struct wined3d_caps caps;
++    HRESULT hr;
++
++    if (!ddraw_ciuki_pristine(ddraw))
++    {
++        WARN("The object was used before Initialize; it stays on its adapter.\n");
++        return DDERR_GENERIC;
++    }
++    wined3d_device_get_creation_parameters(ddraw->wined3d_device, &params);
++    if (!(output = wined3d_adapter_get_output(adapter, 0))
++            || FAILED(wined3d_get_device_caps(adapter, params.device_type, &caps)))
++        return DDERR_NODIRECTDRAWHW;
++    if (FAILED(hr = wined3d_device_create(ddraw->wined3d, adapter, params.device_type,
++            NULL, 0, DDRAW_STRIDE_ALIGNMENT, feature_levels, ARRAY_SIZE(feature_levels),
++            &ddraw->device_parent, &device)))
++        return hr;
++    if (FAILED(hr = wined3d_stateblock_create(device, NULL, WINED3D_SBT_PRIMARY, &state)))
++    {
++        wined3d_device_decref(device);
++        return hr;
++    }
++
++    wined3d_stateblock_decref(ddraw->state);
++    wined3d_device_decref(ddraw->wined3d_device);
++    ddraw->wined3d_adapter = adapter;
++    ddraw->wined3d_output = output;
++    ddraw->wined3d_device = device;
++    ddraw->immediate_context = wined3d_device_get_immediate_context(device);
++    ddraw->state = state;
++    ddraw->stateblock_state = wined3d_stateblock_get_state(state);
++    if (caps.ddraw_caps.caps & WINEDDCAPS_3D)
++        ddraw->flags &= ~DDRAW_NO3D;
++    else
++        ddraw->flags |= DDRAW_NO3D;
++    return DD_OK;
++}
++
+ static HRESULT WINAPI ddraw7_Initialize(IDirectDraw7 *iface, GUID *guid)
+ {
+     struct ddraw *ddraw = impl_from_IDirectDraw7(iface);
++    struct wined3d_adapter *adapter;
++    HRESULT hr;
+
+     TRACE("iface %p, guid %s.\n", iface, debugstr_guid(guid));
+
+     if (ddraw->flags & DDRAW_INITIALIZED)
+         return DDERR_ALREADYINITIALIZED;
+
+-    /* FIXME: To properly take the GUID into account we should call
+-     * ddraw_init() here instead of in DDRAW_Create(). */
+-    if (guid)
+-        FIXME("Ignoring guid %s.\n", debugstr_guid(guid));
++    /* CiukiOS (fx-voodoo12 round 5): the driver GUID as DirectDrawCreate takes
++     * it (DirectX SDK, "Creating DirectDraw Objects by Using CoCreateInstance":
++     * Initialize "takes the driver GUID parameter that the DirectDrawCreate
++     * function typically uses"; DirectDrawCreate/Ex call this with their own
++     * GUID, so their objects already are on its adapter). A GUID that names no
++     * driver leaves the object uninitialised; the present 3D add-in board's GUID
++     * moves an object the class factory made on the primary display. */
++    wined3d_mutex_lock();
++    if (SUCCEEDED(hr = ddraw_ciuki_driver_adapter(ddraw->wined3d, guid, &adapter))
++            && adapter != ddraw->wined3d_adapter)
++        hr = ddraw_ciuki_rebind(ddraw, adapter);
++    wined3d_mutex_unlock();
++    if (FAILED(hr))
++    {
++        WARN("Driver %s refused, hr %#lx.\n", debugstr_guid(guid), hr);
++        return hr;
++    }
+
+     ddraw->flags |= DDRAW_INITIALIZED;
+     return DD_OK;
+@@ -3441,6 +3740,15 @@
  {
      struct ddraw_clipper *object;
      HRESULT hr;
@@ -616,7 +724,7 @@
 
      TRACE("flags %#lx, clipper %p, outer_unknown %p.\n",
              flags, clipper, outer_unknown);
-@@ -3868,7 +4092,10 @@
+@@ -3868,7 +4176,10 @@
       * never have POW2 unset in d3d7 on windows. */
      if (ddraw->d3dversion != 1)
      {
@@ -628,6 +736,33 @@
 
          TRACE("Enumerating WineD3D D3DDevice interface.\n");
          hal_desc = device_desc1;
+@@ -5050,7 +5361,8 @@
+     device_parent_texture_sub_resource_created,
+ };
+
+-HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type)
++HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type,
++        const GUID *driver_guid)
+ {
+     struct wined3d_caps caps;
+     HRESULT hr;
+@@ -5086,11 +5398,13 @@
+         }
+     }
+
+-    if (!(ddraw->wined3d_adapter = wined3d_get_adapter(ddraw->wined3d, WINED3DADAPTER_DEFAULT)))
++    /* CiukiOS (fx-voodoo12 rounds 3-5): the adapter of the driver GUID the
++     * program passed, or DDERR_INVALIDDIRECTDRAWGUID (main.c). */
++    if (FAILED(hr = ddraw_ciuki_driver_adapter(ddraw->wined3d, driver_guid, &ddraw->wined3d_adapter)))
+     {
+-        WARN("Failed to get the default wined3d adapter.\n");
++        WARN("No wined3d adapter for driver %s, hr %#lx.\n", debugstr_guid(driver_guid), hr);
+         wined3d_decref(ddraw->wined3d);
+-        return E_FAIL;
++        return hr;
+     }
+
+     if (!(ddraw->wined3d_output = wined3d_adapter_get_output(ddraw->wined3d_adapter, 0)))
 --- a/dlls/ddraw/ddraw_private.h
 +++ b/dlls/ddraw/ddraw_private.h
 @@ -67,6 +67,25 @@
@@ -671,7 +806,29 @@
 
      /* DirectDraw things, which are not handled by WineD3D */
      DWORD                   cooperative_level;
-@@ -323,6 +350,7 @@
+@@ -141,7 +168,20 @@
+
+ #define DDRAW_WINDOW_CLASS_NAME "DirectDrawDeviceWnd"
+
+-HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type);
++/* CiukiOS (fx-voodoo12 rounds 3-5): DRIVER_GUID is the DirectDraw driver GUID
++ * the program passed; ddraw_ciuki_driver_adapter (main.c) gives its wined3d
++ * adapter: the primary display's, or DDRAW_CIUKI_BOARD_ADAPTER, the 3D add-in
++ * board's (CIUKI_VOODOO_DEVICE_GUID). */
++HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type,
++        const GUID *driver_guid);
++HRESULT ddraw_ciuki_driver_adapter(struct wined3d *wined3d, const GUID *driver_guid,
++        struct wined3d_adapter **adapter);
++#define DDRAW_CIUKI_BOARD_ADAPTER 1u
++/* The DirectDraw driver GUIDs of the 3dfx kit INFs (hardware\DirectDrawDrivers:
++ * Voodoo Graphics kit 3.01.00, Voodoo2 kit 3.02.02), indexed by PCI device - 1,
++ * the same bytes as sdk/win32/ddraw/device.c dd_voodoo_guids (fx-voodoo12 round 4). */
++static const GUID CIUKI_VOODOO_DEVICE_GUID[2] = {{0x3a0cfd01, 0x9320, 0x11cf, {0xac, 0xa1, 0x00, 0xa0, 0x24, 0x13, 0xc2, 0xe2}},
++        {0x472bea00, 0x40df, 0x11d1, {0xa9, 0xdf, 0x00, 0x60, 0x97, 0xc2, 0xed, 0xb2}}};
+ void ddraw_d3dcaps1_from_7(D3DDEVICEDESC *caps1, D3DDEVICEDESC7 *caps7);
+ HRESULT ddraw_get_d3dcaps(const struct ddraw *ddraw, D3DDEVICEDESC7 *caps);
+ void ddraw_update_lost_surfaces(struct ddraw *ddraw);
+@@ -323,6 +363,7 @@
      LONG ref;
      UINT version;
      BOOL hardware_device;
@@ -679,7 +836,7 @@
      BOOL have_draw_textures;
 
      IUnknown *outer_unknown;
-@@ -368,6 +396,12 @@
+@@ -368,6 +409,12 @@
 
  HRESULT d3d_device_create(struct ddraw *ddraw, const GUID *guid, struct ddraw_surface *target, IUnknown *rt_iface,
          UINT version, struct d3d_device **device, IUnknown *outer_unknown);
@@ -692,7 +849,7 @@
  enum wined3d_depth_buffer_type d3d_device_update_depth_stencil(struct d3d_device *device);
 
  /* The IID */
-@@ -593,6 +627,7 @@
+@@ -593,6 +640,7 @@
      DWORD                size;
      BOOL                 dynamic;
      bool discarded;
@@ -700,7 +857,7 @@
  };
 
  HRESULT d3d_vertex_buffer_create(struct d3d_vertex_buffer **buffer, struct ddraw *ddraw,
-@@ -698,7 +733,8 @@
+@@ -698,7 +746,8 @@
 
  static inline struct wined3d_texture *ddraw_surface_get_any_texture(struct ddraw_surface *surface, unsigned int flags)
  {
@@ -712,7 +869,122 @@
      assert(surface->texture_location & DDRAW_SURFACE_LOCATION_DRAW);
 --- a/dlls/ddraw/main.c
 +++ b/dlls/ddraw/main.c
-@@ -334,6 +334,83 @@
+@@ -66,7 +66,10 @@
+     BOOL cont_enum = TRUE;
+     HRESULT hr;
+
+-    while (cont_enum && (wined3d_adapter = wined3d_get_adapter(wined3d, adapter_idx)))
++    /* CiukiOS (fx-voodoo12 round 3): the 3D add-in board's adapter is the
++     * non-display device (ddraw_enumerate_board), not a display. */
++    while (cont_enum && adapter_idx < DDRAW_CIUKI_BOARD_ADAPTER
++            && (wined3d_adapter = wined3d_get_adapter(wined3d, adapter_idx)))
+     {
+         char device_name[512] = "", description[512] = "";
+
+@@ -112,6 +115,38 @@
+     }
+ }
+
++/* CiukiOS (fx-voodoo12 round 3, docs/design/f7-family-3dfx-voodoo.md
++ * "Direct3D: the board as a secondary adapter"): the 3dfx Voodoo Graphics /
++ * Voodoo2 add-in board as Windows 9x lists the Voodoo DirectDraw driver.
++ * DirectX 6 SDK: DirectDrawEnumerate "enumerates the primary DirectDraw
++ * display device and a non-display device (such as a 3-D accelerator that has
++ * no 2-D capabilities) if one is installed"; DirectDrawEnumerateEx with
++ * dwFlags 0 "will enumerate only the primary display device and a non-display
++ * device if one is installed", DDENUM_NONDISPLAYDEVICES "will enumerate
++ * non-display devices"; the callback's HMONITOR "is NULL when the enumerated
++ * DirectDraw object is for ... a nondisplay device". GUID, description and
++ * name as the 3dfx kit INFs register them (sdk/win32/ddraw/device.c). */
++static BOOL ddraw_enumerate_board(struct wined3d *wined3d, LPDDENUMCALLBACKEXA callback, void *context)
++{
++    struct wined3d_adapter_identifier adapter_id;
++    struct wined3d_adapter *adapter;
++    char description[512] = "", name[16];
++    HRESULT hr;
++
++    if (!(adapter = wined3d_get_adapter(wined3d, DDRAW_CIUKI_BOARD_ADAPTER)))
++        return TRUE;
++    memset(&adapter_id, 0, sizeof(adapter_id));
++    adapter_id.description = description;
++    adapter_id.description_size = sizeof(description);
++    wined3d_mutex_lock();
++    hr = wined3d_adapter_get_identifier(adapter, 0, &adapter_id);
++    wined3d_mutex_unlock();
++    if (FAILED(hr))
++        return TRUE;
++    strcpy(name, adapter_id.device_id == 1 ? "mm3dfx" : "3dfxV2");
++    return callback((GUID *)&CIUKI_VOODOO_DEVICE_GUID[adapter_id.device_id == 1 ? 0 : 1], description, name, context, NULL);
++}
++
+ /* Handle table functions */
+ BOOL ddraw_handle_table_init(struct ddraw_handle_table *t, UINT initial_size)
+ {
+@@ -279,6 +314,53 @@
+  *  E_OUTOFMEMORY if some allocation failed
+  *
+  ***********************************************************************/
++/* CiukiOS (fx-voodoo12 rounds 3-4): a 3dfx DirectDraw driver GUID (the authored
++ * DirectDraw lists the present board's and refuses the other chip's). */
++static BOOL ddraw_ciuki_board_guid(const GUID *guid)
++{
++    return (ULONG_PTR)guid > (ULONG_PTR)DDCREATE_EMULATIONONLY && (IsEqualGUID(guid, &CIUKI_VOODOO_DEVICE_GUID[0]) || IsEqualGUID(guid, &CIUKI_VOODOO_DEVICE_GUID[1]));
++}
++
++/* CiukiOS (fx-voodoo12 round 5): the wined3d adapter of the DirectDraw driver
++ * GUID a program passes to DirectDrawCreate/DirectDrawCreateEx, as Windows
++ * DirectDraw takes it (DirectX 7 SDK, DirectDrawCreate: lpGUID "can be NULL to
++ * indicate the active display driver", or DDCREATE_EMULATIONONLY /
++ * DDCREATE_HARDWAREONLY; DDERR_INVALIDDIRECTDRAWGUID "The globally unique
++ * identifier (GUID) passed to the DirectDrawCreate function is not a valid
++ * DirectDraw driver identifier"; DirectDrawCreateEx the same):
++ *   - NULL and the two DDCREATE_ values: the primary display (upstream);
++ *   - the GUID DirectDrawEnumerateEx lists for the primary display
++ *     (ddraw_enumerate_secondary_devices: its adapter identifier's
++ *     device_identifier, wined3d IID_D3DDEVICE_D3DUID): the primary display;
++ *   - the present board's 3dfx kit GUID (its adapter's PCI identity 121a:0001
++ *     or 121a:0002, wined3d/adapter_gl.c): the 3D add-in board;
++ *   - any other GUID, the other chip's kit GUID (a driver that is not
++ *     installed) included: DDERR_INVALIDDIRECTDRAWGUID, as the authored
++ *     DirectDraw answers (sdk/win32/ddraw/device.c). Upstream ignored it. */
++HRESULT ddraw_ciuki_driver_adapter(struct wined3d *wined3d, const GUID *driver_guid,
++        struct wined3d_adapter **adapter)
++{
++    struct wined3d_adapter_identifier adapter_id;
++    BOOL board = ddraw_ciuki_board_guid(driver_guid), known;
++
++    if (!(*adapter = wined3d_get_adapter(wined3d, board ? DDRAW_CIUKI_BOARD_ADAPTER : WINED3DADAPTER_DEFAULT)))
++        return board ? DDERR_INVALIDDIRECTDRAWGUID : E_FAIL;
++    if ((ULONG_PTR)driver_guid <= (ULONG_PTR)DDCREATE_EMULATIONONLY)
++        return DD_OK;
++    memset(&adapter_id, 0, sizeof(adapter_id));
++    if (FAILED(wined3d_adapter_get_identifier(*adapter, 0, &adapter_id)))
++        known = FALSE;
++    else if (board)
++        known = adapter_id.vendor_id == 0x121a && (adapter_id.device_id == 1 || adapter_id.device_id == 2)
++                && IsEqualGUID(driver_guid, &CIUKI_VOODOO_DEVICE_GUID[adapter_id.device_id - 1]);
++    else
++        known = IsEqualGUID(driver_guid, &adapter_id.device_identifier);
++    if (known)
++        return DD_OK;
++    *adapter = NULL;
++    return DDERR_INVALIDDIRECTDRAWGUID;
++}
++
+ static HRESULT DDRAW_Create(const GUID *guid, void **out, IUnknown *outer_unknown, REFIID iid)
+ {
+     enum wined3d_device_type device_type;
+@@ -317,7 +399,8 @@
+         return E_OUTOFMEMORY;
+     }
+
+-    if (FAILED(hr = ddraw_init(ddraw, flags, device_type)))
++    /* CiukiOS (fx-voodoo12 round 5): the GUID decides the adapter (ddraw_init). */
++    if (FAILED(hr = ddraw_init(ddraw, flags, device_type, guid)))
+     {
+         WARN("Failed to initialize ddraw object, hr %#lx.\n", hr);
+         free(ddraw);
+@@ -334,6 +417,85 @@
      return hr;
  }
 
@@ -768,7 +1040,9 @@
 +    if (!ciuki_selected)
 +    {
 +        ciuki_selected = TRUE;
-+        if ((wined3d = wined3d_create(DDRAW_WINED3D_FLAGS)))
++        /* fx-voodoo12 round 3: the question is the primary display's GL; the
++         * 3D add-in board's adapter is reached by its own GUID. */
++        if ((wined3d = wined3d_create(DDRAW_WINED3D_FLAGS | WINED3D_CIUKI_NO_BOARD)))
 +        {
 +            wined3d_decref(wined3d);
 +            ciuki_record("direct3d:wined3d-gl");
@@ -796,13 +1070,15 @@
  /***********************************************************************
   * DirectDrawCreate (DDRAW.@)
   *
-@@ -346,6 +423,14 @@
+@@ -346,6 +508,16 @@
  HRESULT WINAPI DECLSPEC_HOTPATCH DirectDrawCreate(GUID *driver_guid, IDirectDraw **ddraw, IUnknown *outer)
  {
      HRESULT hr;
 +    HMODULE authored;
 +
-+    if ((authored = ddraw_ciuki_authored()))
++    /* fx-voodoo12 round 3: the board's GUID is this DirectDraw's in every
++     * process (the authored DirectDraw forwards it here). */
++    if (!ddraw_ciuki_board_guid(driver_guid) && (authored = ddraw_ciuki_authored()))
 +    {
 +        HRESULT (WINAPI *create)(GUID *, IDirectDraw **, IUnknown *) =
 +                (void *)GetProcAddress(authored, "DirectDrawCreate");
@@ -811,13 +1087,13 @@
 
      TRACE("driver_guid %s, ddraw %p, outer %p.\n",
              debugstr_guid(driver_guid), ddraw, outer);
-@@ -376,6 +461,14 @@
+@@ -376,6 +548,14 @@
          void **ddraw, REFIID interface_iid, IUnknown *outer)
  {
      HRESULT hr;
 +    HMODULE authored;
 +
-+    if ((authored = ddraw_ciuki_authored()))
++    if (!ddraw_ciuki_board_guid(driver_guid) && (authored = ddraw_ciuki_authored()))
 +    {
 +        HRESULT (WINAPI *create)(GUID *, void **, REFIID, IUnknown *) =
 +                (void *)GetProcAddress(authored, "DirectDrawCreateEx");
@@ -826,7 +1102,7 @@
 
      TRACE("driver_guid %s, ddraw %p, interface_iid %s, outer %p.\n",
              debugstr_guid(driver_guid), ddraw, debugstr_guid(interface_iid), outer);
-@@ -421,6 +514,14 @@
+@@ -421,6 +601,14 @@
  HRESULT WINAPI DirectDrawEnumerateA(LPDDENUMCALLBACKA callback, void *context)
  {
      struct callback_info info;
@@ -841,7 +1117,7 @@
 
      TRACE("callback %p, context %p.\n", callback, context);
 
-@@ -441,6 +542,14 @@
+@@ -441,6 +629,14 @@
  HRESULT WINAPI DirectDrawEnumerateExA(LPDDENUMCALLBACKEXA callback, void *context, DWORD flags)
  {
      struct wined3d *wined3d;
@@ -856,6 +1132,18 @@
 
      TRACE("callback %p, context %p, flags %#lx.\n", callback, context, flags);
 
+@@ -474,6 +670,11 @@
+         TRACE("Default interface: DirectDraw HAL\n");
+         cont_enum = callback(NULL, driver_desc, driver_name, context, 0);
+
++        /* CiukiOS (fx-voodoo12 round 3): the non-display device for
++         * dwFlags 0 and DDENUM_NONDISPLAYDEVICES. */
++        if (cont_enum && (!flags || (flags & DDENUM_NONDISPLAYDEVICES)))
++            cont_enum = ddraw_enumerate_board(wined3d, callback, context);
++
+         /* The Battle.net System Checker expects both a NULL device and a GUID-based device */
+         if (cont_enum && (flags & DDENUM_ATTACHEDSECONDARYDEVICES))
+             ddraw_enumerate_secondary_devices(wined3d, callback, context);
 --- a/dlls/ddraw/device.c
 +++ b/dlls/ddraw/device.c
 @@ -283,6 +283,10 @@
@@ -1528,20 +1816,23 @@
      pfd.iLayerType = PFD_MAIN_PLANE;
 
      if (!(iPixelFormat = ChoosePixelFormat(ctx->dc, &pfd)))
-@@ -351,8 +355,10 @@
+@@ -351,8 +355,13 @@
      DescribePixelFormat(ctx->dc, iPixelFormat, sizeof(pfd), &pfd);
      SetPixelFormat(ctx->dc, iPixelFormat, &pfd);
 
 -    /* Create a GL context. */
 -    if (!(ctx->gl_ctx = wglCreateContext(ctx->dc)))
 +    /* Private read-only nominated-driver context. It never takes a display
-+     * lease, opens a GPU client, or enables software adapter enumeration. */
-+    HGLRC (WINAPI *create_caps)(HDC) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_context");
++     * lease, opens a GPU client, or enables software adapter enumeration.
++     * fx-voodoo12 round 3: the 3D add-in board's adapter asks the board's
++     * module (a windowed board session without the pass-through relay). */
++    HGLRC (WINAPI *create_caps)(HDC) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"),
++            adapter_gl->a.ciuki_board ? "gl_caps_context_board" : "gl_caps_context");
 +    if (!create_caps || !(ctx->gl_ctx = create_caps(ctx->dc)))
      {
          WARN("Failed to create default context for capabilities initialization.\n");
          goto fail;
-@@ -3269,6 +3275,7 @@
+@@ -3269,6 +3278,7 @@
          {ARB_TEXTURE_BORDER_CLAMP,         MAKEDWORD_VERSION(1, 3)},
          {ARB_TEXTURE_COMPRESSION,          MAKEDWORD_VERSION(1, 3)},
          {ARB_TEXTURE_CUBE_MAP,             MAKEDWORD_VERSION(1, 3)},
@@ -1549,7 +1840,7 @@
          {ARB_DEPTH_TEXTURE,                MAKEDWORD_VERSION(1, 4)},
          {ARB_POINT_PARAMETERS,             MAKEDWORD_VERSION(1, 4)},
          {ARB_SHADOW,                       MAKEDWORD_VERSION(1, 4)},
-@@ -3436,6 +3443,9 @@
+@@ -3436,6 +3446,9 @@
          return FALSE;
      }
      gl_version = wined3d_parse_gl_version(gl_version_str);
@@ -1559,17 +1850,30 @@
 
      load_gl_funcs(gl_info);
 
-@@ -4209,6 +4219,9 @@
+@@ -4209,6 +4222,10 @@
 
              if (!DescribePixelFormat(dc, format_id, sizeof(pfd), &pfd))
                  continue;
-+            BOOL (WINAPI *caps_format)(HDC, int) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_format");
++            BOOL (WINAPI *caps_format)(HDC, int) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"),
++                    adapter_gl->a.ciuki_board ? "gl_caps_format_board" : "gl_caps_format");
 +            if (!caps_format || !caps_format(dc, format_id))
 +                continue;
 
              /* We only want HW acceleration using an OpenGL ICD driver.
               * PFD_GENERIC_FORMAT = slow OpenGL 1.1 GDI software rendering.
-@@ -4279,6 +4292,20 @@
+@@ -4263,6 +4280,11 @@
+     struct wined3d_device_gl *device_gl;
+     HRESULT hr;
+
++    /* CiukiOS (fx-voodoo12 round 3): a device on the 3D add-in board runs
++     * in the board's offscreen rendering mode (directx.c wined3d_init). */
++    if (adapter->ciuki_board)
++        wined3d_settings.offscreen_rendering_mode = adapter->ciuki_board_orm;
++
+     if (!(device_gl = heap_alloc_zero(sizeof(*device_gl))))
+         return E_OUTOFMEMORY;
+
+@@ -4279,6 +4301,20 @@
 
      wined3d_lock_init(&device_gl->allocator_cs, "wined3d_device_gl.allocator_cs");
 
@@ -1590,7 +1894,7 @@
      *device = &device_gl->d;
      return WINED3D_OK;
  }
-@@ -4286,9 +4313,14 @@
+@@ -4286,9 +4322,14 @@
  static void adapter_gl_destroy_device(struct wined3d_device *device)
  {
      struct wined3d_device_gl *device_gl = wined3d_device_gl(device);
@@ -1605,7 +1909,7 @@
 
      heap_free(device_gl->retired_blocks);
      heap_free(device_gl);
-@@ -4297,11 +4329,26 @@
+@@ -4297,11 +4338,26 @@
  static struct wined3d_context *adapter_gl_acquire_context(struct wined3d_device *device,
          struct wined3d_texture *texture, unsigned int sub_resource_idx)
  {
@@ -1632,7 +1936,7 @@
      return wined3d_context_gl_release(wined3d_context_gl(context));
  }
 
-@@ -4472,6 +4519,20 @@
+@@ -4472,6 +4528,20 @@
      {
          caps->PS20Caps.temp_count = max(caps->PS20Caps.temp_count, gl_info->limits.arb_ps_temps);
      }
@@ -1653,7 +1957,7 @@
  }
 
  static BOOL wined3d_check_pixel_format_color(const struct wined3d_pixel_format *cfg,
-@@ -4574,6 +4635,14 @@
+@@ -4574,6 +4644,14 @@
  {
      TRACE("device %p.\n", device);
 
@@ -1668,7 +1972,7 @@
      wined3d_cs_init_object(device->cs, wined3d_device_gl_create_primary_opengl_context_cs, wined3d_device_gl(device));
      wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
      if (!device->context_count)
-@@ -4586,20 +4655,45 @@
+@@ -4586,20 +4664,45 @@
  {
      TRACE("device %p.\n", device);
 
@@ -1714,7 +2018,7 @@
      wined3d_context_gl_unmap_bo_address(wined3d_context_gl(context), data, range_count, ranges);
  }
 
-@@ -4607,12 +4701,27 @@
+@@ -4607,12 +4710,27 @@
          const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
          unsigned int range_count, const struct wined3d_range *ranges, uint32_t map_flags)
  {
@@ -1742,7 +2046,7 @@
      wined3d_context_gl_flush_bo_address(wined3d_context_gl(context), data, size);
  }
 
-@@ -4627,6 +4736,11 @@
+@@ -4627,6 +4745,11 @@
      GLbitfield flags;
      GLsizeiptr size;
 
@@ -1754,7 +2058,7 @@
      wined3d_not_from_cs(device->cs);
      assert(device->context_count);
 
-@@ -4704,7 +4818,26 @@
+@@ -4704,7 +4827,26 @@
      if (!(swapchain_gl = heap_alloc_zero(sizeof(*swapchain_gl))))
          return E_OUTOFMEMORY;
 
@@ -1782,7 +2086,17 @@
      {
          WARN("Failed to initialise swapchain, hr %#lx.\n", hr);
          heap_free(swapchain_gl);
-@@ -5340,6 +5473,16 @@
+@@ -5290,6 +5432,9 @@
+
+     if (!wined3d_adapter_init(&adapter_gl->a, ordinal, luid, &wined3d_adapter_gl_ops))
+         return FALSE;
++    /* CiukiOS (fx-voodoo12 round 3): directx.c wined3d_init creates this
++     * ordinal only for the 3D add-in board. */
++    adapter_gl->a.ciuki_board = ordinal == WINED3D_CIUKI_BOARD_ORDINAL;
+
+     /* Dynamically load all GL core functions */
+     {
+@@ -5340,6 +5485,16 @@
          return FALSE;
      }
 
@@ -1799,7 +2113,38 @@
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
-@@ -5384,6 +5527,28 @@
+@@ -5352,6 +5507,30 @@
+         gl_info->supported[ARB_TEXTURE_STORAGE] = FALSE;
+     }
+
++    /* CiukiOS (fx-voodoo12 rounds 3-4): the board's own identity (PCI 121a:0001
++     * or 121a:0002, the 3dfx kit INF's DirectDraw driver description, Glide's
++     * frame-buffer and TMU 0 memory from opengl32 gl_board_query) rather than a
++     * card guessed from fxMesa's strings. */
++    if (adapter_gl->a.ciuki_board)
++    {
++        static struct wined3d_gpu_description board_description;
++        BOOL (WINAPI *query)(DWORD *) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_board_query");
++        DWORD info[4];
++
++        if (!query || !query(info))
++        {
++            wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
++            return FALSE;
++        }
++        board_description.vendor = 0x121a;
++        board_description.device = info[0];
++        board_description.description = info[0] == 1 ? "3dfx DirectX Driver" : "Voodoo2 DirectX 7 Driver";
++        board_description.driver = DRIVER_UNKNOWN;
++        board_description.vidmem = (info[2] + info[3]) >> 20;
++        caps_gl_ctx.gpu_description = &board_description;
++        caps_gl_ctx.vram_bytes = (UINT64)info[2] + info[3];
++    }
++
+     if (!wined3d_driver_info_init(driver_info, caps_gl_ctx.gpu_description, adapter_gl->a.d3d_info.feature_level,
+             caps_gl_ctx.vram_bytes, 0))
+     {
+@@ -5384,6 +5563,28 @@
          return FALSE;
      }
 
@@ -1991,17 +2336,33 @@
      context_gl->needs_set = 0;
 
      return TRUE;
-@@ -1779,6 +1788,9 @@
+@@ -1779,6 +1788,10 @@
              ERR("Can't find a suitable pixel format.\n");
              return 0;
          }
-+        BOOL (WINAPI *caps_format)(HDC, int) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_format");
++        BOOL (WINAPI *caps_format)(HDC, int) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"),
++                device->adapter->ciuki_board ? "gl_caps_format_board" : "gl_caps_format");
 +        if (!caps_format || !caps_format(hdc, iPixelFormat))
 +            iPixelFormat = 0;
      }
 
      TRACE("Found iPixelFormat=%d for ColorFormat=%s, DepthStencilFormat=%s.\n",
-@@ -2227,7 +2239,8 @@
+@@ -2063,7 +2076,13 @@
+     }
+     else
+     {
+-        if (!(ctx = wglCreateContext(context_gl->dc)))
++        /* CiukiOS (fx-voodoo12 round 3): the 3D add-in board's adapter takes
++         * its contexts from the board's module (opengl32 gl_board_context). */
++        HGLRC (WINAPI *board_context)(HDC) = device->adapter->ciuki_board
++                ? (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_board_context") : NULL;
++
++        if (device->adapter->ciuki_board ? !board_context || !(ctx = board_context(context_gl->dc))
++                : !(ctx = wglCreateContext(context_gl->dc)))
+         {
+             ERR("Failed to create a WGL context.\n");
+             context_release(context);
+@@ -2227,7 +2246,8 @@
          gl_info->gl_ops.gl.p_glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);
          checkGLcall("glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);");
 
@@ -2011,7 +2372,7 @@
          checkGLcall("glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);");
 
          gl_info->gl_ops.gl.p_glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, GL_SEPARATE_SPECULAR_COLOR);
-@@ -2432,11 +2445,20 @@
+@@ -2432,11 +2452,20 @@
 
      if (rt->swapchain)
      {
@@ -2036,7 +2397,7 @@
 
          return;
      }
-@@ -4520,10 +4542,39 @@
+@@ -4520,10 +4549,39 @@
          wined3d_context_gl_end_transform_feedback(context_gl);
  }
 
@@ -2076,7 +2437,7 @@
 
      render_offscreen = wined3d_resource_is_offscreen(&texture->resource);
      if (context_gl->c.current_rt.texture == texture
-@@ -4531,6 +4582,13 @@
+@@ -4531,6 +4589,13 @@
              && render_offscreen == old_render_offscreen)
          return;
 
@@ -2090,7 +2451,7 @@
      /* To compensate the lack of format switching with some offscreen rendering methods and on onscreen buffers
       * the alpha blend state changes with different render target formats. */
      if (!context_gl->c.current_rt.texture)
-@@ -5153,7 +5211,7 @@
+@@ -5153,7 +5218,7 @@
          {
              struct wined3d_buffer *vb = state->streams[e->stream_idx].buffer;
              e->data.buffer_object = 0;
@@ -2099,7 +2460,7 @@
          }
      }
  }
-@@ -6046,7 +6104,8 @@
+@@ -6046,7 +6111,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -2109,7 +2470,7 @@
 
      wined3d_context_gl_pause_transform_feedback(context_gl, FALSE);
 
-@@ -6108,7 +6167,8 @@
+@@ -6108,7 +6174,8 @@
      }
      checkGLcall("draw");
 
@@ -2119,7 +2480,7 @@
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, 0);
  }
 
-@@ -6129,7 +6189,8 @@
+@@ -6129,7 +6196,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -2129,7 +2490,7 @@
      gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
      checkGLcall("glTexEnvi");
 
-@@ -6150,6 +6211,7 @@
+@@ -6150,6 +6218,7 @@
      gl_info->gl_ops.gl.p_glVertex2i(dst_rect->right, dst_rect->bottom);
      gl_info->gl_ops.gl.p_glEnd();
 
@@ -2607,7 +2968,18 @@
 
      while (TRUE)
      {
-@@ -2181,12 +2121,45 @@
+@@ -2100,7 +2040,9 @@
+     if (usage & WINED3DUSAGE_QUERY_LEGACYBUMPMAP)
+         format_attrs |= WINED3D_FORMAT_ATTR_BUMPMAP;
+
+-    if ((format_caps & WINED3D_FORMAT_CAP_TEXTURE) && (wined3d->flags & WINED3D_NO3D))
++    /* CiukiOS (fx-voodoo12 round 3): per adapter (a primary without 3D may
++     * sit beside the 3D add-in board's GL adapter). */
++    if ((format_caps & WINED3D_FORMAT_CAP_TEXTURE) && wined3d_adapter_is_no3d(adapter))
+     {
+         TRACE("Requested texturing support, but wined3d was created with WINED3D_NO3D.\n");
+         return WINED3DERR_NOTAVAILABLE;
+@@ -2181,12 +2123,45 @@
  }
 
  HRESULT CDECL wined3d_check_device_format_conversion(const struct wined3d_output *output,
@@ -2658,7 +3030,7 @@
 
      return WINED3D_OK;
  }
-@@ -2218,6 +2191,17 @@
+@@ -2218,6 +2193,17 @@
          return WINED3DERR_NOTAVAILABLE;
      }
 
@@ -2676,7 +3048,7 @@
      if (!windowed)
      {
          /* If the requested display format is not available, don't continue. */
-@@ -2320,9 +2304,18 @@
+@@ -2320,9 +2306,18 @@
      caps->DeviceType = (device_type == WINED3D_DEVICE_TYPE_HAL) ? WINED3D_DEVICE_TYPE_HAL : WINED3D_DEVICE_TYPE_REF;
 
      caps->Caps                     = 0;
@@ -2698,7 +3070,7 @@
 
      caps->Caps3                    = WINED3DCAPS3_ALPHA_FULLSCREEN_FLIP_OR_DISCARD |
                                       WINED3DCAPS3_COPY_TO_VIDMEM                   |
-@@ -2684,9 +2677,13 @@
+@@ -2684,9 +2679,13 @@
                                          blit_caps;
      caps->ddraw_caps.caps2 =            WINEDDCAPS2_CERTIFIED               |
                                          WINEDDCAPS2_NOPAGELOCKREQUIRED      |
@@ -2715,7 +3087,7 @@
      caps->ddraw_caps.color_key_caps = ckey_caps;
      caps->ddraw_caps.fx_caps = fx_caps;
      caps->ddraw_caps.svb_caps = blit_caps;
-@@ -3367,6 +3364,9 @@
+@@ -3367,6 +3366,9 @@
      adapter->fragment_pipe = &none_fragment_pipe;
      adapter->misc_state_template = misc_state_template_no3d;
      adapter->shader_backend = &none_shader_backend;
@@ -2725,7 +3097,7 @@
 
      wined3d_adapter_no3d_init_d3d_info(adapter, wined3d_creation_flags);
 
-@@ -3398,9 +3398,7 @@
+@@ -3398,9 +3400,7 @@
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
          const struct wined3d_adapter_ops *adapter_ops)
  {
@@ -2735,7 +3107,7 @@
      DISPLAY_DEVICEW display_device;
      BOOL ret = FALSE;
 
-@@ -3408,25 +3406,13 @@
+@@ -3408,25 +3408,16 @@
      adapter->output_count = 0;
      adapter->outputs = NULL;
 
@@ -2757,17 +3129,20 @@
 -    open_adapter_desc.AdapterLuid = adapter->luid;
 -    if (D3DKMTOpenAdapterFromLuid(&open_adapter_desc))
 +    /* One physical display, enumerated below. Its private identifier is
-+     * stable across processes; it is not an allocated NT security LUID. */
-+    if (ordinal || (luid && (luid->HighPart || luid->LowPart != 1)))
++     * stable across processes; it is not an allocated NT security LUID.
++     * CiukiOS (fx-voodoo12 round 3): ordinal 1 is the 3D add-in board, which
++     * shows its frames on the same monitor through its pass-through cable:
++     * identifier 2, the display's outputs. */
++    if (ordinal > WINED3D_CIUKI_BOARD_ORDINAL || (luid && (luid->HighPart || luid->LowPart != 1)))
          return FALSE;
 -    adapter->kmt_adapter = open_adapter_desc.hAdapter;
-+    adapter->luid.LowPart = 1;
++    adapter->luid.LowPart = ordinal + 1;
 +    adapter->luid.HighPart = 0;
 +    adapter->kmt_adapter = 0;
 
      display_device.cb = sizeof(display_device);
      while (EnumDisplayDevicesW(NULL, output_idx++, &display_device, 0))
-@@ -3443,6 +3429,9 @@
+@@ -3443,6 +3434,9 @@
      }
      TRACE("Initialised %Iu outputs for adapter %p.\n", adapter->output_count, adapter);
 
@@ -2777,7 +3152,7 @@
      /* Make the primary output first */
      if (primary_idx)
      {
-@@ -3465,8 +3454,6 @@
+@@ -3465,8 +3459,6 @@
          for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
              wined3d_output_cleanup(&adapter->outputs[output_idx]);
          heap_free(adapter->outputs);
@@ -2785,6 +3160,84 @@
 -        D3DKMTCloseAdapter(&close_adapter_desc);
      }
      return ret;
+ }
+@@ -3489,8 +3481,36 @@
+     wined3d_null_wined3d_object_destroyed,
+ };
+
++BOOL wined3d_adapter_is_no3d(const struct wined3d_adapter *adapter)
++{
++    return adapter->adapter_ops == &wined3d_adapter_no3d_ops;
++}
++
++/* CiukiOS (fx-voodoo12 round 3, docs/design/f7-family-3dfx-voodoo.md
++ * "Direct3D: the board as a secondary adapter"): a 3dfx Voodoo Graphics or
++ * Voodoo2 add-in board is Direct3D's second adapter, as Windows 9x lists the
++ * Voodoo DirectX driver beside the primary display (a non-display device
++ * for DirectDraw, adapter 1 for Direct3D 8/9). opengl32's private
++ * gl_board_query says whether one is present (and not disabled by the 3dfx
++ * setting); its GL is the board's module (gl_caps_context_board,
++ * gl_board_context). Without GL on the primary display the board is still
++ * offered, beside a primary adapter without 3D; without a board the
++ * upstream answer stays (E_FAIL, the callers retry with WINED3D_NO3D). */
++static BOOL wined3d_ciuki_board(uint32_t flags)
++{
++    BOOL (WINAPI *query)(DWORD *);
++    DWORD info[4];
++
++    if ((flags & (WINED3D_NO3D | WINED3D_CIUKI_NO_BOARD)) || wined3d_settings.renderer == WINED3D_RENDERER_VULKAN)
++        return FALSE;
++    query = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_board_query");
++    return query && query(info);
++}
++
+ HRESULT wined3d_init(struct wined3d *wined3d, uint32_t flags)
+ {
++    BOOL board = wined3d_ciuki_board(flags), primary_no3d = FALSE;
++
+     wined3d->ref = 1;
+     wined3d->flags = flags;
+
+@@ -3498,10 +3518,39 @@
+
+     if (!(wined3d->adapters[0] = wined3d_adapter_create(0, flags)))
+     {
++        if (!board || !(wined3d->adapters[0] = wined3d_adapter_no3d_create(0, flags)))
++        {
++            WARN("Failed to create adapter.\n");
++            return E_FAIL;
++        }
++        primary_no3d = TRUE;
++    }
++    wined3d->adapter_count = 1;
++
++    if (board)
++    {
++        /* The GL caps of the board's adapter may lower the process-wide
++         * offscreen rendering mode (no FBO on Voodoo Graphics/Voodoo2:
++         * ORM_BACKBUFFER, adapter_gl.c). Upstream knows one GL adapter; here
++         * the primary adapter keeps its mode, and the board's applies when a
++         * device is created on the board (adapter_gl_create_device). */
++        int orm = wined3d_settings.offscreen_rendering_mode;
++
++        if ((wined3d->adapters[1] = wined3d_adapter_gl_create(WINED3D_CIUKI_BOARD_ORDINAL, flags)))
++        {
++            wined3d->adapters[1]->ciuki_board_orm = wined3d_settings.offscreen_rendering_mode;
++            wined3d->adapter_count = 2;
++        }
++        else
++            WARN("Failed to create the 3D add-in board's adapter.\n");
++        wined3d_settings.offscreen_rendering_mode = orm;
++    }
++    if (primary_no3d && wined3d->adapter_count == 1)
++    {
++        wined3d->adapters[0]->adapter_ops->adapter_destroy(wined3d->adapters[0]);
+         WARN("Failed to create adapter.\n");
+         return E_FAIL;
+     }
+-    wined3d->adapter_count = 1;
+
+     return WINED3D_OK;
  }
 --- a/dlls/wined3d/resource.c
 +++ b/dlls/wined3d/resource.c
@@ -2808,8 +3261,9 @@
      struct wined3d_context *context;
      DWORD map_binding;
 
+-    if (!(conv = find_converter(src_format->id, dst_format->id)) && ((device->wined3d->flags & WINED3D_NO3D)
 +    /* CiukiOS (fx-d3dsav round 9): on the CPU path, as without 3D. */
-     if (!(conv = find_converter(src_format->id, dst_format->id)) && ((device->wined3d->flags & WINED3D_NO3D)
++    if (!(conv = find_converter(src_format->id, dst_format->id)) && (wined3d_adapter_is_no3d(device->adapter)
 +            || wined3d_device_ciuki_cpu(device)
              || !is_identity_fixup(src_format->color_fixup) || src_format->conv_byte_count
              || !is_identity_fixup(dst_format->color_fixup) || dst_format->conv_byte_count
@@ -3583,23 +4037,24 @@
  static bool wined3d_swapchain_vk_present_mode_supported(struct wined3d_swapchain_vk *swapchain_vk,
          VkPresentModeKHR vk_present_mode)
  {
-@@ -1454,6 +1724,15 @@
+@@ -1454,6 +1724,16 @@
      return hr;
  }
 
 +/* CiukiOS (fx-d3dsav round 9): buffers of the no3d swapchain: the upstream
 + * WINED3D_NO3D treatment, also for DirectDraw's GDI-presented swapchain on
-+ * the GL adapter (WINED3D_SWAPCHAIN_CIUKI_CPU). */
++ * the GL adapter (WINED3D_SWAPCHAIN_CIUKI_CPU). fx-voodoo12 round 3: per
++ * adapter (a primary without 3D beside the 3D add-in board's GL adapter). */
 +static BOOL swapchain_is_no3d(const struct wined3d_swapchain *swapchain)
 +{
-+    return (swapchain->device->wined3d->flags & WINED3D_NO3D)
++    return wined3d_adapter_is_no3d(swapchain->device->adapter)
 +            || (swapchain->state.desc.flags & WINED3D_SWAPCHAIN_CIUKI_CPU);
 +}
 +
  static HRESULT swapchain_create_texture(struct wined3d_swapchain *swapchain,
          bool front, bool depth, struct wined3d_texture **texture)
  {
-@@ -1468,9 +1747,9 @@
+@@ -1468,9 +1748,9 @@
      texture_desc.multisample_type = swapchain_desc->multisample_type;
      texture_desc.multisample_quality = swapchain_desc->multisample_quality;
      texture_desc.usage = 0;
@@ -3611,7 +4066,7 @@
          texture_desc.access = WINED3D_RESOURCE_ACCESS_CPU;
      else
          texture_desc.access = WINED3D_RESOURCE_ACCESS_GPU;
-@@ -1570,7 +1849,7 @@
+@@ -1570,7 +1850,7 @@
          goto err;
      }
 
@@ -3620,7 +4075,7 @@
      {
          wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
          wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
-@@ -1694,6 +1973,20 @@
+@@ -1694,6 +1974,20 @@
              &swapchain_no3d_ops);
  }
 
@@ -3641,7 +4096,7 @@
  HRESULT wined3d_swapchain_gl_init(struct wined3d_swapchain_gl *swapchain_gl, struct wined3d_device *device,
          const struct wined3d_swapchain_desc *desc, struct wined3d_swapchain_state_parent *state_parent,
          void *parent, const struct wined3d_parent_ops *parent_ops)
-@@ -1701,6 +1994,16 @@
+@@ -1701,6 +1995,16 @@
      TRACE("swapchain_gl %p, device %p, desc %p, state_parent %p, parent %p, parent_ops %p.\n",
              swapchain_gl, device, desc, state_parent, parent, parent_ops);
 
@@ -3658,7 +4113,7 @@
      return wined3d_swapchain_init(&swapchain_gl->s, device, desc, state_parent, parent,
              parent_ops, &swapchain_gl_ops);
  }
-@@ -2004,7 +2307,7 @@
+@@ -2004,7 +2308,7 @@
              ERR("Something's still holding the front buffer (%p).\n", swapchain->front_buffer);
          swapchain->front_buffer = new_texture;
 
@@ -3667,7 +4122,7 @@
          {
              wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
              wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
-@@ -2214,7 +2517,7 @@
+@@ -2214,7 +2518,7 @@
      }
      else if ((thread = CreateThread(NULL, 0, set_window_state_thread, s, 0, NULL)))
      {
@@ -4157,6 +4612,15 @@
      .shader_backend = WINED3D_SHADER_BACKEND_AUTO,
  };
 
+@@ -145,7 +145,7 @@
+     struct wined3d *object;
+     HRESULT hr;
+
+-    if (!(object = heap_alloc_zero(FIELD_OFFSET(struct wined3d, adapters[1]))))
++    if (!(object = heap_alloc_zero(sizeof(*object))))
+     {
+         ERR("Failed to allocate wined3d object memory.\n");
+         return NULL;
 --- a/dlls/wined3d/wined3d_private.h
 +++ b/dlls/wined3d/wined3d_private.h
 @@ -2038,6 +2038,13 @@
@@ -4183,16 +4647,32 @@
  BOOL wined3d_clip_blit(const RECT *clip_rect, RECT *clipped, RECT *other);
 
  void context_invalidate_compute_state(struct wined3d_context *context, DWORD state_id);
-@@ -2641,6 +2651,8 @@
+@@ -2641,6 +2651,10 @@
      const struct wined3d_state_entry_template *misc_state_template;
      const struct wined3d_shader_backend_ops *shader_backend;
      const struct wined3d_adapter_ops *adapter_ops;
 +    BOOL ciuki_fullscreen_gamma; /* CiukiOS: hardware lease gamma (adapter_gl.c) */
 +    BOOL ciuki_window_rendering; /* CiukiOS: windowed rendering (adapter_gl.c) */
++    BOOL ciuki_board; /* CiukiOS (fx-voodoo12 round 3): the 3D add-in board's adapter (directx.c) */
++    int ciuki_board_orm; /* its offscreen rendering mode, applied when a device is created on it */
  };
 
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
-@@ -3012,7 +3024,31 @@
+@@ -2779,8 +2793,12 @@
+     LONG ref;
+     unsigned int flags;
+     unsigned int adapter_count;
+-    struct wined3d_adapter *adapters[1];
++    /* CiukiOS (fx-voodoo12 round 3): the primary adapter and the 3D add-in
++     * board's (WINED3D_CIUKI_BOARD_ORDINAL). */
++    struct wined3d_adapter *adapters[2];
+ };
++#define WINED3D_CIUKI_BOARD_ORDINAL 1u
++BOOL wined3d_adapter_is_no3d(const struct wined3d_adapter *adapter);
+
+ BOOL wined3d_filter_messages(HWND window, BOOL filter);
+ HRESULT wined3d_init(struct wined3d *wined3d, uint32_t flags);
+@@ -3012,7 +3030,31 @@
      UINT context_count;
 
      CRITICAL_SECTION bo_map_lock;
@@ -4225,7 +4705,7 @@
 
  void wined3d_device_cleanup(struct wined3d_device *device);
  BOOL device_context_add(struct wined3d_device *device, struct wined3d_context *context);
-@@ -3319,6 +3355,8 @@
+@@ -3319,6 +3361,8 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -4234,7 +4714,7 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -4020,6 +4058,9 @@
+@@ -4020,6 +4064,9 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
@@ -4244,7 +4724,7 @@
      struct wined3d_texture **back_buffers;
      struct wined3d_texture *front_buffer;
      struct wined3d_gamma_ramp orig_gamma;
-@@ -4036,8 +4077,33 @@
+@@ -4036,8 +4083,33 @@
 
      struct wined3d_swapchain_state state;
      HWND win_handle;
@@ -4278,7 +4758,7 @@
  void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
  void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain);
  struct wined3d_output * wined3d_swapchain_get_output(const struct wined3d_swapchain *swapchain);
-@@ -4049,6 +4115,10 @@
+@@ -4049,6 +4121,10 @@
          struct wined3d_device *device, const struct wined3d_swapchain_desc *desc,
          struct wined3d_swapchain_state_parent *state_parent, void *parent,
          const struct wined3d_parent_ops *parent_ops);
@@ -4320,7 +4800,17 @@
 
  #define WINED3DDP_MAXTEXCOORD                                   8
 
-@@ -2430,6 +2435,9 @@
+@@ -1333,6 +1338,9 @@
+ #define WINED3D_LEGACY_CUBEMAP_FILTERING                        0x00001000
+ #define WINED3D_NORMALIZED_DEPTH_BIAS                           0x00002000
+ #define WINED3D_NO_DRAW_INDIRECT                                0x00004000
++/* CiukiOS (fx-voodoo12 round 3): the primary adapter alone, without the 3D
++ * add-in board's second adapter (dlls/ddraw/main.c ddraw_ciuki_authored). */
++#define WINED3D_CIUKI_NO_BOARD                                  0x00008000
+
+ #define WINED3D_RESZ_CODE                                       0x7fa05000
+
+@@ -2430,6 +2438,9 @@
          struct wined3d_texture *dst_texture, unsigned int dst_sub_resource_idx, const RECT *dst_rect,
          struct wined3d_texture *src_texture, unsigned int src_sub_resource_idx, const RECT *src_rect,
          unsigned int flags, const struct wined3d_blt_fx *fx, enum wined3d_texture_filter_type filter);

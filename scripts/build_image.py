@@ -443,6 +443,11 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/Glide3x-LICENSE.txt"] = ROOT / "third_party/glide3x/LICENSE"
     sources["/system/licenses/Glide3x-NOTICE.txt"] = ROOT / "third_party/glide3x/NOTICE.txt"
     sources["/system/licenses/Glide3x-UPSTREAM.json"] = ROOT / "third_party/glide3x/UPSTREAM.json"
+    # fx-voodoo12 round 4: Mesa 6.2.1 (the second GL core, linked into the
+    # Voodoo Graphics/Voodoo2 modules); Glide sst1/cvg and Glide2x share the
+    # Glide3x notices above.
+    from scripts.win32 import voodoo
+    sources.update(voodoo.notice_sources())
     sources["/System/firmware/R100_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R100_cp.bin"
     sources["/System/firmware/R200_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R200_cp.bin"
     sources["/system/licenses/Mach64-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mach64/NOTICE.txt"
@@ -1500,6 +1505,13 @@ def win32_payloads(folder=None):
             from scripts.win32 import oleoop_fixture
             sources["/System/Win32/oleoop.exe"] = oleoop_fixture.build(
                 ROOT / "build/host/win32/oleoop", [folder, upper_dlls.UPPER_PE])
+    # fx-voodoo12 round 4: the 3dfx Voodoo Graphics/Voodoo2 GL modules and
+    # Glide DLLs in the Windows 98 system directory, where the 3dfx kits put
+    # GLIDE2X.DLL/GLIDE3X.DLL; plain system DLLs (not builtins), so a game's
+    # own glide2x.dll beside its executable still comes first (verified
+    # against build/apps/win32/voodoo/voodoo.json; scripts/win32/voodoo.py).
+    from scripts.win32 import voodoo
+    sources.update(voodoo.stage(folder / "voodoo"))
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():

@@ -583,7 +583,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DEVICES, "disabled | disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "enabled | attivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "redetect | nuovo rilevamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "%u Hz | %u Hz"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "(None) | (Nessuno)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "3D board settings saved. | Impostazioni della scheda 3D salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "3D objects | Oggetti 3D"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "A package includes appearance, wallpaper, sounds, pointers, | Un pacchetto comprende aspetto, sfondo, suoni, puntatori,"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Acceleration will be retried after you restart CiukiOS. | L'accelerazione verrà ritentata dopo il riavvio di CiukiOS."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -594,6 +596,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Adapter: %s | Scheda: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Advanced Display Properties | Proprietà avanzate dello schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Advanced... | Avanzate..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "All resolutions: | Tutte le risoluzioni:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Application background | Sfondo applicazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Basic | Di base"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Bitmap (*.bmp) | Bitmap (*.bmp)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -651,6 +654,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Font size: | Dimensione caratteri:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Font: | Carattere:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Full | Completa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Full-screen and windowed programs | Programmi a schermo intero e in finestra"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Full-screen programs | Programmi a schermo intero"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Gamma correction | Correzione gamma"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "General | Generale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Green on black, blue selection | Verde su nero, selezione blu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Green on black, extra large fonts | Verde su nero, caratteri molto grandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -693,12 +699,15 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "My Scheme | Combinazione personale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Native size: %u x %u pixels | Risoluzione nativa: %u x %u pixel"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Native size: not reported | Risoluzione nativa: non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "No programs | Nessun programma"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "None | Nessuna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "None | Nessuno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Not reported | Non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "On resume, password protect | Alla ripresa, proteggi con password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Only administrators can change hardware acceleration. | Solo gli amministratori possono modificare l'accelerazione hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Only administrators can change the 3D board settings. | Solo gli amministratori possono modificare le impostazioni della scheda 3D."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Only administrators can retry acceleration. | Solo gli amministratori possono ritentare l'accelerazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "OpenGL | OpenGL"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Palette title | Titolo tavolozza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Password protected | Protetto da password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Password... | Password..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -712,14 +721,17 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Power Management could not be opened. | Impossibile aprire Risparmio energia."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Preview | Anteprima"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Previous settings | Impostazioni precedenti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Program default | Predefinita del programma"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Pumpkin (large) | Zucca (grande)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Rainy Day | Giornata piovosa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Red | Rosso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Red, White, and Blue (VGA) | Rosso, bianco e blu (VGA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Reduce acceleration to troubleshoot display problems. Full uses all available hardware features. | Ridurre l'accelerazione per risolvere problemi video. Completa usa tutte le funzioni hardware disponibili."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Refresh rate | Frequenza di aggiornamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Refresh rate: | Frequenza di aggiornamento:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Reopen windows after applying the new font size. | Riaprire le finestre dopo aver applicato la nuova dimensione dei caratteri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Resolution: | Risoluzione:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Retry after restart | Riprova dopo il riavvio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Rose (large) | Rosa (grande)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Rose | Rosa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -749,6 +761,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Supported refresh: firmware timings | Frequenze supportate: definite dal firmware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Teal (VGA) | Verde acqua (VGA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Text colour | Colore testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "The 3D board settings could not be read; the defaults are shown. | Impossibile leggere le impostazioni della scheda 3D; vengono mostrati i valori predefiniti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "The 3D board settings could not be saved. | Impossibile salvare le impostazioni della scheda 3D."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "The 3D board shows full-screen 3D through its pass-through cable. Changes apply to programs started afterwards. | La scheda 3D mostra il 3D a schermo intero attraverso il cavo pass-through. Le modifiche valgono per i programmi avviati in seguito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "The acceleration setting could not be saved. | Impossibile salvare l'impostazione di accelerazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "The font settings could not be saved. | Impossibile salvare le impostazioni dei caratteri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "The picture folder could not be opened. | Impossibile aprire la cartella delle immagini."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -759,11 +774,15 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Tiles | Piastrelle"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Tooltip | Descrizione comandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Type a name for this scheme: | Digitare un nome per la combinazione:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Use the 3D board for: | Usa la scheda 3D per:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Uses the named profile password; change it in Passwords. | Usa la password del profilo con nome; modificarla in Password."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Uses your account password; without one the saver only hides the screen. | Usa la password dell'account; senza password lo screen saver nasconde solo lo schermo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "VBE version: %x.%02x | Versione VBE: %x.%02x"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Vertical lines | Linee verticali"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Video memory: %s | Memoria video: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Wait for vertical sync in Direct3D programs | Attendi la sincronizzazione verticale nei programmi Direct3D"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Wait for vertical sync in Glide programs | Attendi la sincronizzazione verticale nei programmi Glide"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Wait for vertical sync in Glide, OpenGL and Direct3D programs | Attendi la sincronizzazione verticale nei programmi Glide, OpenGL e Direct3D"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Wait: | Attesa:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Waiting for settings to finish saving... | Attesa del completamento del salvataggio delle impostazioni..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Wallpaper selected. Apply to publish it on the desktop. | Sfondo selezionato. Applicare per pubblicarlo sul desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1215,8 +1234,12 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MOUSE, "Double click here to test | Fare doppio clic qui per provare"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Double-click speed: | Velocità doppio clic:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Fast | Veloce"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MOUSE, "High | Alta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MOUSE, "Low | Bassa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Mouse | Mouse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "My Pointers | Puntatori personali"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MOUSE, "None | Nessuno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MOUSE, "Pointer acceleration: | Accelerazione puntatore:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Pointer speed: | Velocità del puntatore:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Pointers... | Puntatori..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Save As... | Salva..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
