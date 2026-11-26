@@ -284,6 +284,21 @@ static void optional_test(struct emu_linux_context *c)
     CHECK(!c->error);checks+=13;
     emu_linux_scope_leave();
 }
+static void irq_not_ready(struct emu_linux_context *c)
+{
+    bool ready=audio_dma.state.ready;audio_dma.state.ready=false;
+    CHECK(audio_dma.irq_attached && !audio_dma.proving);
+    u32 cause=c->is_x?0x800:IPR_INTERVALTIMER;
+    m.direct[2]=cause;
+    CHECK(crystal_host_irq() && !m.direct[2]);
+    CHECK(!crystal_host_irq());
+    audio_dma.irq_attached=false;
+    unsigned writes=m.writes;m.direct[2]=cause;
+    CHECK(!crystal_host_irq() && m.direct[2]==cause && m.writes==writes);
+    audio_dma.irq_attached=true;
+    CHECK(crystal_host_irq() && !m.direct[2]);
+    audio_dma.state.ready=ready;
+}
 void emu10k1_model_test(void)
 {
     capability_test();
@@ -294,6 +309,7 @@ void emu10k1_model_test(void)
         if(e)fprintf(stderr,"bring-up class %u: %d reason=%s\n",cls,e,audio_dma.reason?audio_dma.reason:"none");
         CHECK(!e && audio_dma.state.ready);
         struct emu_linux_context *c=emu_linux_context(&audio_dma);CHECK(c && (cls==5 || (c->chip && c->chip->card_capabilities)));
+        irq_not_ready(c);
         if(cls!=5) {
             CHECK(m.code_writes>=(audio_dma.kind==AUDIO_EMU10K1?1024u:2048u));
             CHECK(c->chip->card_capabilities->ca0151_chip==(cls==2));
@@ -328,7 +344,9 @@ void emu10k1_model_test(void)
         struct audio_frame capture[128];CHECK(audio_capture_read(&audio_dma,gen,capture,128)==128);
         CHECK(capture[0].left>0 && capture[0].right==-capture[0].left);
         CHECK(!audio_backend_suspend());CHECK(c->asleep && !(m.config[1]&4) && !audio_dma.capture.running);
+        irq_not_ready(c);
         CHECK(!audio_backend_resume());CHECK((cls==5 || !c->asleep) && audio_dma.state.ready);
+        irq_not_ready(c);
         CHECK(audio_dma.capture.running && audio_dma.capture.generation==gen);
         sleep_ms(NULL,12);
         CHECK(audio_capture_read(&audio_dma,gen,capture,128)==128);

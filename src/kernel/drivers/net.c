@@ -242,12 +242,16 @@ static bool irq_handler(unsigned irq, const char *owner)
 }
 bool netif_irq(struct netif *d)
 {
-    if (!d || !d->running || d->stopping || d->quarantined) return false;
+    if (!d || !d->driver) return false;
+    bool active = d->ready && d->running && !d->stopping && !d->quarantined && !d->suspended;
+    /* Stop/suspend revoke service before masking the device. An attached
+     * member still owns its registers and must drain a pending source. */
+    if (!active && !d->irq_attached) return false;
     struct irq_stamp start = irq_budget_stamp();
     bool handled = d->driver->interrupt(d);
-    if (handled) { d->irq_pending = true; d->stats.interrupts++; }
+    if (handled) { if (active) d->irq_pending = true; d->stats.interrupts++; }
     /* fx-11: the driver masked the NIC; only the worker's pass unmasks it. */
-    if (handled && worker_wait_ready) kwait_wake_irq(&worker_wait, true);
+    if (handled && active && worker_wait_ready) kwait_wake_irq(&worker_wait, true);
     struct irq_elapsed elapsed = irq_budget_elapsed(start);
     uint64_t us = elapsed.us;
     if (us > d->stats.max_irq_us) d->stats.max_irq_us = us;

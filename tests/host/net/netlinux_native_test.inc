@@ -109,6 +109,17 @@ static void native_traffic_tests(unsigned family,unsigned identity)
     T(!nlc_native_transmit(&device,frame,60));native_rx(frame);
     T(nlc_native_poll(&device,out)==60);T(!memcmp(out,frame,60));
     T(device.stats.tx_completed==33);
+    /* Raw acknowledgement must outlive service admission and ndo_stop.
+     * Neither closing nor opened may suppress the attached member's ack. */
+    for(unsigned state=0;state<2;state++) {
+        nlc_native_irq_enable(&device,true);native_rx(frame);
+        context.closing=state==0;context.opened=state==0;
+        device.irq_attached=false;T(!native_top());
+        device.irq_attached=true;
+        T(native_top() && !native_top() && !native_mask());
+        context.closing=false;context.opened=true;device.irq_attached=false;
+        T(nlc_native_poll(&device,out)==60);T(!memcmp(out,frame,60));
+    }
     /* Queued RX must not survive a power-style close/reopen. */
     native_rx(frame);T(native_top());
     T(!nlc_native_stop(&device));T(!device.driver_context && !allocations && !mapped());
