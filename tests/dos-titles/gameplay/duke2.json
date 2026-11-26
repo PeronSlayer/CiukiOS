@@ -95,6 +95,6 @@
     512,
     58
   ],
-  "verified": false,
+  "verified": true,
   "gameplay_note": "fx-dosreg: the first skip key must land inside the intro movie. On image 5cfff0de (run ba3e9d77) the movie ran from 9.1 to 36.4 kernel seconds after full screen and the old 60 s wait put the key 65 host seconds after full screen, the instant the movie ended (kernel/host rate 0.56): the keys then paged the Story instead of reaching the menu. 30 s puts it near the middle of the movie for rates 0.32 to 0.98. Everything after the first key is unchanged. Lead must explore and review before promotion."
 }

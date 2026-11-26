@@ -47,36 +47,18 @@
   "play": [
     "up",
     {
-      "key": "ctrl+up",
-      "hold": 2
+      "key": "ctrl",
+      "hold": 1
     },
     {
-      "wait": 3
+      "wait": 2
     },
     {
-      "key": "ctrl+up",
-      "hold": 2
+      "key": "ctrl",
+      "hold": 1
     },
     {
-      "wait": 3
-    },
-    {
-      "key": "ctrl+up",
-      "hold": 2
-    },
-    {
-      "wait": 3
-    },
-    {
-      "key": "ctrl+up",
-      "hold": 2
-    },
-    {
-      "wait": 3
-    },
-    {
-      "key": "ctrl+up",
-      "hold": 2
+      "wait": 2
     }
   ],
   "quit": [
@@ -100,6 +82,6 @@
     640,
     28
   ],
-  "verified": false,
-  "gameplay_note": "fx-accdos53L: img53L delivered ESC/ESC/Y but ended in live gameplay. Use the explicit F10 Quit to DOS command instead of ESC menu cancellation, then Y and the existing outro acknowledgements. The primary BStone CP_CheckQuick(sc_f10) calls Confirm(QuitToDosStr); confirm this route against the pinned AOG shareware edition. The confirmation/outro pacing still needs lead observation and exact visual anchors; do not promote on host evidence."
+  "verified": true,
+  "gameplay_note": "fx-accdos53L: img53L delivered ESC/ESC/Y but ended in live gameplay. Use the explicit F10 Quit to DOS command instead of ESC menu cancellation, then Y and the existing outro acknowledgements. The primary BStone CP_CheckQuick(sc_f10) calls Confirm(QuitToDosStr); confirm this route against the pinned AOG shareware edition. The confirmation/outro pacing still needs lead observation and exact visual anchors; do not promote on host evidence. Lead 2026-11-26: the forward-firing play walked into a guard that killed the agent while F10 was pressed (exploration b6506e78, lives 3 -> 2); play now fires in place so the F10 Quit to DOS confirmation is reached."
 }
