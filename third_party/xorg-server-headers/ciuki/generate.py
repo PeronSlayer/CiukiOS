@@ -90,7 +90,7 @@ privates=replace_once(privates,'    ptr->state = 1;\n', '')
 privates=replace_once(privates,'    calldata.key = key;', '    ptr->state = 1;\n    calldata.key = key;')
 # Screen and Pixmap are real native objects. Other protocol objects are
 # still opaque; reporting their offsets would invent an ABI.
-for name in ('WindowRec','GC','CursorRec','ColormapRec'):
+for name in ('WindowRec','CursorRec','ColormapRec'):
     privates=replace_once(privates,f'offsetof({name}, devPrivates)', '-1')
 start=privates.index('    /* resize offsets table if necessary */')
 end=privates.index('\n    offsets[type] = offset;',start)
@@ -284,7 +284,97 @@ for name,limit in [('x','width'),('y','height')]:
 xv=replace_once(xv,'\tREGION_INTERSECT(DummyScreen, reg, reg, &clipReg);',
     '\tif (!REGION_INTERSECT(DummyScreen, reg, reg, &clipReg)) {\n            REGION_UNINIT(DummyScreen, &clipReg); return FALSE;\n        }')
 xv=replace_once(xv,'    return TRUE;\n}', '    return REGION_NOTEMPTY(DummyScreen, reg);\n}')
-outputs={'native_regions.h':region_header, 'native_regions.c':regions, 'native_region16.c':region16, 'native_xvclip.c':xv,
+# The whole FB bit engines share the pinned bit/ROP vocabulary. Select
+# only their header section, before the GC/drawable/server definitions.
+fbh=(ROOT/'reference/fb.h').read_text()
+bits=fbh[:fbh.index('/* Macros for dealing with dashing */')]
+bits=re.sub(r'#include [^\n]+\n', '', bits)
+bits=replace_once(bits, '#define _FB_H_',
+    '#define _FB_H_\n#include "xddx.h"\n#define LOG2_BITMAP_PAD 5\n#define GLYPHPADBYTES 4')
+# fbrop needs FbBits/FbStip defined, as in the original include order.
+bits=replace_once(bits, '#if BITMAP_BIT_ORDER == LSBFirst',
+    '#include "native_fbrop.h"\n\n#if BITMAP_BIT_ORDER == LSBFirst')
+bits+=fbh[fbh.index('#define FbPowerOfTwo'):fbh.index('/*\n * fb24_32.c')]
+# Declarations are selected verbatim, not hand-written calling conventions.
+names=('fbBlt','fbBlt24','fbBltOne','fbBltOne24','fbBltPlane','fbSolid','fbSolid24',
+       'fbTransparentSpan','fbEvenStipple','fbOddStipple','fbStipple','fbEvenTile',
+       'fbOddTile','fbTile','fbReplicatePixel','fbReduceRasterOp')
+for name in names:
+    m=re.search(r'extern _X_EXPORT [^;]+\n'+name+r'\s*\([^;]+;',fbh)
+    assert m, name
+    bits+='\n'+m.group()+'\n'
+bits+='\n#endif /* _FB_H_ */\n'
+bits=bits.replace('_FB_H_', 'XDDX_NATIVE_FBBITS_H')
+bit_views={}
+for name in ('fbsolid','fbblt','fbbltone','fbtile','fbstipple','fbutil'):
+    text=(ROOT/'src'/ (name+'.c')).read_text()
+    text=replace_once(text,'#include "fb.h"','#include "native_fbbits.h"')
+    if name=='fbblt':
+        # Forward same-row copies may overlap even with reverse == FALSE.
+        # memmove preserves the original byte-copy result and the C contract.
+        assert text.count('MEMCPY_WRAPPED(') == 2
+        text=text.replace('MEMCPY_WRAPPED(', 'memmove(')
+    bit_views['native_'+name+'.c']=text
+# Full pinned GC records; the shim supplies the existing pointer vocabulary.
+# PixUnion is defined by pixmap.h upstream, not by gcstruct.h.
+gch=(ROOT/'reference/gcstruct.h').read_text()
+gc_header=gch[:gch.index('#ifndef GCSTRUCT_H')]
+gc_header+='#ifndef XDDX_NATIVE_GCSTRUCT_H\n#define XDDX_NATIVE_GCSTRUCT_H\n'
+gc_header+='typedef union { PixmapPtr pixmap; unsigned long pixel; } PixUnion;\n'
+gc_header+=gch[gch.index('typedef struct _GCFuncs'):gch.index('#endif /* GCSTRUCT_H */')]
+gc_header+='#endif\n'
+gc_views={}
+for name,entry in (('fbfillrect','fbPolyFillRect'),('fbfillsp','fbFillSpans')):
+    text=(ROOT/('src/'+name+'.c')).read_text()
+    text=replace_once(text,'#include "fb.h"','#include "xddx_gc.h"')
+    text=replace_once(text,'void\n'+entry, 'int\nxddx_gc_raw_'+entry)
+    # Keep the exact upstream clipping/order loops; each clipped draw now
+    # returns the native checked bitmap service's error to its batch caller.
+    text,n=re.subn(r'fbFill \(([^;]+)\);',r'if ((error = xddx_gc_fill_box(\1))) return error;',text)
+    assert n==2, name
+    text=replace_once(text,'    RegionPtr', '    int error;\n    RegionPtr')
+    end=text.rindex('}')
+    text=text[:end]+'    return 0;\n'+text[end:]
+    gc_views['native_'+name+'.c']=text
+# Pinned MI pixmap composite clipping. Windows need the real Window tree,
+# and are deliberately not compiled into this checked pixmap-only service.
+mi_gc=(ROOT/'src/migc.c').read_text()
+notice=mi_gc[:mi_gc.index('#ifdef HAVE_DIX_CONFIG_H')]
+def mi_gc_function(name):
+    start=mi_gc.index('void\n'+name+'(')
+    end=mi_gc.index('\n}',start)+2
+    return mi_gc[start:end]+'\n'
+mi_gc_view=notice+'#include "xddx_gc.h"\n'
+mi_gc_view+=mi_gc_function('miDestroyGC')+mi_gc_function('miDestroyClip')
+start=mi_gc.index('\tBoxRec          pixbounds;')
+end=mi_gc.index('    }\t/* end of composite clip for pixmap */',start)
+pixclip=mi_gc[start:end]
+pixclip=replace_once(pixclip,'\t    pGC->pCompositeClip = REGION_CREATE(pScreen, &pixbounds, 1);',
+    '\t    pGC->pCompositeClip = REGION_CREATE(pScreen, &pixbounds, 1);\n'
+    '        if (!pGC->pCompositeClip || REGION_NAR(pGC->pCompositeClip)) return -12;')
+pixclip,n=re.subn(r'REGION_INTERSECT\(([^;]+)\);',r'if (!REGION_INTERSECT(\1)) return -12;',pixclip)
+assert n==2
+mi_gc_view+='int\nxddx_gc_raw_composite(GCPtr pGC, DrawablePtr pDrawable)\n{\n'
+mi_gc_view+='    ScreenPtr pScreen = pGC->pScreen;\n'+pixclip+'    return 0;\n}\n'
+# The already imported FB pixmap file also owns bitmap -> region conversion.
+# Keep its run detection/coalescing verbatim, with recoverable allocation
+# failure. Storage validation and CPU/device synchronization precede this unit.
+bitmap=(ROOT/'src/fbpixmap.c').read_text()
+bitmap_notice=bitmap[:bitmap.index('#ifdef HAVE_DIX_CONFIG_H')]
+bitmap=bitmap[bitmap.index('#define ADDRECT'):bitmap.index('\n#ifdef FB_DEBUG\n\n#ifndef WIN32')]
+bitmap=replace_once(bitmap, '\tmiRectAlloc(reg, 1);',
+    '\tif (!miRectAlloc(reg, 1)) { REGION_DESTROY(pPix->drawable.pScreen, reg); return NullRegion; }')
+bitmap=replace_once(bitmap, 'fbPixmapToRegion(PixmapPtr pPix)', 'xddx_fb_raw_bitmap_region(PixmapPtr pPix)')
+bitmap=replace_once(bitmap, '    if(!pReg)\n\treturn NullRegion;',
+    '    if (!pReg || REGION_NAR(pReg)) {\n'
+    '        if (pReg) REGION_DESTROY(pPix->drawable.pScreen, pReg);\n'
+    '        return NullRegion;\n    }')
+bitmap=replace_once(bitmap, '    fbPrepareAccess(&pPix->drawable);', '')
+bitmap=replace_once(bitmap, '    fbFinishAccess(&pPix->drawable);', '')
+bitmap=replace_once(bitmap, '#ifdef DEBUG\n    if (!miValidRegion(pReg))\n\tFatalError("Assertion failed file %s, line %d: expr\\n", __FILE__, __LINE__);\n#endif\n', '')
+bitmap=bitmap_notice+'#include "xddx_fb.h"\n'+bitmap
+outputs={'native_fbbitmap.c':bitmap, 'native_migc.c':mi_gc_view, 'native_gcstruct.h':gc_header, **gc_views, 'native_regions.h':region_header, 'native_regions.c':regions, 'native_region16.c':region16, 'native_xvclip.c':xv,
+         'native_fbbits.h':bits, 'native_fbrop.h':(ROOT/'reference/fbrop.h').read_text(), **bit_views,
          'native_privates.c':privates, 'native_callbacks.c':callbacks,
          'native_privates.h':private_header,
          'native_callbacks.h':callback_header, 'native_pixmap.c':pixmaps,

@@ -28,7 +28,7 @@ class MgaDdx(unittest.TestCase):
         makefile=(source/'Makefile.am').read_text()
         common=makefile.split('mga_drv_la_SOURCES =',1)[1].split('if DRI',1)[0]
         selected=set(re.findall(r'\b(mga_\w+\.c)\b',common))|{'mga_arc.c'}
-        self.assertEqual(set(RECIPE['UPSTREAM']),selected)
+        self.assertEqual(set(RECIPE['UPSTREAM']),selected|{'mga_exa.c'})
         alternatives={name:set(re.findall(r'\b(mga_\w+\.c)\b',
             makefile.split('if '+name+'\n',1)[1].split('endif',1)[0]))
             for name in ('DRI','USE_EXA')}
@@ -67,6 +67,9 @@ class MgaDdx(unittest.TestCase):
                 obj=out/(name+'.o');glue.append(obj)
                 run(['clang',*build['CFLAGS'],'-I',ROOT/'src/kernel/include','-c',
                      ROOT/'src/kernel/drivers/video/matrox'/f'{name}.c','-o',obj])
+                if name=='ddx':
+                    sizes=subprocess.check_output(['llvm-size',str(obj)],text=True).splitlines()[-1].split()[:3]
+                    print(f'MGA kernel platform glue ddx.c: text={sizes[0]} data={sizes[1]} bss={sizes[2]} total={sum(map(int,sizes))} bytes')
             run(['ld.lld','-m','elf_i386','-r',port,*glue,'-o',out/'whole.o'])
             unresolved=subprocess.check_output(['llvm-nm','-u',str(out/'whole.o')],text=True)
             self.assertFalse(any(l.split()[-1].startswith('mga_port_') for l in unresolved.splitlines()))
@@ -90,4 +93,27 @@ class MgaDdx(unittest.TestCase):
                     '-fno-sanitize-recover=all','-I',str(ROOT/'src/kernel/include'),
                     str(ROOT/'tests/host'/fixture),*extras,*map(str,objects),'-o',str(binary)],check=True)
                 subprocess.run([str(binary)],check=True,timeout=60)
+
+    def test_unified_target(self):
+        # Use production's one-server composition and GC roots, without
+        # linking a kernel/image. Per-port combine above is an isolation gate.
+        build=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))
+        xddx=RECIPE['XDDX']
+        folder=ROOT/'build/host';folder.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='mga-unified-',dir=folder) as temp:
+            out=Path(temp)
+            run=lambda argv:subprocess.run(list(map(str,argv)),capture_output=True,text=True,check=True)
+            server=build['xddx_server_objects'](out,run)
+            objects,exports,native=build['ddx_port_objects']('drivers/video/matrox/build.py',out,run)
+            self.assertTrue(native)
+            self.assertEqual(len(objects),len(RECIPE['UPSTREAM'])+len(RECIPE['PORT']))
+            # link_ports refuses any port export duplicating server code.
+            linked=xddx['link_ports'](run,server,[(objects,exports)],out/'mga-server.o')
+            dis=run(['llvm-objdump','-d','--no-show-raw-insn',linked]).stdout
+            self.assertEqual(build['audit_disassembly'](dis,{}),[])
+            raw=out/'mga-only.o';run(['ld.lld','-m','elf_i386','-r',*objects,'-o',raw])
+            shared=out/'server-only.o';run(['ld.lld','-m','elf_i386','-r',*server,'-o',shared])
+            for label,obj in (('MGA port before GC',raw),('shared server before GC',shared),('MGA plus one server after GC',linked)):
+                sizes=run(['llvm-size',obj]).stdout.splitlines()[-1].split()[:3]
+                print(f'{label}: text={sizes[0]} data={sizes[1]} bss={sizes[2]} total={sum(map(int,sizes))} bytes')
 if __name__=='__main__':unittest.main()

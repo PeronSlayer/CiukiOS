@@ -12,8 +12,62 @@ static struct ptrack_publish at(int32_t x,int32_t y,uint32_t sequence,uint32_t n
     return (struct ptrack_publish){.armed=true,.generation=1,.sequence=sequence,.num=num,.x=x,.y=y,
         .width=1024,.height=768,.hot_x=4,.hot_y=3};
 }
+static void mouse_acceleration_table(void)
+{
+    static const struct {int raw; int result[3];} rows[]={
+        {0,{0,0,0}},{1,{1,1,1}},{5,{5,5,5}},{6,{6,6,6}},
+        {7,{7,14,14}},{9,{9,18,18}},{10,{10,20,20}},{11,{11,22,44}},
+        {-6,{-6,-6,-6}},{-7,{-7,-14,-14}},{-10,{-10,-20,-20}},{-11,{-11,-22,-44}}};
+    for(unsigned k=0;k<sizeof(rows)/sizeof(*rows);k++) for(unsigned a=0;a<3;a++) {
+        int32_t r=0;
+        assert(ciuki_mouse_motion(rows[k].raw,6,10,a,8,&r)==rows[k].result[a] && !r);
+        struct ptrack t={.width=4096,.height=4096,.x=2000,.y=2000,.num=8,
+                         .threshold1=6,.threshold2=10,.acceleration=a};
+        ptrack_apply(&t,0,rows[k].raw); ptrack_apply(&t,1,rows[k].raw);
+        assert(t.x==2000+rows[k].result[a] && t.y==t.x);
+    }
+    int32_t r=0;
+    assert(ciuki_mouse_motion(INT32_MAX,6,10,2,64,&r)==INT32_MAX);
+    assert(ciuki_mouse_motion(INT32_MIN,6,10,2,64,&r)==INT32_MIN);
+    assert(ciuki_mouse_motion(7,6,10,2,3,&r)==5 && r==2);
+    assert(ciuki_mouse_motion(-7,6,10,2,3,&r)==-5 && !r);
+    /* The second test is independent, even for reversed thresholds. */
+    assert(ciuki_mouse_motion(7,10,6,2,8,&r)==14);
+    for(unsigned speed=1;speed<=20;speed++) assert(ciuki_mouse_numerator(speed)>0);
+    assert(ciuki_mouse_numerator(10)==8);
+    puts("PASS fx-mouseaccel table: strict original-distance thresholds, levels 0/1/2, both signs/axes, fractions, saturation");
+}
+/* Acceleration is per packet, so summing raw motion before a stale desktop
+ * publication is replayed would change the path. Expected pixels come from
+ * the documented 6/10 boundaries, independently of the shared transform. */
+static void mouse_acceleration_replay(void)
+{
+    for(unsigned a=0;a<3;a++) for(int sign=-1;sign<=1;sign+=2) {
+        int factor=a==2 ? 4 : a==1 ? 2 : 1;
+        struct ptrack t={0}, combined={0};
+        struct ptrack_publish p=at(300,300,10,8);
+        p.threshold1=6; p.threshold2=10; p.acceleration=a;
+        ptrack_set(&t,&p); ptrack_set(&combined,&p);
+        ptrack_motion(&t,0,sign*6,11); ptrack_motion(&t,1,-sign*11,12);
+        ptrack_motion(&t,0,sign*6,13); ptrack_motion(&t,1,-sign*11,14);
+        int x=300+sign*12, y=300-sign*22*factor;
+        assert(t.x==x && t.y==y && !t.rx && !t.ry);
+        ptrack_set(&t,&p); /* nothing read: replay all four original records */
+        assert(t.x==x && t.y==y && !t.rx && !t.ry);
+        p.sequence=12; p.x=300+sign*6; p.y=300-sign*11*factor;
+        ptrack_set(&t,&p); /* first pair read: replay only the second pair */
+        assert(t.x==x && t.y==y && !t.rx && !t.ry);
+        ptrack_motion(&combined,0,sign*12,11);
+        ptrack_motion(&combined,1,-sign*22,12);
+        assert(combined.x==300+sign*12*factor && combined.y==y);
+        if(a) assert(combined.x!=t.x);
+    }
+    puts("PASS fx-mouseaccel replay: original packet boundaries, full/partial stale publications, both signs/axes and levels 0/1/2");
+}
 int main(void)
 {
+    mouse_acceleration_table();
+    mouse_acceleration_replay();
     struct ptrack t={0};
     /* disarmed: logged, not applied */
     assert(!ptrack_motion(&t,0,5,10) && t.count==1);

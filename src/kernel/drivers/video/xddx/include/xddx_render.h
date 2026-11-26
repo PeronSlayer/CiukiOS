@@ -8,15 +8,11 @@ typedef struct { xFixed vector[3]; } PictVector, *PictVectorPtr;
 #define xFixedToDouble(f) ((double)(f) / 65536.0)
 #define IntToxFixed(i) ((xFixed)((i) * 65536))
 #define xFixed1 65536
-/* server include/misc.h: signed remainder in [0,b). */
-#define modulus(a,b,d) if (((d) = (a) % (b)) < 0) (d) += (b)
 #define PICT_TYPE_BGRA 8
 #define PICT_FORMAT_RGB(f) ((f) & 0xfff)
 #define PICT_b8g8r8a8 PICT_FORMAT(32,PICT_TYPE_BGRA,8,8,8,8)
 #define PICT_b8g8r8x8 PICT_FORMAT(32,PICT_TYPE_BGRA,0,8,8,8)
 #define SubPixelHorizontalBGR 2
-#define PictFilterNearest 0
-#define PictFilterBilinear 1
 #define PictFilterFast 2
 #define PictFilterConvolution 5
 #define RepeatNone 0

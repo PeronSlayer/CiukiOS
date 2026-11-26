@@ -1,0 +1,124 @@
+{
+  "repository": "https://github.com/hatarch/dri-xc",
+  "commit": "5311402930543531922c1dc7517f59086236178d",
+  "upstream_date": "2003-05-09T09:02:51Z",
+  "original_release_archive": null,
+  "snapshot_archive": "trident-5311402930543531922c1dc7517f59086236178d.tar.gz",
+  "files": [
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/Imakefile",
+      "git_blob": "e4ade3b0570a134d3e56b6ba6d8fd34cad571117",
+      "size": 3071
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/blade_accel.c",
+      "git_blob": "f121642a8b5d07959c1d16442aa1ab369927af3c",
+      "size": 21351
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/image_accel.c",
+      "git_blob": "485f45545de596705bc73b56b246781fbfd02a65",
+      "size": 19936
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident.h",
+      "git_blob": "3d9270136d733978d26ffe50d81765f6840b0750",
+      "size": 11489
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident.man",
+      "git_blob": "0e28cd4c280b161cc975471ea2cfef9087e9f7dc",
+      "size": 4746
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_accel.c",
+      "git_blob": "256e97e5b15cad916e1841dbbe643c38ca9f5dd4",
+      "size": 18717
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_bank.c",
+      "git_blob": "056d64a324f20fc60f37fbcde856f748c82ae77f",
+      "size": 3078
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dac.c",
+      "git_blob": "52cf23dbd4064280120050c38beff26302e48c0b",
+      "size": 34086
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dga.c",
+      "git_blob": "40451941961cb50ff29afe12534069a8ab8a73b5",
+      "size": 7140
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.c",
+      "git_blob": "baf6602ed3b62364f5bb67c3a22171d9ffe188b5",
+      "size": 21091
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.h",
+      "git_blob": "25d7855f7066992c973ef73a420737bba9ceabc7",
+      "size": 555
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dripriv.h",
+      "git_blob": "cc38a0566490bda8488aa6d32fde7d5534239b2e",
+      "size": 415
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_driver.c",
+      "git_blob": "fb0e2f29ee488ee9de829a4d2dd3e8926ebdd5bb",
+      "size": 99200
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_i2c.c",
+      "git_blob": "1fd23adaa0ed0a166d6a58cf82bbd54d71a94c68",
+      "size": 1775
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_regs.h",
+      "git_blob": "b61e9da92080e222b6e8da004e5dff1d825beab9",
+      "size": 12769
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_shadow.c",
+      "git_blob": "75b24d3a7fde90f6c0c371894656274184433de4",
+      "size": 6568
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_tv.c",
+      "git_blob": "5ac1953fd154858e432ca0dbe9bcfd959e81e4c2",
+      "size": 21163
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/trident_video.c",
+      "git_blob": "b5fef7d8fd3c7a598a7e3c6fb1909fabbee899d7",
+      "size": 38394
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/tridenthelper.c",
+      "git_blob": "f8e590536672b137bbd17b286884fb6402109b39",
+      "size": 7741
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/tridentramdac.c",
+      "git_blob": "f4117b90f08962efa8b848398738617423689b36",
+      "size": 2238
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/tvga_dac.c",
+      "git_blob": "2d5a7eca6ed91ba6716fabda533fda1755dbdf41",
+      "size": 6982
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/xp_accel.c",
+      "git_blob": "88466292028be9f979ae81b447749316a1516bbe",
+      "size": 17388
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/os-support/xf86drm.h",
+      "git_blob": "1dccaa09e74de8b3e6e98469a28bc727ad234ee4",
+      "size": 25964
+    }
+  ]
+}

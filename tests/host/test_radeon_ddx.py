@@ -354,7 +354,9 @@ class RadeonDdxTests(unittest.TestCase):
                 exaDrawableIsOffscreen exaDriverFini exaDriverInit exaGetPixmapOffset
                 exaMarkSync exaMoveInPixmap exaOffscreenAlloc exaOffscreenFree exaWaitSync""".split())
         if exa:
-            conditional -= set("exaDriverAlloc exaDriverInit exaDriverFini exaGetPixmapOffset exaMarkSync exaWaitSync".split())
+            # Shared resident locked allocations now resolve too; migration
+            # and DRM providers remain explicit source-stage dependencies.
+            conditional -= set("exaDriverAlloc exaDriverInit exaDriverFini exaGetPixmapOffset exaMarkSync exaWaitSync exaOffscreenAlloc exaOffscreenFree".split())
         self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))
         self.assertNotIn('ioctl', needed)  # always the private DRM provider, never a host syscall
         # This is a source-stage gate, never a relaxed kernel allowlist.

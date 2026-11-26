@@ -1,0 +1,19 @@
+Trident drm.git historical branch
+
+Upstream: https://gitlab.freedesktop.org/mesa/drm
+Recovery mirror: https://github.com/freedesktop-unofficial-mirror/mesa__drm
+Commit: 774076fdf65587255ff17e9fcd53b842775eadbf
+Upstream commit date: 2003-04-03T15:55:44Z
+
+linux/trident.h, trident_drv.c and the matching DRM template headers are
+unmodified. UPSTREAM.json records the original Git blob IDs; SHA256SUMS records
+the recovered bytes and deterministic locally packed snapshot. It is not an
+original upstream release tarball. The original DDX is not recovered here.
+
+trident_drv.c retains its full permissive grant and VA Linux warranty notice;
+its DRIVER_AUTHOR identifies Alan Hourihane. The separate Mesa client carries
+Alan Hourihane's attributed/no-publicity licence.
+Preserve all individual file notices, including the core DRM authors' terms.
+The template framework is not a complete command verifier or renderer. This
+source import does not connect the module to the kernel or advertise hardware
+3D support for any Trident chip.

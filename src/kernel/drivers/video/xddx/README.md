@@ -11,6 +11,10 @@ extends that vocabulary, using checked services, `xddx_crtc_mode` resolved
 timings, standard VGA (`vga_mode.c`, `vgahw.c`), options (`services.c`),
 resource ownership (`resources.c`) and DRI1 lifecycle (`dri1.c`).
 
+`fbman.c` supplies qualified pinned offscreen areas
+and framebuffer-cached mono patterns (`driver_offscreen`, false by default);
+the i740 fixture qualifies the new path. Reservations share the linear
+ledger, exclude visible rows, check the real mapping and end with the generation.
 `i2c.c` compiles the complete pinned native I2C protocol; pin callbacks stay
 in the upstream DDX. Screen eviction and
 server destruction unlink bus/device registries before freeing their arenas.

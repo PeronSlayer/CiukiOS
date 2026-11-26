@@ -162,6 +162,8 @@ typedef unsigned char KeyCode;
 #define DRAWABLE_PIXMAP 1
 #define min(a, b) (((a) < (b)) ? (a) : (b))
 #define max(a, b) (((a) > (b)) ? (a) : (b))
+/* include/misc.h: signed remainder in [0,b), shared by Render and FB. */
+#define modulus(a,b,d) if (((d) = (a) % (b)) < 0) (d) += (b)
 #define MAXSHORT 32767
 #define MINSHORT (-MAXSHORT)
 #define BitmapBytePad(w) ((((w) + 31) >> 5) << 2)
@@ -188,7 +190,7 @@ typedef struct _Visual *VisualPtr;
 typedef struct _DrawableStub *DrawablePtr;
 typedef struct _PixmapStub *PixmapPtr;
 struct _ScrnInfoRec;
-typedef struct _GCStub GC, *GCPtr; /* the X GC vocabulary below (fx-ddxmga) */
+typedef struct _GC *GCPtr; /* complete pinned record below */
 typedef void (*GetSpansProcPtr)(void);
 typedef void (*BackingStoreSaveAreasProcPtr)(void);
 typedef void (*BackingStoreRestoreAreasProcPtr)(void);
@@ -289,6 +291,9 @@ typedef struct _PictFormatStub *PictFormatPtr;
 typedef uint32_t PictFormatShort;
 typedef int32_t xFixed;
 typedef struct { xFixed matrix[3][3]; } PictTransform, *PictTransformPtr;
+/* xorg-server 1.7.7 render/picturestr.h: filter indices. */
+#define PictFilterNearest 0
+#define PictFilterBilinear 1
 struct pict_f_transform { double m[3][3]; };
 typedef void *PictFilterPtr;
 typedef struct _damage *DamagePtr; /* miext/damage/damage.h (opaque here) */
@@ -311,11 +316,12 @@ typedef struct _xEventStub xEvent;
 typedef struct _NewClientInfoStub NewClientInfoRec;
 typedef struct _SpriteStub *SpritePtr;
 typedef union _DevUnion { pointer ptr; long val; unsigned long uval; pointer (*fptr)(void); } DevUnion;
-typedef struct { short x, y; } DDXPointRec, *DDXPointPtr;
+typedef struct { short x, y; } xPoint;
+/* include/miscstruct.h: DDX points are the protocol point type itself. */
+typedef xPoint DDXPointRec, *DDXPointPtr;
 typedef struct { short x, y; unsigned short width, height; } xRectangle, *xRectanglePtr;
 typedef struct { short x1, y1, x2, y2; } xSegment;
 typedef struct { short x, y; unsigned short width, height; short angle1, angle2; } xArc;
-typedef struct { short x, y; } xPoint;
 typedef struct { CARD16 red, green, blue, alpha; } xRenderColor;
 typedef struct { INT32 x, y; } xPointFixed;
 typedef struct { INT32 l, r, y; } xSpanFix;
@@ -340,31 +346,23 @@ typedef void (*CopyWindowProcPtr)(WindowPtr, DDXPointRec ptOldOrg, RegionPtr prg
 CARD32 xddx_time(void);
 TimeStamp xddx_timestamp(void);
 
-/* X GC vocabulary used by MGA's XAA registration. CiukiOS dispatches
- * drawing through the native port; no X protocol client creates a GC. */
+/* The complete pinned GC, GCFuncs and GCOps records are shared by every
+ * native port. Their presence does not imply a full X client renderer. */
 #define GCFunction (1u << 0)
 #define GCPlaneMask (1u << 1)
 #define GCLineWidth (1u << 4)
 #define GCLineStyle (1u << 5)
 #define GCFillStyle (1u << 8)
 #define FillSolid 0
+#define FillTiled 1
+#define FillStippled 2
+#define FillOpaqueStippled 3
 #define LineSolid 0
 #define CoordModeOrigin 0
 #define CoordModePrevious 1
-/* rgnIN/rgnOUT/rgnPART, REGION_INIT and RECT_IN_REGION: native_regions.h. */
-typedef struct {
-    void (*PolyArc)(DrawablePtr, GCPtr, int, xArc *);
-    void (*PolyPoint)(DrawablePtr, GCPtr, int, int, xPoint *);
-} GCOps;
-struct _GCStub {
-    ScreenPtr pScreen;
-    unsigned long fgPixel, planemask;
-    int alu, lineWidth, fillStyle, lineStyle;
-    RegionPtr pCompositeClip;
-    GCOps *ops;
-};
+#include "native_gcstruct.h"
 void miZeroPolyArc(DrawablePtr,GCPtr,int,xArc *);
-void miPolyPoint(DrawablePtr,GCPtr,int,int,xPoint *);
+void miPolyPoint(DrawablePtr,GCPtr,int,int,DDXPointPtr);
 void miPolyArc(DrawablePtr,GCPtr,int,xArc *);
 void XAAMoveDWORDS(CARD32 *,const CARD32 *,int);
 GCOps *XAAGetFallbackOps(void);
@@ -433,6 +431,7 @@ typedef struct _Screen {
     pointer randr_private;
     pointer shadow_private;
     int subpixel_order; /* native display metadata, no Render protocol object */
+    RegionPtr (*BitmapToRegion)(PixmapPtr);
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;

@@ -84,6 +84,9 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org xf86-video-tdfx | 1.5.0 | MIT/X11 | `third_party/xf86-video-tdfx-1.5.0/NOTICE.txt` | image |
 | X.Org xf86-video-vesa | 2.3.0 | MIT | `third_party/xf86-video-vesa-2.3.0/upstream/COPYING` | image |
 | X.Org server headers (xaa, vgaHW) | 1.7.7 | MIT/X11 | `third_party/xorg-server-headers/COPYING` | image |
+| Linux i915 DRM module | Linux v6.1.100 | MIT; GPL-2.0 | `third_party/linux-i915-6.1.100/NOTICE.txt` | image |
+| libdrm_intel | 2.4.33 | MIT | `third_party/libdrm-intel/NOTICE.txt` | image |
+| Linux MII definitions | Linux v6.12 | GPL-2.0 WITH syscall-note | `third_party/linux-net-6.12/README.md` | image |
 
 ACPICA's audited sources are retained under `third_party/acpica/`; the serial
 mouse adaptation's exact upstream file and authors are in its notice above.

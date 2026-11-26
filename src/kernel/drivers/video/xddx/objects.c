@@ -1,6 +1,7 @@
 /* Object lifetime glue for the pinned DIX/FB compilation views.
  * SPDX-License-Identifier: MIT */
 #include "xddx_objects.h"
+#include "xddx_gc.h"
 
 struct xddx_pixmap_node {
     struct xddx_pixmap_node *next;
@@ -89,6 +90,7 @@ void xddx_objects_screen_fini(ScreenPtr screen)
         screen->myNum >= (int)XDDX_MAX_SCREENS) return;
     struct xddx_screen *s = &xddx_current->screens[screen->myNum];
     if (screen != &s->screen) return;
+    xddx_gc_screen_fini(screen);
     /* End of the stopped generation invalidates all client references. */
     screen->pScratchPixmap = NULL;
     while (s->pixmaps) {

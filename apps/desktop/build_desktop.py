@@ -144,6 +144,7 @@ def inputs():
     files.append(ROOT / "apps/w32srv/console_protocol.h")
     files.extend(p for p in (ROOT / "sdk/win32/lz32/mspack").iterdir() if p.is_file())
     files.append(ROOT / "src/kernel/include/ciuki/game_ports_settings.h")
+    files.append(ROOT / "src/kernel/include/ciuki/mouse_motion.h")
     # fx-testerlogs round 2: hwreport's bundle.c decodes the raw boot status and black-box records.
     files.extend(ROOT / "src/kernel/include/ciuki" / n for n in ("bootstat.h", "blackbox.h"))
     # fx-testerlogs round 4: the privacy filter's generated schema (scripts/gen_log_schema.py) and the

@@ -7,6 +7,25 @@ ViRGE and Savage use this layer now, followed by every other DDX/Mesa family (Ra
 Radeon, Mach64, VMware). A port extends this layer; it does not copy a server
 shim into its own third-party directory.
 
+The i740 continuation adds a qualified, pinned framebuffer area cache in
+`fbman.c`, dispatched by `struct xddx_hooks.driver_offscreen` (false by
+default). Cursor areas and framebuffer-cached mono patterns share the
+screen's linear allocation ledger. Full-row reservations exclude visible
+rows, are checked against the actual framebuffer mapping and driver box,
+never move/evict one another, and are freed at generation end. Invalid
+geometry, overlap/exhaustion and allocation failure return failure. Existing
+ports retain their prior area-allocation refusal until separately qualified.
+`xddx_pattern` follows the pinned `xaaPCache.c` path for screen-origin
+patterns without `HARDWARE_PATTERN_PROGRAMMED_BITS`: sync, upload the eight
+bytes to reserved storage, pass pixel coordinates to the upstream callback.
+Programmed-bit patterns retain their existing path.
+
+`xf86ValidateModes` accepts a positive pitch increment in bits even when it
+is smaller than a framebuffer pixel (i740 passes 8 at all depths). The
+pinned `src/xf86Mode.c:1145,1220` defines this unit; validate the resulting
+fixed framebuffer pitch's bit alignment instead of requiring the increment
+to be a multiple of bits per pixel. Layout rounding remains refused.
+
 ## Research and boundary
 
 The primary source is [xorg-server 1.7.7](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
@@ -65,6 +84,16 @@ covered by its host model. Native VBE firmware/DDC module entry points remain ab
 (the video BIOS *image* is a separate service: amendment 2026-11-20 below)
 when that profile does not have firmware support; merely supplying an
 `int10` callback does not enable those modules in the native profile.
+
+## Native offscreen cache restoration (fx-ddxi740 round 6)
+
+The i740 continuation also uses shared fbman backing preservation: the first
+native mono-pattern upload saves the eight original framebuffer bytes. The
+owner's idle/VT teardown calls `xddx_fbman_restore_pattern` before firmware
+state restoration. The function checks the active mapping extent, restores
+and reads back those bytes, retaining its snapshot/reservation on refusal.
+Other ports' teardown behavior is unchanged. Cursor-specific register and
+backing snapshots belong to the i740 port, not the shared server.
 
 ## Native DDC reader prerequisite (fx-ddxi740 round 3)
 
@@ -519,6 +548,18 @@ verification, i386/LSan, guest and physical-board qualification are
 separate evidence gates.
 ## MGA integration (fx-ddxmga)
 
+The continuation on the unified server builds MGA's optional EXA source
+alongside its default XAA path. `xf86LoadSubModule` registers the already
+built shared EXA service; the private Render vocabulary includes the pinned
+transform-pointer alias and nearest/bilinear filter indices. The native
+EXA offscreen allocator supports resident locked driver buffers only,
+within `[offScreenBase, memorySize)`, with arbitrary positive alignment,
+bounded allocation failure, no save callback on explicit free and save
+before teardown. Unlocked/migratable X pixmaps are refused. These services
+are in the one `exa.c`, not copied into MGA. The original contracts are
+in server 1.7.7 `exa/exa_offscreen.c` and `include/exa.h`; implementation
+limits and host evidence are in [the MGA contract](mga-ddx-port.md).
+
 xf86-video-mga 2.0.1 uses the native profile with an optional source
 composition for the server's own DDC/I2C modules. The shared inventory now
 contains pristine 1.7.7 `xf86i2c.c`, `ddc.c`, `interpret_edid.c`,
@@ -728,6 +769,25 @@ ports retain their sequences. `test_xddx.py` includes the Intel object in
 its actual relocatable link and nm/no-FPU audits. This does not admit Intel
 to the canonical build or replace the native owners before its AGP, DDC,
 UXA/KMS and 3D integration gates are complete.
+
+The MGA round-6 monochrome gate extends the same scanline service's device-
+buffer detection to the single register aperture: both that aperture and
+the physical-map ledger use dword MMIO writes. Ordinary RAM scratch remains
+byte-addressed. Shared `XAAMoveDWORDS` also uses the checked MMIO service
+for indirect device uploads, preserving the driver's FIFO chunking. The
+MGA test checks pixels, padding and clipping for direct, indirect and split
+blits across the board/depth matrix, including mapping rebinds; NV03 and
+Intel retain their shared dispatcher regression gates. No port-local server
+copy or public ABI is added.
+
+The Intel continuation on the unified server adds the pinned FB solid,
+blit, tile and stipple engines once, in the common source recipe. Native
+bitmap entry points validate geometry/storage and synchronize active scanout
+access, including aliased scratch headers; faults and VT/3D ownership prevent
+writes. They preserve clipping holes, every GX/plane-mask operation and
+packed 24 bpp. The native XVideo color-key helper now uses that shared bitmap
+fill. GC/window/Render/Damage/DRI2 services and complete UXA remain separate
+unfinished requirements; see [the Intel contract](intel-ddx-port.md).
 
 ## Intel continuation: native DDC and retained timeout cleanup
 
@@ -1080,3 +1140,94 @@ Radeon display owner, replace the existing donor or qualify a physical card.
 The primary-source/lifecycle/KMS rationale and current gates are in
 [radeon-ddx-port.md](radeon-ddx-port.md); host evidence and exact provider
 interfaces are recorded in build/codex/ddxradeon-report.md.
+
+## Native scanline image uploads (fx-ddxmga round 7)
+
+Native image upload also dispatches registered XAA scanline image callbacks
+when direct image-write callbacks are absent (MGA, fx-ddxmga round 7).
+The contract is X server 1.7.7 `xaaImage.c:XAAWritePixmapScanline`:
+setup/rectangle, padded data into each current buffer, subsequent scanline,
+buffer-index rotation, then native synchronous completion. Bytewise staging
+permits unaligned, unpadded input without reading outside the last row;
+device staging uses checked dwords. Respect the selected scanline flags,
+including `NO_GXCOPY`, before setup. This does not supply X GC or pixmap
+migration. The shared host fixture checks buffer rotation/replacement,
+device versus RAM staging, callback ordering and fault suppression; MGA's
+model checks its unchanged FIFO/ILOAD sequence against a pixel oracle.
+
+Native resident EXA image uploads (fx-ddxmga round 8) call the registered
+`UploadToScreen` only for GXcopy/full planemask, as pinned 1.7.7
+`exa_accel.c:exaDoPutImage` does. Validate source span and the signed byte
+pitch before dispatch. Missing/refused callbacks return unsupported; faults
+take precedence, and successful callbacks complete through the existing
+synchronous mark/wait path. No fallback writes, migration or GC protocol
+services are fabricated. The shared fixture checks ordering, refusal,
+faults and preflight; the MGA fixture observes checked FIFO/ILOAD writes
+and compares complete pixels at every existing family/depth configuration.
+
+
+### Shared GC rectangle/span CPU slice (fx-ddxintel round 6)
+
+The shared server now uses the complete pinned 1.7.7 GC/GCFuncs/GCOps
+records instead of the earlier MGA registration subset. The GC private
+resource offset is real. Pinned `fbPolyFillRect` and `fbFillSpans` clipping
+loops compile once with checked/error-returning native bitmap dispatch;
+`xddx_gc_fill_rects/spans` borrow GC/clip/pattern state synchronously and
+intersect composite clipping with pixmap storage before drawing. This
+preserves request order and clipping holes, including patterned GX drawing.
+Malformed batches and clip-allocation failures precede all pixel writes;
+a mid-batch ownership/access error aborts remaining boxes. Normal void FB
+entries latch failures. Full X client GC/window lifetime, remaining GC
+operations and Render/Damage/DRI2 remain unavailable, and no partial GC ops
+table is installed. Source decisions and primary links are in
+`intel-ddx-port.md`, with every compilation adaptation in the shared
+PATCHES.md. Both pointer widths and native GC bitfield bytes are checked
+against pristine declarations. Pixel truth-table, batch-order, overflow,
+OOM and existing display ownership tests cover the new boundary.
+
+### Native scratch GC clips (fx-ddxintel round 7)
+
+The checked CPU GC API now also owns per-screen scratch records and cloned
+client regions. It rebuilds the pinned MI pixmap composite clip before each
+fill, retaining failure atomicity and caller-owned region bytes. Screen
+teardown releases scratch GC regions/privates before pixmaps. These records
+borrow patterns/fonts/dashes and install no incomplete GC dispatch tables.
+The detailed contract and source references are in `intel-ddx-port.md`,
+Round 7; full protocol/window GC and UXA remain separate prerequisites.
+
+### Bitmap client clip conversion (fx-ddxintel round 8)
+
+Build the pinned `fbPixmapToRegion` scan/run/coalescing algorithm once in
+the shared server, from the already retained `fb/fbpixmap.c`. The checked
+native boundary accepts borrowed, local, padded depth/bpp-1 pixmaps, checks
+shared framebuffer access before reads, and returns an owned region only
+after successful conversion. Original FB and Screen.BitmapToRegion entry
+points return NULL on failure. Managed scratch-GC bitmap clips replace their
+old region atomically; source pixmaps stay borrowed and unchanged. NULL
+clears clipping; zero bits install an empty region. Source/contract links,
+OOM checks and evidence requirements are in `intel-ddx-port.md`, Round 8.
+Protocol GC/Window dispatch and whole UXA remain unfinished.
+
+## Radeon integration round 2
+
+The shared EXA unit retains both the tracked, borrowed pixmap driver-private
+binding and the resident locked offscreen allocator. The shared DIX vocabulary
+keeps one PictTransform declaration, the pinned nearest/bilinear filter indices,
+Radeon screen metadata and the BitmapToRegion callback. No port-local server
+copy is introduced. Both lanes' adaptation records and pristine-source manifest
+entries remain in the common xorg-server-headers inventory.
+
+Render and FB consume one modulus macro from the shared DIX vocabulary,
+matching pinned include/misc.h. The archive is checked as its own SHA256SUMS
+entry as well as against archive_sha256; original_paths still lists only
+extracted inputs. The Radeon EXA import oracle now requires the shared
+offscreen allocation/free symbols to resolve, without accepting migration
+or DRM provider imports into the kernel ABI.
+
+The source authority is the retained [server 1.7.7 archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2):
+`exa/exa.c:exaGetPixmapDriverPrivate`, `exa/exa_offscreen.c` and
+`render/picturestr.h` govern these complementary services. The
+[DDX lifecycle design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+is contextual (version 1.9.3); it does not override the pinned declarations.
+This conflict resolution does not change Radeon runtime admission or the
+outstanding DRM/KMS provider contract in radeon-ddx-port.md.

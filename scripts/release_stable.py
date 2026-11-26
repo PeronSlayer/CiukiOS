@@ -31,6 +31,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 import ciuki_version
+import report_destination
 
 import build_cd
 import build_dos_image
@@ -767,16 +768,20 @@ def media_suffixes(info: dict) -> list[str]:
 def check_tester_readme(text: str, info: dict) -> list[str]:
     """The tester README (docs/beta-testers.md): install steps for every
     artifact, minimum hardware, Collect logs and the send step with the
-    owner's destination still a placeholder."""
+    owner's manual upload destination."""
     findings = []
     headings = {line.lstrip("#").strip().casefold() for line in text.splitlines() if line.startswith("#")}
     findings += [f"tester README lacks the section '{h}'" for h in README_HEADINGS if h.casefold() not in headings]
     flat = " ".join(text.split())   # Markdown wraps lines; terms are matched across them
     findings += [f"tester README does not name {t}" for t in (*media_suffixes(info), *README_TERMS) if t not in flat]
-    if not REPORT_PLACEHOLDER.search(text):
-        findings.append("tester README lost the [REPORT-DESTINATION] placeholder (the owner fills it in)")
+    if REPORT_PLACEHOLDER.search(text):
+        findings.append("tester README contains an unresolved report destination placeholder")
+    destination = report_destination.report_url()
+    for term in ("[report-destination]: " + destination, "through the form", "by hand", "description", "report page is linked"):
+        if term not in flat:
+            findings.append(f"tester README lacks manual report destination instruction: {term}")
     if EMAIL.search(text):
-        findings.append("tester README contains an e-mail address; the destination stays the placeholder")
+        findings.append("tester README contains an e-mail address; use the manual report form")
     forbidden = PUBLIC_FORBIDDEN.search(text)
     if forbidden:
         findings.append(f"tester README names a specific PC model: {forbidden[0]}")
@@ -1198,6 +1203,7 @@ def package(info: dict, directory: Path, scratch: Path, sources: list[Path], not
     for text in (DISK_README, VM_README, *(p.read_text(encoding="utf-8") for p in directory.glob("*.md"))):
         found = PUBLIC_FORBIDDEN.search(text)
         require(not found, f"public text names a specific PC model: {found and found[0]}")
+        require(not REPORT_PLACEHOLDER.search(text), "public text contains an unresolved report destination placeholder")
     sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(directory.iterdir()))
     (directory / "SHA256SUMS").write_text(sums, encoding="ascii")
     for edition, names in groups.items():
@@ -1273,6 +1279,7 @@ def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
         for public in (DISK_README, VM_README, *(edition_notes(info, e) for e in edition_artifacts(info) if info["approved"])):
             found = PUBLIC_FORBIDDEN.search(public)
             require(not found, f"public text names a specific PC model: {found and found[0]}")
+            require(not REPORT_PLACEHOLDER.search(public), "public text contains an unresolved report destination placeholder")
         releases = root / "build/releases"
         destination = releases / info["tag"]
         require(not destination.exists(), "release destination already exists; inspect it before retrying")

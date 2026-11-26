@@ -9,9 +9,7 @@
 #define _X_INLINE inline
 #define DRAWABLE_PIXMAP 1
 #define NullPixmap ((PixmapPtr)0)
-#define FB_MASK 31
-#define FB_SHIFT 5
-typedef uint32_t FbBits;
+#include "native_fbbits.h"
 #define NEXT_SERIAL_NUMBER xddx_next_serial()
 #define BitsPerPixel(depth) xddx_bits_per_pixel(depth)
 Bool AddCallback(CallbackListPtr *, CallbackProcPtr, pointer);

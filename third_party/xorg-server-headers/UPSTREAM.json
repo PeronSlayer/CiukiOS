@@ -106,7 +106,19 @@
     "include/sarea.h": "hw/xfree86/dri/sarea.h",
     "include/xf86dri.h": "hw/kdrive/ephyr/xf86dri.h",
     "include/picture-reference.h": "render/picture.h",
-    "include/picturestr-reference.h": "render/picturestr.h"
+    "include/picturestr-reference.h": "render/picturestr.h",
+    "src/fbsolid.c": "fb/fbsolid.c",
+    "src/fbblt.c": "fb/fbblt.c",
+    "src/fbbltone.c": "fb/fbbltone.c",
+    "src/fbtile.c": "fb/fbtile.c",
+    "src/fbstipple.c": "fb/fbstipple.c",
+    "src/fbutil.c": "fb/fbutil.c",
+    "reference/fb.h": "fb/fb.h",
+    "reference/fbrop.h": "fb/fbrop.h",
+    "reference/gcstruct.h": "include/gcstruct.h",
+    "src/fbfillrect.c": "fb/fbfillrect.c",
+    "src/fbfillsp.c": "fb/fbfillsp.c",
+    "src/migc.c": "mi/migc.c"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -224,7 +236,19 @@
     "include/sarea.h": "3fad597e44085351cd5e674aab58503308d400ac37ff91460abd13272874a898",
     "include/xf86dri.h": "7eb8c09103f4a28bd85452e51813582a10c2b1e266418abb0347ecaf31281ecf",
     "include/picture-reference.h": "4b7ad057d96024e4efe2bcd95310680e57e7fcdb34b001c6e11d1ef939362d25",
-    "include/picturestr-reference.h": "21da406876b0bbf773a1ec248aac8c49281935e00832eb305d97603555634267"
+    "include/picturestr-reference.h": "21da406876b0bbf773a1ec248aac8c49281935e00832eb305d97603555634267",
+    "src/fbsolid.c": "da336f8bcdf3ab5dd1068c7f99f1211f39536f09ecf1cc8500dfb5022bd84c75",
+    "src/fbblt.c": "d5cdc6c9303a08c06da4e69448f78f6f4bb1cbbdc9b74a152e3b125859a2f4cd",
+    "src/fbbltone.c": "f665a285045416b026cb313179d58064b1c136bf8c90e0d541aff5f7887883e4",
+    "src/fbtile.c": "f658c854dfa92776fab3b45c09ed0ce563eabc3e6e0ae827f595f35cd3a77b14",
+    "src/fbstipple.c": "90931948e1eab256e4dacc4dfe35d5e3398b26429677447612e8628ef14167db",
+    "src/fbutil.c": "3bc59b6b381054bd3711101b03aac2bd5d3dfca3dcfcc984a5a67dc403299c48",
+    "reference/fb.h": "a124cf37fd39dc0479c15cc1bbc960b42816058c4281352bc8ef839facbb7faf",
+    "reference/fbrop.h": "a5d7f0cee6a43a3b2c2e10b5aa93ed9fda810290af057c159eeaa92bd721292b",
+    "reference/gcstruct.h": "41968944bd9a1d9950073acb80db67646caa6282f738b023d64005836faa3196",
+    "src/fbfillrect.c": "eb14b47b0166cf0f5b5315cd44f57a76d644b1d24e1154cf2d7cea312af7deb3",
+    "src/fbfillsp.c": "2fb2964942dd865dc9bb770c85d5f4dfe895dba10395f2a2ff997a3d488420d6",
+    "src/migc.c": "92a31d23eaf6422021ed100672b0f80dbd531707563a1d4ade7e980539e90615"
   },
   "archive": "xorg-server-1.7.7.tar.bz2"
 }
