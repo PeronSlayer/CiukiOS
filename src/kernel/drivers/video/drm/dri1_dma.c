@@ -1,0 +1,265 @@
+/* SPDX-License-Identifier: MIT
+ * Platform substitutions for the original DRM SHM/map/buffer ownership and
+ * freelist services. See gpu-historical-ports.md, Round 9. */
+#include "dri1_dma.h"
+#include <ciuki/abi.h>
+#include <ciuki/kernel.h>
+
+int dri1_dma_fault(drm_device_t *d, int error)
+{
+    if (!d->error) d->error = error < 0 ? error : -EIO;
+    if (d->touched) d->quarantined = true;
+    return d->error;
+}
+
+int dri1_dma_live(drm_device_t *d)
+{
+    if (!d || !d->platform) return -EINVAL;
+    if (d->error) return d->error;
+    if (d->quarantined) return -EIO;
+    int e = d->platform->live(d->platform->ctx, d->generation);
+    return e ? dri1_dma_fault(d, e) : 0;
+}
+
+static void release(drm_device_t *d)
+{
+    const struct dri1_dma_platform *p = d->platform;
+    for (unsigned i = 0; i <= d->buffer_count; ++i) {
+        drm_buf_t *b = &d->buffers[i];
+        if (b->address) p->free(p->ctx, b->address, d->buffer_bytes, true);
+        if (b->staging) p->free(p->ctx, b->staging, d->buffer_bytes, false);
+    }
+    if (d->maps[0].handle) p->free(p->ctx, d->maps[0].handle, DRI1_DMA_MAX_SAREA, false);
+    memset(d, 0, sizeof(*d));
+}
+
+int dri1_dma_open(drm_device_t *d, const struct dri1_dma_platform *p, const struct dri1_dma_config *c)
+{
+    if (!d || d->platform || !p || !c || !p->live || !p->alloc || !p->free ||
+        !p->copy_from || !p->copy_to || !p->now_us || !p->delay_us ||
+        !p->read32 || !p->write32 || !p->idle || !p->verify || !c->generation ||
+        !c->buffers || c->buffers > DRI1_DMA_MAX_BUFFERS ||
+        (c->bytes != 4096 && c->bytes != DRI1_DMA_MAX_BYTES) ||
+        c->sarea_offset < sizeof(dri1_hw_lock) || (c->sarea_offset & 3u) ||
+        !c->sarea_bytes || c->sarea_offset > DRI1_DMA_MAX_SAREA ||
+        c->sarea_bytes > DRI1_DMA_MAX_SAREA - c->sarea_offset ||
+        !c->register_token || c->register_bytes < 4 ||
+        (uintptr_t)c->register_token > UINTPTR_MAX - c->register_bytes)
+        return -EINVAL;
+    int e = p->live(p->ctx, c->generation);
+    if (e) return e;
+    memset(d, 0, sizeof(*d));
+    d->platform = p;
+    d->generation = c->generation;
+    d->buffer_count = c->buffers;
+    d->buffer_bytes = c->bytes;
+    d->sarea_offset = c->sarea_offset;
+    d->sarea_bytes = c->sarea_bytes;
+    d->dma = &d->dma_store;
+    d->dma->buf_count = (int)c->buffers + 1;
+    d->dma->buflist = d->buffer_ptrs;
+    uint32_t ignored = 0;
+    void *shm = p->alloc(p->ctx, DRI1_DMA_MAX_SAREA, 4096, false, &ignored);
+    if (!shm) { release(d); return -ENOMEM; }
+    d->maps[0] = (drm_map_t){.size = DRI1_DMA_MAX_SAREA, .type = 2, .flags = 0x20, .handle = shm};
+    if ((uintptr_t)shm & 4095u) { release(d); return -EINVAL; }
+    memset(shm, 0, DRI1_DMA_MAX_SAREA);
+    d->maps[1] = (drm_map_t){.offset = c->register_handle, .size = c->register_bytes,
+                            .type = 1, .handle = c->register_token};
+    for (unsigned i = 0; i < 3; ++i) {
+        d->map_nodes[i].head.next = &d->map_nodes[(i + 1) % 3].head;
+        d->map_nodes[i].head.prev = &d->map_nodes[(i + 2) % 3].head;
+        if (i) d->map_nodes[i].map = &d->maps[i - 1];
+    }
+    d->maplist = d->map_nodes;
+    for (unsigned i = 0; i <= c->buffers; ++i) {
+        drm_buf_t *b = &d->buffers[i];
+        d->buffer_ptrs[i] = b;
+        b->idx = (int)i;
+        b->total = (int)c->bytes;
+        b->address = p->alloc(p->ctx, c->bytes, c->bytes, true, &b->bus_address);
+        if (!b->address) { release(d); return -ENOMEM; }
+        if (((uintptr_t)b->address & (c->bytes - 1u)) ||
+            (b->bus_address & (c->bytes - 1u)) ||
+            b->bus_address > UINT32_MAX - (c->bytes - 1u)) {
+            release(d); return -EINVAL;
+        }
+        /* Providers must not recycle a still-owned bus extent. */
+        for (unsigned j = 0; j < i; ++j)
+            if (b->bus_address == d->buffers[j].bus_address) {
+                release(d); return -EINVAL;
+            }
+        memset(b->address, 0, c->bytes);
+        if (i == c->buffers) continue; /* address table is kernel-only */
+        b->staging = p->alloc(p->ctx, c->bytes, 4, false, &ignored);
+        if (!b->staging) { release(d); return -ENOMEM; }
+        memset(b->staging, 0, c->bytes);
+    }
+    e = dri1_dma_live(d);
+    if (e) { release(d); return e; }
+    return 0;
+}
+
+int dri1_dma_close(drm_device_t *d)
+{
+    if (!d || !d->platform) return -EINVAL;
+    int e = d->touched ? d->platform->idle(d->platform->ctx) : 0;
+    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    /* The family destroys dev_private after this same idle proof. */
+    if (d->dev_private) return -EBUSY;
+    release(d);
+    return 0;
+}
+
+int dri1_dma_begin(drm_device_t *d, unsigned owner)
+{
+    if (!owner) return -EINVAL;
+    int e = dri1_dma_live(d);
+    if (e) return e;
+    d->owner = owner;
+    d->start_us = d->platform->now_us(d->platform->ctx);
+    d->polls = 0;
+    return 0;
+}
+
+int dri1_dma_reclaim(drm_device_t *d, unsigned owner)
+{
+    if (!d || !d->platform || !owner) return -EINVAL;
+    int e = d->platform->idle(d->platform->ctx);
+    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    dri1_dma_complete(d);
+    d->task.routine = NULL;
+    for (unsigned i = 0; i < d->buffer_count; ++i) {
+        drm_buf_t *b = &d->buffers[i];
+        if (b->owner != owner) continue;
+        memset(b->address, 0, d->buffer_bytes);
+        memset(b->staging, 0, d->buffer_bytes);
+        b->owner = 0;
+        b->used = 0;
+    }
+    return 0;
+}
+
+void *dri1_dma_sarea(drm_device_t *d)
+{
+    return dri1_dma_live(d) ? NULL : d->maps[0].handle;
+}
+
+void *dri1_dma_staging(drm_device_t *d, unsigned owner, unsigned index)
+{
+    if (dri1_dma_live(d) || !owner || index >= d->buffer_count ||
+        d->buffers[index].owner != owner) return NULL;
+    return d->buffers[index].staging;
+}
+
+int dri1_dma_grant(drm_device_t *d, drm_dma_t *r)
+{
+    int e = dri1_dma_live(d);
+    if (e) return e;
+    if (!r || !d->owner) return -EINVAL;
+    if (r->request_count < 0 || (unsigned)r->request_count > d->buffer_count ||
+        r->request_size != (int)d->buffer_bytes ||
+        (r->request_count && (!r->request_indices || !r->request_sizes))) return -EINVAL;
+    r->granted_count = 0;
+    for (unsigned i = 0; i < d->buffer_count && r->granted_count < r->request_count; ++i) {
+        drm_buf_t *b = &d->buffers[i];
+        if (b->owner || b->pending) continue;
+        b->owner = d->owner;
+        r->request_indices[r->granted_count] = b->idx;
+        r->request_sizes[r->granted_count++] = b->total;
+    }
+    return 0;
+}
+
+int dri1_dma_prepare(drm_device_t *d, unsigned index, unsigned bytes)
+{
+    int e = dri1_dma_live(d);
+    if (e) return e;
+    if (!d->owner || index >= d->buffer_count || !bytes || (bytes & 3u) || bytes > d->buffer_bytes ||
+        d->buffers[index].owner != d->owner || d->buffers[index].pending) return -EINVAL;
+    const struct dri1_dma_platform *p = d->platform;
+    uint32_t ignored = 0;
+    void *copy = p->alloc(p->ctx, bytes + d->sarea_bytes, 4, false, &ignored);
+    if (!copy) return -ENOMEM;
+    unsigned char *sarea = (unsigned char *)copy + bytes;
+    e = p->copy_from(p->ctx, copy, d->buffers[index].staging, bytes);
+    if (!e) e = p->copy_from(p->ctx, sarea,
+                            (unsigned char *)d->maps[0].handle + d->sarea_offset, d->sarea_bytes);
+    if (!e) e = p->verify(p->ctx, d->owner, d->generation, copy, bytes / 4, sarea, d->sarea_bytes);
+    if (!e) e = dri1_dma_live(d); /* verification may sleep/revoke */
+    if (!e) memcpy(d->buffers[index].address, copy, bytes);
+    p->free(p->ctx, copy, bytes + d->sarea_bytes, false);
+    return e;
+}
+
+void dri1_dma_complete(drm_device_t *d)
+{
+    if (d->dma->this_buffer) d->dma->this_buffer->pending = 0;
+    d->dma->this_buffer = NULL;
+    d->dma->next_buffer = NULL;
+    /* The original two-buffer client retains its grant until close. */
+}
+
+void dri1_dma_delay(drm_device_t *d, unsigned us)
+{
+    if (dri1_dma_live(d)) return;
+    uint64_t now = d->platform->now_us(d->platform->ctx);
+    if (++d->polls > DRI1_DMA_MAX_POLLS || now < d->start_us ||
+        now - d->start_us >= DRI1_DMA_WAIT_US) { dri1_dma_fault(d, -EBUSY); return; }
+    int e = d->platform->delay_us(d->platform->ctx, us);
+    if (e) dri1_dma_fault(d, e);
+}
+
+static int offset(drm_device_t *d, uintptr_t token, unsigned *out)
+{
+    if (dri1_dma_live(d)) return d->error;
+    uintptr_t base = (uintptr_t)d->maps[1].handle;
+    if (token < base || (token - base) & 3u || token - base > d->maps[1].size - 4u)
+        return dri1_dma_fault(d, -EINVAL);
+    *out = (unsigned)(token - base);
+    return 0;
+}
+
+uint32_t dri1_dma_read(drm_device_t *d, uintptr_t token)
+{
+    unsigned off;
+    uint32_t value = 0;
+    if (offset(d, token, &off)) return 0;
+    int e = d->platform->read32(d->platform->ctx, off, &value);
+    if (e) dri1_dma_fault(d, e);
+    return value;
+}
+
+void dri1_dma_write(drm_device_t *d, uintptr_t token, uint32_t value)
+{
+    unsigned off;
+    if (offset(d, token, &off)) return;
+    d->touched = true; /* a failed write may have reached the device */
+    int e = d->platform->write32(d->platform->ctx, off, value);
+    if (e) dri1_dma_fault(d, e);
+}
+
+int dri1_dma_fifo(drm_device_t *d, unsigned status, unsigned needed)
+{
+    do {
+        dri1_dma_delay(d, 1);
+        uint32_t value = dri1_dma_read(d, (uintptr_t)d->maps[1].handle + status);
+        if (d->error) return d->error;
+        if (((value >> 8) & 0x1fu) >= needed) return 0;
+    } while (true);
+}
+
+void dri1_dma_sleep(drm_device_t *d)
+{
+    if (d->task.routine && !d->error) {
+        void (*run)(void *) = d->task.routine;
+        d->task.routine = NULL;
+        run(d->task.data); /* one deferred task, never recursive queueing */
+    }
+    if (!d->error && d->irq) {
+        unsigned seen = dri1_queue_seen(d->irq, 0);
+        int e = dri1_queue_sleep(d->irq, 0, seen, 1);
+        if (e) dri1_dma_fault(d, e);
+    }
+    dri1_dma_delay(d, 10);
+}

@@ -210,6 +210,7 @@ python3 -B "$root/tests/host/test_s3legacy.py"
 python3 -B "$root/tests/host/test_s3virge_ddx.py"
 # fx-gpuhist: original sources, whole matching clients/core, shared DRI lifetime,
 # complete-constructor OOM, CPU extent guards, record oracles and ViRGE GL model draws;
+# complete original ViRGE DMA on shared ownership/copy/quarantine services;
 # Trident's ordinary callback stays empty.
 python3 -B "$root/tests/host/test_gpuhist.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"

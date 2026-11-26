@@ -1,0 +1,228 @@
+/* SPDX-License-Identifier: MIT
+ * Glue only. The generated view includes the complete pinned s3v_dma.c
+ * once, never its templated drm_drv.c. See build.py and PATCHES.md. */
+#include "s3v_dma.h"
+#include "s3v_dma_port.h"
+
+drm_device_t *gpuhist_s3v_active_dma;
+
+void gpuhist_s3v_printk(const char *format, ...)
+{
+    drm_device_t *d = gpuhist_s3v_active_dma;
+    va_list ap;
+    va_start(ap, format);
+    d->platform->log(d->platform->ctx, format, ap);
+    va_end(ap);
+}
+
+int gpuhist_s3v_sem_down(struct semaphore *s)
+{
+    drm_device_t *d = gpuhist_s3v_active_dma;
+    if (dri1_dma_live(d)) return d->error;
+    /* Calls are serialized by the display lease. A held CPU lock cannot
+     * make another caller spin indefinitely while holding that lease. */
+    if (!s->count) return dri1_dma_fault(d, -EBUSY);
+    --s->count;
+    s->owner = d->owner;
+    return 0;
+}
+
+void gpuhist_s3v_sem_up(struct semaphore *s)
+{
+    s->count = 1;
+    s->owner = 0;
+}
+
+void *s3v_alloc(size_t bytes, int area)
+{
+    (void)area;
+    drm_device_t *d = gpuhist_s3v_active_dma;
+    uint32_t ignored = 0;
+    return d->platform->alloc(d->platform->ctx, bytes, 4, false, &ignored);
+}
+
+void s3v_free(void *ptr, size_t bytes, int area)
+{
+    (void)area;
+    drm_device_t *d = gpuhist_s3v_active_dma;
+    d->platform->free(d->platform->ctx, ptr, bytes, false);
+}
+
+uint32_t gpuhist_s3v_bus(const void *ptr)
+{
+    drm_device_t *d = gpuhist_s3v_active_dma;
+    for (unsigned i = 0; i <= d->buffer_count; ++i)
+        if (ptr == d->buffers[i].address) return d->buffers[i].bus_address;
+    dri1_dma_fault(d, -EINVAL);
+    return 0;
+}
+
+int s3v_dma_get_buffers(drm_device_t *d, drm_dma_t *r) { return dri1_dma_grant(d, r); }
+
+uint8_t gpuhist_s3v_in8(uint16_t port)
+{
+    drm_device_t *d = gpuhist_s3v_active_dma;
+    uint8_t value = 0;
+    if (dri1_dma_live(d)) return 0;
+    int e = d->platform->port_read8(d->platform->ctx, port, &value);
+    if (e) dri1_dma_fault(d, e);
+    return value;
+}
+
+void gpuhist_s3v_out8(uint8_t value, uint16_t port)
+{
+    drm_device_t *d = gpuhist_s3v_active_dma;
+    if (dri1_dma_live(d)) return;
+    d->touched = true;
+    int e = d->platform->port_write8(d->platform->ctx, port, value);
+    if (e) dri1_dma_fault(d, e);
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Weverything"
+#pragma clang diagnostic error "-Wframe-larger-than"
+#include "s3v_dma.c.inc"
+#pragma clang diagnostic pop
+
+static int init_valid(drm_device_t *d, const drm_s3v_init_t *i)
+{
+    /* Caller supplies an already copied, display-owner-validated screen
+     * record. Check every range used by the original kernel module here;
+     * framebuffer allocation/format identity belongs to the family verifier. */
+    if (!i || i->func != S3V_INIT_DMA || i->pcimode != 1 ||
+        i->sarea_priv_offset != d->sarea_offset ||
+        i->mmio_offset != d->maps[1].offset ||
+        d->maps[1].size < 0x85a0 ||
+        !i->front_width || !i->front_height || !i->front_pitch ||
+        !i->back_width || !i->back_height || !i->back_pitch ||
+        !i->depth_width || !i->depth_height || !i->depth_pitch)
+        return -EINVAL;
+    return 0;
+}
+
+int gpuhist_s3v_dma_open(drm_device_t *d, const struct dri1_dma_platform *p,
+                         const struct dri1_dma_config *c, const drm_s3v_init_t *init)
+{
+    if (gpuhist_s3v_active_dma) return -EBUSY; /* upstream module globals */
+    if (!c || !p || !p->port_read8 || !p->port_write8 || !p->log || !p->context ||
+        c->buffers != S3V_DMA_BUF_NR || c->bytes != S3V_DMA_BUF_SZ ||
+        c->sarea_bytes != sizeof(drm_s3v_sarea_t)) return -EINVAL;
+    int e = dri1_dma_open(d, p, c);
+    if (e) return e;
+    e = init_valid(d, init);
+    if (!e) {
+        gpuhist_s3v_active_dma = d;
+        e = dri1_dma_begin(d, 1); /* initialization is the display owner's */
+        if (!e) {
+            drm_file_t priv = {.dev = d};
+            struct file f = {.private_data = &priv};
+            drm_s3v_init_t copy = *init;
+            e = s3v_dma_init(NULL, &f, 0, (unsigned long)&copy);
+        }
+    }
+    if (!e && !d->error) return 0;
+    if (!e) e = d->error;
+    if (d->dev_private) s3v_do_cleanup_dma(d);
+    /* INIT performs no hardware writes: no DMA allocation can be live. */
+    int close_error = dri1_dma_close(d);
+    if (!close_error) gpuhist_s3v_active_dma = NULL;
+    return e;
+}
+
+static int dma_command(drm_device_t *d, struct file *f, void *client)
+{
+    const struct dri1_dma_platform *p = d->platform;
+    drm_dma_t r;
+    int e = p->copy_from(p->ctx, &r, client, sizeof(r));
+    if (e) return e;
+    if (r.send_count < 0 || r.send_count > 1 || r.request_count < 0 ||
+        r.request_count > S3V_DMA_BUF_NR || (r.flags & ~0x11) ||
+        r.context < 0 ||
+        (r.send_count && r.request_count) ||
+        (r.request_count && r.request_size != S3V_DMA_BUF_SZ)) return -EINVAL;
+    e = p->context(p->ctx, d->owner, r.context);
+    if (e) return e;
+    drm_dma_t original = r;
+    int index = -1, size = 0;
+    int indices[S3V_DMA_BUF_NR], sizes[S3V_DMA_BUF_NR];
+    if (r.send_count) {
+        e = p->copy_from(p->ctx, &index, r.send_indices, sizeof(index));
+        if (!e) e = p->copy_from(p->ctx, &size, r.send_sizes, sizeof(size));
+        if (!e) e = dri1_dma_prepare(d, (unsigned)index, (unsigned)size);
+        if (e) return e;
+        r.send_indices = &index;
+        r.send_sizes = &size;
+    }
+    r.request_indices = indices;
+    r.request_sizes = sizes;
+    e = s3v_dma(NULL, f, 0, (unsigned long)&r);
+    if (d->error) e = d->error;
+    if (e) return e;
+    if (r.granted_count) {
+        e = p->copy_to(p->ctx, original.request_indices, indices, (unsigned)r.granted_count * sizeof(int));
+        if (!e) e = p->copy_to(p->ctx, original.request_sizes, sizes, (unsigned)r.granted_count * sizeof(int));
+    }
+    original.granted_count = r.granted_count;
+    if (!e) e = p->copy_to(p->ctx, client, &original, sizeof(original));
+    if (e) {
+        /* Output failure cannot strand a grant the caller cannot use. No
+         * send+grant combinations enter this path. */
+        for (int i = 0; i < r.granted_count; ++i) d->buffers[indices[i]].owner = 0;
+    }
+    return e;
+}
+
+int gpuhist_s3v_dma_command(drm_device_t *d, unsigned owner, unsigned op, void *client)
+{
+    if (d != gpuhist_s3v_active_dma || !d || !d->dev_private) return -EINVAL;
+    int e = dri1_dma_begin(d, owner);
+    if (e) return e;
+    drm_file_t priv = {.dev = d};
+    struct file f = {.private_data = &priv};
+    if (op == 0x10001) return dma_command(d, &f, client);
+    if (client) return -EINVAL;
+    if (op == 12 && s3v_buf_sem.owner != owner) return -EACCES;
+    switch (op) {
+    case 1: /* Never reset a still-running engine on a client's request. */
+        if (!s3v_buf_sem.count) return -EBUSY;
+        e = d->platform->idle(d->platform->ctx);
+        if (e) { d->quarantined = true; return dri1_dma_fault(d, e); }
+        d->task.routine = NULL;
+        dri1_dma_complete(d);
+        gpuhist_s3v_sem_up(&s3v_gfx_sem);
+        _check = 0;
+        e = s3v_reset(NULL, &f, 0, 0);
+        break;
+    case 2: e = s3v_status(NULL, &f, 0, 0); break;
+    case 10: e = s3v_simple_lock(NULL, &f, 0, 0); break;
+    case 11: e = s3v_simple_flush_lock(NULL, &f, 0, 0); break;
+    case 12: e = s3v_simple_unlock(NULL, &f, 0, 0); break;
+    default: return -EINVAL;
+    }
+    return d->error ? d->error : e;
+}
+
+int gpuhist_s3v_dma_close(drm_device_t *d)
+{
+    if (!d || d != gpuhist_s3v_active_dma || !d->platform) return -EINVAL;
+    int e = d->platform->idle(d->platform->ctx);
+    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    /* Cancel the original deferred task before destroying its context. */
+    d->task.routine = NULL;
+    dri1_dma_complete(d);
+    s3v_do_cleanup_dma(d);
+    e = dri1_dma_close(d);
+    if (!e) gpuhist_s3v_active_dma = NULL;
+    return e;
+}
+
+int gpuhist_s3v_dma_reclaim(drm_device_t *d, unsigned owner)
+{
+    if (!d || d != gpuhist_s3v_active_dma) return -EINVAL;
+    int e = dri1_dma_reclaim(d, owner);
+    if (e) return e;
+    if (s3v_buf_sem.owner == owner) gpuhist_s3v_sem_up(&s3v_buf_sem);
+    gpuhist_s3v_sem_up(&s3v_gfx_sem);
+    _check = 0;
+    return 0;
+}

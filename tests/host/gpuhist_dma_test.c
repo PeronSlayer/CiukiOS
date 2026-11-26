@@ -1,0 +1,368 @@
+/* SPDX-License-Identifier: MIT
+ * Original ViRGE kernel dispatch, real upstream primitive, immutable-copy
+ * verification and shared ownership against a register/DMA allocator model.
+ * No hardware, H1 or runtime admission; the fixture verifier is colour-only. */
+#define _POSIX_C_SOURCE 200112L
+#include <assert.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include "../../src/kernel/drivers/video/historical/s3v_dma.h"
+#include "../../src/kernel/drivers/video/historical/s3v_verify.h"
+#include "../../sdk/mesa-historical/probe.h"
+
+static drm_device_t device, other;
+static unsigned char register_token[65536];
+static uint32_t packet[18];
+struct allocation { void *ptr; size_t bytes; bool dma; };
+struct model {
+    struct allocation allocations[80];
+    unsigned attempts, fail_at, live, copies, copy_fault, outputs, output_fault;
+    uint32_t next_bus, wp, rp;
+    unsigned writes, reads, verifies, delays, ports, logs;
+    unsigned offsets[64];
+    uint32_t values[64];
+    uint64_t now;
+    bool alive, hold, no_fifo, frozen, read_fault, write_fault, mutate, revoke_verify;
+    uint32_t expected_dirty;
+    int expected_primitive;
+};
+
+static int live(void *ctx, unsigned generation)
+{ struct model *m = ctx; return m->alive && generation == 7 ? 0 : -EACCES; }
+static int context(void *ctx, unsigned owner, int hardware_context)
+{ (void)ctx; return hardware_context >= 0 && (unsigned)hardware_context == owner + 100 ? 0 : -EACCES; }
+static void *allocate(void *ctx, size_t bytes, unsigned alignment, bool dma, uint32_t *bus)
+{
+    struct model *m = ctx;
+    if (++m->attempts == m->fail_at) return NULL;
+    if (alignment < sizeof(void *)) alignment = sizeof(void *);
+    void *ptr = NULL;
+    if (posix_memalign(&ptr, alignment, bytes)) return NULL;
+    memset(ptr, 0xa5, bytes);
+    if (dma) { *bus = m->next_bus; m->next_bus += (uint32_t)bytes; }
+    for (unsigned i = 0; i < 80; ++i) if (!m->allocations[i].ptr) {
+        m->allocations[i] = (struct allocation){ptr, bytes, dma};
+        ++m->live;
+        return ptr;
+    }
+    assert(!"allocation ledger exhausted");
+    return NULL;
+}
+static void deallocate(void *ctx, void *ptr, size_t bytes, bool dma)
+{
+    struct model *m = ctx;
+    for (unsigned i = 0; i < 80; ++i) if (m->allocations[i].ptr == ptr) {
+        assert(bytes == m->allocations[i].bytes && dma == m->allocations[i].dma);
+        m->allocations[i].ptr = NULL;
+        --m->live;
+        free(ptr);
+        return;
+    }
+    assert(!"unknown/double free");
+}
+static int copy_from(void *ctx, void *to, const void *from, size_t bytes)
+{
+    struct model *m = ctx;
+    if (++m->copies == m->copy_fault || (!from && bytes)) return -EFAULT;
+    memcpy(to, from, bytes);
+    return 0;
+}
+static int copy_to(void *ctx, void *to, const void *from, size_t bytes)
+{
+    struct model *m = ctx;
+    if (++m->outputs == m->output_fault || (!to && bytes)) return -EFAULT;
+    memcpy(to, from, bytes);
+    return 0;
+}
+static uint64_t now(void *ctx) { return ((struct model *)ctx)->now; }
+static int delay(void *ctx, unsigned us)
+{
+    struct model *m = ctx;
+    ++m->delays;
+    if (!m->frozen) m->now += us;
+    return 0;
+}
+static int read32(void *ctx, unsigned off, uint32_t *value)
+{
+    struct model *m = ctx;
+    ++m->reads;
+    if (m->read_fault) return -EIO;
+    switch (off) {
+    case 0x8504: *value = m->no_fifo ? 0 : 31u << 8; break;
+    case 0x8594: *value = m->wp; break;
+    case 0x8598: *value = m->rp; break;
+    default: assert(!"unexpected original status register");
+    }
+    return 0;
+}
+static int write32(void *ctx, unsigned off, uint32_t value)
+{
+    struct model *m = ctx;
+    assert(m->alive && m->writes < 64);
+    m->offsets[m->writes] = off;
+    m->values[m->writes++] = value;
+    if (m->write_fault) return -EIO;
+    if (off == 0x8594) {
+        m->wp = value & 0xfffcu;
+        if (!m->hold) m->rp = m->wp;
+    } else if (off == 0x8598) m->rp = value;
+    return 0;
+}
+static int port_read(void *ctx, uint16_t port, uint8_t *value)
+{ struct model *m = ctx; assert(port == 0x3d5); ++m->ports; *value = 0x20; return 0; }
+static int port_write(void *ctx, uint16_t port, uint8_t value)
+{ struct model *m = ctx; assert(port == 0x3d4 || port == 0x3d5); (void)value; ++m->ports; return 0; }
+static int idle(void *ctx) { return ((struct model *)ctx)->hold ? -EBUSY : 0; }
+static void module_log(void *ctx, const char *format, va_list ap)
+{
+    struct model *m = ctx;
+    char text[256];
+    int n = vsnprintf(text, sizeof(text), format, ap);
+    assert(n > 0 && n < (int)sizeof(text));
+    ++m->logs;
+}
+static int verify(void *ctx, unsigned owner, unsigned generation,
+                  const uint32_t *words, unsigned count, const void *shared, unsigned bytes)
+{
+    struct model *m = ctx;
+    ++m->verifies;
+    assert(!m->writes); /* Every fixture verifies before its first dispatch write. */
+    assert(owner && generation == 7 && bytes == sizeof(drm_s3v_sarea_t));
+    assert(words != device.buffers[0].staging && words != device.buffers[0].address);
+    const drm_s3v_sarea_t *s = shared;
+    assert(s != (void *)((unsigned char *)device.maps[0].handle + device.sarea_offset));
+    if (s->dirty != m->expected_dirty || s->vertex_prim != m->expected_primitive) return -EINVAL;
+    int e = gpuhist_s3v_verify_triangle(words, count, 32, 32);
+    if (m->mutate) {
+        memset(device.buffers[0].staging, 0xff, sizeof(packet));
+        drm_s3v_sarea_t *client = (void *)((unsigned char *)device.maps[0].handle + device.sarea_offset);
+        client->dirty = 0xffffffff;
+        client->vertex_prim = -123;
+        assert(s->dirty == m->expected_dirty && s->vertex_prim == m->expected_primitive);
+        assert(!memcmp(words, packet, sizeof(packet)));
+    }
+    if (m->revoke_verify) m->alive = false;
+    return e;
+}
+static struct dri1_dma_platform platform(struct model *m)
+{
+    return (struct dri1_dma_platform){.ctx = m, .live = live, .context = context, .alloc = allocate,
+        .free = deallocate, .copy_from = copy_from, .copy_to = copy_to,
+        .now_us = now, .delay_us = delay, .read32 = read32, .write32 = write32,
+        .port_read8 = port_read, .port_write8 = port_write, .log = module_log, .idle = idle, .verify = verify};
+}
+static struct dri1_dma_config config(void)
+{
+    return (struct dri1_dma_config){.generation = 7, .buffers = 16, .bytes = 65536,
+        .sarea_offset = 4096, .sarea_bytes = sizeof(drm_s3v_sarea_t),
+        .register_token = register_token, .register_bytes = sizeof(register_token), .register_handle = 0x1234};
+}
+static drm_s3v_init_t init_record(void)
+{
+    return (drm_s3v_init_t){.func = S3V_INIT_DMA, .pcimode = 1,
+        .sarea_priv_offset = 4096, .mmio_offset = 0x1234,
+        .front_width = 32, .front_height = 32, .front_pitch = 128,
+        .back_width = 32, .back_height = 32, .back_pitch = 128,
+        .depth_width = 32, .depth_height = 32, .depth_pitch = 64};
+}
+static void start(struct model *m, struct dri1_dma_platform *p)
+{
+    *m = (struct model){.alive = true, .next_bus = 0x1000000,
+        .expected_dirty = 4, .expected_primitive = 7};
+    *p = platform(m);
+    struct dri1_dma_config c = config();
+    drm_s3v_init_t i = init_record();
+    assert(gpuhist_s3v_dma_open(&device, p, &c, &i) == 0);
+    assert(m->live == 35 && !m->writes && device.dev_private && m->logs);
+    assert(device.maps[0].type == 2 && device.maps[0].flags == 0x20);
+    const dri1_hw_lock *lock = device.maps[0].handle;
+    assert(lock->lock == 0);
+    drm_s3v_sarea_t *s = (void *)((unsigned char *)device.maps[0].handle + device.sarea_offset);
+    s->dirty = m->expected_dirty;
+    s->vertex_prim = m->expected_primitive;
+    const uint32_t *table = device.buffers[16].address;
+    for (unsigned n = 0; n < 16; ++n) assert(table[n] == (device.buffers[n].bus_address | 2u));
+    assert(!dri1_dma_staging(&device, 1, 16)); /* address table never mapped */
+}
+static int grant(unsigned owner, int count, int *indices, int *sizes)
+{
+    drm_dma_t r = {.context = (int)owner + 100, .request_count = count, .request_size = 65536,
+        .request_indices = indices, .request_sizes = sizes};
+    int e = gpuhist_s3v_dma_command(&device, owner, 0x10001, &r);
+    return e ? e : r.granted_count;
+}
+static int send(unsigned owner, int index, int size)
+{
+    drm_dma_t r = {.context = (int)owner + 100, .send_count = 1,
+        .send_indices = &index, .send_sizes = &size};
+    return gpuhist_s3v_dma_command(&device, owner, 0x10001, &r);
+}
+static void finish(struct model *m)
+{
+    m->hold = false;
+    assert(gpuhist_s3v_dma_close(&device) == 0);
+    assert(!m->live && !device.platform && !device.dev_private);
+}
+static void dispatch(void)
+{
+    struct model m;
+    struct dri1_dma_platform p;
+    start(&m, &p);
+    struct dri1_dma_config c = config();
+    drm_s3v_init_t i = init_record();
+    assert(gpuhist_s3v_dma_open(&other, &p, &c, &i) == -EBUSY);
+    int indices[16], sizes[16];
+    assert(grant(9, 2, indices, sizes) == 2 && indices[0] == 0 && indices[1] == 1);
+    assert(sizes[0] == 65536 && sizes[1] == 65536);
+    assert(!dri1_dma_staging(&device, 8, 0));
+    void *staging = dri1_dma_staging(&device, 9, 0);
+    assert(staging && staging != device.buffers[0].address);
+    memcpy(staging, packet, sizeof(packet));
+    m.mutate = true;
+    assert(send(9, 0, sizeof(packet)) == 0);
+    assert(m.verifies == 1 && m.writes == 6);
+    assert(!memcmp(packet, device.buffers[0].address, sizeof(packet)));
+    const unsigned offsets[] = {0x850c, 0x850c, 0x8590, 0x8594, 0x8598, 0x8594};
+    const uint32_t values[] = {2, 0, device.buffers[0].bus_address | 2u, 0, 0, sizeof(packet) | 0x10000u};
+    assert(!memcmp(offsets, m.offsets, sizeof(offsets)) && !memcmp(values, m.values, sizeof(values)));
+    assert(gpuhist_s3v_dma_command(&device, 9, 11, NULL) == 0);
+    assert(!device.dma->this_buffer && !device.buffers[0].pending);
+    unsigned writes = m.writes;
+    assert(gpuhist_s3v_dma_command(&device, 9, 1, NULL) == -EBUSY && m.writes == writes);
+    assert(gpuhist_s3v_dma_command(&device, 8, 12, NULL) == -EACCES);
+    assert(gpuhist_s3v_dma_command(&device, 9, 12, NULL) == 0);
+    assert(gpuhist_s3v_dma_command(&device, 9, 1, NULL) == 0 && m.ports == 4);
+    memset(device.buffers[0].staging, 0xab, 65536);
+    assert(gpuhist_s3v_dma_reclaim(&device, 9) == 0);
+    assert(!device.buffers[0].owner && !device.buffers[1].owner);
+    assert(grant(10, 2, indices, sizes) == 2 && indices[0] == 0);
+    const uint32_t *fresh = dri1_dma_staging(&device, 10, 0);
+    for (unsigned n = 0; n < 65536 / 4; ++n) assert(!fresh[n]);
+    finish(&m);
+    puts("Original ViRGE DMA: physical table, six ordered dispatch writes, actual upstream colour packet, immutable command/SAREA copies, CPU lock and reset PASS");
+}
+static void refusals(void)
+{
+    struct model m;
+    struct dri1_dma_platform p;
+    start(&m, &p);
+    int indices[16], sizes[16];
+    device.owner = 0;
+    drm_dma_t unowned = {.request_count = 1, .request_size = 65536,
+        .request_indices = indices, .request_sizes = sizes};
+    assert(dri1_dma_grant(&device, &unowned) == -EINVAL);
+    assert(dri1_dma_prepare(&device, 0, sizeof(packet)) == -EINVAL);
+    assert(grant(9, 16, indices, sizes) == 16);
+    assert(grant(10, 1, indices, sizes) == 0); /* no uninitialised grant read */
+    memcpy(device.buffers[0].staging, packet, sizeof(packet));
+    assert(send(8, 0, sizeof(packet)) == -EINVAL);
+    for (int index = -2; index <= 18; ++index) if (index < 0 || index >= 16)
+        assert(send(9, index, sizeof(packet)) == -EINVAL);
+    const int bad_sizes[] = {-1, 0, 1, 3, 65537, 0x7fffffff};
+    for (unsigned j = 0; j < sizeof(bad_sizes) / sizeof(*bad_sizes); ++j)
+        assert(send(9, 0, bad_sizes[j]) == -EINVAL);
+    drm_dma_t r = {.context = 9, .send_count = 2, .granted_count = -99};
+    assert(gpuhist_s3v_dma_command(&device, 9, 0x10001, &r) == -EINVAL && r.granted_count == -99);
+    r.send_count = 0; r.flags = 4;
+    assert(gpuhist_s3v_dma_command(&device, 9, 0x10001, &r) == -EINVAL);
+    r.flags = 0; r.context = 9; /* A process/file ID is not the HW context. */
+    assert(gpuhist_s3v_dma_command(&device, 9, 0x10001, &r) == -EACCES);
+    r.context = 109;
+    assert(gpuhist_s3v_dma_command(&device, 9, 0x10001, &r) == 0);
+    ((uint32_t *)device.buffers[0].staging)[0] ^= 1;
+    assert(send(9, 0, sizeof(packet)) == -EINVAL && !m.writes);
+    memcpy(device.buffers[0].staging, packet, sizeof(packet));
+    drm_s3v_sarea_t *s = (void *)((unsigned char *)device.maps[0].handle + device.sarea_offset);
+    s->dirty = 0xffffffff;
+    assert(send(9, 0, sizeof(packet)) == -EINVAL && !m.writes);
+    s->dirty = 4; s->vertex_prim = -1;
+    assert(send(9, 0, sizeof(packet)) == -EINVAL && !m.writes);
+    s->vertex_prim = 7;
+    for (unsigned fault = 1; fault <= 5; ++fault) {
+        m.copy_fault = m.copies + fault;
+        assert(send(9, 0, sizeof(packet)) == -EFAULT && !m.writes);
+    }
+    m.copy_fault = 0;
+    m.fail_at = m.attempts + 1;
+    assert(send(9, 0, sizeof(packet)) == -ENOMEM && !m.writes);
+    m.fail_at = 0;
+    assert(send(9, 0, sizeof(packet)) == 0);
+    finish(&m);
+    for (unsigned fault = 1; fault <= 3; ++fault) {
+        start(&m, &p);
+        m.output_fault = fault;
+        assert(grant(9, 2, indices, sizes) == -EFAULT);
+        assert(!device.buffers[0].owner && !device.buffers[1].owner);
+        m.output_fault = 0;
+        assert(grant(10, 2, indices, sizes) == 2);
+        finish(&m);
+    }
+    puts("Original ViRGE DMA: hostile indices/counts/sizes/context/flags, corrupt commands/client state, five copy faults, snapshot OOM and three grant-output rollbacks PASS");
+}
+static void faults(void)
+{
+    struct model m;
+    struct dri1_dma_platform p;
+    for (unsigned kind = 0; kind < 6; ++kind) {
+        start(&m, &p);
+        int index, size;
+        assert(grant(9, 1, &index, &size) == 1);
+        memcpy(device.buffers[0].staging, packet, sizeof(packet));
+        if (kind == 0) m.revoke_verify = true;
+        if (kind == 1 || kind == 2) { m.no_fifo = true; m.frozen = kind == 2; }
+        if (kind == 3) m.read_fault = true;
+        if (kind == 4) m.write_fault = true;
+        if (kind == 5) m.hold = true;
+        int e = send(9, 0, sizeof(packet));
+        if (kind == 5) {
+            assert(!e && device.buffers[0].pending);
+            e = gpuhist_s3v_dma_command(&device, 9, 11, NULL);
+        }
+        assert(e < 0 && m.delays <= DRI1_DMA_MAX_POLLS);
+        if (kind < 4) assert(!m.writes);
+        if (kind == 4) assert(m.writes == 1); /* stop after failed first write */
+        unsigned writes = m.writes, allocations = m.live;
+        assert(gpuhist_s3v_dma_command(&device, 9, 2, NULL) < 0 && m.writes == writes);
+        m.hold = true;
+        assert(gpuhist_s3v_dma_close(&device) == -EBUSY);
+        assert(m.live == allocations && device.quarantined && device.dev_private);
+        assert(gpuhist_s3v_dma_command(&device, 9, 2, NULL) < 0);
+        finish(&m); /* idle proof, even after generation revocation */
+    }
+    puts("Original ViRGE DMA: post-verifier revoke, timed/stalled-clock FIFO, read/write faults and busy deferred completion; quarantine retains all storage until idle PASS");
+}
+static void allocations(void)
+{
+    struct model m;
+    struct dri1_dma_platform p;
+    for (unsigned fault = 1; fault <= 35; ++fault) {
+        m = (struct model){.alive = true, .next_bus = 0x1000000, .fail_at = fault};
+        p = platform(&m);
+        struct dri1_dma_config c = config();
+        drm_s3v_init_t i = init_record();
+        assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -ENOMEM);
+        assert(!m.live && !m.writes && !device.platform && !device.dev_private);
+    }
+    m = (struct model){.alive = true, .next_bus = 0x1000000}; p = platform(&m);
+    struct dri1_dma_config c = config();
+    drm_s3v_init_t i = init_record();
+    p.verify = NULL;
+    assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -EINVAL && !m.attempts);
+    p.verify = verify; c.sarea_offset = 8190;
+    assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -EINVAL && !m.attempts);
+    c = config(); i.mmio_offset++;
+    assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -EINVAL && !m.live && !m.writes);
+    puts("Shared DRI1 DMA: all 35 constructor allocation failures, required verifier and SAREA/MMIO admission cleanup PASS");
+}
+int main(void)
+{
+    struct gpuhist_vertex v[3] = {{4,4,0xffff8040}, {28,4,0xffff8040}, {4,28,0xffff8040}};
+    assert(gpuhist_s3v_triangle(32, 32, v, packet, 18) == 18);
+    dispatch();
+    refusals();
+    faults();
+    allocations();
+    return 0;
+}

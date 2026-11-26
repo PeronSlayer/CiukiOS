@@ -1,0 +1,128 @@
+/* SPDX-License-Identifier: MIT
+ * Shared private DRI1 DMA ownership services. Original record vocabulary is
+ * from historical-dri1-drm/s3v/linux/drmP.h and drm_dma.h. No template core,
+ * raw user DMA mappings, PCI discovery or second interrupt owner.
+ * Thread context under the existing display owner's serialization. Owner
+ * tokens come from the authenticated kernel caller, never a client record. Providers
+ * borrow that owner's generation and must bound every callback. */
+#ifndef CIUKI_DRI1_DMA_H
+#define CIUKI_DRI1_DMA_H
+#include <stdbool.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "dri1_irq.h"
+
+#define DRI1_DMA_MAX_BUFFERS 256u
+#define DRI1_DMA_MAX_BYTES 65536u
+#define DRI1_DMA_MAX_SAREA 8192u
+#define DRI1_DMA_WAIT_US 500000u
+#define DRI1_DMA_MAX_POLLS 100000u
+
+typedef struct { uint32_t lock; unsigned char padding[60]; } dri1_hw_lock;
+typedef struct { uint16_t x1, y1, x2, y2; } drm_clip_rect_t;
+struct list_head { struct list_head *next, *prev; };
+typedef struct drm_map {
+    unsigned long offset, size;
+    int type, flags;
+    void *handle;
+} drm_map_t;
+typedef struct drm_map_list {
+    struct list_head head; /* first: the original module casts list to record */
+    drm_map_t *map;
+} drm_map_list_t;
+typedef struct drm_buf {
+    int idx, total, used, pending;
+    unsigned owner;
+    void *address; /* kernel DMA storage, never the client mapping */
+    void *staging;
+    uint32_t bus_address;
+} drm_buf_t;
+typedef struct { unsigned sequence; } dri1_dma_wait;
+typedef struct drm_device_dma {
+    int buf_count;
+    drm_buf_t **buflist;
+    drm_buf_t *this_buffer, *next_buffer;
+    dri1_dma_wait waiting;
+} drm_device_dma_t;
+typedef struct {
+    int context, send_count;
+    int *send_indices, *send_sizes;
+    int flags, request_count, request_size;
+    int *request_indices, *request_sizes;
+    int granted_count;
+} drm_dma_t;
+
+struct dri1_dma_platform {
+    void *ctx;
+    int (*live)(void *, unsigned generation);
+    /* Validate an original DRM hardware context for this authenticated file
+     * owner. Process/file ownership and the HW context are distinct IDs. */
+    int (*context)(void *, unsigned owner, int hardware_context);
+    /* DMA: physically contiguous, aligned, 32-bit bus extent; non-DMA: bus
+     * ignored. On failure return NULL, with no retained allocation. */
+    void *(*alloc)(void *, size_t bytes, unsigned alignment, bool dma, uint32_t *bus);
+    void (*free)(void *, void *, size_t bytes, bool dma);
+    int (*copy_from)(void *, void *kernel, const void *client, size_t bytes);
+    int (*copy_to)(void *, void *client, const void *kernel, size_t bytes);
+    uint64_t (*now_us)(void *);
+    int (*delay_us)(void *, unsigned);
+    int (*read32)(void *, unsigned offset, uint32_t *);
+    int (*write32)(void *, unsigned offset, uint32_t);
+    int (*port_read8)(void *, uint16_t port, uint8_t *);
+    int (*port_write8)(void *, uint16_t port, uint8_t);
+    void (*log)(void *, const char *format, va_list);
+    /* Only zero proves idle. Called during close even after generation
+     * revocation; must use the retained display owner's cleanup authority. */
+    int (*idle)(void *);
+    /* Full family grammar/resource verifier. Both pointers are immutable
+     * kernel snapshots; dirty/primitive and all contents are UNTRUSTED.
+     * Required, no permissive default. Never retains either pointer. */
+    int (*verify)(void *, unsigned owner, unsigned generation,
+                  const uint32_t *, unsigned words, const void *sarea, unsigned bytes);
+};
+
+typedef struct drm_device {
+    void *dev_private;
+    drm_device_dma_t *dma;
+    drm_map_list_t *maplist;
+    const struct dri1_dma_platform *platform;
+    struct dri1_device *irq; /* existing core; NULL for no-IRQ modules */
+    unsigned generation, owner, buffer_count, buffer_bytes;
+    unsigned sarea_offset, sarea_bytes, polls;
+    int error;
+    bool quarantined, touched;
+    uint64_t start_us;
+    drm_device_dma_t dma_store;
+    drm_buf_t buffers[DRI1_DMA_MAX_BUFFERS + 1];
+    drm_buf_t *buffer_ptrs[DRI1_DMA_MAX_BUFFERS + 1];
+    drm_map_t maps[2]; /* kernel-created SHM/lock, borrowed register token */
+    drm_map_list_t map_nodes[3]; /* sentinel, SHM, registers */
+    struct { void (*routine)(void *); void *data; } task;
+} drm_device_t;
+
+struct dri1_dma_config {
+    unsigned generation, buffers, bytes;
+    unsigned sarea_offset, sarea_bytes;
+    void *register_token; /* borrowed mapping, never dereferenced by core */
+    unsigned register_bytes, register_handle;
+};
+int dri1_dma_open(drm_device_t *, const struct dri1_dma_platform *, const struct dri1_dma_config *);
+/* Close refuses to free ANY allocation until idle is proved. Retry after
+ * quarantine with the same record/provider; success clears the record. */
+int dri1_dma_close(drm_device_t *);
+int dri1_dma_reclaim(drm_device_t *, unsigned owner);
+int dri1_dma_begin(drm_device_t *, unsigned owner);
+int dri1_dma_fault(drm_device_t *, int);
+int dri1_dma_live(drm_device_t *);
+void *dri1_dma_sarea(drm_device_t *);
+void *dri1_dma_staging(drm_device_t *, unsigned owner, unsigned index);
+int dri1_dma_grant(drm_device_t *, drm_dma_t *); /* kernel-copied request/arrays */
+int dri1_dma_prepare(drm_device_t *, unsigned index, unsigned bytes);
+void dri1_dma_complete(drm_device_t *);
+void dri1_dma_delay(drm_device_t *, unsigned us);
+uint32_t dri1_dma_read(drm_device_t *, uintptr_t token);
+void dri1_dma_write(drm_device_t *, uintptr_t token, uint32_t);
+int dri1_dma_fifo(drm_device_t *, unsigned status, unsigned needed);
+void dri1_dma_sleep(drm_device_t *);
+#endif

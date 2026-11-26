@@ -156,7 +156,7 @@ definitions, not the SiS300 grammar.
 
 | Family | Recovered / verified here | Still partial or absent |
 | --- | --- | --- |
-| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; shared DRI screen/context lifetimes; colour primitive model and narrow packet validator | SAREA synchronization/owner policy and incompatible-layout admission; historical 3D licence closure; target/WGL packaging, old xddx/DRM bridge, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
+| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; shared DRI screen/context lifetimes; colour primitive model and narrow packet validator; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, old xddx/DRM bridge, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
 | Trident | Original Mesa release; historical DRM skeleton and complete DDX directory; all five client units plus complete matching core link; shared DRI screen/context lifetimes; byte/dword capture and hardcoded debug trace/model | Ordinary triangle callback empty; texture setup disabled; target/WGL packaging, old xddx/DRM bridge, full verifier/owner/revoke/hang integration and exact-chip evidence |
@@ -353,12 +353,12 @@ fallback context was consulted again; no proprietary material is imported.
 The private `s3v_records.c` converter now represents every common field in
 the two **original** SAREA types explicitly, including all clip rectangles
 and the texture-list sentinel. It initializes padding to zero and takes
-module-only `dirty`/`vertex_prim` as explicit trusted caller inputs. The
+module-only `dirty`/`vertex_prim` as explicit client inputs (Round 9). The
 roundtrip test poisons source/destination padding, checks signed/large values
 and every field, and compiles the converter for i386 without execution.
 This removes the mechanical record-conversion task from the dependency
-list; the lead still needs to review where/when the owner uses it and what
-trusted policy supplies the two module-only values. It does not validate
+list; the owner still needs synchronized copies and command/resource checks.
+The two module-only values carry no authority. It does not validate
 the contents, authorize a command, synchronize SAREA access or alias the
 client and module records. The incompatible-layout oracle stays intact.
 
@@ -621,3 +621,105 @@ owned texture before the second guard runs: no CPU lock or texel write occurs,
 dirty images remain set, and the original texture destructor releases the
 block and list entry. The host test proves allocation balance through that
 cleanup; it does not claim automatic rollback of every field on refusal.
+
+## Round 9: original DMA module and shared ownership services
+
+Research clock: `date -Is` → `2026-11-26T09:32:29+01:00`.
+Round 9 supersedes the earlier licence gate: the owner accepts the ViRGE
+files' author-only notices. Preserve Max Lingua's attribution verbatim in
+credits and source/image inventories; do not assign an invented licence.
+`dirty` and `vertex_prim` are client inputs. Conversion never makes them
+trusted, and neither field can authorize register or DMA writes.
+
+The pinned [original s3v module](https://github.com/freedesktop-unofficial-mirror/mesa__drm/tree/b41983cae938f50772f2aabed6a3502101505b96/linux)
+controls the hardware algorithm. Its `s3v_dma.c` dispatches one buffer, looks
+up kernel-created `_DRM_SHM | _DRM_CONTAINS_LOCK` SAREA, and uses the final
+DMA buffer as a physical-address table. `drm_dma.h:430–502` grants buffers
+from the core freelist and assigns the requesting process. `s3v.h` explicitly
+sets `__HAVE_DMA_IRQ` to zero: its timer/poll path must not acquire a made-up
+hardware interrupt handler. Use the shared DRI1 wait/IRQ services when a
+module actually supplies hooks; do not compile another DRM template core.
+
+Implement shared private DMA ownership/map services beside `dri1_irq.c`,
+then compile the complete original `s3v_dma.c` through a checked build view.
+Replace only platform services and the documented unsafe assumptions: bound
+all waits (including a stalled clock), propagate semaphore/MMIO errors,
+remove the automatic reset of an unproven busy DMA engine, clear the freed
+private pointer, and validate all init/submission records before entering
+upstream. Keep all original functions and dispatch register order. Buffers
+mapped to clients are staging; device-readable buffers are separate kernel
+allocations. Copy the payload and SAREA, verify the immutable copies before
+the first dispatch write, and recheck the active generation after verification.
+A timeout/revocation retains DMA memory until the provider proves idle.
+The original `drm_dma.context` is a hardware context while buffer grants use
+the requesting process/file owner. A required provider callback authenticates
+that relationship; the adapter never equates the two ID spaces. Original
+printk/error/status lines use the provider's logger and authenticated owner
+ID; the upstream disabled debug stream remains disabled. The existing native
+X-server 500 ms engine budget bounds the new platform waits, with a separate
+poll limit for a stalled clock; these host gates do not calibrate hardware.
+The platform verifier is mandatory; this interface does not pretend that the
+existing colour-packet validator implements the full ViRGE command grammar.
+These are host-testable private services, not a new public ABI or a runtime
+admission decision.
+
+The [DRI project](https://dri.freedesktop.org/wiki/CvsBranches/) places ViRGE
+on the old side branch; its [status](https://dri.freedesktop.org/wiki/S3Virge/)
+distinguishes the later Mesa import from the historical DDX/DRM pair.
+The two matching X-server pins are the already retained DDX commits
+`a592905214636cc30f941a0f9b921c5f4a4a5e6f` (ViRGE) and
+`5311402930543531922c1dc7517f59086236178d` (Trident), with sources under
+`xc/programs/Xserver/GL/dri/`. X server 1.7.7's available DRIInfo 5.4.0 is
+not their version: it changes callback prototypes and the framebuffer address
+type. Do not substitute that source or implement success stubs. Round 9's
+module recovery remains a separate prerequisite when pinned bytes cannot be
+obtained. The integration branch is inspected read-only because the task's
+explicit no-merge rule takes precedence over the directive's merge command.
+
+### Exact Trident upstream gaps (Mesa 6.5.3)
+
+The [release's source](https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz)
+selects exactly `trident_context.c`, `trident_state.c`, `trident_vb.c`,
+`trident_dd.c` and `trident_tris.c`. All five are retained and built with the
+matching complete core; no new rendering algorithm fills these gaps:
+
+| Original function / location | Exact upstream behavior |
+| --- | --- |
+| `trident_draw_triangle`, `trident_tris.c:431` | Empty body. Ordinary application triangles emit nothing. |
+| `trident_draw_point` / `trident_draw_line`, `trident_tris.c:416/423` | Only obtain the MMIO pointer and cast it to void. No primitive output. |
+| `tridentResetLineStipple`, `trident_tris.c:1055` | Obtains/casts the context; hardware counter reset is only a comment. |
+| `tridentRenderFinish`, `trident_tris.c:1049` | Its sole `_swrast_flush` call is guarded by `if (0)`. |
+| `tridentDDInitExtensions`, `trident_dd.c:98` | Intentionally empty: upstream advertises no driver extensions. |
+| `tridentUnbindContext`, `trident_context.c:347` | Returns `GL_TRUE`; performs no hardware operation. |
+| `tridentDDInitSpanFuncs`, `tridentDDInitTextureFuncs`, `tridentInitHW` | Declared in `trident_context.h`, no definitions in the complete original driver. Span/texture initialization calls are under `#if 0`; `tridentInitHW` is never called. No span or texture source unit ships. |
+| `tridentUpdateWindow`, `tridentUpdateViewportOffset`, `tridentUpdateTextureState` | References only in disabled blocks (`tridentMakeCurrent` / `tridentRunPipeline`); no definitions ship. |
+| `tridentRasterPrimitive`, `tridentDDSetDrawBuffer` | Definitions are present under `#if 0`; raster selection is commented out and draw-buffer selection is not registered. |
+| `tridentDDUpdateHWState`, `trident_state.c:493` | Clears `new_state`; all listed alpha/depth/fog/clip/polygon/cull/mask/stipple updates and final emission are disabled. `tridentUploadHwStateLocked` separately emits command-D/full-screen clips only, then clears dirty bits. |
+| `tridentCreateContext` | SAREA setup, texture heap/LRU creation and span/texture initialization are disabled. |
+
+`DrawTriangle` is a separate hardcoded debugging experiment; the quad emitter
+is active. Neither supplies the empty ordinary point/line/triangle functions.
+These facts agree with the [DRI author's unfinished status](https://dri.freedesktop.org/wiki/Trident/).
+Implementing missing rendering requires the lead/owner's separate directive.
+
+### Round 9 source search ledger
+
+| Source checked | Result and boundary |
+| --- | --- |
+| [Utah upstream](https://utah-glx.sourceforge.net/), [FAQ](https://utah-glx.sourceforge.net/faq.html) | NV03/Riva source candidate; matching Mesa 3.2 dependency. Hardware lists name i810 and SiS6326, not i740/315/330. |
+| [Utah Debian snapshot](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/servGL/hwglx) | Exact browsable directory inventory: common, i810, mach64, mga, nv, s3savage, s3virge, sis6326. No i740/315/330 directory in this snapshot. Original archive transfer remains unavailable; no verified vendored NV03/core bytes. |
+| [SourceForge releases](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/), [levent source](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/levent-20030220/), [nv-works](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/snapshot%20of%20nv-works/) | Source release listings are readable; archive payloads are not obtained. The CVS browser and CVS snapshot endpoint are inaccessible. |
+| [PLD source archive](https://distfiles.pld-linux.org/distfiles/by-md5/e/8/e822567d4f92a5f864b736f92df35d48/glx-20000407.tar.bz2), [Debian original archive](https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz) | Transfer fails (shell DNS, web inaccessible URL). Archive existence metadata does not establish a payload hash. |
+| [DRI CVS branch catalogue](https://dri.freedesktop.org/wiki/CvsBranches/), [Intel status](https://dri.freedesktop.org/wiki/Intel/), [SiS status](https://dri.freedesktop.org/wiki/SiS/) | i740 and 315/Xabre excluded by project status. No exact-engine open client established. Branch browsing itself is inaccessible; do not claim all historical CVS contents were inspected. |
+| [XFree86 Intel status](https://www.xfree86.org/4.3.0/Status17.html), [DRI guide](https://www.xfree86.org/4.3.0/DRI.html), [Debian XFree86 source](https://sources.debian.org/src/xfree86/4.3.0.dfsg.1-14sarge7/) | Distinguish display support from GL. Debian contains a nested 59,789,181-byte source archive, not browsable renderer files; the archive was not acquired. |
+| [Intel-authorized release](https://www.redhat.com/en/about/press-releases/press-i740) | Releases the i740 XFree86 display driver. It does not supply an i740 OpenGL implementation. |
+| [SiS DDX author documentation](https://xorg.freedesktop.org/archive/X11R7.5/doc/SiS.html), [author site](https://www.winischhofer.net/linuxsispart1.shtml), [vendor support](https://www.sis.com/support/) | First document confirms the display/2D family coverage; author/vendor download endpoints are inaccessible. Existing retained `sis_dri.c` contains preliminary `sis315` screen/queue plumbing, not the missing GL client. |
+| [Mesa 6.5.3 original archive](https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz), retained Mesa 7.11.2 inventory | No `i740`, `sis315` or `sis330` client directories; original Mesa 6.5.3 archive identity is checked by the host suite. No different chip is substituted. |
+
+Conclusion: **no open i740 or SiS315/330 renderer located in the sources that
+could be inspected**. Source/download failures leave part of the requested
+exhaustive search open; they do not establish universal nonexistence.
+NV03 source is positively identified but its complete verifiable payload/core
+still needs acquisition. The report retains exact failed curl commands.
+The supplied Resource Kit was read at `wrkc12_1.htm:10–25` and
+`wrkc24_3.htm:202–212` for display fallback context; no private media is copied.

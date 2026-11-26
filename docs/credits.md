@@ -76,6 +76,11 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
+| Mesa historical DRI clients | 6.5.3 | MIT; per-driver notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
+| Historical S3 ViRGE DRM | b41983cae938 | Author-only; core MIT | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | build only |
+| Historical Trident DRM | 774076fdf655 | MIT-style | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
+| Historical S3 ViRGE DDX | a59290521463 | MIT; author-only 3D | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | source only |
+| Historical Trident DDX | 531140293054 | MIT-style | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | source only |
 | libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | X.Org xf86-video-mach64 | 6.9.7 | MIT/X11 | `third_party/xf86-video-mach64-6.9.7/NOTICE.txt` | image |
@@ -84,6 +89,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org xf86-video-tdfx | 1.5.0 | MIT/X11 | `third_party/xf86-video-tdfx-1.5.0/NOTICE.txt` | image |
 | X.Org xf86-video-vesa | 2.3.0 | MIT | `third_party/xf86-video-vesa-2.3.0/upstream/COPYING` | image |
 | X.Org server headers (xaa, vgaHW) | 1.7.7 | MIT/X11 | `third_party/xorg-server-headers/COPYING` | image |
+| Linux MII definitions | Linux v6.12 | GPL-2.0 WITH syscall-note | `third_party/linux-net-6.12/README.md` | image |
 
 ACPICA's audited sources are retained under `third_party/acpica/`; the serial
 mouse adaptation's exact upstream file and authors are in its notice above.

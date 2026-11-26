@@ -1,6 +1,41 @@
 # Upstream preservation
 
-No upstream changes. Original module plus matching DRM template headers are
-preserved for porting and interface comparison. They are not compiled into the
-kernel: upstream client trust, DMA lifetime and unbounded waits need adaptation
-and D5 verification first. The historical DDX is still missing.
+No upstream bytes change. The complete original DMA unit and matching headers
+are compiled through `src/kernel/drivers/video/historical/build.py`; the old
+templated core/registration unit is not compiled. Original DDX sources are in
+`third_party/historical-dri1-ddx/s3v/`.
+
+The checked temporary build view makes these platform/security adaptations:
+
+1. Replace the five Linux service includes and `drmP.h` with the common DRI1
+   ownership/wait/map vocabulary. Keep original init, send, status, reset,
+   dispatch, lock, polling and cleanup functions and register order.
+2. Compile the original external `inline` status helper as an ordinary external
+   C definition. Localize all original module globals/helpers after compilation;
+   export only the four private `gpuhist_s3v_dma_*` entry points. No standalone
+   compilation duplicates the included `.c` unit; `nm` checks both compositions.
+3. Replace FIFO spins and timer sleeps by the shared deadline/poll budget.
+   Propagate ignored semaphore failures; leave wait loops on a latched fault.
+   Remove the timer's automatic engine reset while DMA is unproven busy.
+4. Clear `dev->dev_private` on original cleanup; complete/retire the previous
+   pending buffer through shared ownership bookkeeping. Do not read element
+   zero of an empty buffer-grant result. Preserve all other original code.
+5. The wrapper copies outer/nested requests, staging commands and client SAREA;
+   validates indices/counts/owner/size; requires a verifier; rechecks generation
+   before DMA publication; rolls back failed grant outputs. The platform creates
+   SHM containing the lock, DMA storage and a kernel-only physical table. Client
+   mappings expose separate staging. Reset and cleanup require idle proof.
+   The provider's required logger receives original printk/error/status lines;
+   upstream's disabled debug stream stays disabled. The three `current->pid`
+   log arguments use the authenticated kernel owner's ID. HW-context
+   authentication is a separate required provider callback: HW context and
+   buffer owner are never assumed to be the same number. Only the included
+   original unit's historical warnings are suppressed, keeping the frame
+   limit; the adapter and common services retain strict warnings.
+
+Host tests compile the whole unit, compare the actual dispatch register trace,
+exercise hostile input/faults/quarantine/reclaim, retain all sections and check
+canonical i686 objects. This is not a registered runtime backend: the full D5
+state/resource grammar, display-owner binding and historical X-server module
+remain open. ViRGE upstream explicitly has no DMA IRQ handler; no invented IRQ
+hook or second PCI owner is supplied.

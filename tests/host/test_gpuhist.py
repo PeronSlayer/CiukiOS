@@ -126,6 +126,7 @@ class HistoricalGPU(unittest.TestCase):
                             str(ROOT / 'src/kernel/drivers/video/historical/s3v_verify.c'),
                             *map(str, modules), '-lm', '-lexpat', '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
+            self.check_kernel_dma(out, modules)
             self.check_ddx_layouts(out, mesa)
             # The default shared source still compiles against Mesa 7 and
             # retains both drawable wrappers; the DRI6 guard is additive.
@@ -139,6 +140,33 @@ class HistoricalGPU(unittest.TestCase):
             definitions = RECIPE['strong_symbols'](obj)
             self.assertTrue({'cm_dri_open', 'cm_dri_swap_interval', 'cm_dri_wait_swap'} <= definitions)
             print('Unchanged default Mesa 7 shared DRI personality and drawable wrappers compile PASS', flush=True)
+
+    def check_kernel_dma(self, out, modules):
+        recipe = runpy.run_path(str(ROOT / 'src/kernel/drivers/video/historical/build.py'))
+        native = out / 'dma-native'
+        native.mkdir()
+        flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                 '-Wno-unused-parameter', '-fsanitize=address,undefined',
+                 '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
+        objects = recipe['build'](native, flags)
+        all_symbols = set()
+        for path in (*objects, *modules):
+            names = RECIPE['strong_symbols'](path)
+            self.assertFalse(all_symbols & names, ('kernel/client duplicate symbols', all_symbols & names))
+            all_symbols.update(names)
+        binary = native / 'dma-test'
+        subprocess.run(['clang', *flags, '-I', str(ROOT / 'src/kernel/include'),
+                        str(ROOT / 'tests/host/gpuhist_dma_test.c'), *map(str, objects),
+                        str(ROOT / 'src/kernel/drivers/video/drm/dri1_irq.c'),
+                        str(ROOT / 'src/kernel/drivers/video/historical/s3v_verify.c'),
+                        str(modules[0]), '-lm', '-lexpat', '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)
+        target = out / 'dma-target'
+        target.mkdir()
+        flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
+        recipe['build'](target, flags, target=True)
+        print('Complete original s3v DMA + shared DRI1 ownership: ASan/UBSan, '
+              'client/kernel nm collision check and canonical i686 objects PASS; runtime admission OPEN', flush=True)
 
     def check_module(self, out, mesa, family, module):
         header = out / (family + '-namespace.h')
