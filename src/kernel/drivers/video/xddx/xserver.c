@@ -10,6 +10,7 @@
 #include "xddx.h"
 #include <string.h>
 #include "xddx_objects.h"
+#include "xddx_fb.h"
 #include "xf86i2c.h"
 #include "xf86DDC.h"
 #include "vbe.h"
@@ -343,9 +344,9 @@ void xf86PrintChipsets(const char *drvname, const char *drvmsg, SymTabPtr chips)
 static void absent_gc(void) { if (P && !P->fault) P->fault = "x_gc_dispatch_absent"; }
 void miPolyArc(DrawablePtr d, GCPtr gc, int n, xArc *a) { (void)d; (void)gc; (void)n; (void)a; absent_gc(); }
 void miZeroPolyArc(DrawablePtr d, GCPtr gc, int n, xArc *a) { miPolyArc(d, gc, n, a); }
-void miPolyPoint(DrawablePtr d, GCPtr gc, int mode, int n, xPoint *a)
+void miPolyPoint(DrawablePtr d, GCPtr gc, int mode, int n, DDXPointPtr a)
 { (void)d; (void)gc; (void)mode; (void)n; (void)a; absent_gc(); }
-GCOps *XAAGetFallbackOps(void) { static GCOps ops = {miPolyArc, miPolyPoint}; return &ops; }
+GCOps *XAAGetFallbackOps(void) { static GCOps ops = {.PolyArc = miPolyArc, .PolyPoint = miPolyPoint}; return &ops; }
 void xf86PrintDepthBpp(ScrnInfoPtr scrp) {}
 void xf86PrintModes(ScrnInfoPtr scrp) {}
 char *XNFprintf(const char *format, ...)
@@ -1410,6 +1411,7 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     /* Pinned mi/miscrinit.c and fb/fbpixmap.c routines (fx-ddxintel). */
     pScreen->ModifyPixmapHeader = miModifyPixmapHeader;
     pScreen->CreatePixmap = fbCreatePixmap;
+    pScreen->BitmapToRegion = fbPixmapToRegion;
     pScreen->DestroyPixmap = fbDestroyPixmap;
     pScreen->totalPixmapSize = sizeof(PixmapRec);
     pScreen->pixmap.drawable = (DrawableRec){.type = DRAWABLE_PIXMAP,
@@ -1705,10 +1707,8 @@ Bool xf86XVScreenInit(ScreenPtr pScreen, XF86VideoAdaptorPtr *Adaptors, int num)
 int xf86XVRegisterGenericAdaptorDriver(xf86XVInitGenericAdaptorPtr InitFunc) { return 1; }
 Bool xf86XVRegisterOffscreenImages(ScreenPtr pScreen, XF86OffscreenImagePtr images, int num) { return TRUE; }
 XF86VideoAdaptorPtr xf86XVAllocateVideoAdaptorRec(ScrnInfoPtr pScrn) { return xcalloc(1, sizeof(XF86VideoAdaptorRec)); }
-/* The X video extension has no CiukiOS client: PutImage is never dispatched. */
-void xf86XVFillKeyHelper(ScreenPtr pScreen, CARD32 key, RegionPtr clipboxes) {}
-/* Same undispatched XVideo window helper; no CiukiOS overlay client. */
-void xf86XVFillKeyHelperDrawable(DrawablePtr drawable, CARD32 key, RegionPtr clipboxes) {}
+/* Color-key painting on native pixmaps: shared fb.c. XVideo clients and
+ * window GC dispatch remain outside this native interface. */
 void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, int h, int w)
 {
     const unsigned char *s = src; unsigned char *d = dst;

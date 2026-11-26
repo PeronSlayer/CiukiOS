@@ -164,6 +164,7 @@ static void privates(void)
     while (n < 256 && dixRequestPrivate(&keys[n], 0)) n++;
     assert(n == 253 && !keys[253]);
     assert(dixLookupPrivateOffset(RT_PIXMAP) == offsetof(PixmapRec, devPrivates));
+    assert(dixLookupPrivateOffset(RT_GC) == offsetof(GC, devPrivates));
     assert(dixLookupPrivateOffset(1 | RC_DRAWABLE) == -1);
     assert(dixRegisterPrivateOffset(32, 72) && dixLookupPrivateOffset(32) == 72);
     assert(dixRegisterPrivateOffset(100, 24) && dixLookupPrivateOffset(100) == 24);

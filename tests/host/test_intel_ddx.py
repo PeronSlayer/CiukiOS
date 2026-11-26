@@ -12,6 +12,11 @@ ROOT = Path(__file__).resolve().parents[2]
 VIDEO = ROOT / 'src/kernel/drivers/video'
 DDX = ROOT / 'third_party/xf86-video-intel-2.21.15'
 R = runpy.run_path(str(VIDEO / 'intelddx/build.py'))
+X = runpy.run_path(str(VIDEO / 'xddx/build.py'))
+# Production composition: the driver owns no server source and the server
+# has its default configuration and includes, independent of Intel's config.
+MODEL_SOURCES = [(s, True) for s in X['driver_sources'](R['sources']())] + [
+                (s, False) for s in X['server_sources']()]
 def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
 class IntelDdx(unittest.TestCase):
@@ -22,19 +27,45 @@ class IntelDdx(unittest.TestCase):
         record = text[text.index('typedef struct _Drawable {'):text.index('#endif /* PIXMAPSTRUCT_H */')]
         record = record.replace('DrawableRec', 'OracleDrawableRec').replace('PixmapRec', 'OraclePixmapRec')
         record = record.replace('struct _Drawable', 'struct _OracleDrawable').replace('struct _Pixmap', 'struct _OraclePixmap')
-        checks = ['#include "xddx_objects.h"\n', record]
+        checks = ['#include "xddx_objects.h"\n', record,
+                  '_Static_assert(__builtin_types_compatible_p(xPoint, DDXPointRec), "pinned miscstruct point alias");\n']
         for native, oracle, fields in (
             ('DrawableRec', 'OracleDrawableRec', 'type class depth bitsPerPixel id x y width height pScreen serialNumber'),
             ('PixmapRec', 'OraclePixmapRec', 'drawable devPrivates refcnt devKind devPrivate usage_hint')):
             checks.append(f'_Static_assert(sizeof({native}) == sizeof({oracle}), "{native} size");\n')
             for field in fields.split():
                 checks.append(f'_Static_assert(offsetof({native}, {field}) == offsetof({oracle}, {field}), "{native}.{field}");\n')
+        gc = (ROOT / 'third_party/xorg-server-headers/reference/gcstruct.h').read_text()
+        gc = gc[gc.index('typedef struct _GCFuncs'):gc.index('#endif /* GCSTRUCT_H */')]
+        import re
+        gc = re.sub(r'\b(GCFuncs|GCOps|GC)\b', lambda m: 'Oracle' + m[0], gc)
+        for tag in ('_GCFuncs', '_GCOps', '_GC'):
+            gc = gc.replace('struct ' + tag, 'struct _Oracle' + tag[1:])
+        checks.append(gc)
+        for native, fields in (
+            ('GCFuncs', 'ValidateGC ChangeGC CopyGC DestroyGC ChangeClip DestroyClip CopyClip devPrivate'),
+            ('GCOps', 'FillSpans SetSpans PutImage CopyArea CopyPlane PolyPoint Polylines PolySegment PolyRectangle PolyArc FillPolygon PolyFillRect PolyFillArc PolyText8 PolyText16 ImageText8 ImageText16 ImageGlyphBlt PolyGlyphBlt PushPixels devPrivate'),
+            ('GC', 'pScreen depth alu lineWidth dashOffset numInDashList dash planemask fgPixel bgPixel tile stipple patOrg font clipOrg lastWinOrg clientClip stateChanges serialNumber funcs ops devPrivates pRotatedPixmap pCompositeClip')):
+            checks.append(f'_Static_assert(sizeof({native}) == sizeof(Oracle{native}), "{native} size");\n')
+            for field in fields.split():
+                checks.append(f'_Static_assert(offsetof({native}, {field}) == offsetof(Oracle{native}, {field}), "{native}.{field}");\n')
+        # Bitfields cannot appear in offsetof; compare their byte placement
+        # in the executable model separately, using the original record.
+        checks.append('int main(void) { GC a; OracleGC b; unsigned bits=~0u;\n')
+        for field in 'lineStyle capStyle joinStyle fillStyle fillRule arcMode subWindowMode graphicsExposures clientClipType miTranslate tileIsPixel fExpose freeCompClip unused'.split():
+            checks.append(f'memset(&a,0,sizeof(a)); memset(&b,0,sizeof(b)); a.{field}=bits; b.{field}=bits; if (memcmp(&a,&b,sizeof(a))) return 1;\n')
+        checks.append('return 0;}\n')
         folder = ROOT / 'build/host'; folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='xddx-layout-', dir=folder) as temp:
             source = Path(temp) / 'layout.c'; source.write_text(''.join(checks))
             for width in (32, 64):
                 run(['clang', f'-m{width}', '-std=c17', '-Wall', '-Wextra', '-Werror',
                      *R['includes'](False), '-fsyntax-only', source])
+            binary = Path(temp) / 'layout'
+            run(['clang', '-std=c17', '-Wall', '-Wextra', '-Werror',
+                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                 *R['includes'](False), source, '-o', binary])
+            run([binary])
     def test_inventory(self):
         run(['python3', DDX / 'ciuki/generate.py', '--check'])
         run(['python3', ROOT / 'third_party/xorg-server-headers/ciuki/generate.py', '--check'])
@@ -65,15 +96,18 @@ class IntelDdx(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='intel-ddx-', dir=folder) as temp:
             out = Path(temp); objects = []
             san = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
-            for i, src in enumerate(R['sources']()):
+            for i, (src, driver) in enumerate(MODEL_SOURCES):
                 obj = out / f'{i}.o'
                 # Upstream uses historical signed shifts; address-sanitize it,
                 # and UBSan all platform glue (same policy as existing DDX gates).
                 upstream = bool({'gen', 'upstream', 'xorg-server-headers', 'newlib-xddx-math'} & set(src.parts))
-                flags = ['-w', *san] if src.name in ('native_regions.c', 'native_region16.c', 'native_xvclip.c') else ['-w', '-fsanitize=address'] if upstream else ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', *san]
-                run(['clang', '-std=gnu99', '-O1', '-g', *R['includes'](False), '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H',
+                checked = src.name.startswith('native_fb') or src.name in ('native_regions.c', 'native_region16.c', 'native_xvclip.c', 'native_migc.c', 'native_fbfillrect.c', 'native_fbfillsp.c')
+                flags = ['-w', *san] if checked else ['-w', '-fsanitize=address'] if upstream else ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', *san]
+                inc = R['includes'](False) if driver else X['server_includes'](False)
+                config = [] if driver else X['SERVER_DEFINES']
+                run(['clang', '-std=gnu99', '-O1', '-g', *inc, *config, '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H',
                      *flags, '-c', src, '-o', obj]); objects.append(obj)
-            for test in ('intel_ddx_test.c', 'xddx_agp_test.c', 'xddx_vbe_ddc_test.c', 'xddx_objects_test.c', 'xddx_regions_test.c'):
+            for test in ('intel_ddx_test.c', 'xddx_agp_test.c', 'xddx_vbe_ddc_test.c', 'xddx_objects_test.c', 'xddx_regions_test.c', 'xddx_fb_test.c', 'xddx_gc_test.c'):
                 binary = out / test.removesuffix('.c')
                 run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *san,
                      *R['includes'](False), ROOT / 'tests/host' / test, *objects, '-lm', '-o', binary])
@@ -114,13 +148,15 @@ class IntelDdx(unittest.TestCase):
         folder = ROOT / 'build/host'; folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='intel-ddx-h1-', dir=folder) as temp:
             out = Path(temp); objects = []
-            for i, src in enumerate(R['sources']()):
+            for i, (src, driver) in enumerate(MODEL_SOURCES):
                 obj = out / f'{i}.o'
+                inc = R['includes']() if driver else X['server_includes']()
+                config = [] if driver else X['SERVER_DEFINES']
                 run(['clang', '-m32', '-march=pentiumpro', '-ffreestanding', '-fno-builtin', '-mno-80387',
                      '-mno-sse', '-mno-sse2', '-mno-mmx', '-fno-strict-aliasing', '-std=gnu99', '-O2',
-                     '-Wno-everything', *R['includes'](), '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H',
+                     '-Wno-everything', *inc, *config, '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H',
                      '-c', src, '-o', obj]); objects.append(obj)
-            for test in ('intel_ddx_test.c', 'xddx_agp_test.c', 'xddx_vbe_ddc_test.c', 'xddx_objects_test.c', 'xddx_regions_test.c'):
+            for test in ('intel_ddx_test.c', 'xddx_agp_test.c', 'xddx_vbe_ddc_test.c', 'xddx_objects_test.c', 'xddx_regions_test.c', 'xddx_fb_test.c', 'xddx_gc_test.c'):
                 binary = out / test.removesuffix('.c')
                 run(['clang', '-m32', '-std=c17', '-O1', *R['includes'](False),
                      ROOT / 'tests/host' / test, *objects, '-o', binary])
@@ -144,6 +180,46 @@ class IntelDdx(unittest.TestCase):
             self.assertLessEqual(undefined, R['ALLOWED_UNDEFINED'])
             dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', port], capture_output=True, text=True).stdout
             self.assertEqual(k['audit_disassembly'](dis, {}), [])
+    def test_unified_target(self):
+        """The production link machinery, with Intel beside another port;
+        no Intel copy of the server and no canonical image admission."""
+        k = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        x = runpy.run_path(str(VIDEO / 'xddx/build.py'))
+        def quiet(argv):
+            return run(argv, capture_output=True, text=True)
+        def sizes(obj):
+            return tuple(map(int, quiet(['llvm-size', obj]).stdout.splitlines()[-1].split()[:3]))
+        folder = ROOT / 'build/host'; folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='intel-ddx-unified-', dir=folder) as temp:
+            out = Path(temp)
+            server = k['xddx_server_objects'](out, quiet)
+            gc_sizes = [sizes(o) for o in server if o.stem in ('xddxsrv_xddx_gc', 'xddxsrv_xddx_gcstate', 'xddxsrv_ciuki_native_migc', 'xddxsrv_ciuki_native_fbfillrect', 'xddxsrv_ciuki_native_fbfillsp', 'xddxsrv_ciuki_native_fbbitmap')]
+            self.assertEqual(len(gc_sizes), 6)
+            gc_total = tuple(sum(v[i] for v in gc_sizes) for i in range(3))
+            bitmap = next(o for o in server if o.stem == 'xddxsrv_ciuki_native_fbbitmap')
+            print(f'Pinned bitmap converter before section GC (text/data/bss): {sizes(bitmap)}')
+            objects, exports, native = k['ddx_port_objects']('drivers/video/intelddx/build.py', out, quiet)
+            self.assertTrue(native)
+            self.assertEqual(len(objects), len(R['UPSTREAM']) + 2)
+            own = out / 'intel-driver.o'
+            quiet(['ld.lld', '-m', 'elf_i386', '-r', '-o', own, *objects])
+            alone = x['link_ports'](quiet, server, [(objects, exports)], out / 'intel-shared.o')
+            other, other_exports, native = k['ddx_port_objects']('drivers/video/s3virge/build.py', out, quiet)
+            self.assertTrue(native)
+            bundle = x['link_ports'](quiet, server, [(objects,exports),(other,other_exports)], out / 'both.o')
+            symbols = quiet(['llvm-nm', '--defined-only', bundle]).stdout.splitlines()
+            for name in ('xddx_current', 'xddx_open', 'xf86Screens', 'vgaHWInit', '__adddf3'):
+                self.assertEqual(sum(l.split()[-1] == name for l in symbols), 1, name)
+            names = {l.split()[-1] for l in quiet(['llvm-nm', '-g', '--defined-only', bundle]).stdout.splitlines()}
+            self.assertTrue(names and all(n.startswith(('intel_ddx_', 's3v_port_')) for n in names))
+            self.assertLessEqual({l.split()[-1] for l in quiet(['llvm-nm', '-u', bundle]).stdout.splitlines()}, x['ALLOWED_UNDEFINED'])
+            dis = quiet(['llvm-objdump', '-d', '--no-show-raw-insn', bundle]).stdout
+            self.assertEqual(k['audit_disassembly'](dis, {}), [])
+            print(f'Shared GC slice before section GC (text/data/bss): {gc_total}; '
+                  'unreferenced native services are dropped from the current Intel port')
+            print(f'Intel unified target footprint (text/data/bss): driver={sizes(own)}, '
+                  f'with shared server={sizes(alone)}, Intel+ViRGE={sizes(bundle)}; '
+                  'one server, exports, unresolved symbols and no-FPU PASS')
 if __name__ == '__main__':
     os.environ.setdefault('ASAN_OPTIONS', 'detect_leaks=1')
     unittest.main()
