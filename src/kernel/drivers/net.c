@@ -14,6 +14,10 @@
 #include <ciuki/kpages.h>
 #include "net_sis900.h"
 #include "netlinux/resource.h"
+const struct netif_driver *nlc_extra_match(const struct pci_func *) __attribute__((weak));
+void nlc_native_publish_ports(struct netif *) __attribute__((weak));
+int nlc_isa_attach(struct netif *,const struct net_io *) __attribute__((weak));
+void nlc_isa_mask_fault(struct netif *) __attribute__((weak));
 
 #define NET_EIO 5
 #define NET_EBUSY 16
@@ -121,6 +125,8 @@ static const struct netif_driver *const net_drivers[] = {
 };
 static const struct netif_driver *find_driver(const struct pci_func *p)
 {
+    const struct netif_driver *extra=nlc_extra_match ? nlc_extra_match(p) : 0;
+    if(extra && system_admit(system_pci_id(p->bus,p->dev,p->fn),extra->name))return extra;
     for (unsigned i = 0; i < ARRAY_SIZE(net_drivers); i++)
         if (net_drivers[i]->match(p) && system_admit(system_pci_id(p->bus, p->dev, p->fn), net_drivers[i]->name)) return net_drivers[i];
     return 0;
@@ -196,6 +202,7 @@ static uint32_t pci_read_config(struct netif *d, const struct pci_func *p, unsig
 }
 static int pci_command(struct netif *d, uint16_t command)
 {
+    if(d->isa)return 0;
     uint32_t f = irq_save();
     const struct pci_func *p = &d->pci;
     d->io.write(d->io.cookie, 0xcf8, 0x80000000u | (uint32_t)p->bus << 16 |
@@ -231,6 +238,7 @@ static struct netif *netif_slot(unsigned slot)
 }
 static bool routed(struct netif *d)
 {
+    if(d->isa)return d->pci.irq_line>2 && d->pci.irq_line<16;
     return pci_irq_routed(&d->pci);
 }
 static bool irq_handler(unsigned irq, const char *owner)
@@ -287,6 +295,9 @@ static void quarantine_locked(struct netif *d, const char *reason)
     if (d->irq_attached && !irq_chain_remove(d->pci.irq_line, irq_handler, d->owner)) d->irq_attached = false;
     for (unsigned i = 0; i < 3; i++) if (d->claims[i] >= 0)
         registry_quarantine(d->claims[i], d->claim_generation[i]);
+    if(d->isa && nlc_isa_mask_fault)nlc_isa_mask_fault(d);
+    if(d->isa)for(unsigned i=0;i<3;i++)if(d->isa_claims[i]>=0)
+        registry_quarantine(d->isa_claims[i],d->isa_generations[i]);
     d->queue_count = 0;
     record(d);
 }
@@ -324,6 +335,18 @@ static int stop_locked(struct netif *d)
     if (d->mmio) {
         vmm_revoke_mmio((void *)d->mmio, d->driver->aperture); d->mmio = 0;
     }
+    /* Latch the stop proof while ISA decoding is still active. Restoring
+     * firmware's inactive PnP configuration removes the readable aperture. */
+    if(d->isa && d->isa_restore) {
+        if(d->driver_context || !d->driver->idle(d)) {
+            quarantine_locked(d,"isa_stop_unproved");return -NET_EIO;
+        }
+        d->isa_stopped=true;
+    }
+    if(d->isa_restore && d->isa_restore(d->isa_cookie)) {
+        quarantine_locked(d,"isa_restore_unproved");return -NET_EIO;
+    }
+    d->isa_restore=0;
     proof_device = d;
     for (unsigned i = 0; i < 3; i++) if (d->claims[i] >= 0) {
         const struct resource *r = registry_get(d->claims[i]);
@@ -369,7 +392,8 @@ int netif_attach(struct netif *d, const struct pci_func *p, const struct net_io 
      * 64 bytes: retain its complete decoding aperture on validated twins. */
     if (d->driver == &net_e100 && (g_boot.flags & CBI_F_SMBIOS_QEMU)) bytes = 64;
     bool mmio = d->driver == &net_e1000 || d->driver == &net_forcedeth ||
-        (d->driver == &net_r8169 && d->driver->bar==1);
+        (d->driver == &net_r8169 && d->driver->bar==1) ||
+        (nlc_extra_match && nlc_extra_match(p)==d->driver && !(p->bar[d->driver->bar]&1));
     unsigned decode = mmio ? 2 : 1;
     unsigned bar_index=nlc_netif_bar(d);
     uint32_t bar = bar_index<6 ? p->bar[bar_index] : 0, base = bar & (mmio ? ~15u : ~3u);
@@ -453,6 +477,65 @@ int netif_attach(struct netif *d, const struct pci_func *p, const struct net_io 
     d->link = d->driver->link_state(d); d->link_deadline = io->now(io->cookie) + 1000;
     if (d->fault_pending) { netif_quarantine(d, "link_fault"); return -NET_EIO; }
     record(d); return 0;
+}
+int netif_attach_isa(struct netif *d,const struct netif_driver *driver,unsigned base,unsigned irq,
+                     const struct net_io *io,void *cookie,int (*activate)(void *),int (*restore)(void *))
+{
+    if(!d || !driver || !io || !io->read || !io->write || !io->now || !io->sleep || !io->delay ||
+       !driver->aperture || base<0x100 || base>65536-driver->aperture || irq<=2 || irq>=16 ||
+       driver->dma_pages!=7 || !activate || !restore)return -EINVAL;
+    if(d->driver)return -NET_EBUSY;
+    if(g_boot.flags&CBI_F_SAFE_MODE)return -NET_ENODEV;
+    memset(d,0,sizeof(*d));for(unsigned i=0;i<3;i++)d->claims[i]=-1;
+    kmutex_init(&d->mutex);d->driver=driver;d->io=*io;d->base=base;d->pci.irq_line=irq;
+    for(unsigned i=0;i<3;i++)d->isa_claims[i]=-1;
+    d->isa=true;d->isa_cookie=cookie;d->reason="isa_admission";
+    d->generation=gen_alloc();if(!d->generation)return -ENOMEM;
+    ksnprintf(d->owner,sizeof(d->owner),"net-%u",d->generation);
+    unsigned starts[2]={base,irq},ends[2]={base+driver->aperture,irq+1};
+    int e=0;
+    for(unsigned i=0;i<2 && !e;i++) {
+        d->claims[i]=registry_claim(i ? RES_IRQ : RES_PORT,starts[i],ends[i],d->owner,false);
+        if(d->claims[i]<0) {e=d->claims[i];d->claims[i]=-1;}
+        else d->claim_generation[i]=registry_get(d->claims[i])->generation;
+    }
+    if(!e) {
+        /* ISA bus-master addresses are limited to 24 bits. Prefer the
+         * existing constrained allocator; a NORMAL fallback keeps PIO
+         * available when the low DMA zone cannot supply this arena. */
+        if(!strncmp(driver->name,"3c515",7))d->dma_phys=pmm_alloc_dma_run(driver->dma_pages,1);
+        if(!d->dma_phys)d->dma_phys=pmm_alloc_contig(driver->dma_pages);
+        if(!d->dma_phys)e=-ENOMEM;
+        else {
+            mm_claim(d->dma_phys,driver->dma_pages,MM_NET);d->dma=P2V(d->dma_phys);
+            memset(d->dma,0,driver->dma_pages*PAGE_SIZE);
+            d->claims[2]=registry_claim(RES_MMIO,d->dma_phys,d->dma_phys+driver->dma_pages*PAGE_SIZE,d->owner,false);
+            if(d->claims[2]<0) {e=d->claims[2];d->claims[2]=-1;}
+            else d->claim_generation[2]=registry_get(d->claims[2])->generation;
+        }
+    }
+    for(unsigned i=0;i<3 && !e;i++)if(d->claims[i]>=0)e=registry_activate(d->claims[i],d->claim_generation[i]);
+    if(!e) {
+        d->isa_restore=restore;e=activate(cookie);
+        /* An unproved activation is retained, including its config lease. */
+        if(e) {netif_quarantine(d,"isa_activation_failed");return e;}
+        if(!driver->idle(d)) {netif_quarantine(d,"isa_firmware_active");return -NET_EBUSY;}
+        if(!e) {d->touched=true;e=driver->init(d);}
+        if(!e) {driver->mac(d,d->address);if(!valid_mac(d->address))e=-NET_EIO;}
+        if(!e)e=driver->start(d);
+        if(!e) {
+            d->ready=d->running=true;
+            d->irq_attached=!irq_chain_add(irq,irq_handler,d->owner);
+            driver->irq_enable(d,d->irq_attached);
+            d->link=driver->link_state(d);d->link_deadline=io->now(io->cookie)+1000;
+            if(d->fault_pending)e=-NET_EIO;
+        }
+    }
+    if(e) {
+        if(d->touched)netif_quarantine(d,"isa_activation_failed");else (void)netif_stop(d);
+        return e;
+    }
+    record(d);return 0;
 }
 int netif_transmit(struct netif *d, gen_t generation, const void *frame, unsigned length)
 {
@@ -765,6 +848,20 @@ int net_init(void)
         int err = netif_attach(d, p, &io);
         if (err && !d->quarantined) record(d);
     }
+    while(nlc_isa_attach && device_count<NETIF_MAX) {
+        struct netif *d=netif_slot(device_count);if(!d)break;
+        struct net_io io={0,port_read,port_write,port_now,port_sleep,port_delay,mmio_read,mmio_write};
+        device_count++;
+        int e=nlc_isa_attach(d,&io);
+        if(!d->driver) {device_count--;break;}
+        if(e && !d->quarantined)record(d);
+    }
+    /* All physical endpoints have their slots before siblings are published.
+     * A sibling consumes the ordinary interface limit, without another PCI
+     * claim, DMA arena, IRQ handler or worker. */
+    unsigned physical_count=device_count;
+    for(unsigned i=0;i<physical_count;i++)
+        if(devices[i]->running && nlc_native_publish_ports)nlc_native_publish_ports(devices[i]);
     bool active = false;
     for (unsigned i = 0; i < device_count; i++) if (devices[i]->running) active = true;
     if (net_stack_init && net_stack_init()) {
@@ -899,7 +996,7 @@ int net_power_suspend(void)
         d->ready = d->running = false; d->suspended = true;
         if (d->external_owner) e = d->power_suspend(d);
         else {
-            d->sleep_command = pci_read_config(d, &d->pci, 4) & 0xffff;
+            d->sleep_command = d->isa ? 0 : pci_read_config(d, &d->pci, 4) & 0xffff;
             d->driver->irq_enable(d, false);
             e = d->driver->stop(d);
             if (!e && !d->driver->idle(d)) e = -EIO;
@@ -956,6 +1053,26 @@ int net_control_driver(unsigned index, struct ciuki_net_control *out, bool apply
         out->rx_errors = d->stats.rx_errors; out->tx_errors = d->stats.tx_errors;
     }
     kmutex_unlock(&d->mutex); return e;
+}
+
+struct netif *netif_publish_sibling(struct netif *parent,const struct netif_driver *driver,
+                                   const uint8_t mac[6],void (*fault)(struct netif *,const char *))
+{
+    if(!initialized || shutting_down || !parent || !parent->running || !driver || !fault ||
+       !valid_mac(mac) || parent->external_owner || parent->sibling)return 0;
+    kmutex_lock(&registration_mutex);
+    struct netif *d=device_count<NETIF_MAX ? netif_slot(device_count) : 0;
+    if(d) {
+        memset(d,0,sizeof(*d));kmutex_init(&d->mutex);
+        d->driver=driver;d->pci=parent->pci;d->io=parent->io;d->external_owner=true;
+        d->driver_context=parent;d->external_fault=fault;
+        d->generation=parent->generation;d->ready=d->running=true;d->link=NET_LINK_DOWN;
+        d->reason="shared_port";memcpy(d->address,mac,6);
+        ksnprintf(d->owner,sizeof(d->owner),"%s.1",parent->owner);
+        for(unsigned i=0;i<3;i++)d->claims[i]=-1;
+        parent->sibling=d;device_count++;record(d);
+    }
+    kmutex_unlock(&registration_mutex);return d;
 }
 
 struct netif *netif_publish_external(const struct pci_func *p,const struct netif_driver *driver,

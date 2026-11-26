@@ -5969,7 +5969,8 @@
      "bus": "pci",
      "vendor": "10ec",
      "device": "8139",
-     "label": "RTL8139"
+     "revision": "00-1f",
+     "label": "RTL8139 C-mode"
     }
    ]
   },
@@ -6625,6 +6626,371 @@
      "label": "79C970/79C97x"
     }
    ]
+  },
+  {
+   "id": "net.realtek.8139cp",
+   "class": "network",
+   "name": "Realtek RTL8139C+",
+   "bus": "pci",
+   "owner": {
+    "driver": "8139cp",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/netlinux/8139cp.c",
+     "symbol": "nlc_cp_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 unit; EEPROM/PHY/rings/IRQ/unload chip model"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8139",
+     "revision": "20-ff",
+     "label": "RTL8139C+"
+    }
+   ],
+   "upstream": "Linux v6.12 realtek/8139cp.c",
+   "notes": "C-mode owns revisions 00-1f. TTTech MC322 is not admitted."
+  },
+  {
+   "id": "net.natsemi.dp83815",
+   "class": "network",
+   "name": "National Semiconductor DP83815/DP83816",
+   "bus": "pci",
+   "owner": {
+    "driver": "natsemi",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/netlinux/natsemi.c",
+     "symbol": "nlc_ns_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 unit; EEPROM/integrated PHY/rings/read-clear IRQ/unload chip model"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "100b",
+     "device": "0020",
+     "label": "DP83815/DP83816"
+    }
+   ],
+   "upstream": "Linux v6.12 natsemi/natsemi.c",
+   "notes": "External-PHY Aculab subsystem remains without chip-model evidence."
+  },
+  {
+   "id": "net.smsc.epic100",
+   "class": "network",
+   "name": "SMSC EPIC/100 and EPIC/C",
+   "bus": "pci",
+   "owner": {
+    "driver": "epic100",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/netlinux/epic100.c",
+     "symbol": "nlc_epic_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 unit; MAC/MDIO/rings/W1C IRQ/unload chip model"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10b8",
+     "device": "0005",
+     "label": "83c170"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b8",
+     "device": "0006",
+     "label": "83c175"
+    }
+   ],
+   "upstream": "Linux v6.12 smsc/epic100.c",
+   "notes": "Host model exercises 83c170 with MII; 83c175 and no-MII subsystem need separate evidence."
+  },
+  {
+   "id": "net.via.velocity",
+   "class": "network",
+   "name": "VIA Velocity VT6122",
+   "bus": "pci",
+   "owner": {
+    "driver": "via-velocity",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/netlinux/via_velocity.c",
+     "symbol": "nlc_velocity_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 unit; MDIO/rings/set-clear registers/W1C IRQ/unload chip model"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3119",
+     "label": "VT6122"
+    }
+   ],
+   "upstream": "Linux v6.12 via/via-velocity.c",
+   "notes": "PCI native owner handles stop/reprobe; Linux platform/Device Tree and Linux PM callbacks are not exposed."
+  },
+  {
+   "id": "net.broadcom.b44",
+   "class": "network",
+   "name": "Broadcom BCM4401",
+   "bus": "pci",
+   "owner": {
+    "driver": "b44",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/netlinux/b44.c",
+     "symbol": "nlc_b44_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 unit; PCI SSB/SPROM/PHY/rings/IRQ/unload and native power chip models"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "4401"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "4402"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "170c"
+    }
+   ],
+   "upstream": "Linux v6.12 broadcom/b44.c; private PCI SSB services",
+   "notes": "PCI BCM4401 only; SPROM revisions 1/2 with valid CRC/MAC; four RX and three TX pending. BCM47xx SoC and switch pseudo-PHY are not exposed."
+  },
+  {
+   "id": "net.marvell.skge",
+   "class": "network",
+   "name": "Marvell Yukon / SysKonnect skge",
+   "bus": "pci",
+   "owner": {
+    "driver": "skge",
+    "source": {
+     "kind": "upstream-table",
+     "path": "third_party/linux-netport2-6.12/marvell/skge.c",
+     "symbol": "skge_id_table",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 unit; independent dual-port DMA/PHY/IRQ/filter/power/unload chip models"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1148",
+     "device": "4320"
+    },
+    {
+     "bus": "pci",
+     "vendor": "11ab",
+     "device": "4320"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "1700"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "80eb"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1186",
+     "device": "4b01"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1186",
+     "device": "4c00"
+    },
+    {
+     "bus": "pci",
+     "vendor": "11ab",
+     "device": "5005"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1371",
+     "device": "434e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1737",
+     "device": "1064"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1737",
+     "device": "1032",
+     "subsystem_vendor": "ffff",
+     "subsystem_device": "0015"
+    }
+   ],
+   "upstream": "Linux v6.12 marvell/skge.c and skge.h",
+   "notes": "Yukon, Yukon-Lite and Yukon-LP; CONFIG_SKGE_GENESIS disabled. Two ports share one seven-page arena and IRQ; ordinary NETIF_MAX applies."
+  },
+  {
+   "id": "net.marvell.sky2",
+   "class": "network",
+   "name": "Marvell Yukon-2 sky2",
+   "bus": "pci",
+   "owner": {
+    "driver": "sky2",
+    "source": {
+     "kind": "upstream-table",
+     "path": "third_party/linux-netport2-6.12/marvell/sky2.c",
+     "symbol": "sky2_id_table",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 unit; dual-port list/status rings, PHY/IRQ/filter/power/unload chip models"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "11ab",
+     "device": "4362"
+    },
+    {
+     "bus": "pci",
+     "vendor": "11ab",
+     "device": "4361"
+    }
+   ],
+   "upstream": "Linux v6.12 marvell/sky2.c and sky2.h",
+   "notes": "Host models cover Yukon-XL, EC and EX. Other donor chip variants lack separate model evidence. Native faults retain shared DMA instead of the independent donor restart."
+  },
+  {
+   "id": "net.3com.3c509",
+   "class": "network",
+   "name": "ISA 3Com EtherLink III",
+   "bus": "legacy",
+   "owner": {
+    "driver": "3c509",
+    "source": {
+     "kind": "upstream-table",
+     "path": "third_party/linux-netport2-6.12/3com/3c509.c",
+     "symbol": "el3_pnp_ids",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 unit; shared ISA PnP leases, PIO FIFO/IRQ/link/filter/power/unload models"
+    }
+   },
+   "ids": [
+    {
+     "bus": "legacy",
+     "driver": "3c509",
+     "label": "TCM5090/5091/5094/5095/5098 and PNP80f7/80f8"
+    }
+   ],
+   "notes": "PnP logical IDs only; no unleased ISA contention scan or EISA probe. Link modeled on 10baseT."
+  },
+  {
+   "id": "net.3com.3c515",
+   "class": "network",
+   "name": "ISA 3Com Fast EtherLink 3c515",
+   "bus": "legacy",
+   "owner": {
+    "driver": "3c515",
+    "source": {
+     "kind": "upstream-table",
+     "path": "third_party/linux-netport2-6.12/3com/3c515.c",
+     "symbol": "corkscrew_isapnp_adapters",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 unit; ISA PnP/cascade, PIO/fragment/ring DMA, IRQ/power/fault chip models"
+    }
+   },
+   "ids": [
+    {
+     "bus": "legacy",
+     "driver": "3c515",
+     "label": "TCM5051"
+    }
+   ],
+   "notes": "TCM5051, ISA cascade channels 5-7. RX/TX rings 8/4; checked 24-bit mappings, PIO fallback when the low DMA arena is unavailable. Descriptor and fragment modes have host evidence, not physical qualification."
+  },
+  {
+   "id": "net.ne2000.isapnp",
+   "class": "network",
+   "name": "ISA PnP NE2000 clones",
+   "bus": "legacy",
+   "owner": {
+    "driver": "ne-isapnp",
+    "source": {
+     "kind": "upstream-table",
+     "path": "third_party/linux-netport2-6.12/8390/ne.c",
+     "symbol": "isapnp_clone_list",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 ne/lib8390 units; shared ISA PnP, PIO remote DMA, ring/IRQ/filter/power/unload models"
+    }
+   },
+   "ids": [
+    {
+     "bus": "legacy",
+     "driver": "ne-isapnp",
+     "label": "AXE2011, EDI0216 and PNP80d6"
+    }
+   ],
+   "notes": "16-bit NE2000 remote-DMA/ring model. Link is reported unknown; no universal link sensor exists. No broad ISA probe."
   },
   {
    "id": "storage.sata.libata",

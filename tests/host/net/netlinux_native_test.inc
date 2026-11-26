@@ -246,7 +246,7 @@ static void native_statistics_tests(void)
     *nf_flags(nf_desc(true,0))|=0x40000000;
     nf_regs[0x290/4]=1;
     T(!nlc_native_promiscuous(&device,true));T(!nlc_native_promiscuous(&device,false));
-    T(context.software_tx_errors==1);
+    T(context.software_tx_errors[0]==1);
     T(!nlc_native_poll(&device,out));T(device.stats.tx_errors==1 && !device.stats.tx_completed);
     T(!nlc_native_poll(&device,out));T(device.stats.tx_errors==1);
     T(!nlc_native_stop(&device));T(!allocations);

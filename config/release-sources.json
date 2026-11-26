@@ -80,6 +80,8 @@
                        "notices": ["third_party/linux-maestro3/NOTICE.txt", "third_party/linux-maestro3/upstream/LICENSES/preferred/GPL-2.0", "third_party/linux-maestro3/firmware/WHENCE.maestro3"]},
     "linux-net-6.12": {"licence": "GPL-2.0 WITH Linux-syscall-note (Linux v6.12 MII header)", "shipped": "binary", "in": ["VMM.ELF private netdevice compatibility headers"], "source": "CIUKIOS.TXZ",
                         "notices": ["third_party/linux-net-6.12/README.md", "third_party/linux-net-6.12/GPL-2.0", "third_party/linux-net-6.12/Linux-syscall-note"]},
+    "linux-netport2-6.12": {"licence": "GPL-2.0; retained upstream per-file grants (Linux v6.12)", "shipped": "binary", "in": ["VMM.ELF complete Linux v6.12 PCI and ISA/PnP Ethernet units"], "source": "CIUKIOS.TXZ",
+                           "notices": ["third_party/linux-netport2-6.12/NOTICE.txt", "third_party/linux-netport2-6.12/GPL-2.0", "third_party/linux-netport2-6.12/PATCHES.md"]},
     "linux-nouveau-3.3": {"licence": "MIT (Linux v3.3 nouveau)", "shipped": "binary", "in": ["VMM.ELF nv2d"], "source": "CIUKIOS.TXZ",
                           "notices": ["docs/licenses/nv2d-NOTICES.txt"]},
     "linux-nouveau-6.1.100": {"licence": "MIT / GPL-2.0 (Linux v6.1.100)", "shipped": "no",

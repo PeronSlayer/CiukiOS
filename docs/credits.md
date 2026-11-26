@@ -122,6 +122,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Component | Version / pin | Licence | Notice | Status |
 | --- | --- | --- | --- | --- |
 | lwIP | 2.2.1 | BSD-3-Clause | `docs/licenses/lwip-2.2.1-BSD-3-Clause.txt` | image |
+| Linux Ethernet units | v6.12 | GPL-2.0 (upstream grants) | `third_party/linux-netport2-6.12/NOTICE.txt` | image |
 | NetSurf and its libraries | 3.11 | GPL-2.0 with MIT libraries | `config/netsurf.json` | integrating |
 | RISC OS !Unicode tables (Mail charsets) | NetSurf 3.11 | Apache-2.0; Unicode data | `config/netsurf.json` | image |
 | Duktape (NetSurf JavaScript) | 2.7.0 (NetSurf 3.11) | MIT | `config/netsurf.json` | image |

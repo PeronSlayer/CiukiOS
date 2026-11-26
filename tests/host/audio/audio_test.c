@@ -187,6 +187,7 @@ bool kwait_wait_until(struct kwait *q, kwait_cond_fn condition, void *arg, uint6
 static struct resource audio_resources[64];
 static unsigned resource_releases, resource_quarantines, irq_removals;
 const struct resource *registry_get(unsigned i) { CHECK(i<64);return &audio_resources[i]; }
+unsigned registry_count(void) {return ARRAY_SIZE(audio_resources);}
 bool registry_valid(int h,gen_t generation)
 {return h>=0 && h<64 && audio_resources[h].generation==generation && audio_resources[h].state!=RS_RELEASED && audio_resources[h].state!=RS_QUARANTINED;}
 int registry_activate(int h,gen_t generation)
