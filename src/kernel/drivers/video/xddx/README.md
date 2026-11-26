@@ -44,3 +44,14 @@ standalone composition for host gates. The Radeon source stage uses the same
 inventory, private descriptor hooks and one newlib import. Cursor/RandR and
 native damage/shadow records are owned by that server; source compilation
 is separate from device/DRM admission. See docs/design/radeon-ddx-port.md.
+
+`dix_resources.c` owns native client/type/resource lifetimes for historical
+DRI. `dix_legacy.c` supplies separate old private indexes, borrowed windows
+and bounded tree/block/wakeup dispatch; keyed DIX privates remain distinct.
+Stopped-screen teardown deletes resources before closing extensions, and
+callback reentry cannot close/destroy the server or free its allocator.
+The complete pinned historical `dri.c` unit has a host/target-object port in
+`../historical/dri_server.py`, with real shared DIX services and a labelled
+host DRM model. It is held outside production; GLX visual registration,
+the loader/protocol units, DDX/DRM owner binding and D5/teardown remain open.
+See [the historical design](../../../../../docs/design/gpu-historical-ports.md).

@@ -29,3 +29,14 @@ and author email), not the newer X server 1.7.7 DRIInfo 5.4 layout. No
 server success stub or replacement DRI core is added. These units are not
 yet selected by the kernel; native DIX window/resource dispatch, GLX visual
 ownership and authenticated shared DRM mapping services still need binding.
+
+## Round 12 continuation
+
+The shared whole historical DRI server host view now builds from the
+Trident branch's retained 2003 server revision. Its DRIInfoRec/callback ABI
+is identical to this branch's original header (only notices differ), as
+the original-record oracle verifies. Every build-copy adaptation and the
+remaining production boundary are listed in
+`../trident/PATCHES.md`, “Round 12 continuation: whole DRI server host view”.
+This is a shared extension on the existing native X server, not a second
+server or a production ViRGE DDX binding. No file in this snapshot changes.

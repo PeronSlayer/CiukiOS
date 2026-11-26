@@ -1,13 +1,32 @@
-/* Pinned resource class bits; no X client resource database. */
+/* Private native DIX resource services. Serialized by the display owner. */
 #ifndef XDDX_RESOURCE_H
 #define XDDX_RESOURCE_H
 #include "xddx_dix.h"
 typedef unsigned long RESTYPE;
+typedef int (*DeleteType)(pointer, XID);
 #define RC_DRAWABLE ((RESTYPE)1 << 30)
 #define RC_NEVERRETAIN ((RESTYPE)1 << 29)
 #define RT_PIXMAP ((RESTYPE)2 | RC_DRAWABLE)
 #define RT_GC ((RESTYPE)3)
 #define RT_NONE ((RESTYPE)0)
-/* The native profile does not allocate dynamic X resource classes. */
+#define RT_WINDOW ((RESTYPE)1 | RC_DRAWABLE)
 #define TypeMask (((RESTYPE)1 << 29) - 1)
+#define CLIENTOFFSET 21
+#define RESOURCE_ID_MASK ((XID)0x001fffff)
+#define SERVER_BIT ((XID)0x40000000)
+#define CLIENT_ID(id) ((unsigned)(((id) >> CLIENTOFFSET) & 255u))
+/* Native server supports the X11 256-client ID partition. No socket or
+ * client authentication is provided here; callers establish that authority. */
+RESTYPE CreateNewResourceType(DeleteType);
+Bool InitClientResources(ClientPtr);
+Bool AddResource(XID, RESTYPE, pointer);
+pointer LookupIDByType(XID, RESTYPE);
+void FreeResourceByType(XID, RESTYPE, Bool);
+void FreeResource(XID, RESTYPE);
+void FreeClientResources(ClientPtr);
+XID FakeClientID(int);
+/* Before screen records/allocators disappear; only after owner drain. */
+void xddx_resources_release(unsigned long owner);
+void xddx_resources_reset(void);
+Bool xddx_resources_busy(void);
 #endif

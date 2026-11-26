@@ -228,6 +228,8 @@ bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
 int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
+    struct xddx_resource_db *resource_db;
+    struct xddx_legacy *legacy_dix;
     struct xddx_file *files[8]; /* optional read-only native streams */
     int libc_errno; /* serialized native libdrm failures, never host errno */
     OsTimerPtr timers;

@@ -377,6 +377,13 @@ typedef Bool (*CloseScreenProcPtr)(int, ScreenPtr);
 typedef Bool (*SaveScreenProcPtr)(ScreenPtr, int);
 typedef void (*ScreenBlockHandlerProcPtr)(int, pointer, pointer, pointer);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
+typedef enum { VTOther, VTStack, VTMove, VTUnmap, VTMap, VTBroken } VTKind;
+typedef void (*WindowExposuresProcPtr)(WindowPtr, RegionPtr, RegionPtr);
+typedef int (*ValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
+typedef void (*PostValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
+typedef void (*ClipNotifyProcPtr)(WindowPtr, int, int);
+typedef struct timeval *OSTimePtr;
+#define XDDX_LEGACY_PRIVATES 16u
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
 /* Pinned pixmapstr.h layout, with COMPOSITE disabled in this profile. */
 typedef struct _DrawableStub {
@@ -387,6 +394,17 @@ typedef struct _DrawableStub {
     ScreenPtr pScreen;
     unsigned long serialNumber;
 } DrawableRec;
+/* Private native window view shared by old DRI and current DDX consumers.
+ * The historic DevUnion slots are distinct from 1.7.7's keyed DIX privates. */
+struct _WindowStub {
+    DrawableRec drawable;
+    RegionRec clipList;
+    DevUnion legacyPrivates[XDDX_LEGACY_PRIVATES];
+    WindowPtr parent, firstChild, nextSib;
+    Bool viewable;
+    Mask eventMask;
+    pointer optional;
+};
 struct _PixmapStub {
     DrawableRec drawable;
     PrivateRec *devPrivates;
@@ -432,6 +450,12 @@ typedef struct _Screen {
     pointer shadow_private;
     int subpixel_order; /* native display metadata, no Render protocol object */
     RegionPtr (*BitmapToRegion)(PixmapPtr);
+    DevUnion legacyPrivates[XDDX_LEGACY_PRIVATES];
+    WindowExposuresProcPtr WindowExposures;
+    ValidateTreeProcPtr ValidateTree;
+    PostValidateTreeProcPtr PostValidateTree;
+    ClipNotifyProcPtr ClipNotify;
+    Bool (*SetCursorPosition)(ScreenPtr, int, int, Bool);
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;

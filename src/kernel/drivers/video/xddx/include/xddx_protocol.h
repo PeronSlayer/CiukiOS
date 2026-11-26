@@ -25,7 +25,6 @@
 
 /* ---- windowstr.h, picturestr.h (DrawableRec and the picture record:
  * xddx_dix.h) ---- */
-struct _WindowStub { DrawableRec drawable; };
 typedef struct _WindowStub WindowRec;
 typedef struct _PictureStub PictureRec;
 typedef void (*CompositeProcPtr)(CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr pDst, INT16 xSrc, INT16 ySrc,

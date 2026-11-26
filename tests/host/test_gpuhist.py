@@ -23,6 +23,59 @@ DDX = ROOT / 'third_party/historical-dri1-ddx'
 
 
 class HistoricalGPU(unittest.TestCase):
+    def test_whole_historical_dri_server(self):
+        """Complete original unit, native DIX lifetimes, explicit DRM model.
+
+        This does not register a GPU provider or turn modeled fd 17 into a
+        runtime device. No section GC hides missing original definitions.
+        """
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        historical = ROOT / 'src/kernel/drivers/video/historical'
+        xddx = runpy.run_path(str(historical.parent / 'xddx/build.py'))
+        generator = runpy.run_path(str(historical / 'dri_server.py'))
+        kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        with tempfile.TemporaryDirectory(prefix='gpuhist-dri-', dir=parent) as temp:
+            out = Path(temp)
+            view = generator['generate'](out)
+            native_flags = ['-std=gnu99', '-O1', '-g', '-fsanitize=address,undefined',
+                            '-fno-sanitize-recover=all', '-fno-omit-frame-pointer',
+                            *xddx['includes']([], False)]
+            flags = ['-I', str(view), '-I', str(historical), *native_flags]
+            module = out / 'dri.o'
+            subprocess.run(['clang', *flags, '-c', str(view / 'dri.c'), '-o', str(module)], check=True)
+            symbols = RECIPE['strong_symbols'](module)
+            self.assertTrue(all(name.startswith('gpuhist_DRI') for name in symbols), symbols)
+            for name in ('ScreenInit', 'FinishScreenInit', 'CloseScreen', 'CreateContext',
+                         'DestroyContext', 'CreateDrawable', 'DestroyDrawable', 'GetDrawableInfo',
+                         'OpenFullScreen', 'CloseFullScreen', 'SwapContext', 'WindowExposures',
+                         'ClipNotify', 'CopyWindow', 'ValidateTree', 'PostValidateTree'):
+                self.assertIn('gpuhist_DRI' + name, symbols)
+            objects = [module]
+            all_symbols = set(symbols)
+            for index, source in enumerate(xddx['SHARED']):
+                obj = out / f'native-{index}.o'
+                subprocess.run(['clang', *native_flags, '-Wno-everything', '-c', str(source), '-o', str(obj)], check=True)
+                native_symbols = RECIPE['strong_symbols'](obj)
+                self.assertFalse(all_symbols & native_symbols, ('DRI/native duplicate', all_symbols & native_symbols))
+                all_symbols |= native_symbols
+                objects.append(obj)
+            binary = out / 'dri-server'
+            subprocess.run(['clang', *flags, '-Wall', '-Wextra', '-Werror',
+                            str(ROOT / 'tests/host/gpuhist_dri_server_test.c'),
+                            *map(str, objects), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=60)
+            target = out / 'dri-i686.o'
+            subprocess.run(['clang', *kernel['CFLAGS'], '-Wno-everything', '-I', str(view),
+                            '-I', str(historical), *xddx['includes']([], True),
+                            '-I', str(ROOT / 'src/kernel/include'), '-c', str(view / 'dri.c'),
+                            '-o', str(target)], check=True)
+            assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(target)], text=True)
+            self.assertEqual(kernel['audit_disassembly'](assembly, {}), [])
+            self.assertEqual(RECIPE['strong_symbols'](target), symbols)
+            print(f'Whole original DRI server: {len(symbols)} exports, nm no duplicates, '
+                  'no-section-GC link and canonical i686/no-FPU PASS', flush=True)
+
     def test_trident_kernel_verifier(self):
         parent = ROOT / 'build/host'
         parent.mkdir(parents=True, exist_ok=True)

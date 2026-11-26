@@ -12,6 +12,8 @@
 #include <string.h>
 #include <limits.h>
 #include "xddx_objects.h"
+#include "resource.h"
+#include "xddx_legacy.h"
 
 #define EINVAL_ 22
 #define ENODEV_ 19
@@ -283,6 +285,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
          * before it wrapped CloseScreen (fx-ddxriva), or a legacy port
          * leaves the VT as a failed server start does (fx-ddxintel). */
         if (!xddx_release_ready(s->scrn)) return -EBUSY_;
+        xddx_resources_release((unsigned long)s->scrn->scrnIndex + 1);
         if (p->sv->physical_read) {
             int e = xddx_driver_abort_start(s->scrn);
             if (e || p->fault) return e ? e : result(p);
@@ -299,6 +302,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
          * until the engine drained. Legacy drivers may reset in CloseScreen. */
         if (p->sv->physical_read && p->fault) return result(p);
         if (!xddx_release_ready(s->scrn)) return -EBUSY_;
+        xddx_resources_release((unsigned long)s->scrn->scrnIndex + 1);
         /* dix main(): CloseDownExtensions, then CloseScreen at server reset
          * (fx-svga round 2). Drivers restore the saved mode only while the
          * screen still owns the VT (vtSema). */
@@ -360,6 +364,7 @@ int xddx_destroy(struct xddx *p)
 {
     if (!p) return 0;
     if (p != xddx_current) return -EINVAL_;
+    if (xddx_resources_busy() || xddx_legacy_busy()) return -EBUSY_;
     int e = xddx_close(p);
     /* A screen that could not be closed keeps the port, its mappings and
      * outstanding resources for a retry (fx-ddxriva checked profile,
@@ -391,6 +396,7 @@ void xddx_subsystem(struct xddx *p, uint16_t subvendor, uint16_t subdevice)
 int xddx_close(struct xddx *p)
 {
     if (!p || p != xddx_current) return -EINVAL_;
+    if (xddx_resources_busy() || xddx_legacy_busy()) return -EBUSY_;
     xddx_wait_begin();
     p->fault = NULL;
     if (p->current) {

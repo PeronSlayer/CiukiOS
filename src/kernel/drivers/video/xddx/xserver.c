@@ -28,6 +28,12 @@ extern void xddx_cursors_release(unsigned long) __attribute__((weak));
 extern void xddx_randr_release(unsigned long) __attribute__((weak));
 extern void xddx_shadow_release(unsigned long) __attribute__((weak));
 extern void xddx_damage_release(unsigned long) __attribute__((weak));
+extern void xddx_resources_release(unsigned long) __attribute__((weak));
+extern void xddx_resources_reset(void) __attribute__((weak));
+extern Bool xddx_resources_busy(void) __attribute__((weak));
+extern void xddx_legacy_release(unsigned long) __attribute__((weak));
+extern void xddx_legacy_reset(void) __attribute__((weak));
+extern Bool xddx_legacy_busy(void) __attribute__((weak));
 /* The protocol/extension/cursor-record vocabulary of fx-svga round 2
  * (xf86-video-vmware); reached by ports through the extnsionst.h,
  * cursorstr.h, randrstr.h, damage.h and panoramiXproto.h wrappers. */
@@ -104,7 +110,11 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
+    if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_resources_reset) xddx_resources_reset();
+    if (xddx_legacy_reset) xddx_legacy_reset();
     if (xddx_shadow_release) xddx_shadow_release(~0ul);
     if (xddx_damage_release) xddx_damage_release(~0ul);
     if (xddx_io_release) xddx_io_release(~0ul);
@@ -143,7 +153,11 @@ bool xddx_allocation_set_owner(const void *p, unsigned long owner)
 }
 void xddx_free_owner(unsigned long owner)
 {
+    if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
+    if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_resources_release) xddx_resources_release(owner);
+    if (xddx_legacy_release) xddx_legacy_release(owner);
     if (xddx_shadow_release) xddx_shadow_release(owner);
     if (xddx_damage_release) xddx_damage_release(owner);
     if (xddx_io_release) xddx_io_release(owner);

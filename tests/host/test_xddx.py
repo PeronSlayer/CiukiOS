@@ -289,6 +289,10 @@ class SharedServerTests(unittest.TestCase):
             quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                    ROOT / 'tests/host/xddx_hooks_test.c', *objects, '-o', binary])
             print(quiet([binary], timeout=60).stdout.strip())
+            resource_binary = out / 'resources'
+            quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                   ROOT / 'tests/host/xddx_resources_test.c', *objects, '-o', resource_binary])
+            print(quiet([resource_binary], timeout=60).stdout.strip())
 
 
 if __name__ == '__main__':
