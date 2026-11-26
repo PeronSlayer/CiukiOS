@@ -28,6 +28,7 @@
 
 #include "globals.h"
 #include "via_driver.h"
+#include "via_accel.h"
 
 static void
 viaMMIOEnable(ScrnInfoPtr pScrn)
@@ -636,6 +637,7 @@ umsAccelInit(ScreenPtr pScreen)
     ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
     VIAPtr pVia = VIAPTR(pScrn);
     Bool ret = FALSE;
+    if (!viaNativeAccelReady(pVia) || pVia->vq_bo || pVia->exa_sync_bo) return FALSE;
 
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO,
                         "Entered umsAccelInit.\n"));
@@ -660,10 +662,7 @@ umsAccelInit(ScreenPtr pScreen)
     if (!pVia->exa_sync_bo)
         goto err;
 
-    /* Sync marker space. */
-    pVia->exa_sync_bo = drm_bo_alloc(pScrn, 32, 32, TTM_PL_FLAG_VRAM);
-    if (!pVia->exa_sync_bo)
-        goto err;
+    /* Sync marker space uses the BO just allocated above. */
 
     pVia->markerOffset = pVia->exa_sync_bo->offset;
     pVia->markerBuf = drm_bo_map(pScrn, pVia->exa_sync_bo);
@@ -685,8 +684,11 @@ err:
         }
         if (pVia->exa_sync_bo)
             drm_bo_free(pScrn, pVia->exa_sync_bo);
+        pVia->exa_sync_bo = NULL;
         if (pVia->vq_bo)
             drm_bo_free(pScrn, pVia->vq_bo);
+        pVia->vq_bo = NULL;
+        pVia->VQStart = pVia->VQEnd = pVia->markerOffset = 0;
     }
 
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO,
@@ -704,6 +706,20 @@ umsCreate(ScrnInfoPtr pScrn)
     Bool ret = TRUE;
     long size;
     int maxY;
+
+    /* Native EXA owns all its BOs, including the front buffer, through the
+     * shared nonmoving manager. No independent X pixmap heap is present. */
+    if (pVia->directRenderingType == DRI_NONE) {
+        if (pScrn->bitsPerPixel < 8 || pScrn->bitsPerPixel > 32 ||
+            (pScrn->bitsPerPixel & 7) || pVia->Bpp != pScrn->bitsPerPixel / 8 ||
+            pVia->Bpl <= 0 || pVia->FBFreeStart < 0 || pVia->FBFreeStart >= pVia->FBFreeEnd ||
+            pVia->FBFreeEnd > pVia->videoRambytes)
+            return FALSE;
+        offset = pVia->FBFreeStart / pVia->Bpp + !!(pVia->FBFreeStart % pVia->Bpp);
+        size = pVia->FBFreeEnd / pVia->Bpp - offset;
+        if (size <= 0) return FALSE;
+        return xf86InitFBManagerLinear(pScreen, offset, size);
+    }
 
 #ifdef HAVE_DRI
     if (pVia->directRenderingType == DRI_1) {
@@ -770,6 +786,23 @@ umsPreInit(ScrnInfoPtr pScrn)
     struct pci_device *bridge = pci_device_find_by_slot(0, 0, 0, 0);
 #endif
     int bMemSize = 0;
+
+#ifdef HAVE_PCIACCESS
+    /* Required UMA functions must exist before the upstream ID dereference. */
+    switch (pVia->Chipset) {
+    case VIA_CLE266:
+        if (!bridge) return FALSE;
+        break;
+    case VIA_KM400:
+        if (!bridge || (DEVICE_ID(bridge) == 0x0296 && !vgaDevice)) return FALSE;
+        break;
+    case VIA_PM800: case VIA_P4M800PRO: case VIA_K8M800:
+    case VIA_P4M890: case VIA_K8M890: case VIA_P4M900:
+    case VIA_CX700: case VIA_VX800: case VIA_VX855: case VIA_VX900:
+        if (!vgaDevice) return FALSE;
+        break;
+    }
+#endif
 
     if (!xf86LoadSubModule(pScrn, "vgahw"))
         return FALSE;
@@ -976,6 +1009,7 @@ umsCrtcInit(ScrnInfoPtr pScrn)
 #else
     clockRanges = xnfalloc(sizeof(ClockRanges));
 #endif
+    if (!clockRanges) return FALSE;
     clockRanges->next = NULL;
     clockRanges->minClock = 20000;
     clockRanges->maxClock = 230000;

@@ -108,7 +108,8 @@ int devices_control_target(uint32_t id, unsigned *bus)
     if (id == 0x30010u) { *bus = CIUKI_BUS_LOADER; return 0; }
     if (id == 0x70000u) { *bus = CIUKI_BUS_LEGACY; return 0; }
     if (id == 0x60001u) { *bus = CIUKI_BUS_USB; return 0; }
-    if (id == 0x30002u || id == 0x40000u) return -EACCES;
+    if (id == 0x30002u) { *bus = CIUKI_BUS_LOADER; return 0; }
+    if (id == 0x40000u) { *bus = CIUKI_BUS_LEGACY; return 0; }
     return -ENODEV;
 }
 
@@ -363,8 +364,6 @@ static void validation_and_privilege(void)
     c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0, NULL, 0, 0); assert(sub(&c) == -EINVAL);
     c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x10fff, NULL, 0, 0); assert(sub(&c) == -ENODEV);
     c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x7ffff, NULL, 0, 0); assert(sub(&c) == -ENODEV);   /* listed on no bus */
-    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x30002, NULL, 0, 0); assert(sub(&c) == -EACCES);   /* the keyboard stays built in */
-    c = mk(CIUKI_DRIVER_BIND_DEVICE, 0x40000, "-", 0, 0); assert(sub(&c) == -EACCES);      /* an ATA controller too */
     c = mk(CIUKI_DRIVER_UNBIND_DEVICE, DEV_A, "cirrus", 0, 0); assert(sub(&c) == -EINVAL);
     c = mk(CIUKI_DRIVER_BIND_DEVICE, DEV_A, "bad id!", 0, 0); assert(sub(&c) == -EINVAL);
     assert(persists == 0 && executed == 1);                                // only the one valid request ran
@@ -482,9 +481,13 @@ static void every_bus(void)
     assert(persists == 3 && strstr(file, "0:device=60001 disabled=1 removed=0 driver=-"));
     /* refusals persist nothing and queue nothing */
     unsigned before = executed;
-    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x30002, NULL, 100, 0); assert(sub(&c) == -EACCES);
+    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x30002, NULL, 100, 0);
+    assert(sub(&c) == 0 && last_exec.dev.kind == KMOD_DEVICE_OTHER);
+    c = mk(CIUKI_DRIVER_BIND_DEVICE, 0x40000, "-", 100, 0);
+    assert(sub(&c) == 0 && last_exec.dev.kind == KMOD_DEVICE_OTHER);
+    before += 2;
     c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x2ffff, NULL, 100, 0); assert(sub(&c) == -ENODEV);
-    assert(persists == 3 && executed == before);
+    assert(persists == 5 && executed == before);
     /* a PCI id never asks the other buses */
     target_queries = 0;
     c = mk(CIUKI_DRIVER_UNBIND_DEVICE, DEV_B, NULL, 100, 0);

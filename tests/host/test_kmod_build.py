@@ -854,8 +854,8 @@ class KernelBuildWiring(unittest.TestCase):
         self.assertEqual([m["name"] for m in BK["MODULES"]],
                          ["CIRRUS.CKM", "TRIDENT.CKM", "CHIPSHQV.CKM", "NEOMAGIC.CKM", "RIVA128.CKM", "S3.CKM",
                           "SAVAGE.CKM", "MATROX.CKM", "MACH64.CKM", "RAGE128.CKM", "RADEON.CKM", "NVIDIA.CKM",
-                          "SIS.CKM", "UNICHROM.CKM", "TDFX.CKM", "INTEL.CKM", "VMSVGA.CKM"])
-        self.assertEqual({m["class"] for m in BK["MODULES"]}, {"display"})
+                          "SIS.CKM", "UNICHROM.CKM", "TDFX.CKM", "INTEL.CKM", "VOODOO.CKM", "VMSVGA.CKM"])
+        self.assertEqual({m["class"] for m in BK["MODULES"]}, {"display", "addin"})
         for m in BK["MODULES"]:   # one descriptor per module, in its family directory
             self.assertEqual(sum(Path(r).name == "module.c" for r in m["sources"]), 1, m["name"])
             for rel in m["sources"]:
@@ -868,7 +868,7 @@ class KernelBuildWiring(unittest.TestCase):
                          {"drivers/video/cirrus/build.py", "drivers/video/trident/build.py", "drivers/video/riva128/build.py",
                           "drivers/video/s3virge/build.py", "drivers/video/s3savage/build.py", "drivers/video/matrox/build.py",
                           "drivers/video/mach64/build.py", "drivers/video/rage128/build.py", "drivers/video/sis/build.py",
-                          "drivers/video/tdfx/build.py", "drivers/video/vmwaresvga/ddx/build.py"})
+                          "drivers/video/tdfx/build.py", "drivers/video/i740/build.py", "drivers/video/vmwaresvga/ddx/build.py"})
         # The combined DRI1/Linux objects and the staged whole modules join their family's module.
         self.assertEqual({k for m in BK["MODULES"] for k in m.get("prebuilt", ())},
                          {"mach64_dri1", "radeon_dri1", "radeon_kms", "nouveau_drm", "nouveau61", "tdfx_linux", "i915", "vmwgfx"})

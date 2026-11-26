@@ -127,7 +127,8 @@ struct linuxdrm_platform {
      * ioremap gave/took. The layer calls them only for a range inside one of
      * the owner's BARs that the owner neither maps whole (bar_map) nor maps
      * itself (io_map), thread context, never with interrupts disabled. NULL:
-     * such ranges are refused as before. */
+     * such ranges are refused as before. Round 9 also maps an acquired AGP
+     * bridge's reported aperture here (cant_use_aperture=0, Linux x86). */
     void *(*ioremap)(void *ctx, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied);
     void (*iounmap)(void *ctx, void *mapping, uint32_t bytes);
     /* ---- fx-i915 round 8 (appended, optional; listed for fx-gpuplat): the
@@ -159,6 +160,12 @@ struct linuxdrm_platform {
      * set_pages_array_wc/uc does for TTM's pages), so every alias keeps one
      * type (doc 13.1); a run goes back to write-back when freed. */
     int (*pat_enabled)(void *ctx);
+    /* Threaded IRQ wake under a shared level-line hold. Queue a real
+     * worker which enters linuxdrm_irq_thread under the DRM reservation;
+     * complete ends the hold after its action has drained. Never calls
+     * a module directly. NULL: host/polled deferred-work service. */
+    int (*irq_thread_queue)(void *ctx, uint32_t irq);
+    void (*irq_thread_complete)(void *ctx, uint32_t irq, int recognized);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
@@ -249,6 +256,10 @@ struct linuxdrm_owner {
     void *io_ctx;
     void *(*io_map)(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, int caching);
     void (*io_unmap)(void *ctx, void *address, uint32_t bytes);
+    /* Per-device progress, thread context. The platform step remains the
+     * fallback for owners predating this field. No layer re-entry. */
+    void (*step)(void *ctx);
+    void *step_ctx;
     /* fx-nv30 listed layer change 19 (doc section 21; the D2 amendment of
      * 2026-11-25, fx-gpuplat round 6 decision 5): the BARs whose VRAM a
      * client may MAP (map.c vram_frame: bar[b] + vram_first .. + vram_bytes,
@@ -457,7 +468,11 @@ int linuxdrm_owner_lost(const struct linuxdrm_device *);
  * Never sleeps; a BUG in the handler quarantines the device and answers 0.
  * The thread half of a threaded handler and the irq_work it queued run
  * after it, outside the interrupt (irq work at its end, as
- * kernel/irq_work.c's self-interrupt; thread functions as work items). */
+ * kernel/irq_work.c's self-interrupt). linuxdrm_irq_thread drains a queued
+ * threaded action in process context under the DRM reservation; the
+ * kernel's real worker calls it. Wait steps can also drain the action
+ * under that same reservation. */
+int linuxdrm_irq_thread(struct linuxdrm_device *);
 int linuxdrm_irq(struct linuxdrm_device *);
 /* Round 3 (doc 4.4): the registered shrinkers (ttm_pool's) release up to
  * `pages` cached pages back to the platform; the pages freed. For the
@@ -604,4 +619,7 @@ struct linuxdrm_vsync {
     int (*engines_idle)(void *ctx);
 };
 int linuxdrm_vsync(const struct linuxdrm_vsync *, uint32_t range, uint32_t word, unsigned timeout_ms);
+/* Module unload's shared-layer retained-reference scan (KM10.7). */
+unsigned linuxdrm_layer_references(uint32_t lo, uint32_t hi);
+
 #endif

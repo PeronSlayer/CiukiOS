@@ -147,6 +147,10 @@ substitute clock or a new panic path.
 The exact archive, SHA-256 inventory, notices and complete patch list are
 required. Host gates compile the whole closure, audit undefined/global
 symbols and i686 FPU use, and link alongside every existing xddx port.
+The source-closure oracle reads the pinned upstream `src/Makefile.am`
+`riva_sources` assignment independently of the build recipe: every listed C
+unit must be built and every listed C/header must have a generated view.
+Counting objects against the recipe alone cannot detect a recipe omission.
 The register model exercises explicit modes, kept scanout, formats, XAA,
 cursor image/colors/position, DPMS, palette, VT cycles, allocation/map
 failures, stalled/frozen-clock waits and safe fallback. Kernel ownership
@@ -154,3 +158,32 @@ tests exercise durable attempts, claims, activation and release failures.
 Model results do not qualify physical silicon. Real NV03 boards and tester
 logs remain the lead's runtime evidence; no QEMU or image build is run by
 the implementer.
+
+## Continuation on the unified server
+
+The NV03 port uses the one native X server described in
+[xddx.md](xddx.md#one-x-server-for-every-native-port-fx-xddxinteg-round-5-2026-11-25).
+Its nine driver units (the eight upstream C files and `riva_port.c`) keep
+their driver configuration; server sources use `server_sources()`,
+`server_includes()` and the default `SERVER_DEFINES`, without a driver
+include directory. No server implementation belongs in this port.
+
+The host register model and production-owner fixture must exercise this
+same source/configuration split, including the full shared math closure.
+The target gate must use the canonical `ddx_port_objects`,
+`xddx_server_objects` and `link_ports` helpers. Measure the NV03-only
+relocatable object separately from the server and report text/data/bss
+both before collection and after the canonical link. A host object-size
+measurement does not establish final image boot-map headroom.
+
+The shared DDC host gate follows the same explicit sandbox selection as the
+NV03 gate: `CIUKI_SKIP_H1=1` skips i386 execution after compiling and linking
+the H1 binary. With that variable absent, the full i386 gate still runs.
+Native reader, fault and arithmetic coverage remains enabled in the sandbox.
+
+This follows upstream's single-server/module boundary (X server 1.7.7
+`hw/xfree86/loader/dlloader.c`, `DLLoadModule`/`DLFindSymbol`) and NV
+2.1.17's [`RivaEnterVT`, `RivaLeaveVT`, `RivaCloseScreen`](https://github.com/freedesktop-unofficial-mirror/xorg__driver__xf86-video-nv/blob/xf86-video-nv-2.1.17/src/riva_driver.c#L200).
+The existing retained-failure, idle-before-release and saved-state rules
+still apply. The exact release archive and real-board qualification remain
+separate admission requirements.

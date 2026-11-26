@@ -38,6 +38,9 @@ struct rkb_env {
     unsigned long long (*now_us)(void *ctx);
     void *(*io_map)(unsigned phys, unsigned bytes, int uncached, int *wc);
     void (*io_unmap)(void *mapped, unsigned bytes);
+    unsigned agp_mode;
+    int (*agp_marker)(void *ctx, int clear, int *previous);
+    int (*agp_fallback)(void *ctx);
 };
 struct rkb_vram {
     int held;

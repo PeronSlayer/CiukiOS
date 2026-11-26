@@ -7,8 +7,10 @@
  * beside it (xorg-server 1.7.7). It contains no register programming and
  * nothing specific to one driver: that comes through struct xddx_driver. */
 #include "xddx.h"
+#include "xf86Crtc.h"
 #include "shadowfb.h"
 #include <string.h>
+#include <limits.h>
 #include "xddx_objects.h"
 
 #define EINVAL_ 22
@@ -264,6 +266,7 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
     if (p->driver->generation_end) p->driver->generation_end(s->scrn, failed_start);
     xddx_fbman_fini(s);
     (void)xf86GARTCloseScreen(s->scrn->scrnIndex); /* fx-ddxintel AGP ledger */
+    xf86_cursors_fini(&s->screen);
     if (s->cursor) xf86DestroyCursorInfoRec(s->cursor);
     xfree(s->cursor_bits);
     xddx_cursor_record_free(s); /* fx-svga round 2: UseHWCursor's record */
@@ -320,7 +323,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
     if (!driver || !driver->driver || !driver->mode_valid || !driver->last_row || !pci || !sv || !out || !sv->map ||
         !sv->unmap || !sv->reg_read || !sv->reg_write || !sv->port_in || !sv->port_out || !sv->delay_us ||
         !sv->now_us || !sv->alloc || !sv->free || (count && !options) ||
-        (!!sv->physical_read != !!sv->physical_write)) return -EINVAL_;
+        (!!sv->physical_read != !!sv->physical_write) || pci->domain || pci->dev>31 || pci->func>7) return -EINVAL_;
     if (xddx_current) return -EBUSY_; /* drivers keep per-process statics */
     struct xddx *p = sv->alloc(sv->ctx, sizeof(*p));
     if (!p) return -ENOMEM_;
@@ -329,6 +332,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
     p->driver = driver; p->entity_chipset = pci->device;
     p->sv = sv; p->pci = *pci; p->options = options; p->option_count = count;
     p->dev.vendor_id = pci->vendor; p->dev.device_id = pci->device; p->dev.revision = pci->revision;
+    p->dev.domain=pci->domain; p->dev.bus=pci->bus; p->dev.dev=pci->dev; p->dev.func=pci->func;
     p->dev.device_class = 0x030000;
     p->pci.bar[0] = pci->bar0;
     for (unsigned i = 0; i < 6; i++) {
@@ -560,6 +564,7 @@ static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, in
 {
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
+    if (s->exa && s->exa_sync_failed && !p->fault) p->fault = "xddx_exa_sync_failed";
     if (p->fault) { *error = result(p); return NULL; }
     xddx_wait_begin();
     if (!s->xaa && !s->exa) { *error = -EOPNOTSUPP_; return NULL; }
@@ -590,11 +595,22 @@ int xddx_handoff_3d(struct xddx *p)
 {
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
     if (p->state != XDDX_ACTIVE) return -EBUSY_;
-    if (!xddx_3d_supported() || !p->sv->gpu_quiesce ||
-        !p->current->xaa || !p->current->xaa->Sync) return -EOPNOTSUPP_;
+    struct xddx_screen *s = p->current;
+    if (!xddx_3d_supported() || !p->sv->gpu_quiesce) return -EOPNOTSUPP_;
+    if (s->exa) {
+        if (!s->exa->WaitMarker || !XDDX_HOOK(idle_2d) || !XDDX_HOOK(resume_2d))
+            return -EOPNOTSUPP_;
+    } else if (!s->xaa || !s->xaa->Sync) return -EOPNOTSUPP_;
     if (p->engine_timeouts) return -EIO_;
     int e = xddx_sync(p);
     if (e) return e;
+    if (s->exa) {
+        /* A completed fence may precede later work on another GPU engine.
+         * Keep ACTIVE until the port proves the full idle postcondition. */
+        e = xddx_idle_2d(s->scrn);
+        if (e || p->fault) return e ? e : result(p);
+        if (p->engine_timeouts || s->exa_sync_failed) return -EIO_;
+    }
     p->state = XDDX_BORROWED_3D;
     return 0;
 }
@@ -717,6 +733,15 @@ int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8
     }
     int pattern0 = (int)((uint32_t)rows[0] | (uint32_t)rows[1] << 8 | (uint32_t)rows[2] << 16 | (uint32_t)rows[3] << 24);
     int pattern1 = (int)((uint32_t)rows[4] | (uint32_t)rows[5] << 8 | (uint32_t)rows[6] << 16 | (uint32_t)rows[7] << 24);
+    if (!(s->xaa->Mono8x8PatternFillFlags & HARDWARE_PATTERN_PROGRAMMED_BITS)) {
+        if (!(s->xaa->Mono8x8PatternFillFlags & HARDWARE_PATTERN_SCREEN_ORIGIN)) return -EOPNOTSUPP_;
+        /* XAAWriteMono8x8PatternToCache: the driver takes pixel coordinates
+         * in reserved framebuffer storage. Drain before rewriting it. */
+        e = xddx_sync(p);
+        if (e) return e;
+        e = xddx_fbman_pattern(s, rows, &pattern0, &pattern1);
+        if (e) return e;
+    }
     s->xaa->SetupForMono8x8PatternFill(s->scrn, pattern0, pattern1, (int)fg, (int)bg, GXcopy, ~0u);
     /* xaa/xaaFillRect.c XAAFillMono8x8PatternRectsScreenOrigin: with
      * HARDWARE_PATTERN_PROGRAMMED_ORIGIN the Subsequent call gets the
@@ -747,6 +772,18 @@ static void transfer(struct xddx *p, struct xddx_screen *s, unsigned char *base,
     }
     (void)p; (void)s;
 }
+/* Device staging is shared by monochrome and packed-pixel scanlines. */
+static bool device_buffer(struct xddx *p, unsigned char *buffer, unsigned bytes)
+{
+    uintptr_t address=(uintptr_t)buffer,first=(uintptr_t)p->reg_map;
+    if (first && address>=first && bytes<=p->reg_bytes && address-first<=p->reg_bytes-bytes) return true;
+    if (p->sv->physical_write) for (unsigned i=0;i<32;i++) {
+        first=(uintptr_t)p->maps[i].address;
+        if(first && p->maps[i].kind==XDDX_MAP_REGISTERS && bytes<=p->maps[i].bytes &&
+           address>=first && address-first<=p->maps[i].bytes-bytes) return true;
+    }
+    return false;
+}
 /* XAA's scanline variant (xaa/xaaBitmap.c XAAWriteBitmapScanlineColorExpand,
  * opaque, skipleft 0): one padded scanline at a time into the driver's
  * buffer, then SubsequentColorExpandScanline. Input bits are MSB first; a
@@ -766,14 +803,9 @@ static int expand_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y,
          * (i810 scratch-ring staging), as XAA re-reads it for each row. */
         unsigned char *buffer = xaa->ScanlineColorExpandBuffers[0];
         if (!buffer) return -EIO_;
-        /* fx-ddxriva: a staging buffer inside a register window takes
-         * 32-bit MMIO writes (checked multi-aperture profile). */
-        bool device_buffer = false;
-        if (p->sv->physical_write) for (unsigned i=0;i<32;i++) {
-            uintptr_t first=(uintptr_t)p->maps[i].address,at=(uintptr_t)buffer;
-            if(first && p->maps[i].kind==XDDX_MAP_REGISTERS && padded<=p->maps[i].bytes &&
-               at>=first && at-first<=p->maps[i].bytes-padded) device_buffer=true;
-        }
+        /* A register-window staging buffer takes checked dword transfers
+         * in both aperture profiles (NV03/MGA); RAM scratch takes bytes. */
+        bool device = device_buffer(p, buffer, padded);
         const uint8_t *in = bits + (size_t)row * stride;
         uint32_t word=0;
         for (unsigned i = 0; i < padded; i++) {
@@ -784,7 +816,7 @@ static int expand_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y,
                 v = (uint8_t)((v & 0x33) << 2 | (v >> 2 & 0x33));
                 v = (uint8_t)(v << 4 | v >> 4);
             }
-            if(device_buffer) {
+            if(device) {
                 word|=(uint32_t)v<<(8*(i&3));
                 if((i&3)==3){MMIO_OUT32(buffer,i-3,word);word=0;}
             } else buffer[i] = v;
@@ -815,15 +847,67 @@ int xddx_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits,
     SET_SYNC_FLAG(s->xaa);
     return finish(p, s);
 }
+/* XAAWritePixmapScanline: packed native pixels, dword-padded staging and
+ * rotating buffers. The driver, not the server, owns any FIFO/ILOAD chunks. */
+static int image_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y, int w, int h,
+                           const uint8_t *rows, unsigned stride, unsigned bytes, int rop)
+{
+    XAAInfoRecPtr a = s->xaa;
+    if (!a->SetupForScanlineImageWrite || !a->SubsequentScanlineImageWriteRect ||
+        !a->SubsequentImageWriteScanline || a->NumScanlineImageWriteBuffers <= 0 ||
+        !a->ScanlineImageWriteBuffers || !a->ScanlineImageWriteBuffers[0] ||
+        ((a->ScanlineImageWriteFlags & NO_GXCOPY) && rop == GXcopy) ||
+        ((a->ScanlineImageWriteFlags & GXCOPY_ONLY) && rop != GXcopy)) return -EOPNOTSUPP_;
+    unsigned padded = (bytes + 3) & ~3u;
+    a->SetupForScanlineImageWrite(s->scrn, rop, ~0u, -1, (int)s->layout.bpp, s->scrn->depth);
+    if (p->fault) return result(p);
+    a->SubsequentScanlineImageWriteRect(s->scrn, x, y, w, h, 0);
+    if (p->fault) return result(p);
+    int buffer_no = 0;
+    for (int row = 0; row < h; row++) {
+        unsigned char *buffer = a->ScanlineImageWriteBuffers[buffer_no];
+        if (!buffer) return -EIO_;
+        const uint8_t *in = rows + (size_t)row * stride;
+        bool device = device_buffer(p, buffer, padded);
+        for (unsigned i = 0; i < padded; i += 4) {
+            uint32_t word = 0;
+            for (unsigned b = 0; b < 4; b++) if (i+b < bytes) word |= (uint32_t)in[i+b] << (8*b);
+            if (device) MMIO_OUT32(buffer, i, word);
+            else for (unsigned b = 0; b < 4; b++) buffer[i+b] = (uint8_t)(word >> (8*b));
+            if (p->fault) return result(p);
+        }
+        a->SubsequentImageWriteScanline(s->scrn, buffer_no);
+        if (p->fault) return result(p);
+        if (++buffer_no >= a->NumScanlineImageWriteBuffers) buffer_no = 0;
+    }
+    SET_SYNC_FLAG(a);
+    return finish(p, s);
+}
 int xddx_image(struct xddx *p, int x, int y, int w, int h, const void *rows, unsigned stride, int rop)
 {
     int e = 0;
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
     unsigned bytes = (unsigned)w * (s->layout.bpp / 8);
-    if (!rows || stride < bytes || rop < GXclear || rop > GXset) return -EINVAL_;
-    if (!s->xaa || !s->xaa->SetupForImageWrite || !s->xaa->SubsequentImageWriteRect ||
-        ((s->xaa->ImageWriteFlags & NO_GXCOPY) && rop == GXcopy)) return -EOPNOTSUPP_;
+    uint64_t span = (uint64_t)(h - 1) * stride + bytes;
+    if (!rows || stride < bytes || rop < GXclear || rop > GXset ||
+        span > SIZE_MAX || (span && (uintptr_t)rows > UINTPTR_MAX - (size_t)(span - 1))) return -EINVAL_;
+    if (s->exa) {
+        /* exa_accel.c:exaDoPutImage only accelerates GXcopy with a solid
+         * planemask; this native interface always supplies the full mask. */
+        if (stride > INT_MAX) return -EINVAL_;
+        if (rop != GXcopy || !s->exa->UploadToScreen) return -EOPNOTSUPP_;
+        Bool ok = s->exa->UploadToScreen(&s->screen.pixmap, x, y, w, h,
+                                       (char *)rows, (int)stride);
+        if (p->fault) return result(p);
+        if (!ok) return -EOPNOTSUPP_;
+        return finish(p, s);
+    }
+    if (!s->xaa) return -EOPNOTSUPP_;
+    if (!s->xaa->SetupForImageWrite || !s->xaa->SubsequentImageWriteRect)
+        return image_scanlines(p, s, x, y, w, h, rows, stride, bytes, rop);
+    if (((s->xaa->ImageWriteFlags & NO_GXCOPY) && rop == GXcopy) ||
+        ((s->xaa->ImageWriteFlags & GXCOPY_ONLY) && rop != GXcopy)) return -EOPNOTSUPP_;
     /* XAAWritePixmap. */
     s->xaa->SetupForImageWrite(s->scrn, rop, ~0u, -1, (int)s->layout.bpp, s->scrn->depth);
     s->xaa->SubsequentImageWriteRect(s->scrn, x, y, w, h, 0);

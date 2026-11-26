@@ -2,23 +2,30 @@
  * Private ALSA services. Backend claims/pins its PCM rings; additional TLB,
  * silent and phantom DMA have independent leases and pins in this context. */
 #include "internal.h"
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 #include <ciuki/timing.h>
-struct at_context at_contexts[AT_CONTEXTS];
+struct at_context *at_contexts;
+int at_buffers_reserve(void)
+{
+    if (!at_contexts) at_contexts=kpages_alloc(AT_CONTEXTS*sizeof(*at_contexts));
+    return at_contexts ? 0 : -ENOMEM;
+}
 static struct at_context *at_boot_context;
 struct at_context *at_active_context(void)
 {
     if(!g_current)return at_boot_context;
-    for(unsigned i=0;i<AT_CONTEXTS;i++)if(at_contexts[i].service_task==g_current)return &at_contexts[i];
+    for(unsigned i=0;at_contexts && i<AT_CONTEXTS;i++)if(at_contexts[i].service_task==g_current)return &at_contexts[i];
     return 0;
 }
 void at_set_active(struct at_context *c)
 {
     if(!g_current){at_boot_context=c;return;}
-    for(unsigned i=0;i<AT_CONTEXTS;i++)if(at_contexts[i].service_task==g_current)at_contexts[i].service_task=0;
+    for(unsigned i=0;at_contexts && i<AT_CONTEXTS;i++)if(at_contexts[i].service_task==g_current)at_contexts[i].service_task=0;
     if(c)c->service_task=g_current;
 }
 struct at_context *at_context(struct audio_dma_device *d)
-{for(unsigned i=0;i<AT_CONTEXTS;i++)if(at_contexts[i].owner==d)return &at_contexts[i];return 0;}
+{for(unsigned i=0;at_contexts && i<AT_CONTEXTS;i++)if(at_contexts[i].owner==d)return &at_contexts[i];return 0;}
 void at_log(const char *f,...) {(void)f;}
 void at_error(const char *f,...)
 {
@@ -63,7 +70,7 @@ void *at_alloc(size_t n,bool zero)
 void at_free(void *p)
 {
     if(!p)return;
-    for(unsigned n=0;n<AT_CONTEXTS;n++)for(unsigned i=0;i<AT_ALLOCATIONS;i++)
+    for(unsigned n=0;at_contexts && n<AT_CONTEXTS;n++)for(unsigned i=0;i<AT_ALLOCATIONS;i++)
         if(at_contexts[n].allocations[i].ptr==p && !at_contexts[n].allocations[i].dma) {
             unsigned pages=at_contexts[n].allocations[i].pages;
             if(pages)for(unsigned j=0;j<pages;j++) {mm_free(at_contexts[n].allocations[i].phys+j*PAGE_SIZE,MM_KERNEL);audio.commitment_pages--;}
@@ -79,7 +86,7 @@ char *at_strdup(const char *s)
 struct snd_card *at_card(struct device *d) {return &d->context->card;}
 static struct audio_dma_device *at_port(unsigned long p,unsigned w)
 {
-    for(unsigned n=0;n<AT_CONTEXTS;n++) {
+    for(unsigned n=0;at_contexts && n<AT_CONTEXTS;n++) {
         struct audio_dma_device *d=at_contexts[n].owner;
         if(d && (w==1 || w==2 || w==4) && p>=d->base &&
            p-d->base<=d->bytes-w)return d;
@@ -208,7 +215,7 @@ int at_rawmidi_new(struct snd_card *card,const char *name,int dev,int play,int c
 int at_rawmidi_transmit(struct snd_rawmidi_substream *s,u8 *byte,unsigned count)
 {
     if(!count)return 0;
-    for(unsigned i=0;i<AT_CONTEXTS;i++)if(at_contexts[i].midi==s) {
+    for(unsigned i=0;at_contexts && i<AT_CONTEXTS;i++)if(at_contexts[i].midi==s) {
         struct audio_dma_device *d=at_contexts[i].owner;
         if(!d || !d->midi_count)return 0;
         *byte=d->midi_tx[d->midi_head];d->midi_head=(d->midi_head+1)%sizeof(d->midi_tx);d->midi_count--;return 1;

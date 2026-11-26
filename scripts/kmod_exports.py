@@ -53,7 +53,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "kernel"
 
-CLASS_VALUES = {"CKM_DISPLAY": 1, "CKM_AUDIO": 2, "CKM_NET": 3}
+CLASS_VALUES = {"CKM_DISPLAY": 1, "CKM_AUDIO": 2, "CKM_NET": 3, "CKM_ADDIN": 4}
 CKM_CLASSES = 4
 CKM_SCHEMA_DEPTH = 4
 FIELD_CODE, FIELD_STRING, FIELD_DATA, FIELD_ARRAY, FIELD_U32 = 1, 2, 3, 4, 5
@@ -834,7 +834,7 @@ def render_schemas_c(res: dict) -> str:
         lines.append(f"    {{ {c_string(e['name'])}, {e['size']}u, {e['align']}u, {len(e['fields'])}u, {fields} }},")
     lines += ["};", f"const uint32_t kmod_schema_count = {len(res['schemas'])}u;",
               "const uint16_t kmod_class_schema[CKM_CLASSES] = {"]
-    for c in range(4):
+    for c in range(max(CLASS_VALUES.values()) + 1):
         v = res["classes"].get(c)
         lines.append(f"    {'CKM_SCHEMA_NONE' if v is None else str(v) + 'u'},")
     lines += ["};", ""]

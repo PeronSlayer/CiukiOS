@@ -32,7 +32,20 @@
 #undef vmm_map_framebuffer
 #undef vmm_revoke_mmio
 #undef vmm_reserve_mmio
+#include <ciuki/cpu.h>
+/* Firmware hand-back config-space model, independent of engine admission. */
+static void fw_outl(uint16_t, uint32_t);
+static uint32_t fw_inl(uint16_t);
+#define outl fw_outl
+#define inl fw_inl
+#undef irq_save
+#define irq_save() 0u
+#define irq_restore(f) ((void)(f))
 #include "../../src/kernel/drivers/video/radeon2d/driver.c"
+#undef irq_save
+#undef irq_restore
+#undef outl
+#undef inl
 #include "../../src/kernel/drivers/video/registry.c"
 #include "../../src/kernel/drivers/video/radeon2d/module.c"   /* fx-kmod K2: RADEON.CKM's records */
 #include "kmod_family_fixture.h"
@@ -121,6 +134,7 @@ void *vmm_reserve_mmio(uint32_t bytes)
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
     CHECK(capacity==bytes);
+    if (map_failure) return 0;
     if (register_sized(bytes)) { CHECK(window==model.regs && phys==0xe0000000u && bytes==register_size()); return window; }
     CHECK(window==model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES);
     CHECK(phys==device.phys+sizeof(model.vram)-RADEON_CURSOR_BYTES && bytes==RADEON_CURSOR_BYTES);
@@ -419,7 +433,12 @@ static void cursors(void)
         CHECK(engine.ops.cursor_show(&engine,true)==-EINVAL);
         struct accel_cursor shape={.foreground=swdib_pack(&device,0xffffff),.background=0};
         shape.mask[0]=0xc1000001u; shape.image[0]=0x81ffffffu;
+        /* Round 9: pointer uploads must not wait for a retained CP claim. */
+        model.busy=true; model.fifo_full=true; model.regs[CP_CSQ_CNTL/4]=1;
+        unsigned before_delays=model.delays;
         CHECK(!engine.ops.cursor_set(&engine,&shape) && engine.cursor_loaded && engine.cursor_hidden);
+        CHECK(!engine.quarantined && model.delays==before_delays && model.regs[CP_CSQ_CNTL/4]==1);
+        model.busy=model.fifo_full=false; model.regs[CP_CSQ_CNTL/4]=0;
         CHECK(engine.cursor[0]==0x3e && engine.cursor[8]==0x81 && engine.cursor[3]==0xfe && engine.cursor[11]==1);
         CHECK(engine.cursor[4]==0xff && engine.cursor[12]==0 && engine.cursor[32*16]==0xff);
         CHECK(model.regs[CUR_CLR1/4]==0xffffff && !model.regs[CUR_CLR0/4]);
@@ -858,11 +877,38 @@ static void module_lifecycle(void)
     CHECK(kfam_enters==kfam_leaves);
     puts("radeon2d: RADEON.CKM stub nomination, bind, start, query, stop, exit, reload PASS");
 }
+static uint32_t fw_address, fw_id, fw_command, fw_bar;
+static void fw_outl(uint16_t port, uint32_t value) { CHECK(port==0xcf8);fw_address=value; }
+static uint32_t fw_inl(uint16_t port)
+{ CHECK(port==0xcfc);return (fw_address&255)==0?fw_id:(fw_address&255)==4?fw_command:fw_bar; }
+static void firmware_lease(void)
+{
+    setup(32); activate();
+    fw_id=(uint32_t)pci.device<<16|pci.vendor;fw_command=2;fw_bar=pci.bar[2];
+    unsigned scratch[8];for(unsigned i=0;i<8;i++) scratch[i]=0xb1050000u|i;
+    engine.active=false;engine.quarantined=true;registers=NULL;
+    CHECK(!radeon_kms_display_restore_scratch(NULL,scratch) && registers==(void *)model.regs);
+    for(unsigned i=0;i<8;i++) CHECK(model.regs[(0x10+4*i)/4]==scratch[i]);
+    for(unsigned i=0;i<8;i++) model.regs[(0x10+4*i)/4]=0;
+    resources[reg_claim].generation++;
+    CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);resources[reg_claim].generation--;
+    resources[reg_claim].state=RS_RELEASED;
+    CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);resources[reg_claim].state=RS_ACTIVE;
+    fw_id^=0x10000;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_id^=0x10000;
+    fw_bar+=0x10000;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_bar-=0x10000;
+    fw_command=0;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_command=2;
+    for(unsigned i=0;i<8;i++) CHECK(!model.regs[(0x10+4*i)/4]);
+    map_failure=true;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-EIO && !registers);
+    CHECK(engine.quarantined && !engine.active);
+    map_failure=false;registers=register_window;engine.quarantined=false;engine.active=true;stop();
+    puts("firmware lease after LOST: fresh mapping, all eight words, stale registry/PCI/BAR/decode/map refusal PASS");
+}
+
 int main(void)
 {
     setbuf(stdout,0);
     kfam_load(&ckm_module,metas,1,NULL,0);
-    goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle();
+    goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle(); firmware_lease();
     setup(32);
     struct radeon_engine temporary;
     struct fb_device large=device; large.height=1024; large.size=large.height*large.pitch;

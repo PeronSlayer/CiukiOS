@@ -20,9 +20,12 @@ int ata_addin_limit(struct ata_chipset *s, unsigned unit, const uint8_t *id, int
     if(!s->prepared) {s->reason="addin_not_prepared";return -1;}
     if(s->family==ATA_CHIP_PDC_NEW && unit && mode>5) mode=5;
     if(s->family>=ATA_CHIP_HPT36) {
-        /* SATA bridges are a different qualification target. */
-        unsigned w76=fs_rd16(id+152);
-        if(w76 && w76!=0xffff) {s->reason="highpoint_sata_bridge";return -1;}
+        /* Linux v6.12 hpt372_filter/hpt372n_filter: the Marvell bridge
+         * cannot use UDMA1/2/3 (or MWDMA, which this adapter never selects).
+         * HPT370/370A and HPT366 do not carry that operation. */
+        bool bridge_filter=s->pci->device==5 || s->pci->device==8 || s->pci->device==9 ||
+            (s->pci->device==4 && s->pci->revision>=5);
+        if(bridge_filter && ata_identify_is_sata(id) && mode>=1 && mode<=3) mode=0;
         if((s->family==ATA_CHIP_HPT36 || (s->pci->device==4 && s->pci->revision==3)) && hpt_model(id,hpt_bad33)) {
             s->reason="highpoint_drive_erratum";return -1;
         }

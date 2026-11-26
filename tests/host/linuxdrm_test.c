@@ -41,6 +41,7 @@ int ciuki_run_xarray(void);
 int ciuki_run_dmabuf(unsigned *refused);
 const char *ciuki_dmabuf_filter(void);
 int ciuki_adapter_tests(struct linuxdrm_device *);
+int ciuki_test_kmod_callbacks(void);
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 
@@ -54,6 +55,8 @@ static void p_free(void *c, void *p) { (void)c; free(p); }
 static linuxdrm_u64 p_now(void *c) { (void)c; return clock_ns; }
 static void p_delay(void *c, unsigned us) { (void)c; clock_ns += us * 1000ull; }
 static void p_step(void *c) { (void)c; clock_ns += 50000; steps++; ciuki_test_gpu_step(); }
+static unsigned owner_steps;
+static void owner_step(void *c) { CHECK(c == &owner_steps); owner_steps++; p_step(NULL); }
 static void p_log(void *c, const char *line)
 {
     (void)c;
@@ -177,9 +180,12 @@ static void bind_refusals(void)
 static void generic_device(void)
 {
     struct linuxdrm_owner owner = { .size = sizeof(owner), .name = "0000:01:00.0", .vendor = 0x1234, .device = 0x5678,
-                                    .vram_first = 1u << 20, .vram_bytes = 8u << 20 };
+                                    .vram_first = 1u << 20, .vram_bytes = 8u << 20,
+                                    .step = owner_step, .step_ctx = &owner_steps };
     uint64_t live0 = stats().allocations_live;
     CHECK(!linuxdrm_bind(&ciuki_test_module, &owner, &dev) && dev && linuxdrm_bound() == dev);
+    unsigned before_steps = owner_steps;
+    CHECK(!linuxdrm_poll(dev) && owner_steps > before_steps);
     struct linuxdrm_device *other;
     CHECK(linuxdrm_bind(&ciuki_test_module, &owner, &other) == -16);
     CHECK(linuxdrm_owner_of(dev)->vram_bytes == 8u << 20 && linuxdrm_drm_device(dev));
@@ -418,6 +424,7 @@ static void hang_path(void)
     uint64_t t0 = clock_ns;
     CHECK(XIOCTL(f, DRM_IOCTL_CIUKITEST_HANG, wa) == -110);
     uint64_t waited = clock_ns - t0;
+    if (!(waited >= 10000000000ull && waited < 11000000000ull)) fprintf(stderr,"hung fence wait: actual=%llu ns\n",(unsigned long long)waited);
     CHECK(waited >= 10000000000ull && waited < 11000000000ull);
     struct linuxdrm_stats st = stats();
     CHECK(st.hangs == 1 && linuxdrm_quarantined(dev) && strstr(last_log, "hung wait"));
@@ -433,6 +440,13 @@ int main(int argc, char **argv)
     CHECK(linuxdrm_bind(&ciuki_test_module, &(struct linuxdrm_owner){ .size = sizeof(struct linuxdrm_owner) }, &dev) == -19);
     CHECK(!linuxdrm_init(&platform));
     CHECK(linuxdrm_init(&platform) == -16);
+    int callback_result=ciuki_test_kmod_callbacks();
+    if(callback_result)fprintf(stderr,"callback scan failed at line %d\n",-callback_result);
+    CHECK(!callback_result);
+    /* The new completion tests advance two 50 us steps. Align this fake
+     * clock to a jiffy before the existing exact 10 s hang measurement. */
+    clock_ns=(clock_ns+999999)/1000000*1000000;
+    puts("layer callbacks: queued/active scans, sync cancellation, no-rearm shutdown, device lifetime PASS");
     if (!strcmp(mode, "main")) {
         upstream_suites();
         bind_refusals();

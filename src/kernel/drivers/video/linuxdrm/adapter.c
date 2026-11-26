@@ -87,7 +87,7 @@ static unsigned ld_in(const void *p, uint32_t lo, uint32_t hi)
  * [lo, hi). Only addresses are compared; no record of a module is read. */
 unsigned linuxdrm_references(uint32_t lo, uint32_t hi)
 {
-    unsigned n = ld_in(registered, lo, hi);
+    unsigned n = ld_in(registered, lo, hi) + linuxdrm_layer_references(lo,hi);
     for (const struct linuxdrm_ciuki_map *m = maps; m; m = m->next)
         n += ld_in(m->cookie, lo, hi) + ld_in(m->space, lo, hi) + (m->client ? ld_in(m->client->owner, lo, hi) : 0);
     return n;
@@ -315,7 +315,9 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     c->owner = o;
     c->service = s;
     c->lease = *info;
-    e = linuxdrm_open(o->device, 0, 0, &c->file);
+    /* Render clients are authenticated by the render node. linuxdrm_open
+     * falls back to primary only for drivers without DRIVER_RENDER. */
+    e = linuxdrm_open(o->device, 0, 1, &c->file);
     if (e) { s->host.free(s->host.ctx, c); return e; }
     *priv = c;
     return 0;

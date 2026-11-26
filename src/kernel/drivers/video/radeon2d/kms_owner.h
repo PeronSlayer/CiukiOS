@@ -68,6 +68,7 @@ struct radeon_kms_vram_grant {
     void (*io_unmap)(void *ctx, void *address, unsigned int bytes);
 };
 struct radeon_kms_backend_host {
+    int (*firmware_restore)(void *ctx, const unsigned int scratch[8]);
     void *ctx;
     struct radeon_engine *engine;          /* radeon2d's active engine (registers, scanout, quarantine) */
     uint32_t generation;                   /* the scanout generation the 2D owner serves */
@@ -112,6 +113,11 @@ struct radeon_kms_backend_host {
     /* Round 8 (appended): the function's subsystem IDs (pci_func sub_vendor,
      * sub_device), for upstream's AGP-mode quirk list (radeon_agp.c 275-286). */
     unsigned int subsystem_vendor, subsystem_device;
+    /* D27: SYSTEM_AGP_* policy; separate durable bring-up attempt. NULL
+     * marker is for model callers predating this interface. */
+    unsigned int agp_mode;
+    int (*agp_marker)(void *ctx, bool clear, bool *previous);
+    int (*agp_fallback)(void *ctx);
 };
 
 /* After radeon2d's activation of a start: replaces the previous start's

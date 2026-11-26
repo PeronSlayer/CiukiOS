@@ -62,7 +62,7 @@ void xf86CrtcSetSizeRange(ScrnInfoPtr s, int minw, int minh, int maxw, int maxh)
 xf86CrtcPtr xf86CrtcCreate(ScrnInfoPtr s, const xf86CrtcFuncsRec *f)
 {
     xf86CrtcConfigPtr c = config_for(s);
-    if (!c || !f || c->num_crtc >= LIMIT) return NULL;
+    if (!c || !f || (s->pScreen && s->pScreen->randr_private) || c->num_crtc >= LIMIT) return NULL;
     xf86CrtcPtr crtc = xcalloc(1, sizeof(*crtc));
     if (!crtc) return NULL;
     crtc->gamma_size = 256;
@@ -75,7 +75,6 @@ xf86CrtcPtr xf86CrtcCreate(ScrnInfoPtr s, const xf86CrtcFuncsRec *f)
     for (int i = 0; i < 256; i++)
         crtc->gamma_red[i] = crtc->gamma_green[i] = crtc->gamma_blue[i] = (CARD16)(i * 257);
     crtc->version = XF86_CRTC_VERSION; crtc->scrn = s; crtc->funcs = f;
-    crtc->randr_crtc = crtc; /* RRCrtcGammaSet below resolves it (no RandR objects) */
     crtc->rotation = crtc->desiredRotation = RR_Rotate_0;
     for (int i = 0; i < 3; i++) {
         crtc->crtc_to_framebuffer.matrix[i][i] = 1 << 16;
@@ -93,6 +92,8 @@ void xf86CrtcDestroy(xf86CrtcPtr crtc)
     int index;
     for (index = 0; index < c->num_crtc && c->crtc[index] != crtc; index++) {}
     if (index == c->num_crtc) return;
+    xddx_randr_detach(crtc->scrn->pScreen);
+    xddx_cursors_detach(crtc->scrn);
     if (crtc->funcs->destroy) crtc->funcs->destroy(crtc);
     for (int o = 0; o < c->num_output; o++)
         if (c->output[o]->crtc == crtc) c->output[o]->crtc = NULL;
@@ -114,6 +115,7 @@ Bool xf86CrtcInUse(xf86CrtcPtr crtc)
 }
 xf86OutputPtr xf86OutputCreate(ScrnInfoPtr s, const xf86OutputFuncsRec *f, const char *name)
 {
+    if (s && s->pScreen && s->pScreen->randr_private) return NULL;
     xf86CrtcConfigPtr c = config_for(s);
     if (!c || !f || !name || strlen(name) > 255 || c->num_output >= LIMIT) return NULL;
     xf86OutputPtr o = xcalloc(1, sizeof(*o) + strlen(name) + 1);
@@ -130,6 +132,7 @@ xf86OutputPtr xf86OutputCreate(ScrnInfoPtr s, const xf86OutputFuncsRec *f, const
 }
 void xf86OutputDestroy(xf86OutputPtr o)
 {
+    if (o) xddx_randr_detach(o->scrn->pScreen);
     if (!o) return;
     xf86CrtcConfigPtr c = config_for(o->scrn);
     if (!c) return;
@@ -248,6 +251,7 @@ done:
         crtc->mode = saved; crtc->x = sx; crtc->y = sy; crtc->rotation = sr;
         crtc->active = active; crtc->enabled = enabled;
     }
+    if (ok) xddx_randr_notify(crtc->scrn);
     xfree(adjusted->name); xfree(adjusted);
     return ok;
 }
@@ -383,26 +387,8 @@ Bool xf86SetSingleMode(ScrnInfoPtr s, DisplayModePtr mode, Rotation rotation)
 void xf86ValidateModesUserConfig(ScrnInfoPtr s, DisplayModePtr modes) { (void)s; (void)modes; }
 Bool xf86SetDesiredModes(ScrnInfoPtr s) { return xf86SetSingleMode(s,s->currentMode,RR_Rotate_0); }
 Bool xf86RandR12PreInit(ScrnInfoPtr s) { return config_for(s)!=NULL; }
-int xf86CrtcScreenInit(ScreenPtr s) { return config_for(xf86Screens[s->myNum])!=NULL; }
 Bool xf86DiDGAInit(ScreenPtr s, unsigned long address) { (void)s; (void)address; return FALSE; }
-/* Cursor multiplexer, xf86Cursors.c: server bitmap conversion remains in
- * xddx_cursor_image; each enabled CRTC executes its driver's callbacks. */
-#define CURSOR_EACH(s, call) do { xf86CrtcConfigPtr c=config_for(s); if(c) for(int i=0;i<c->num_crtc;i++) \
-    if(c->crtc[i]->enabled) { xf86CrtcPtr crtc=c->crtc[i]; call; } } while(0)
-static void cursor_show(ScrnInfoPtr s) { CURSOR_EACH(s,crtc->funcs->show_cursor(crtc)); }
-static void cursor_hide(ScrnInfoPtr s) { CURSOR_EACH(s,crtc->funcs->hide_cursor(crtc)); }
-static void cursor_colors(ScrnInfoPtr s,int bg,int fg) { CURSOR_EACH(s,crtc->funcs->set_cursor_colors(crtc,bg,fg)); }
-static void cursor_position(ScrnInfoPtr s,int x,int y) { CURSOR_EACH(s,crtc->funcs->set_cursor_position(crtc,x-crtc->x,y-crtc->y)); }
-static void cursor_image(ScrnInfoPtr s,unsigned char *bits) { CURSOR_EACH(s,crtc->funcs->load_cursor_image(crtc,bits)); }
-Bool xf86_cursors_init(ScreenPtr s,int w,int h,int flags)
-{
-    xf86CursorInfoPtr i=xf86CreateCursorInfoRec(); if(!i)return FALSE;
-    i->MaxWidth=w; i->MaxHeight=h; i->Flags=flags;
-    i->ShowCursor=cursor_show; i->HideCursor=cursor_hide; i->SetCursorColors=cursor_colors;
-    i->SetCursorPosition=cursor_position; i->LoadCursorImage=cursor_image;
-    if(!xf86InitCursor(s,i)){xf86DestroyCursorInfoRec(i);return FALSE;}
-    return TRUE;
-}
+/* CRTC cursor multiplexing and retained uploads: cursors.c, one shared implementation. */
 /* Linux fbdev is deliberately absent, like an X server without that module.
  * These entry points may only be used after a successful fbdevHWInit. */
 static void absent(void) { if(xddx_current && !xddx_current->fault)xddx_current->fault="fbdev_module_absent"; }
@@ -425,7 +411,5 @@ xf86ValidModeProc *fbdevHWValidModeWeak(void){return NULL;}
 void fbdevHWUseBuildinMode(ScrnInfoPtr s){absent();}
 xf86LeaveVTProc *fbdevHWLeaveVTWeak(void){return NULL;}
 
-Bool RRCrtcGammaSet(RRCrtcPtr r, CARD16 *red, CARD16 *green, CARD16 *blue)
-{ xf86CrtcPtr c=r; if(!c || !c->funcs->gamma_set)return FALSE; c->funcs->gamma_set(c,red,green,blue,256); return TRUE; }
 /* GetScratchPixmapHeader/FreeScratchPixmapHeader: the pinned dix/pixmap.c
  * (native_pixmap.c, fx-ddxintel) replaces the fx-ddxr128 stand-ins. */

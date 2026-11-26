@@ -34,6 +34,31 @@ static gen_t last_gen;
 static bool propagating;
 /* f1-98: tasks with a reservation dependency (task.depends_on), unordered. */
 static struct task *dependents;
+/* Sleeping locks and wait queues retain storage until their last user leaves.
+ * The global lists, unlike copied lock-order diagnostics, are live references.
+ * UP: the module fence and this IRQ-masked walk exclude concurrent entries. */
+unsigned ksync_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t f = irq_save();
+    for (const struct kmutex *m = held; m; m = m->held_next)
+        n += ksync_addr_in((uintptr_t)m, lo, hi) ||
+             ksync_addr_in((uintptr_t)m->name, lo, hi) ||
+             ksync_addr_in(m->site, lo, hi);
+    for (const struct kwaiter *w = waiters; w; w = w->all_next)
+        n += ksync_addr_in((uintptr_t)w->queue, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->cond, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->arg, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->ticket, lo, hi);
+    for (const struct kwait *q = owned_queues; q; q = q->owned_next)
+        n += ksync_addr_in((uintptr_t)q, lo, hi) ||
+             ksync_addr_in((uintptr_t)q->owner_died, lo, hi) ||
+             ksync_addr_in((uintptr_t)q->ticket_cancelled, lo, hi);
+    for (const struct task *t = dependents; t; t = t->depend_next)
+        n += ksync_addr_in((uintptr_t)t->depend_object, lo, hi);
+    irq_restore(f);
+    return n;
+}
 static void donation_scan_charge(void)
 { if (g_current && g_current->cost) g_current->cost->donation_scans++; }
 

@@ -19,6 +19,10 @@
     "newlib/libm/common/s_scalbn.c",
     "newlib/libm/common/s_copysign.c",
     "newlib/libm/common/s_rint.c",
-    "COPYING.NEWLIB"
+    "COPYING.NEWLIB",
+    "newlib/libm/math/s_ceil.c",
+    "newlib/libm/math/e_fmod.c",
+    "newlib/libm/math/sf_frexp.c",
+    "newlib/libm/common/s_lrint.c"
   ]
 }

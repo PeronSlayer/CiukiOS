@@ -146,7 +146,7 @@ void ksync_depend_revoke(struct task *owner, const void *object) __attribute__((
  * handler. A NULL replacement revokes them; cycle-closing edges are dropped. */
 void ksync_depend_retarget(struct task *owner, struct task *replacement,
                            const void *object) __attribute__((weak));
-void kmutex_init(struct kmutex *m);
+CKM_EXPORT void kmutex_init(struct kmutex *m);
 /* A named class for lock-order records; same mutex semantics. */
 static inline void kmutex_init_named(struct kmutex *m, const char *name)
 { kmutex_init(m); m->name = name; }
@@ -182,9 +182,9 @@ static inline bool kmutex_order_conflict(const struct kmutex *held, const struct
 struct ksync_order_stats { uint32_t violations, pairs, dropped; };
 extern bool ksync_order_fatal;
 void ksync_order_snapshot(struct ksync_order_stats *out);
-void kmutex_lock(struct kmutex *m);
-bool kmutex_lock_until(struct kmutex *m, uint64_t deadline_ticks);
-void kmutex_unlock(struct kmutex *m);
+CKM_EXPORT_RETAINS(ksync, kmutex_unlock) void kmutex_lock(struct kmutex *m);
+CKM_EXPORT_RETAINS(ksync, kmutex_unlock) bool kmutex_lock_until(struct kmutex *m, uint64_t deadline_ticks);
+CKM_EXPORT void kmutex_unlock(struct kmutex *m);
 void ksync_task_exit(struct task *t);
 
 /* Deadlines are modulo 2^64, less than 2^63 ticks into the future; zero is

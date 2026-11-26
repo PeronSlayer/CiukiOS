@@ -37,8 +37,8 @@
 #define CKM_ATTEMPT_FILE_BYTES 36u
 #define CKM_ATTEMPT_FILES 3u           /* == DISPLAY_ATTEMPT_FILES */
 #define CKM_VERSION_NAME_BYTES 60u     /* .ckm.versions record name field */
-enum ckm_class { CKM_DISPLAY = 1, CKM_AUDIO = 2, CKM_NET = 3 };
-#define CKM_CLASSES 4u                 /* class values are 1..3 */
+enum ckm_class { CKM_DISPLAY = 1, CKM_AUDIO = 2, CKM_NET = 3, CKM_ADDIN = 4 };
+#define CKM_CLASSES 5u                 /* kernel-private provider classes */
 
 struct ckm_provider {
     uint32_t class;                 /* equals the module's class */
@@ -498,6 +498,7 @@ CKM_EXPORT_AS(pmm_free) void kmod_checked_pmm_free(uint32_t phys);
  * its checked frees. `kind` names the table in records. */
 unsigned irq_chain_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned ktimer_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned ksync_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned task_references(uint32_t lo, uint32_t hi) __attribute__((weak));   /* entry, arg, control block, stack */
 unsigned task_stack_references(uint32_t lo, uint32_t hi) __attribute__((weak));   /* saved EIP / EBP chain in text */
 unsigned kwork_references(uint32_t lo, uint32_t hi) __attribute__((weak));

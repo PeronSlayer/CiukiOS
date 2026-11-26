@@ -1,5 +1,28 @@
 # xorg-server 1.7.7 files vendored for the DDX ports: changes to upstream
 
+## MGA continuation on the unified server
+
+No pristine server file changes. The one native vocabulary adds
+`PictTransformPtr` and filter indices `PictFilterNearest=0`,
+`PictFilterBilinear=1` from 1.7.7 `render/picturestr.h` (57, 200-201).
+`xddx/xserver.c` registers the already built EXA service through
+`xf86LoadSubModule` as well as `LoadSubModule`. `xddx/exa.c` adds resident,
+locked-only `exaOffscreenAlloc`/`exaOffscreenFree` over the driver's byte
+interval, matching the allocation/alignment, explicit free and teardown-save
+contracts of `exa/exa_offscreen.c`; unavailable space or unlocked/migratable
+pixmaps return NULL. No eviction/migration/Render implementation is claimed.
+The original declarations/records remain in pristine `include/exa.h`.
+The MGA and common EXA tests cover non-power-of-two alignment, reuse, bounds,
+OOM, callback ordering and cleanup. Server code remains linked once.
+
+Round 6 adds no pristine changes: the native XAA scanline dispatcher sends
+device buffers through checked dword MMIO writes in both single- and multi-
+aperture profiles; RAM scratch remains ordinary memory. The native
+`XAAMoveDWORDS` uses that same service for the original MGA driver's
+indirect uploads. FIFO and blit splitting stay in the driver. The board
+model verifies bit order, clipping, partial-byte/stride padding, rebinds and
+direct/indirect/split transfers; EXA keeps explicit unsupported responses.
+
 ## Native multi-aperture and NV03 additions
 
 The pristine inventory additionally imports `hw/xfree86/i2c/xf86i2c.c` and
@@ -690,3 +713,351 @@ include/xddx.h` `struct xddx_hooks`), because the kernel now links one server
 for every native port (`xddx/build.py` `link_ports`, `docs/design/xddx.md`).
 The server is compiled with the default `xorg-server.h` configuration
 (`RENDER`, `PANORAMIX`; `include/cursor.h` 57-60 then defines `ARGB_CURSOR`).
+
+## Native optional services after Radeon unification
+
+The incoming unified server remains authoritative. These selected original
+helpers add its absent timer, I2C media, DRI record and XvMC record services
+once; CRTC, regions, DDC, EXA and pixmap implementations are not duplicated.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| U0 | xf86Modes.c | Select whole utility definitions with source locations |
+| O1 | `WaitFor.c` | Allocate a zeroed timer record, including its native owner field. |
+| O3 | `WaitFor.c` | Capture the allocation owner when TimerSet creates a record. Rearming keeps the original owner, matching the tracked heap block and preventing detach/free mismatches across screens. |
+| O4 | `WaitFor.c` | An already-expired absolute timer's positive callback result is a new relative delay: recompute expires/delta before insertion. Upstream otherwise requeues the old past deadline. |
+| O5 | `WaitFor.c` | DoTimer runs callbacks under their captured allocation owner. |
+| O6 | `WaitFor.c` | Restore the caller's allocation owner after callback/rearm. |
+| O7 | `WaitFor.c` | TimerForceOld also invokes the old callback under its captured owner and restores the caller's context. |
+| O8 | `WaitFor.c` | An immediately expired absolute callback also runs under the timer's retained allocation owner. |
+| T1 | `fi1236.c` | Use tracked xstrdup, and free the device on name allocation failure. |
+| T2 | `fi1236.c` | Free the allocated name when detection gets a NACK. |
+| T3 | `fi1236.c` | Free the allocated name when device registration fails. |
+| T4 | `msp3430.c` | Use tracked xstrdup and check name allocation failure. Existing NACK/registration cleanup is retained. |
+| T5 | `fi1236.c` | Bound the MT2032 XOK loop by 16 iterations (at most 480 ms across both upstream 15 ms waits per iteration), latch the existing fault and return. A device returning XOK=0/XOGC=0 forever otherwise hangs the kernel. No success is fabricated. |
+| T6 | `fi1236.c` | Clear afc_timer_installed if scheduling the AFC callback fails. |
+| T7 | `msp3430.c` | Initialize the two-byte read buffer, so a NACK cannot feed uninitialized data into chip classification. |
+| T8 | `tda9885.c` | Return on a failed status transfer, preserving the previous decoded status. |
+| L1 | dri.c | Leave native info-record X tree wrapper defaults unset while the full DRI context/drawable/GLX provider is absent. |
+| L2 | dri.c | Make owned info-record destruction accept NULL for repeated refusal cleanup. |
+
+The shared CRTC multiplexer now uses the checked pinned cursor selection
+once, replacing its former mono-only callbacks (H1-H7). Cursor and CursorBits
+remain the unified server records.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| H1 | xf86Cursors.c | Use the native retained mono snapshot for recolour, rather than X cursor private storage. |
+| H2 | xf86Cursors.c | Use the exact identity-coordinate branch; native preflight rejects transforms. |
+| H3 | xf86Cursors.c | Remove unused transform-only local variables. |
+| H4 | xf86Cursors.c | Rename colour dispatch core; native wrapper retains colours. |
+| H5 | xf86Cursors.c | Rename hide dispatch core for native VT/fault preflight. |
+| H6 | xf86Cursors.c | Rename show dispatch core for native VT/fault preflight. |
+| H7 | xf86Cursors.c | Rename position dispatch core; native wrapper retains position. |
+| H8 | xf86Cursors.c | Rename mono image dispatch core; native wrapper snapshots the source. |
+| H9 | xf86Cursors.c | Rename ARGB image dispatch core; native wrapper snapshots the borrowed view. |
+| H10 | xf86Cursors.c | Rename initialization core; native wrapper handles allocation/registration rollback. |
+| H11 | xf86Cursors.c | Replace the X mono cursor-resource callback with borrowed native dimension/VT/fault preflight. |
+| H12 | xf86Cursors.c | Replace the X ARGB cursor-resource callback with borrowed native dimension/VT/fault/ARGB-head preflight. |
+| H13 | xf86Cursors.c | Respect cursor_on when positioning; never expose a hidden native cursor. |
+| H14 | xf86Cursors.c | Stop ARGB upload helpers at a fault (two sites). |
+| H15 | xf86Cursors.c | Stop colour programming at a fault. |
+| H16 | xf86Cursors.c | Do not mark a failed hide as completed. |
+| H17 | xf86Cursors.c | Do not mark a failed show as completed. |
+| H18 | xf86Cursors.c | Stop positioning before showing after a fault. |
+| H19 | xf86Cursors.c | Stop mono upload at a fault. |
+| H20 | xf86Cursors.c | Stop all six head-dispatch loops after a latched fault. |
+| H22 | xf86Cursors.c | Remove the now-unused X screen local from colour dispatch. |
+| H23 | xf86Cursors.c | Record successful ARGB uploads as ARGB; recolour must not alter their mono palette. |
+
+## Native RandR records on the unified CRTC objects
+
+Q1-Q28 retain the previously reviewed property/gamma adaptations under
+unique IDs (the native VGA view already uses N1). Only record operations
+are added; the unified crtc.c mode transaction is preserved.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| Q1 | rrproperty.c | Remove the three X protocol event temporaries. |
+| Q2 | rrproperty.c | Both property-delete event sites increment the native output serial. |
+| Q3 | rrproperty.c | Property-change notification increments the native output serial. |
+| Q4 | rrproperty.c | Remove the second free of valid_values in the pinned destructor. |
+| Q5 | rrproperty.c | Delete-all uses the complete destructor, including metadata; clear the list/pending flag. |
+| Q6 | rrproperty.c | Get uses the native callback bridge instead of X server screen-private state. |
+| Q7 | rrproperty.c | Change uses the native callback bridge instead of X server screen-private state. |
+| Q8 | rrproperty.c | Forward get-property to the native xf86Output callback. |
+| Q9 | rrproperty.c | Forward pending changes to the native set-property callback. |
+| Q10 | rrproperty.c | Free newly created metadata when a driver rejects a pending value. |
+| Q11 | rrproperty.c | Validate formats, operation, input pointer and bounded length before allocation/copy. |
+| Q12 | rrproperty.c | Bound the combined append/prepend size before integer narrowing/allocation. |
+| Q13 | rrproperty.c | Store total item count after append/prepend. |
+| Q14 | rrproperty.c | Prepend places old data after the new items, not after the old item count. |
+| Q15 | rrproperty.c | Compare all bytes of pending/current values, accounting for 16/32-bit format. |
+| Q16 | rrproperty.c | Validate metadata count, pointer and paired ranges before creating a property. |
+| Q17 | rrproperty.c | Free new metadata when valid-value allocation fails. |
+| Q18 | rrproperty.c | Keep pending properties dirty after a failed commit, so retry remains possible. |
+| Q19 | rrproperty.c | NULL output query returns no property. |
+| Q20 | rrproperty.c | Equal empty properties do not pass NULL buffers to memcmp. |
+| Q21 | randr.c | First-output lookup returns NULL without a native screen registry. |
+| Q22 | rrcrtc.c | Validate gamma ramp pointers and count (1..65536) before copies. |
+| Q23 | rrcrtc.c | Missing native registry/gamma callback refuses the operation. |
+| Q24 | rrcrtc.c | A driver fault latch propagates failure after gamma dispatch. |
+| Q25 | xf86RandR12.c | Missing native CRTC refuses gamma dispatch. |
+| Q26 | xf86RandR12.c | Reallocate for the new ramp size, fixing the old-size allocation before a larger copy. |
+| Q27 | xf86RandR12.c | Green plane starts after the new red ramp. |
+| Q28 | xf86RandR12.c | Blue plane starts after the new green ramp. |
+
+## Damage and packed shadow on the unified pixmaps
+
+These checked selections replace the old refusal placeholders. The native
+transaction wrappers use the existing MI/pixman core, not another copy of it.
+Pixmap deletion detaches consumers before freeing private storage.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| W3 | shpacked.c | Read base/stride/bpp from the validated native pixmap rather than the X fb drawable macro. |
+| W4 | shpacked.c | Stop and latch fault on refused, faulted, unaligned or non-whole-word/empty window spans; prevent a zero-progress loop. |
+| W5 | damage.c | Suppress each of the four report callbacks after failed region accumulation. |
+| W6 | shpacked.c | Rename the packed-copy definition to a private core; the public native entry validates registration/VT/geometry. |
+
+| H24 | Allocate packed mono scratch for exclusively mono native CRTC heads; retain the original ARGB capacity for ARGB uploads or mono-to-ARGB conversion. | The native boundary already refuses rotation/transforms. This avoids paying for two ARGB buffers in a mono-only driver without changing its arena limit or register sequences. Retained ARGB snapshots are allocated only when the ARGB callback is registered. |
+
+Additional native bindings (no pristine input changes): read-only streams
+and checked integer option parsing are io.c, timers/owner cleanup are timers.c,
+and peripheral modules are media.c. CRTC cursor and RandR records attach once
+to the unified crtc.c objects; original mode transactions and EDID algorithms
+remain in that unit and monitor.c/ddc.c. Q1-Q28 uniquely name the prior RandR
+adaptations. The complete earlier CRTC/I2C/EDID server duplicate in extended.c,
+and the disconnected initial.c/dga.c/video.c/libm.c bodies, are retired.
+The generator no longer retains stale views from those duplicate compositions.
+E1 also selects the complete unmodified xf86ModeBandwidth definition.
+
+Borrowed EDID copy/clone helpers are in edid.c. Damage and packed-shadow are
+owned registrations over the existing MI/pixman implementation; regions.c is
+only a failure-atomic wrapper and no longer includes another pixman .c file.
+Native CPU/scratch pixmap deletion detaches damage/shadow consumers before
+storage is reused/freed (ciuki/generate.py). The same generator appends a
+nonallocating xddx_lookup_private helper to native_privates.c; EXA stores its
+borrowed payload in an owned DIX private record, with current-instance and
+tracked-pixmap checks. This supplies no BO allocation, migration or DRM lease.
+Subpixel order is native screen metadata only. Every accepted PCI byte write
+uses the existing platform's checked masked-update callback; failures latch
+an owner fault and further byte writes are refused. No new panic path exists.
+
+| E11 | Remove the trailing blank in the CVT documentary microseconds comment when generating the UTF-8 compilation view. | Keeps the generated diff whitespace-clean; no algorithm or pristine input changes. |
+
+## fx-ddxmga round 7: native XAA scanline images (no view change)
+
+The one native server dispatches registered scanline image callbacks using
+the pinned 1.7.7 `xaaImage.c:XAAWritePixmapScanline` contract. Buffer-index
+rotation, a pointer reread per row and final synchronization remain shared.
+Unaligned native input is staged bytewise with zero dword padding without
+reading past its final pixel. Device buffers use checked 32-bit MMIO in both
+aperture profiles; RAM buffers use ordinary writes. Honor `NO_GXCOPY` and
+`GXCOPY_ONLY` before calling the selected direct or scanline callback family.
+This adds no upstream source, compilation view or public ABI changes and no
+X GC or EXA migration implementation. Host tests check callback order,
+rotated/replaced buffers, tails, device transfers and fault suppression.
+
+## fx-ddxmga round 8: native resident EXA uploads (no view change)
+
+The shared native image service dispatches the existing UploadToScreen
+callback on the resident screen pixmap for GXcopy/full planemask, following
+pinned 1.7.7 exa_accel.c:exaDoPutImage. Source span/address and signed pitch
+checks precede dispatch; missing/refused callbacks return unsupported, faults
+take precedence and success uses the existing synchronous mark/wait path.
+The existing pristine exa.h callback layout is unchanged. This supplies no
+pixmap migration, X GC or software-success placeholder. Shared host tests
+exercise ordering, callback refusal/faults and rejected inputs.
+
+## Intel continuation on the unified server: CPU bit engines
+
+The retained `xorg-server-1.7.7.tar.bz2` has SHA-256
+`54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff`.
+The shared generator checks this archive separately from the extracted
+file inventory; it excludes only this exact archive name from source paths.
+Eight additional pristine files are in the same inventory: `fb/fb.h`,
+`fb/fbrop.h`, and complete `fbsolid.c`, `fbblt.c`, `fbbltone.c`, `fbtile.c`,
+`fbstipple.c`, `fbutil.c`. Their original notices are retained.
+
+- `native_fbbits.h` selects fb.h's complete bit-engine vocabulary before
+  the dash/GC/server definitions, plus FbPowerOfTwo/FbEvenTile/FbEvenStip
+  and the verbatim prototypes for all imported engines. Replace includes
+  with the shared `xddx.h`, use a private include guard, select 32-bit
+  bitmap padding and four-byte glyph padding for the native little-endian
+  profile, and supply the usual positive-modulus macro. `native_fbrop.h`
+  is byte-identical to fbrop.h. There is no replacement ROP table/algorithm.
+- All six C views change only `#include "fb.h"` to `native_fbbits.h`,
+  except fbblt: its two MEMCPY_WRAPPED calls become memmove. A forward copy
+  can have an overlapping source above/right of its destination while
+  reverse is FALSE. The original memcpy spelling violates C's aliasing
+  contract; memmove retains the intended source bytes. Both directions and
+  all masks/ROPs are checked against an independent snapshot oracle.
+- All six views compile as separate translation units, once in the shared
+  server. No .c-including library or external pixman dependency is added.
+  The private xddx_objects.h now uses the same FB word vocabulary instead
+  of redeclaring FbBits/FB_MASK/FB_SHIFT.
+
+Native `xddx/fb.c` validates storage/bounds/format and invokes these original
+engines; it does not replace their pixel algorithms. It uses the upstream
+generic odd-tile/odd-stipple path for unpadded borrowed sub-word patterns:
+GC validation's replicated word padding is not implied. It masks writes to
+the drawable depth, preserves row padding/other planes, normalizes pattern
+origins before arithmetic and refuses aliased patterns or copy aliases
+without a common base/stride. Framebuffer aliases additionally require the
+exact native view, active VT ownership, the driver's shared writes_allowed
+gate and successful engine synchronization (gate rechecked after the sync);
+the existing shadow damage hooks bracket writes. Fault, timeout, away or
+3D-borrowed states prevent writes. Recheck the gate after a pre-damage
+callback too. Resolve the active screen before cached inactive layouts:
+several cached headers can name the same aperture without gaining ownership.
+
+The two former no-op XVideo color-key entry points call the same shared
+GXcopy bitmap operation. This is the native equivalent of xf86xv.c's
+IncludeInferiors screen-pixmap fill. It has no root-window/GC cache and
+never translates/mutates the caller's clip. The Drawable variant accepts
+native pixmaps only; no window GC, XVideo client or UXA admission is claimed.
+
+
+## Shared GC rectangle/span dispatch (fx-ddxintel round 6)
+
+Three byte-pristine paths join the existing 1.7.7 archive inventory:
+`include/gcstruct.h` as `reference/gcstruct.h`, and `fb/fbfillrect.c`,
+`fb/fbfillsp.c` as `src/`. `ciuki/generate.py` writes their views:
+
+- `native_gcstruct.h`: preserve the original copyright, GCFuncs, GCOps
+  and complete GC declarations verbatim, replacing only the include/guard
+  preamble with the shared shim's existing vocabulary and the PixUnion
+  declaration from pinned `include/pixmap.h` (PixmapPtr / unsigned long).
+  The old reduced GC/GCOps shim is removed. The DIX privates view now
+  retains the actual GC devPrivates offset; window/cursor/colormap offsets
+  remain unavailable. Existing XAA fallback registration uses designated
+  members and the pinned DDXPointPtr PolyPoint signature.
+- `native_fbfillrect.c`, `native_fbfillsp.c`: replace `fb.h` with
+  `xddx_gc.h`; rename the two exported routines to the internal
+  `xddx_gc_raw_*` names and change their return type to int. Add a local
+  error variable and a final zero return. Replace both `fbFill` calls
+  in each routine with `xddx_gc_fill_box`, returning its error immediately.
+  No clipping/order/coordinate code is changed.
+
+`xddx/gc.c` provides the normal void FB symbols and checked errno-returning
+native entry points. It validates bounded batches, GC/depth, pixmap storage
+and pattern compatibility, intersects a temporary composite clip with
+storage bounds and dispatches clipped boxes to the single FB bitmap engine.
+The caller lends all GC/pattern/clip records synchronously; no record is
+retained or mutated. Tile pixels, all GX/plane masks and origins use the
+existing bitmap services. No GC/Window lifecycle or other GC operation is
+claimed. Unsupported/malformed calls through the void FB entry latch the
+existing server fault rather than returning fabricated success. No partial
+GC ops table is installed. All new C views are separate translation units;
+none includes another C file or adds another library/server instance.
+
+The strict MGA model also exposed a pre-existing shim type split: pinned
+`include/miscstruct.h:55` defines `DDXPointRec` as `xPoint`, whereas the
+native shim had two separate anonymous records with equal storage. Restore
+that exact alias so the complete GCOps PolyPoint signature agrees with
+MGA's original callback. Neither the layout nor the upstream MGA source is
+changed. The layout oracle also checks type compatibility explicitly.
+
+
+## Shared scratch GC/client clips (fx-ddxintel round 7)
+
+Import `mi/migc.c` byte-for-byte as `src/migc.c` from the retained original
+1.7.7 archive. `ciuki/generate.py` creates `native_migc.c` with its complete
+copyright, the unchanged `miDestroyGC` and `miDestroyClip` routines, and the
+pixmap branch of `miComputeCompositeClip` under the private int-returning
+`xddx_gc_raw_composite` name. Replace original includes with `xddx_gc.h`;
+add a pScreen local, a final zero return, NULL/broken-region allocation checks and checks
+of both REGION_INTERSECT return values. Preserve its clipping/origin logic.
+The Window branch and other routines are not selected: they require the
+actual Window/protocol services, not an extent-only substitute.
+
+`xddx/gcstate.c` supplies the private native boundary: per-screen tracked
+scratch GCs, default solid GXcopy values, cloning borrowed client regions
+or X rectangle arrays, independent clip copies, failure-atomic composite
+recomputation before every fill, and explicit/generation destruction of
+regions and DIX privates. Recompute on temporary GC state with local pixmap
+coordinates, so failed validation retains the old composite and client
+region bytes. Validate the full ordering enum and bounded rectangle count.
+Always canonicalize rectangle lists through CT_UNSORTED because native calls
+have no DIX VerifyRectOrder pass, including claimed YXBANDED input. Reject
+the shared broken-region OOM sentinel before copying into it.
+An empty client region remains distinct from no client clip. Normal borrowed
+GC fill callers remain synchronous and unchanged. The managed scratch API
+borrows patterns/fonts/dashes; it installs no GCOps/GCFuncs table and claims
+no complete protocol GC or Window dispatch. Cleanup runs before pixmaps in
+the stopped generation. There is one shared server/library, no included C
+file, no new panic path and no public SDK/syscall record change.
+
+## Shared bitmap client clips (fx-ddxintel round 8)
+
+The already byte-pristine `src/fbpixmap.c` also provides `fbPixmapToRegion`.
+`ciuki/generate.py` selects its complete ADDRECT macro and bitmap conversion
+routine, retaining the original copyright, into separately compiled
+`native_fbbitmap.c`. Replace includes with `xddx_fb.h`; rename the routine
+`xddx_fb_raw_bitmap_region`; check NULL/broken REGION_CREATE results and
+ADDRECT's miRectAlloc result, destroying temporary regions on failure.
+Remove fbPrepareAccess/fbFinishAccess (the checked wrapper performs shared
+access validation/synchronization before conversion) and the DEBUG-only
+FatalError block. Bit scans, run transitions, padding handling, extents and
+vertical coalescing remain unchanged. No new pristine import or source hash
+is needed: the whole original FB file was already retained and attested.
+
+`xddx/fb.c` validates local padded depth/bpp-1 storage and ownership before
+calling the converter; the checked API leaves the output untouched on error.
+The normal `fbPixmapToRegion` entry returns NULL on error, and fbScreenInit
+registers it as BitmapToRegion. `gcstate.c` snapshots borrowed bitmap clips
+into managed GC regions and replaces old state only on success. It neither
+changes source pixels/refcounts nor consumes a pixmap reference. NULL clears
+the clip; zero bits install an empty region. Complete protocol ChangeClip
+and other GC/Window operations remain unfinished. There is one shared
+server, no included C file, new panic or public SDK/syscall ABI change.
+
+## Radeon integration round 2: common vocabulary and provenance
+
+Retain every Radeon and incoming MGA/Intel source/adaptation entry. The
+shared EXA unit provides the existing tracked pixmap-private service and
+the resident locked allocator once. The shared DIX screen keeps both the
+Radeon metadata and BitmapToRegion callback; PictTransform has one definition.
+Nearest/bilinear indices and the pinned include/misc.h modulus macro live
+once in xddx_dix.h, consumed by both Render and FB. native_fbbits.h's generator
+no longer adds a second modulus definition; no FB algorithm changes.
+SHA256SUMS retains the exact source archive alongside the extracted inputs;
+the inventory verifier validates both without treating the archive as a
+member of its own original_paths mapping. All pristine inputs are unchanged.
+
+## Radeon/OpenChrome integration round 3
+
+Use the single pinned cursor selection in cursors.c rather than keeping a
+second native multiplexer in crtc.c. Its checked wrapper accepts 32/64 square
+geometries, snapshots exactly their realized byte count and rejects ARGB
+images exceeding the registered dimensions. Hidden reload leaves hardware
+untouched. Pure mono CRTCs keep their packed scratch allocation (H24).
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| H25 | xf86Cursors.c | Route the two mono-to-ARGB bit reads through a native helper that handles Interleave0 whole planes; all interleaved formats retain pinned get_bit decoding. |
+
+The presenter realizes format 0 as two whole planes, following pinned
+ramdac/xf86HWCurs.c:RealizeCursorInterleave0; xf86Cursors.c's conversion
+assumes interleaved rows. The helper selects the source/mask plane and its
+row stride before the unchanged bit-order decoding. It uses the registered
+height; pristine inputs remain untouched. Both incoming format/pixel tests
+and existing retained/mixed-head/fault tests remain mandatory.
+
+Retain the shared damage.c/shadow.c services (including the checked packed
+updater returned by shadowUpdatePackedWeak), not overlapping refusal stubs.
+Private file-backed mmap/munmap refuse with ENOSYS in the one per-instance
+xddx_errno_location slot; no hosted mmap/errno symbol is interposed.
+
+H11/H12 now register native UseHWCursor/ARGB predicates: no X resource
+reference is retained, but the presenter receives explicit refusal for
+unsupported dimensions, VT/fault state or rotated/transformed heads.
+Reload restores mono colours without a redundant ARGB conversion before
+replaying the one retained upload. The OpenChrome CRTC fixture supplies
+actual mode dimensions for the pinned viewport check.
+
+Detach clears the previous CRTC ARGB upload type so re-registering mono
+cursors restores hardware colours. The configuration audit's ARGB predicate
+exception uses the native callback name xddx_crtc_use_argb; other incoming
+exceptions refer to the retained pinned helper names.

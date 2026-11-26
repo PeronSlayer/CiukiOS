@@ -70,7 +70,7 @@ static void copy_text(char *out, unsigned size, const char *in)
 static void advance(void) { __atomic_add_fetch(&generation, 1, __ATOMIC_RELAXED); }
 uint32_t kmod_generation(void) { return __atomic_load_n(&generation, __ATOMIC_RELAXED); }
 static const char *class_name(uint32_t c)
-{ return c == CKM_DISPLAY ? "display" : c == CKM_AUDIO ? "audio" : c == CKM_NET ? "net" : "unknown"; }
+{ return c == CKM_DISPLAY ? "display" : c == CKM_AUDIO ? "audio" : c == CKM_NET ? "net" : c == CKM_ADDIN ? "addin" : "unknown"; }
 static void device_text(const struct kmod_device *d, char *out, unsigned size)
 {
     if (!d) { copy_text(out, size, "none"); return; }
@@ -305,6 +305,7 @@ static void scan_range(struct scan *s, uint32_t lo, uint32_t hi, unsigned class_
     if (lo >= hi) return;
     if (irq_chain_references) scan_add(s, "irq", irq_chain_references(lo, hi));
     if (ktimer_references) scan_add(s, "timer", ktimer_references(lo, hi));
+    if (ksync_references) scan_add(s, "sync", ksync_references(lo, hi));
     if (task_references) scan_add(s, "task", task_references(lo, hi));
     if (stacks && task_stack_references) scan_add(s, "stack", task_stack_references(lo, hi));
     if (kwork_references) scan_add(s, "work", kwork_references(lo, hi));
@@ -964,9 +965,24 @@ static int unbind_class(uint32_t cls, enum kmod_trigger trigger, struct kmod_err
     kmod_plat_lock();
     int e = 0;
     bool any = false;
+    /* Preflight every member before ending any binding. An unresolved
+     * pending/stopping/quarantined binding must never be bypassed by rebind. */
+    for (unsigned i=0;i<KMOD_BINDINGS_MAX;i++) {
+        struct binding *b=&bindings[i];
+        if (b->state==KMOD_B_FREE || b->state==KMOD_B_ENDED) continue;
+        uint32_t bcls=mrec(b->module)->class_id;
+        if (bcls!=cls && !(cls==CKM_DISPLAY && bcls==CKM_ADDIN)) continue;
+        if (b->state!=KMOD_B_BOUND) {
+            const char *why=b->state==KMOD_B_QUARANTINED ? "quarantined" : "binding_pending";
+            e=unbind_refused(b,"state",why,err,-EBUSY);
+            kmod_plat_unlock(); return e;
+        }
+    }
     for (unsigned i = 0; i < KMOD_BINDINGS_MAX && !e; i++) {
         struct binding *b = &bindings[i];
-        if (b->state != KMOD_B_BOUND || mrec(b->module)->class_id != cls) continue;
+        if (b->state != KMOD_B_BOUND) continue;
+        uint32_t bcls = mrec(b->module)->class_id;
+        if (bcls != cls && !(cls == CKM_DISPLAY && bcls == CKM_ADDIN)) continue;
         bool released = false;
         any = true;
         e = unbind_locked((struct kmod_binding){ i, b->generation }, trigger, err, &released);
@@ -1037,7 +1053,13 @@ int kmod_request_execute(uint32_t action, const struct kmod_device *dev, const c
             int e = unbind_class(cls, KMOD_TRIGGER_OVERRIDE, err);
             if (e && e != -ENODEV) return e;               /* a refusal: the binding stays (KM10.8) */
             __builtin_memset(err, 0, sizeof(*err));
-            return classes[cls]->rebind(dev, err);         /* selection runs again under the new profile */
+            e = classes[cls]->rebind(dev, err);           /* selection runs again under the new profile */
+            if (cls == CKM_DISPLAY && classes[CKM_ADDIN] && classes[CKM_ADDIN]->rebind) {
+                int addin = classes[CKM_ADDIN]->rebind(NULL, err);
+                if (!e && addin && addin != -ENODEV) e = addin;
+            }
+            if (!e) __builtin_memset(err, 0, sizeof(*err));
+            return e;
         }
         struct kmod_binding b = kmod_binding_of(dev);
         uint32_t cls = 0;

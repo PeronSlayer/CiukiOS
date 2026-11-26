@@ -240,8 +240,8 @@ static void run(void *arg)
  * (devices_control_target: legacy ports, USB devices, the SB16, ATAPI units)
  * is persisted and its built-in driver applies the setting at the next start
  * (the request completes with reason not_bound: Device Manager asks for a
- * restart, RK wrkc24_3.htm). -EACCES: a listed device that stays with a
- * boot-critical built-in driver; -ENODEV: no listed device has the id. */
+ * restart, RK wrkc24_3.htm), including boot-critical devices after the
+ * Windows 98 warning. -ENODEV: no listed device has the id. */
 static int device_lookup(uint32_t id, struct kmod_device *dev)
 {
     memset(dev, 0, sizeof(*dev));

@@ -7,6 +7,8 @@ typedef int64_t off_t;
 #define PROT_WRITE 2
 #define MAP_SHARED 1
 #define MAP_FAILED ((void *)-1)
-void *mmap(void *, size_t, int, int, int, off_t);
-int munmap(void *, size_t);
+void *xddx_mmap(void *, size_t, int, int, int, off_t);
+int xddx_munmap(void *, size_t);
+#define mmap xddx_mmap
+#define munmap xddx_munmap
 #endif

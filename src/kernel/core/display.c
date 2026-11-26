@@ -22,6 +22,8 @@ static uint32_t current_refresh_request;
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/selftest.h>
 #include <ciuki/session_events.h>
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_display_event   /* fx-integfix6 (DM12): 3D add-in boards */
 static const struct display_mode_provider *fullscreen_provider;
 static const struct display_mode_provider *present_provider;
 static struct fb_device present_previous;
@@ -1838,6 +1840,7 @@ int display_fullscreen_begin(uint16_t mode)
         if (!e && dos_video_mode(mode)) e=fullscreen_map(mode,info);
     }
     fullscreen_display=true; /* also brackets rollback of a partially set mode */
+    if (display_addin_display_event) display_addin_display_event(0,"dos"); /* fx-voodoo12: DOS full screen shows the VGA */
     screen_inhibition_changed();   /* fx-idlework2 */
     fullscreen_last_provider=native ? 1u : 2u;
     if (!e) fullscreen_refusal=0;

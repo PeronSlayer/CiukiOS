@@ -3435,3 +3435,74 @@ Device Manager query lists:
   Manager asks for a restart). No class code runs for it.
 - **ISA PnP devices** get the same path when the ISA PnP bus service and its
   audio modules arrive (K3).
+
+## 14. Amendment: integration after K2
+
+The final integration section of `fx-kmod.md` supersedes the earlier
+boot-critical Device Manager exclusion and admits the i740 glue and the
+narrow historical ViRGE verifier to their modules. Research and decisions
+are in `docs/validation/fx-kmod-integration.md`.
+
+- `VOODOO.CKM` contains the Voodoo Graphics/Voodoo2 hardware owner, verifier
+  and binding. Add-in boards use the kernel-private `CKM_ADDIN` class:
+  they do not nominate a desktop display provider. The add-in table holds
+  stable provider IDs and private protocol tokens only. The generated
+  schema validates every callback and the same manifest identity/PCI
+  metadata as desktop display providers before any callback runs.
+- A matching PCI function loads the family through `kmod_bind`, with the
+  normal policy, Safe Mode, protected relocation, checkpoint and durable
+  CKA1 keyed attempt. The family keeps its existing single-board selection
+  (Voodoo2 preferred), rejects other candidates, and allocates its owner at
+  module init. Commit pins the descriptor; successful binding clears the
+  attempt. The selected board's bring-up still happens at the first query
+  or program session, as before this integration.
+- All routes and lifecycle broadcasts use `kmod_enter/leave`. Query refuses
+  an open session or a busy request, without changing state. After the core
+  fences and drains entries, the reversible class fence rechecks the session
+  (an older entry could have opened it after query). Stop returns the relay
+  to the primary display, proves shutdown, releases both mapping windows and
+  the registry claim, then clears the descriptor; exit frees owner storage.
+  A failed stop retains the binding in quarantine. No display VBE mode is
+  changed: this board never owns the primary desktop. The accelerator's
+  class-wide policy applies to both desktop and add-in bindings.
+- `INTEL.CKM` includes the i740 DDX recipe, `ddx.c`, `platform.c` and the
+  replacement `owner.c`. The donor `driver.c` remains host-test/historical
+  source, excluded from production. Its module exit frees the owner's
+  retained windows and allocation after a settled stop. `S3.CKM` includes
+  `historical/s3v_verify.c`; historical client admission remains governed by
+  its separate D5 contract.
+- Every listed device, including boot-critical ones, accepts Disable/driver
+  override requests. The existing Windows 98 confirmation and restart
+  path apply to built-in drivers. Safe Mode remains profile-free recovery.
+- The module-band estimate includes the largest add-in module alongside
+  the largest display, audio and two NIC modules. Export versions remain
+  based on the complete interface content as accepted by the lead. The
+  new class changes generated versions and schemas; the public SDK ABI
+  has no new record or constant.
+- `f6-kmod` registers the existing `f6:kmod-cycle` probe on the GD5446
+  profile, with separate unload/reload predicates. Guest evidence belongs
+  to the lead. `host_kmod_tests.sh --skip-h1` explicitly reports omitted
+  sandbox-incompatible upstream adapter gates; its default remains full.
+
+The post-K2 Codex review is also closed by this integration:
+
+- Native 3D prepare/pending/init/refresh acquire a display binding entry
+  before looking up the provider, and release it on every return. A fenced
+  binding is answered without reading the old provider.
+- `linuxdrm_references` includes the shared layer's timers (including a
+  delayed work item's hidden work callback), regular/IRQ/kthread work, RCU,
+  nested active callbacks, shrinkers, interval notifiers and initialized
+  devices retained until final put, with their release/devres callbacks.
+  Synchronous cancellation waits for active completion; final timer
+  shutdown prevents rearming. An unsuccessful device teardown keeps the
+  device quarantined if callbacks or a platform IRQ remain. A scan never
+  calls optional code. The layer's normal service serialization and UP
+  interrupt exclusion still apply. Unpublished, failed probes stay in the
+  retained owner/module list too, and prevent a replacement bind.
+- Class-wide Disable/rebind preflights every member, including add-ins.
+  Pending, stopping and quarantined states refuse the request before any
+  other member is ended or any class rebind clears its blocked state.
+- Voodoo's sleeping mutex imports retain live lock/wait storage. The
+  `ksync_references` scanner covers held locks, waiting predicates and
+  arguments, owned queue callbacks and dependency objects. Historical
+  lock-order records remain copies forgotten at module release.

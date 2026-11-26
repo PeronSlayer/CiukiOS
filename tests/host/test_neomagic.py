@@ -19,6 +19,7 @@ class NeoMagicTests(unittest.TestCase):
         # fx-mail round 3: the inventory also names a notice of the desktop build output (build_image.DESKTOP).
         # fx-nv30 round 9: the function reads build_kernel.py's switches through importlib.util.
         namespace={'ROOT':ROOT, 'SDK':ROOT/'build/sdk', 'DESKTOP':ROOT/'build/apps/desktop', 'importlib':importlib}
+        namespace['voodoo_recipe'] = __import__('runpy').run_path(str(ROOT/'scripts/build_image.py'))['voodoo_recipe']
         exec(compile(ast.Module(body=[function],type_ignores=[]),'<licence inventory>','exec'),namespace)
         sources=namespace['desktop_license_payloads']()
         notice=ROOT/'docs/licenses/neomagic-NOTICES.txt'

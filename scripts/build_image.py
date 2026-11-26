@@ -167,7 +167,10 @@ def require(condition, message):
 # the two cannot drift apart. The installed kernel may use at most
 # KERNEL_BUDGET_PERCENT of it (lead decision fx-6, 2026-10-23).
 LOADER_ELF_INC = ROOT / "src/boot/ciukldr/elf.inc"
-KERNEL_BUDGET_PERCENT = 75
+# Lead 2026-11-26: 80 % as a bridge until fx-kmod K2 moves the graphics families into loadable modules
+# (the installed kernel is 12,664,128 bytes = 75.5 % on 01e2fc6d6 after the DRM/DDX/Mesa ports);
+# the loader's own limit (src/boot/ciukldr/elf.inc) is unchanged. Back to 75 % once K2 lands.
+KERNEL_BUDGET_PERCENT = 80
 
 
 def loader_kernel_limit(source=None):
@@ -179,7 +182,7 @@ def loader_kernel_limit(source=None):
 
 
 def check_kernel_budget(installed, limit=None):
-    """Fail the build when the installed kernel uses more than 75 % of the loader limit."""
+    """Fail the build when the installed kernel uses more than KERNEL_BUDGET_PERCENT of the loader limit."""
     limit = loader_kernel_limit() if limit is None else limit
     size = Path(installed).stat().st_size
     require(size * 100 <= limit * KERNEL_BUDGET_PERCENT,
@@ -285,6 +288,15 @@ def read_version():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.load()
+
+
+def voodoo_recipe():
+    """scripts/win32/voodoo.py, loaded by path like the other build helpers (this script runs as
+    python3 scripts/build_image.py, where the repository root is not on sys.path)."""
+    spec = importlib.util.spec_from_file_location("ciuki_voodoo_recipe", ROOT / "scripts/win32/voodoo.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def desktop_license_payloads(nouveau61_link=None):
@@ -400,6 +412,12 @@ def desktop_license_payloads(nouveau61_link=None):
                          ("libtxc_dxtn-NOTICE.txt", "libtxc_dxtn/NOTICE.txt"),
                          ("vsbhda-DBOPL-GPL-2.txt", "vsbhda/LICENSE")):
         sources[f"/system/licenses/{name}"] = ROOT / "third_party" / source
+    sources["/system/licenses/libdrm-intel-NOTICE.txt"] = ROOT / "third_party/libdrm-intel/NOTICE.txt"
+    for name, source in (("I915-NOTICE.txt", "NOTICE.txt"),
+                         ("I915-COPYING.txt", "COPYING"),
+                         ("I915-GPL-2.txt", "LICENSES/preferred/GPL-2.0"),
+                         ("I915-MIT.txt", "LICENSES/preferred/MIT")):
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party/linux-i915-6.1.100" / source
     sources["/system/licenses/Mesa-MGA-NOTICE.txt"] = ROOT / "third_party/mesa-7.11.2/MGA-NOTICE.txt"
     sources["/system/licenses/Mesa-MGA-UPSTREAM.json"] = ROOT / "third_party/mesa-7.11.2/MGA-UPSTREAM.json"
     sources["/system/licenses/MGA-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mga/NOTICE.txt"
@@ -437,6 +455,11 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/Glide3x-LICENSE.txt"] = ROOT / "third_party/glide3x/LICENSE"
     sources["/system/licenses/Glide3x-NOTICE.txt"] = ROOT / "third_party/glide3x/NOTICE.txt"
     sources["/system/licenses/Glide3x-UPSTREAM.json"] = ROOT / "third_party/glide3x/UPSTREAM.json"
+    # fx-voodoo12 round 4: Mesa 6.2.1 (the second GL core, linked into the
+    # Voodoo Graphics/Voodoo2 modules); Glide sst1/cvg and Glide2x share the
+    # Glide3x notices above.
+    voodoo = voodoo_recipe()
+    sources.update(voodoo.notice_sources())
     sources["/System/firmware/R100_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R100_cp.bin"
     sources["/System/firmware/R200_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R200_cp.bin"
     sources["/system/licenses/Mach64-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mach64/NOTICE.txt"
@@ -1494,6 +1517,13 @@ def win32_payloads(folder=None):
             from scripts.win32 import oleoop_fixture
             sources["/System/Win32/oleoop.exe"] = oleoop_fixture.build(
                 ROOT / "build/host/win32/oleoop", [folder, upper_dlls.UPPER_PE])
+    # fx-voodoo12 round 4: the 3dfx Voodoo Graphics/Voodoo2 GL modules and
+    # Glide DLLs in the Windows 98 system directory, where the 3dfx kits put
+    # GLIDE2X.DLL/GLIDE3X.DLL; plain system DLLs (not builtins), so a game's
+    # own glide2x.dll beside its executable still comes first (verified
+    # against build/apps/win32/voodoo/voodoo.json; scripts/win32/voodoo.py).
+    voodoo = voodoo_recipe()
+    sources.update(voodoo.stage(folder / "voodoo"))
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():

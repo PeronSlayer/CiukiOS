@@ -18,6 +18,7 @@
 #include "exa.h"
 
 /* Engine waits: the "0.5 secs" X.Org drivers give their MAXLOOP constants. */
+#define XDDX_SCRN_PRIVATES 8 /* xf86ConfigPciEntity's unified native allocation */
 #define XDDX_ENGINE_BUDGET_US 500000u
 /* Two 50 Hz frames. Upstream bounds each retrace wait by 1,000,000 register
  * reads and then continues; the port bounds the same wait by time. */
@@ -31,6 +32,7 @@ struct xddx_agp_allocation {
 };
 struct xddx_screen {
     struct xddx_pixmap_node *pixmaps;
+    struct xddx_gc_node *gcs;
     AgpInfo agp_info;
     struct xddx_agp_allocation agp[XDDX_AGP_ALLOCATIONS];
     bool used, preinit, open; /* open: between ScreenInit and CloseScreen */
@@ -51,6 +53,7 @@ struct xddx_screen {
     DisplayModePtr pool; /* default modes, the monitor's list */
     XAAInfoRecPtr xaa;
     ExaDriverPtr exa;
+    bool exa_sync_failed; /* retained until proven owner recovery/new generation */
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
     xf86LoadPaletteProc *load_palette;
@@ -61,6 +64,10 @@ struct xddx_screen {
     int adaptor_count;
     BoxRec offscreen;
     struct xddx_linear *linears;
+    struct xddx_area *areas;
+    struct _FBArea *mono_pattern;
+    uint8_t mono_original[8];
+    bool mono_original_valid;
     int linear_start, linear_end;
     unsigned char *cursor_bits;
     unsigned long last_use;
@@ -70,6 +77,8 @@ struct xddx_screen {
      * (xddx_cursor_use; a CursorRec and its CursorBits on the server heap). */
     void (*shadow_pre)(ScrnInfoPtr, int, BoxPtr), (*shadow_post)(ScrnInfoPtr, int, BoxPtr);
     void *cursor_record;
+    bool crtc_cursor_loaded, crtc_cursor_argb;
+    void *extra_options; /* driver defaults collected before platform options */
 };
 /* A status register a driver polls in a wait loop, and the value that ends
  * the loop. engine: past the budget the wait latches a fault; otherwise (a
@@ -118,13 +127,14 @@ struct xddx_driver {
  * a server without a port descriptor and replace one at link time.
  * Members (default in parentheses):
  *   driver_i2c, driver_ddc  opt-in to the shared I2C / DDC modules (false);
+ *   driver_offscreen       opt-in to pinned framebuffer areas (false);
  *   driver_vbe_ddc          opt-in to the DDC-only VBE broker (false);
  *   driver_timeout_proof    no engine resync after a timeout (false);
  *   driver_halt_on_fault, wait_preserve_write, mapping_kind,
  *   driver_vram_kb, screen_dispose, wait_answer, driver_modules,
  *   wait_port, wait_keep, display_modes, individual_modes, indexed_wait,
  *   writes_allowed, driver_abort_start, release_ready, supported_3d (xddx_3d_supported),
- *   resume_2d: the functions of the same xddx_ name described below. */
+ *   resume_2d, idle_2d: the functions of the same xddx_ name described below. */
 struct xddx_hooks {
     bool (*driver_i2c)(void);
     bool (*driver_ddc)(void);
@@ -147,6 +157,15 @@ struct xddx_hooks {
     bool (*release_ready)(ScrnInfoPtr);
     bool (*supported_3d)(void);
     int (*resume_2d)(ScrnInfoPtr);
+    /* Optional multi-aperture wait decoding (OpenChrome status is in BAR1).
+     * Called only after validating a mapped physical access. NULL falls
+     * back to the existing BAR0-relative wait table. No register I/O here. */
+    const struct xddx_wait *(*physical_wait)(uint64_t address, unsigned width);
+    /* EXA handoff: checked whole-engine idle after MarkSync/WaitMarker.
+     * Called while ACTIVE; bounded, 0 on proof, negative errno on refusal.
+     * Marker completion alone is insufficient. NULL refuses EXA handoff. */
+    int (*idle_2d)(ScrnInfoPtr);
+    bool (*driver_offscreen)(void); /* qualified pinned framebuffer areas, false */
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -207,7 +226,17 @@ bool xddx_release_ready(ScrnInfoPtr);
  * platform mapping or reset belongs in the hook. Zero after refresh/flush. */
 bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
+int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
+    struct xddx_file *files[8]; /* optional read-only native streams */
+    int libc_errno; /* serialized native libdrm failures, never host errno */
+    OsTimerPtr timers;
+    struct xddx_native_cursor *crtc_cursors;
+    struct xddx_randr *randr_screens;
+    unsigned long alloc_failures;
+    struct _damage *damages;
+    struct xddx_shadow *shadows;
+    unsigned damage_dispatch;
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
     struct xddx_pci pci;
@@ -237,6 +266,7 @@ struct xddx {
     unsigned engine_timeouts, retrace_timeouts, messages;
     unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
+    uint32_t primary_init_done; /* bounded entity bitmap, owned by this server run */
     bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
     int entity_chipset; /* PciChipsets token, which need not equal the PCI device ID */
     void *pci_devices; /* discovered read-only catalogue records */
@@ -259,6 +289,14 @@ struct xddx {
     unsigned extension_count, extension_replies;
 };
 extern struct xddx *xddx_current;
+void xddx_cursors_detach(ScrnInfoPtr);
+void xddx_cursors_release(unsigned long);
+void xddx_randr_release(unsigned long);
+void xddx_randr_notify(ScrnInfoPtr);
+void xddx_damage_release(unsigned long);
+void xddx_shadow_release(unsigned long);
+void xddx_damage_forget(DrawablePtr);
+void xddx_shadow_forget(DrawablePtr);
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
 bool xddx_driver_vbe_ddc(void); /* port hook opt-in (struct xddx_hooks), default false */
@@ -277,6 +315,11 @@ void xddx_free_all(void);
 bool xddx_driver_i2c(void);
 Bool xddx_exa_pixmap_valid(PixmapPtr);
 void xddx_fbman_fini(struct xddx_screen *);
+bool xddx_driver_offscreen(void);
+int xddx_fbman_pattern(struct xddx_screen *, const uint8_t[8], int *, int *);
+/* After an owner idle proof, restore the native cache's borrowed bytes.
+ * Failure retains the snapshot and reservation. No register programming. */
+int xddx_fbman_restore_pattern(struct xddx_screen *);
 void xddx_free_owner(unsigned long owner);
 void xddx_forget_screen(int index);
 void xddx_i2c_forget(int index);

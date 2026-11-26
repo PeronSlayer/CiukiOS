@@ -9478,18 +9478,20 @@ fx-t31-ui review: 0x490a is INPUT_FORCE_CONTROL (above); 0x490b is free
 #define CIUKI_POINTER_TRACK_CLIP 2u
 ```
 
-fx-gamecursor2: the record's map fields are valid (size 92 only). With
+fx-gamecursor2: the record's map fields are valid (size 92 or later). With
 MAP the position, clip and absolute (tablet) scaling are in the desktop's
 coordinate space space_width x space_height (CLIP required), and the
 pointer's screen point on the leased mode is
 map_x + ((x - origin_x) / divisor) * scale (C integer division), likewise
 for y; its top-left is that point minus hot. A scaled or centred lease
 then moves at motion time too. Size 60 is the record before these fields
-(no map), still accepted.
+(no map), still accepted. Size 104 adds threshold1/2 and acceleration;
+sizes 60/92 retain linear cursor motion.
 
 ```c
 #define CIUKI_POINTER_TRACK_MAP 4u
 #define CIUKI_POINTER_TRACK_V1_SIZE 60u
+#define CIUKI_POINTER_TRACK_V2_SIZE 92u
 struct ciuki_pointer_track {
     uint32_t size;
     uint32_t generation;
@@ -9519,6 +9521,19 @@ int32_t map_y;
     uint32_t scale;
     uint32_t space_width;
     uint32_t space_height;
+    uint32_t threshold1;
+```
+
+fx-mouseaccel: original relative counts, strict >
+
+```c
+uint32_t threshold2;
+    uint32_t acceleration;
+```
+
+0, 1 (double), 2 (up to quadruple)
+
+```c
 };
 ```
 
@@ -9562,6 +9577,13 @@ capture never takes a captured route's records.
 #define CIUKI_INPUT_LEASE_CLIP 4u
 #define CIUKI_INPUT_LEASE_SWAP 8u
 #define CIUKI_INPUT_LEASE_COVER 16u
+#define CIUKI_INPUT_LEASE_V1_SIZE 84u
+```
+
+Size 96 adds threshold1/2 and acceleration for cursor positions only.
+Size 84 retains linear motion; raw code 1 events bypass ballistics.
+
+```c
 struct ciuki_input_lease {
     uint32_t size;
     uint32_t flags;
@@ -9584,6 +9606,9 @@ struct ciuki_input_lease {
     uint32_t delivered;
     uint32_t lost;
     uint32_t window;
+    uint32_t threshold1;
+    uint32_t threshold2;
+    uint32_t acceleration;
 };
 ```
 
@@ -11084,7 +11109,22 @@ struct ciuki_drm_ages {
     uint32_t count;
     uint32_t age[CIUKI_DRM_AGES_MAX];
 };
+```
 
+fx-voodoo12 round 2: the client of a 3D-only add-in board (3dfx Voodoo
+Graphics 121a:0001, Voodoo2 121a:0002; docs/design/f7-family-3dfx-
+voodoo.md "fx-voodoo12"). The board is not the display: the desktop stays
+on the primary adapter (Windows 98 Resource Kit, secondary displays) and
+the board shows its frames through the VGA pass-through relay. Its token
+is CIUKI_DRM_VOODOO_TOKEN, independent of any display lease or drawable
+(generation ignored); only kind CIUKI_DRM_CONTROL is accepted, resource is
+the board's private request and address/bytes name the request record,
+which the kernel copies in once and copies back after the request (also
+after an error). One session per board, owned by the opening process;
+ENODEV without a board, EBUSY while another process owns it.
+
+```c
+#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u
@@ -12433,11 +12473,18 @@ use request 0. Appended after main's existing clipboard and limits opcodes (80â€
 #define DESK_INPUT_SETTINGS 83u
 #define DESK_INPUT_STATE 84u
 #define DESK_INPUT_LEGACY_VALUES 21u
-#define DESK_INPUT_VALUES 34u
+#define DESK_INPUT_VALUES 37u
+#define DESK_INPUT_V2_VALUES 34u
 #define DESK_INPUT_ACCESS 8u
 ```
 
 query opt-in to accessibility values 22..34
+
+```c
+#define DESK_INPUT_MOUSE 64u
+```
+
+query opt-in to mouse ballistics values 35..37
 
 ```c
 #define DESK_INPUT_APPEARANCE 4u
@@ -12480,7 +12527,8 @@ Extended SET carries additional contiguous values after the 12-byte prefix.
 DESK_INPUT_STICKY, DESK_INPUT_FILTER, DESK_INPUT_FILTER_WAIT, DESK_INPUT_FILTER_DELAY,
     DESK_INPUT_FILTER_REPEAT, DESK_INPUT_FILTER_BOUNCE, DESK_INPUT_ACCESS_TOGGLE,
     DESK_INPUT_MOUSE_KEYS, DESK_INPUT_MOUSE_MAX, DESK_INPUT_MOUSE_TIME, DESK_INPUT_MOUSE_CTRL,
-    DESK_INPUT_TIMEOUT, DESK_INPUT_TIMEOUT_MS };
+    DESK_INPUT_TIMEOUT, DESK_INPUT_TIMEOUT_MS,
+    DESK_INPUT_MOUSE_THRESHOLD1, DESK_INPUT_MOUSE_THRESHOLD2, DESK_INPUT_MOUSE_ACCELERATION };
 ```
 
 Active Accessibility broker (v3 connection scope, no descriptors).

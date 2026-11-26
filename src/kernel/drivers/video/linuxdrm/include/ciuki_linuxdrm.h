@@ -1221,20 +1221,23 @@ struct completion { unsigned int done; struct wait_queue_head wait; };
 #define wait_for_completion_interruptible_timeout(x, t) ((long)wait_for_completion_timeout(x, t))
 
 /* ---- timers, work queues: run at wait steps and at the operation's end ---- */
-struct timer_list { struct list_head entry; unsigned long expires; void (*function)(struct timer_list *); u32 flags; int pending; };
+struct timer_list { struct list_head entry; unsigned long expires; void (*function)(struct timer_list *); u32 flags; int pending, shutdown; };
 #define from_timer(var, callback_timer, timer_fieldname) container_of(callback_timer, __typeof__(*var), timer_fieldname)
 void ldrm_timer_setup(struct timer_list *, void (*)(struct timer_list *), unsigned int);
 int ldrm_mod_timer(struct timer_list *, unsigned long expires);
 int ldrm_del_timer(struct timer_list *);
+int ldrm_del_timer_sync(struct timer_list *);
+int ldrm_timer_shutdown_sync(struct timer_list *);
 #define timer_setup(t, f, fl) ldrm_timer_setup((t), (f), (fl))
 #define timer_setup_on_stack(t, f, fl) ldrm_timer_setup((t), (f), (fl))
 #define destroy_timer_on_stack(t) do { (void)(t); } while (0)
 #define mod_timer(t, e) ldrm_mod_timer((t), (e))
 #define add_timer(t) ((void)ldrm_mod_timer((t), (t)->expires))
 #define del_timer(t) ldrm_del_timer(t)
-#define del_timer_sync(t) ldrm_del_timer(t)
+#define del_timer_sync(t) ldrm_del_timer_sync(t)
 #define timer_delete(t) ldrm_del_timer(t)
-#define timer_delete_sync(t) ldrm_del_timer(t)
+#define timer_delete_sync(t) ldrm_del_timer_sync(t)
+#define timer_shutdown_sync(t) ldrm_timer_shutdown_sync(t)
 #define timer_pending(t) ((t)->pending)
 struct work_struct;
 typedef void (*work_func_t)(struct work_struct *work);
@@ -1248,6 +1251,8 @@ void ldrm_init_delayed_work(struct delayed_work *, work_func_t);
 bool ldrm_queue_work(struct workqueue_struct *, struct work_struct *);
 bool ldrm_queue_delayed_work(struct workqueue_struct *, struct delayed_work *, unsigned long delay);
 bool ldrm_cancel_work(struct work_struct *);
+bool ldrm_cancel_work_sync(struct work_struct *);
+bool ldrm_cancel_delayed_work_sync(struct delayed_work *);
 bool ldrm_cancel_delayed_work(struct delayed_work *);
 bool ldrm_flush_work(struct work_struct *);
 void ldrm_flush_workqueue(struct workqueue_struct *);
@@ -1266,9 +1271,9 @@ void ldrm_destroy_workqueue(struct workqueue_struct *);
 #define schedule_work(w) ldrm_queue_work(system_wq, (w))
 #define schedule_delayed_work(w, d) ldrm_queue_delayed_work(system_wq, (w), (d))
 #define cancel_work(w) ldrm_cancel_work(w)
-#define cancel_work_sync(w) ldrm_cancel_work(w)
+#define cancel_work_sync(w) ldrm_cancel_work_sync(w)
 #define cancel_delayed_work(w) ldrm_cancel_delayed_work(w)
-#define cancel_delayed_work_sync(w) ldrm_cancel_delayed_work(w)
+#define cancel_delayed_work_sync(w) ldrm_cancel_delayed_work_sync(w)
 #define flush_work(w) ldrm_flush_work(w)
 #define flush_delayed_work(w) ldrm_flush_work(&(w)->work)
 #define flush_workqueue(wq) ldrm_flush_workqueue(wq)
@@ -1447,7 +1452,7 @@ struct kobject { const char *name; };
  * ldrm_devres_release_all when the owner unbinds the module. */
 struct device_driver;
 struct device { const char *init_name; void *driver_data; struct device *parent; dev_t devt;
-                struct kobject kobj; struct list_head devres_ciuki; bool registered_ciuki;
+                struct kobject kobj; struct list_head devres_ciuki, registry_ciuki; bool registered_ciuki;
                 int refs_ciuki; void (*release)(struct device *); char name_ciuki[24];
                 /* round 3 (doc 4.6): dma_set_mask/dma_set_coherent_mask */
                 u64 *dma_mask; u64 coherent_dma_mask; u64 dma_mask_ciuki;
@@ -1991,7 +1996,7 @@ static inline bool fault_flag_allow_retry_first(unsigned int flags)
 /* fx-i915 round 8 (listed for fx-gpuplat): one record per client process
  * (current->mm, the layer's pid of the operation), carrying its interval
  * notifiers (mm/mmu_notifier.c): see "user memory" below. */
-struct mm_struct { int unused; uint32_t pid_ciuki; unsigned long seq_ciuki; struct list_head notifiers_ciuki;
+struct mm_struct { unsigned refs_ciuki; int unused; uint32_t pid_ciuki; unsigned long seq_ciuki; struct list_head notifiers_ciuki;
                    struct list_head link_ciuki; };
 #define mmap_read_unlock(mm) do { (void)(mm); } while (0)
 #define mmap_read_lock(mm) do { (void)(mm); } while (0)
@@ -2048,6 +2053,8 @@ void ldrm_set_pte_at(struct mm_struct *, unsigned long addr, pte_t *ptep, pte_t 
  * mmu_interval_read_begin never waits. The pages pin_user_pages_fast gives
  * are page records of the layer (virtual_ciuki, bus_ciuki the platform's,
  * run_ciuki NULL); a module finds them by frame (ldrm_user_pfn_to_page). */
+struct mm_struct *ldrm_mm_get(void);
+void ldrm_mm_put(struct mm_struct *);
 struct mmu_notifier_range { struct vm_area_struct *vma; struct mm_struct *mm; unsigned long start, end; unsigned flags;
                             int event; void *owner; };
 #define MMU_NOTIFIER_RANGE_BLOCKABLE (1u << 0)

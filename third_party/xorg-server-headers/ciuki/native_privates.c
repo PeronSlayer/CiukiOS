@@ -247,7 +247,7 @@ static const int offsetDefaults[] = {
     -1,					/* RT_NONE */
     -1,	/* RT_WINDOW */
     offsetof(PixmapRec, devPrivates),	/* RT_PIXMAP */
-    -1,		/* RT_GC */
+    offsetof(GC, devPrivates),		/* RT_GC */
     -1,		    			/* RT_FONT */
     -1,	/* RT_CURSOR */
     -1,	/* RT_COLORMAP */
@@ -312,4 +312,10 @@ dixResetPrivates(void)
     offsets = NULL;
     offsetsSize = 0;
     return TRUE;
+}
+
+/* Native lookup without allocation; EXA payload getters must remain read-only. */
+pointer xddx_lookup_private(PrivateRec **privates, const DevPrivateKey key)
+{
+    return privateExists(privates, key) ? (*privates)[*key].value : NULL;
 }

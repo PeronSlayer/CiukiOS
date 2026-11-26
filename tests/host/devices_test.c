@@ -364,6 +364,7 @@ static void fake_module(unsigned m, const char *file, unsigned class_id, unsigne
 }
 static void catalogue_cases(void)
 {
+    assert(catalog_class(CKM_ADDIN)==CIUKI_DEVICE_DISPLAY);
     /* Built-in rows of every class, with an empty manifest (no module rows). */
     fake_loader = false;
     memset(&catalogue_devices, 0, sizeof(catalogue_devices));
@@ -491,28 +492,26 @@ static void control_target_cases(void)
     assert(!devices_control_target(0x71000, &bus) && bus == CIUKI_BUS_LEGACY);              /* LPT1 */
     bus = 99; assert(!devices_control_target(0x72000, &bus) && bus == CIUKI_BUS_LEGACY);    /* the gameport */
     bus = 99; assert(!devices_control_target(CIUKI_DEVICE_ACCELERATOR_ID, &bus) && bus == CIUKI_BUS_LOADER);
-    assert(devices_control_target(0x30000, &bus) == -EACCES);   /* the firmware display */
-    assert(devices_control_target(0x30002, &bus) == -EACCES);   /* the keyboard */
+    assert(!devices_control_target(0x30000, &bus));   /* the firmware display */
+    assert(!devices_control_target(0x30002, &bus));   /* the keyboard */
     assert(devices_control_target(0x7fffe, &bus) == -ENODEV);   /* listed on no bus */
     /* every listed record: governed exactly when the boot admission governs it */
     devices_snapshot(&snapshot);
-    unsigned governed = 0, builtin = 0;
+    unsigned governed = 0;
     for (unsigned i = 0; i < snapshot.count; i++) {
         const struct ciuki_device_record *d = &snapshot.devices[i];
-        bool rule = d->class_id != CIUKI_DEVICE_SYSTEM && d->class_id != CIUKI_DEVICE_DISK && !(d->id >= 0x30000 && d->id <= 0x30003);
         int e = devices_control_target(d->id, &bus);
         bool first = true;   /* a duplicated id answers for its first record, as the search does */
         for (unsigned k = 0; k < i; k++) if (snapshot.devices[k].id == d->id) first = false;
         if (!first) continue;
-        if (rule) { assert(e == 0 && bus == d->bus_type); governed++; } else { assert(e == -EACCES); builtin++; }
+        assert(e == 0 && bus == d->bus_type); governed++;
     }
-    assert(governed >= 3 && builtin >= 3);
+    assert(governed >= 6);
     struct devices_buffers *keep = devices_storage;
     devices_storage = NULL;
     assert(devices_control_target(0x71000, &bus) == -ENOMEM);
     devices_storage = keep;
-    printf("PASS devices control target: %u governed records (any bus), %u boot-critical built-ins refused, unknown ids -ENODEV\n",
-           governed, builtin);
+    printf("PASS devices control target: %u records on every bus, boot-critical devices included, unknown ids -ENODEV\n", governed);
 }
 int main(void)
 {

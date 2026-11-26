@@ -9,9 +9,7 @@
 #define _X_INLINE inline
 #define DRAWABLE_PIXMAP 1
 #define NullPixmap ((PixmapPtr)0)
-#define FB_MASK 31
-#define FB_SHIFT 5
-typedef uint32_t FbBits;
+#include "native_fbbits.h"
 #define NEXT_SERIAL_NUMBER xddx_next_serial()
 #define BitsPerPixel(depth) xddx_bits_per_pixel(depth)
 Bool AddCallback(CallbackListPtr *, CallbackProcPtr, pointer);
@@ -36,4 +34,7 @@ void xddx_objects_screen_fini(ScreenPtr);
 void xddx_objects_reset(void);
 Bool xddx_pixmap_track(PixmapPtr, ScreenPtr);
 Bool xddx_pixmap_untrack(PixmapPtr);
+Bool xddx_pixmap_tracked(PixmapPtr);
+pointer xddx_lookup_private(PrivateRec **, const DevPrivateKey);
+Bool xddx_bind_pixmap_driver_private(PixmapPtr, pointer);
 #endif

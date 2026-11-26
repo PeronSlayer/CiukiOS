@@ -4,6 +4,16 @@
 # Each lane owns one section; groups run one at a time.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Sandboxed implementers cannot execute i386 host binaries or LeakSanitizer.
+# Keep the default complete; explicitly report the omitted upstream adapter
+# gates when the lead requests the sandbox subset. Never change sanitizer
+# defaults in the tests themselves.
+skip_h1=false
+if [[ ${1:-} == --skip-h1 ]]; then
+    skip_h1=true; shift
+    export CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1
+fi
+if (($#)); then printf 'usage: %s [--skip-h1]\n' "$0" >&2; exit 2; fi
 out="$root/build/host/kmod"
 mkdir -p "$out"
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
@@ -247,6 +257,12 @@ done
 # KM10.4/KM10.7/KM10.7.1 at a display module's unbind (docs/validation/fx-kmod-k2-unbind.md).
 mkdir -p "$out/k2-unbind"
 SRC_VIDEO="$root/src/kernel/drivers/video"
+k2u_native_entries() {
+    "${CC[@]}" "$root/tests/host/kmod_native_entry_test.c" "$SRC_VIDEO/render3d_native.c" \
+        -o "$out/k2-unbind/native_entries_test"
+    "$out/k2-unbind/native_entries_test"
+}
+host_run_group k2-unbind-native-entries k2u_native_entries
 # The real render3d service and DRM client: busy_3d, close and free, retained on failure, the scanner.
 k2u_render3d() {
     (cd "$root" && "${CC[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections -I tests/host \
@@ -296,11 +312,22 @@ host_run_group k2-unbind-hardware-check k2u_hardware_check
 k2u_xddx() { (cd "$root/tests/host" && nice -n 19 python3 -B test_xddx.py SharedServerTests.test_unbind_references_and_private_slots); }
 host_run_group k2-unbind-xddx k2u_xddx
 k2u_linuxdrm() {
-    nice -n 19 python3 -B "$root/tests/host/test_linuxdrm.py"
+    if $skip_h1; then
+        nice -n 19 python3 -B "$root/tests/host/test_linuxdrm.py" --no-personality
+    else
+        nice -n 19 python3 -B "$root/tests/host/test_linuxdrm.py"
+    fi
     nice -n 19 python3 -B "$root/tests/host/test_linuxdrm_kernel.py"
 }
 host_run_group k2-unbind-linuxdrm k2u_linuxdrm
-k2u_radeon_kms() { nice -n 19 python3 -B "$root/tests/host/test_radeon_kms.py"; }
+k2u_radeon_kms() {
+    if $skip_h1; then
+        printf 'SKIP test_radeon_kms.py host adapter: i386 execution and LeakSanitizer; compiling kernel tier only\n'
+        nice -n 19 python3 -B "$root/tests/host/test_radeon_kms.py" --compile-only
+    else
+        nice -n 19 python3 -B "$root/tests/host/test_radeon_kms.py"
+    fi
+}
 host_run_group k2-unbind-radeon-kms k2u_radeon_kms
 # No weak or link-time reference to an optional module part; NVIDIA.CKM links with NOUVEAU61_LINK
 # on and off when a kernel build output exists (KMOD_BUILD_OUT, default build/f0; skipped otherwise).
@@ -322,5 +349,12 @@ k2u_kernel_compile() {
 }
 host_run_group k2-unbind-kernel-compile k2u_kernel_compile
 # ---- END lane k2-unbind ----
+
+# fx-kmod integration: the real add-in dispatcher and family binding, on
+# the native host model (the ILP32 gate remains test_voodoo.py test_binding).
+k2_addin() {
+    nice -n 19 python3 -B "$root/tests/host/test_voodoo.py" VoodooOwner.test_binding_native
+}
+host_run_group k2-addin-lifecycle k2_addin
 
 host_summary kmod

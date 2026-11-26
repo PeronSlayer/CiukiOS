@@ -5219,16 +5219,18 @@ _Static_assert(sizeof(struct ciuki_pointer_position)==16,"pointer position size"
 #define INPUT_POINTER_TRACK 0x490Bu
 #define CIUKI_POINTER_TRACK_ARMED 1u
 #define CIUKI_POINTER_TRACK_CLIP 2u
-/* fx-gamecursor2: the record's map fields are valid (size 92 only). With
+/* fx-gamecursor2: the record's map fields are valid (size 92 or later). With
  * MAP the position, clip and absolute (tablet) scaling are in the desktop's
  * coordinate space space_width x space_height (CLIP required), and the
  * pointer's screen point on the leased mode is
  * map_x + ((x - origin_x) / divisor) * scale (C integer division), likewise
  * for y; its top-left is that point minus hot. A scaled or centred lease
  * then moves at motion time too. Size 60 is the record before these fields
- * (no map), still accepted. */
+ * (no map), still accepted. Size 104 adds threshold1/2 and acceleration;
+ * sizes 60/92 retain linear cursor motion. */
 #define CIUKI_POINTER_TRACK_MAP 4u
 #define CIUKI_POINTER_TRACK_V1_SIZE 60u
+#define CIUKI_POINTER_TRACK_V2_SIZE 92u
 struct ciuki_pointer_track {
     uint32_t size;
     uint32_t generation;
@@ -5253,8 +5255,11 @@ struct ciuki_pointer_track {
     uint32_t scale;
     uint32_t space_width;
     uint32_t space_height;
+    uint32_t threshold1; /* fx-mouseaccel: original relative counts, strict > */
+    uint32_t threshold2;
+    uint32_t acceleration; /* 0, 1 (double), 2 (up to quadruple) */
 };
-_Static_assert(sizeof(struct ciuki_pointer_track)==92,"pointer track size");
+_Static_assert(sizeof(struct ciuki_pointer_track)==104,"pointer track size");
 /* fx-dinputdirect: mouse input straight to the full-screen game. While a
  * Win32 process holds the display present lease with the pointer captured,
  * the session desktop may route the merged queue's mouse events (relative
@@ -5293,6 +5298,9 @@ _Static_assert(sizeof(struct ciuki_pointer_track)==92,"pointer track size");
 #define CIUKI_INPUT_LEASE_CLIP 4u
 #define CIUKI_INPUT_LEASE_SWAP 8u
 #define CIUKI_INPUT_LEASE_COVER 16u
+#define CIUKI_INPUT_LEASE_V1_SIZE 84u
+/* Size 96 adds threshold1/2 and acceleration for cursor positions only.
+ * Size 84 retains linear motion; raw code 1 events bypass ballistics. */
 struct ciuki_input_lease {
     uint32_t size;
     uint32_t flags;
@@ -5315,8 +5323,11 @@ struct ciuki_input_lease {
     uint32_t delivered;
     uint32_t lost;
     uint32_t window;
+    uint32_t threshold1;
+    uint32_t threshold2;
+    uint32_t acceleration;
 };
-_Static_assert(sizeof(struct ciuki_input_lease)==84,"input lease size");
+_Static_assert(sizeof(struct ciuki_input_lease)==96,"input lease size");
 /* fx-wormsmouse: the routed pointer's position for USER's GetCursorPos and
  * SetCursorPos while INPUT_LEASE_ROUTE carries the holder's mouse (Windows
  * 98 keeps one system cursor position that the mouse moves at interrupt
@@ -6506,6 +6517,18 @@ struct ciuki_drm_ages {
     uint32_t age[CIUKI_DRM_AGES_MAX];
 };
 _Static_assert(sizeof(struct ciuki_drm_ages) == 32, "ciuki_drm_ages frozen size");
+/* fx-voodoo12 round 2: the client of a 3D-only add-in board (3dfx Voodoo
+ * Graphics 121a:0001, Voodoo2 121a:0002; docs/design/f7-family-3dfx-
+ * voodoo.md "fx-voodoo12"). The board is not the display: the desktop stays
+ * on the primary adapter (Windows 98 Resource Kit, secondary displays) and
+ * the board shows its frames through the VGA pass-through relay. Its token
+ * is CIUKI_DRM_VOODOO_TOKEN, independent of any display lease or drawable
+ * (generation ignored); only kind CIUKI_DRM_CONTROL is accepted, resource is
+ * the board's private request and address/bytes name the request record,
+ * which the kernel copies in once and copies back after the request (also
+ * after an error). One session per board, owned by the opening process;
+ * ENODEV without a board, EBUSY while another process owns it. */
+#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

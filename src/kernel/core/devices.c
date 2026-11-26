@@ -43,6 +43,9 @@
 #pragma weak kmod_generation
 #pragma weak kmod_reason_name
 #pragma weak kmod_request_completions
+#pragma weak kmod_binding_of
+#pragma weak kmod_binding_provider
+#pragma weak kmod_binding_state
 #pragma weak ledger_snapshot
 #pragma weak ledger_commit_headroom
 #pragma weak display_fullscreen_active
@@ -88,9 +91,8 @@ static struct ciuki_driver_catalog *catalog_buffer;   /* fx-kmod K1: about 21 KB
  * its hardware type (Resource Kit wrkc24_3.htm, "To enable or disable
  * hardware in a hardware profile"; Windows 95 DDK CM_Disable_DevNode works on
  * any devnode, whatever enumerator created it). 0 and *bus (CIUKI_BUS_*) when
- * the id is listed now and the hardware profile governs it
- * (profile_governed), -ENODEV when no listed device has the id, -EACCES for
- * a listed device that stays with a boot-critical built-in driver. Task
+ * the id is listed now; -ENODEV when no listed device has the id. Even
+ * boot-critical devices may be disabled, after the UI warning. Task
  * context (a system call): the snapshot is formatted in the query buffer
  * with no wait between the fill and the search, like devices_query. */
 static bool profile_governed(const struct ciuki_device_record *entry);
@@ -102,7 +104,6 @@ int devices_control_target(uint32_t id, unsigned *bus)
     for (unsigned i = 0; i < query_buffer->count && i < ARRAY_SIZE(query_buffer->devices); i++) {
         const struct ciuki_device_record *entry = &query_buffer->devices[i];
         if (entry->id != id) continue;
-        if (!profile_governed(entry)) return -EACCES;
         if (bus) *bus = entry->bus_type;
         return 0;
     }
@@ -485,8 +486,29 @@ static void drivers(struct ciuki_devices_info *out)
  * FAILED, else LIVE when it has a binding, LOADED when it is loaded without
  * one (or going), AVAILABLE when it is not loaded. */
 static unsigned catalog_class(unsigned ckm_class)
-{ return ckm_class == CKM_DISPLAY ? CIUKI_DEVICE_DISPLAY : ckm_class == CKM_AUDIO ? CIUKI_DEVICE_SOUND :
+{ return ckm_class == CKM_DISPLAY || ckm_class == CKM_ADDIN ? CIUKI_DEVICE_DISPLAY : ckm_class == CKM_AUDIO ? CIUKI_DEVICE_SOUND :
          ckm_class == CKM_NET ? CIUKI_DEVICE_NETWORK : CIUKI_DEVICE_SYSTEM; }
+/* Snapshot only: copy manifest identity, never call optional driver code. */
+static void module_binding(struct ciuki_device_record *d, const struct pci_func *p)
+{
+    if (!kmod_manifest || !kmod_binding_of || !kmod_binding_provider || !kmod_binding_state) return;
+    const struct kmod_manifest *m=kmod_manifest();
+    const struct kmod_device dev={.kind=KMOD_DEVICE_PCI,.bus=p->bus,.dev=p->dev,.fn=p->fn,
+        .vendor=p->vendor,.device=p->device};
+    struct kmod_binding b=kmod_binding_of(&dev);
+    int provider=kmod_binding_provider(b);
+    if (!m || !m->header || provider<0 || (unsigned)provider>=m->header->provider_count) return;
+    const struct kmod_manifest_provider *pr=&m->providers[provider];
+    enum kmod_binding_state state=kmod_binding_state(b);
+    if (state!=KMOD_B_BOUND && state!=KMOD_B_STOPPING && state!=KMOD_B_QUARANTINED) return;
+    d->class_id=catalog_class(pr->class_id);
+    d->state=state==KMOD_B_QUARANTINED ? CIUKI_DEVICE_QUARANTINED : CIUKI_DEVICE_READY;
+    d->generation=b.generation;
+    string(d->driver,sizeof(d->driver),pr->id);
+    string(d->name,sizeof(d->name),pr->name);
+    string(d->reason,sizeof(d->reason),state==KMOD_B_QUARANTINED ? "Driver retained after failed stop." : "Loadable driver bound.");
+    owner_resources(d,pr->id);
+}
 static unsigned catalog_bound(const struct ciuki_devices_info *devices, const char *name)
 {
     unsigned n = 0;
@@ -563,16 +585,13 @@ void devices_catalog(struct ciuki_driver_catalog *out, const struct ciuki_device
     }
     out->generation = (kmod_generation ? kmod_generation() : 0) + (kmod_request_completions ? kmod_request_completions() : 0);
 }
-/* The records a hardware profile governs: every listed device of every bus
- * (PCI, ISA/legacy ports, USB, the loader's accelerator record), except the
- * system and disk-class records and the loader's firmware display, system
- * timer, keyboard and mouse (0x30000-0x30003), which stay with their
- * boot-critical built-in drivers (KM1). The boot admission below and the
- * Device Manager control request (devices_control_target) use this one rule. */
+/* Every listed device can be disabled (fx-kmod integration, Windows 98
+ * Device Manager). Built-in drivers apply the persisted choice at restart;
+ * Safe Mode bypasses the profile. Keep boot admission and the snapshot alike. */
 static bool profile_governed(const struct ciuki_device_record *entry)
 {
-    return entry->class_id != CIUKI_DEVICE_SYSTEM && entry->class_id != CIUKI_DEVICE_DISK &&
-           !(entry->id >= 0x30000 && entry->id <= 0x30003);
+    (void)entry;
+    return true;
 }
 void devices_snapshot(struct ciuki_devices_info *out)
 {
@@ -653,6 +672,7 @@ void devices_snapshot(struct ciuki_devices_info *out)
         if (p->irq_pin && p->irq_line < 16) resource(d, RES_IRQ, p->irq_line, p->irq_line + 1, 0);
         if (p->class_code == 2) network_binding(d, p);
         if (p->class_code == 0x0c && p->subclass == 3) usb_binding(d, p);
+        module_binding(d,p);
         if (bound) {
             owner_resources(d, sound_driver); d->generation = audio.caps.generation ? audio.caps.generation : ac97.generation;
         }
@@ -707,6 +727,10 @@ void devices_snapshot(struct ciuki_devices_info *out)
         bool seen = false;
         for (unsigned j = 0; j < k; j++) if (device_inventory.resources[j].state != RS_RELEASED && equal(device_inventory.resources[j].owner, r->owner)) seen = true;
         if (seen) continue;
+        /* A module's PCI row already carries these resources. */
+        for (unsigned j=0;j<out->count;j++)
+            if (out->devices[j].bus_type==CIUKI_BUS_PCI && equal(out->devices[j].driver,r->owner)) seen=true;
+        if (seen) continue;
         const char *driver = driver_for(r->owner);
         bool core = equal(driver, "pit") || equal(driver, "pic") || equal(driver, "rtc") || equal(driver, "isa-dma-guard");
         bool uart = equal(driver, "uart") && (g_boot.flags & CBI_F_SERIAL_LOG);
@@ -749,10 +773,11 @@ void devices_snapshot(struct ciuki_devices_info *out)
     }
     for (unsigned c = 0; c < ATA_CHANNELS; c++) {
         const char *owner = ata_channel_owner(c);
-        bool present = false;
-        for (unsigned unit = 0; unit < ATA_DEVICES; unit++) if (ata_inventory_get(c, unit)) present = true;
-        d = append(out, 0x40000 + c, CIUKI_DEVICE_SYSTEM, CIUKI_BUS_LEGACY,
-            c>=2 ? "Add-in ATA channel" : c ? "Secondary ATA channel" : "Primary ATA channel", "ata-pio",
+        bool present = false;const struct ata_device *first=NULL;
+        for (unsigned unit = 0; unit < ATA_DEVICES; unit++) if (ata_inventory_get(c, unit)) {present = true;first=ata_inventory_get(c,unit);}
+        bool sata=first && first->channel->sata;
+        d = append(out, 0x40000 + c, CIUKI_DEVICE_SYSTEM, sata ? CIUKI_BUS_PCI : CIUKI_BUS_LEGACY,
+            sata ? "Native ATA/SATA channel" : c>=2 ? "Add-in ATA channel" : c ? "Secondary ATA channel" : "Primary ATA channel", sata && !first->channel->sata_sff ? "sata-libata" : "ata-pio",
             present ? CIUKI_DEVICE_READY : CIUKI_DEVICE_ABSENT, "No identified units.");
         activation(d, "ata"); owner_resources(d, owner);
         for (unsigned unit = 0; unit < ATA_DEVICES; unit++) {
@@ -762,7 +787,7 @@ void devices_snapshot(struct ciuki_devices_info *out)
             bool setup = !disk->atapi && setup_mode && setup_mode();
             if (setup) klog("[setup] writes disk=%u count=%llu", c * 2 + unit, (unsigned long long)disk->write_commands);
             d = append(out, 0x40100 + c * 2 + unit, disk->atapi ? CIUKI_DEVICE_CDROM : CIUKI_DEVICE_DISK,
-                CIUKI_BUS_LEGACY, disk->model, "ata-pio", disk->block.quarantined || disk->channel->quiescing ?
+                sata ? CIUKI_BUS_PCI : CIUKI_BUS_LEGACY, disk->model, sata && !disk->channel->sata_sff ? "sata-libata" : "ata-pio", disk->block.quarantined || disk->channel->quiescing ?
                 CIUKI_DEVICE_QUARANTINED : CIUKI_DEVICE_READY, disk->atapi ?
                 disk->media==ATAPI_NO_MEDIUM ? "no_medium_or_ejected" : disk->media==ATAPI_READY ? "media_ready" : "media_unavailable" :
                 disk->raid_reason ? disk->raid_reason : setup ? setup_writes(writes, disk->write_commands) :
@@ -770,16 +795,16 @@ void devices_snapshot(struct ciuki_devices_info *out)
             if (d) { d->slot = c; d->function = unit; d->generation = disk->generation; }
             activation(d, "ata"); owner_resources(d, owner);
             if (d && d->state == CIUKI_DEVICE_READY && !disk->atapi) {
-                static const char *const chips[] = {"firmware", "PIIX/ICH", "VIA", "SiS", "ALi", "NVIDIA",
+                static const char *const chips[] = {"firmware", "PIIX/ICH", "VIA", "SiS", "ALi", "NVIDIA", "AMD",
                     "Promise old", "Promise TX", "HPT36x", "HPT37x", "HPTN"};
                 unsigned family = disk->channel->chipset.family;
-                const char *chip = family < ARRAY_SIZE(chips) ? chips[family] : "unknown";
+                const char *chip = sata ? disk->channel->chipset.reason : family < ARRAY_SIZE(chips) ? chips[family] : "unknown";
                 unsigned revision = disk->channel->pci ? disk->channel->pci->revision : 0;
                 if (disk->dma_enabled)
                     ksnprintf(d->reason, sizeof(d->reason), "UDMA%u; %s rev %02x; %s",
                         disk->udma_mode, chip, revision, disk->channel->native_irq ? "PCI native" : "compatibility ports");
                 else ksnprintf(d->reason, sizeof(d->reason), "PIO; %s rev %02x: %s", chip, revision,
-                    disk->dma_quarantined ? "DMA quarantined" : !disk->channel->dma.ops ? "bus master unavailable" :
+                    disk->dma_quarantined ? "DMA quarantined" : sata ? "controller PIO" : !disk->channel->dma.ops ? "bus master unavailable" :
                     disk->channel->chipset.reason ? disk->channel->chipset.reason : "firmware PIO");
                 /* f9-01: Setup's zero-write evidence leads the chipset line. */
                 if (setup) {

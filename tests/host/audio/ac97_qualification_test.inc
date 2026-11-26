@@ -37,6 +37,13 @@ static void test_ac97_layout_matrix(void)
         CHECK(!ac97_progress(&ac97) && ac97.fetched==64);
         hw.sr=AC97_BCIS; CHECK(ac97_irq(11,"ac97") && !hw.sr);
         CHECK(!ac97_irq(11,"ac97")); hw.sr=0xffff; CHECK(!ac97_irq(11,"ac97")); hw.sr=0;
+        /* Last completion during pause/shutdown, before member detach. */
+        ac97.ready=false;ac97.stopping=true;ac97.irq_attached=true;
+        hw.sr=AC97_BCIS;
+        CHECK(ac97_irq(11,"ac97") && !hw.sr && !ac97_irq(11,"ac97"));
+        ac97.irq_attached=false;hw.sr=AC97_BCIS;
+        CHECK(!ac97_irq(11,"ac97") && hw.sr==AC97_BCIS);
+        hw.sr=0;ac97.ready=true;
         CHECK(!ac97_stop(&ac97) && !ac97_codec_restore(&ac97));
         struct ac97_device bad=ac97;
         bad.pci.bar[1]=0x10001; CHECK(!controller_layout(&bad,0));

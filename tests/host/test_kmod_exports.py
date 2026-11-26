@@ -382,8 +382,18 @@ class RealTree(unittest.TestCase):
                      "gameport_admit_borrowed"):
             self.assertIsNotNone(ex[name]["retains"], name)
 
+    def test_addin_schema_matches_the_loader_contract(self):
+        root = self.res["schemas"][self.res["classes"][K.CLASS_VALUES["CKM_ADDIN"]]]
+        self.assertEqual(root["name"], "display_addin")
+        fields = {f["name"]: f for f in root["fields"]}
+        for name in ("bind", "query", "stop", "call", "process_exit", "display_event", "power_down"):
+            self.assertEqual(fields[name]["kind"], K.FIELD_CODE, name)
+        self.assertEqual(fields["matches"]["kind"], K.FIELD_ARRAY)
+        self.assertEqual(fields["matches"]["elem"], 6)
+        self.assertEqual(fields["matches"]["count_size"], 4)
+
     def test_display_schema_matches_the_loader_contract(self):
-        root = self.res["schemas"][0]
+        root = self.res["schemas"][self.res["classes"][K.CLASS_VALUES["CKM_DISPLAY"]]]
         self.assertEqual(root["name"], "display_driver")
         names = {f["name"]: f for f in root["fields"]}
         for key, kind in (("id", K.FIELD_STRING), ("name", K.FIELD_STRING), ("matches", K.FIELD_ARRAY),
@@ -392,7 +402,7 @@ class RealTree(unittest.TestCase):
                           ("probe", K.FIELD_CODE)):
             self.assertEqual(names[key]["kind"], kind, key)
         self.assertEqual((names["matches"]["elem"], names["matches"]["count_size"]), (6, 4))
-        self.assertEqual(self.res["classes"], {1: 0})
+        self.assertEqual(set(self.res["classes"]), {K.CLASS_VALUES["CKM_DISPLAY"], K.CLASS_VALUES["CKM_ADDIN"]})
 
     def test_only_marked_symbols_resolve(self):
         # Not marked: invisible to modules (KM4). (fx-kmod K2 marked kmalloc for the family modules.)

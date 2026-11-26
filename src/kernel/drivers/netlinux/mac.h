@@ -237,7 +237,8 @@ int nlc_linux_pm_put(struct device *);
 #define RUNTIME_PM_OPS(s,r,i) .runtime_suspend=s,.runtime_resume=r,.runtime_idle=i,
 #define ETHTOOL_COALESCE_USECS 1
 #define ETHTOOL_COALESCE_MAX_FRAMES 2
-struct ethtool_coalesce {u32 tx_coalesce_usecs,rx_coalesce_usecs,tx_max_coalesced_frames,rx_max_coalesced_frames;};
+struct ethtool_coalesce {u32 tx_coalesce_usecs,rx_coalesce_usecs,tx_max_coalesced_frames,rx_max_coalesced_frames;
+    u32 rx_coalesce_usecs_irq,rx_max_coalesced_frames_irq;};
 struct kernel_ethtool_coalesce {unsigned unused;};
 struct ethtool_keee {unsigned tx_lpi_timer;};
 void nlc_linux_fromio(void *,const volatile void *,size_t);

@@ -538,3 +538,37 @@ int radeon_mesa_display_write_byte(unsigned reg, uint8_t value)
     ((volatile uint8_t *)registers)[reg]=value;
     return 0;
 }
+
+
+/* Firmware hand-back after LOST: a new mapping under the native owner's
+ * still-active register claim. No module MMIO accessor or engine admission. */
+int radeon_kms_display_restore_scratch(void *ctx, const unsigned int scratch[8])
+{
+    (void)ctx;
+    const struct pci_func *p = display_driver_owner();
+    const struct resource *r = reg_claim >= 0 ? registry_get((unsigned)reg_claim) : 0;
+    if (!scratch || !prepared || !p || p->vendor != 0x1002 || !r ||
+        r->type != RES_MMIO || r->state != RS_ACTIVE || r->generation != reg_generation ||
+        !r->owner || strncmp(r->owner, "radeon2d", sizeof("radeon2d")) || r->start != (p->bar[2] & ~15u) ||
+        r->end - r->start != register_bytes || !safe_range(r->start, register_bytes) ||
+        !register_window || register_capacity < register_bytes) return -ENODEV;
+    /* Verify the current function still decodes this BAR (the cached
+     * inventory alone cannot validate a firmware hand-back lease). */
+    uint32_t f = irq_save();
+    uint32_t addr = 0x80000000u | (uint32_t)p->bus << 16 | (uint32_t)p->dev << 11 | (uint32_t)p->fn << 8;
+    outl(0xcf8, addr);
+    uint32_t id = inl(0xcfc);
+    outl(0xcf8, addr | 4u);
+    uint32_t command = inl(0xcfc);
+    outl(0xcf8, addr | 0x18u);
+    uint32_t bar = inl(0xcfc);
+    irq_restore(f);
+    if (id != ((uint32_t)p->device << 16 | p->vendor) || !(command & 2u) ||
+        (bar & ~15u) != r->start) return -ENODEV;
+    registers = vmm_replace_mmio(register_window, register_capacity, r->start, register_bytes);
+    if (!registers) return -EIO;
+    for (unsigned i = 0; i < 8; i++) hw_write(0, 0x10u + 4u * i, scratch[i]);
+    cpu_write_drain();
+    for (unsigned i = 0; i < 8; i++) if (hw_read(0, 0x10u + 4u * i) != scratch[i]) return -EIO;
+    return 0;
+}

@@ -2,9 +2,468 @@
 """Reproduce exact-match compilation views without modifying the release."""
 from pathlib import Path
 import hashlib, json, sys
+import re
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parent
 PATCHES = {
+    'via_xv.c': [
+        ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_screen.h"\n#include <stddef.h>'),
+        ('static XF86VideoAdaptorPtr viaAdaptPtr[XV_ADAPT_NUM];\nstatic XF86VideoAdaptorPtr *allAdaptors;',
+         'typedef char via_adaptor_count_is_one[(XV_ADAPT_NUM == 1) ? 1 : -1];'),
+        ('    int i, j, usedPorts, numPorts;\n', '    VIAPtr pVia = VIAPTR(pScrn);\n    int i, j, usedPorts, numPorts;\n'),
+        ('    usedPorts = 0;', '''    usedPorts = 0;
+    if (!xvBrightness || !xvContrast || !xvColorKey || !xvHue ||
+        !xvSaturation || !xvAutoPaint) return 0;'''),
+        ('            (viaPortPrivPtr) xnfcalloc(numPorts, sizeof(viaPortPrivRec));\n        pdevUnion = (DevUnion *) xnfcalloc(numPorts, sizeof(DevUnion));',
+         '''            (viaPortPrivPtr) xcalloc(numPorts, sizeof(viaPortPrivRec));
+        pdevUnion = (DevUnion *) xcalloc(numPorts, sizeof(DevUnion));
+        if (!viaPortPriv || !pdevUnion) {
+            free(viaPortPriv);
+            free(pdevUnion);
+            free(pVia->xv_adaptors[i]);
+            pVia->xv_adaptors[i] = NULL;
+            return 0;
+        }'''),
+        ('        num_adaptors = 0;\n        memset(viaAdaptPtr, 0, sizeof(viaAdaptPtr));',
+         '        num_adaptors = 0;\n        memset(pVia->xv_adaptors, 0, sizeof(pVia->xv_adaptors));'),
+        ('    allAdaptors = NULL;\n    newAdaptors = NULL;',
+         '''    if (!viaNativeVideoReady(pVia) || pVia->xv_adaptors[0] || pVia->xv_all_adaptors)
+        return;
+    pVia->xv_all_adaptors = NULL;
+    newAdaptors = NULL;'''),
+        ('            num_adaptors += num_new;\n        }\n    }\n\n    if (num_adaptors) {\n        xf86XVScreenInit(pScreen, allAdaptors, num_adaptors);',
+         '''            num_adaptors += num_new;
+        } else {
+            viaFreeAdaptors(pScrn);
+            return;
+        }
+    } else if (num_adaptors) {
+        /* No private adaptors; the generic list is owned by the server. */
+        xf86XVScreenInit(pScreen, adaptors, num_adaptors);
+        return;
+    }
+
+    if (num_adaptors) {
+        if (!viaNativeVideoReady(pVia) ||
+            !xf86XVScreenInit(pScreen, pVia->xv_all_adaptors, num_adaptors)) {
+            viaFreeAdaptors(pScrn);
+            return;
+        }'''),
+        ('    REGION_EMPTY(pScrn->pScreen, &pPriv->clip);\n    ViaOverlayHide(pScrn);\n    if (exit) {',
+         '''    if (!viaNativeVideoReady(pVia)) return;
+    REGION_EMPTY(pScrn->pScreen, &pPriv->clip);
+    ViaOverlayHide(pScrn);
+    if (!viaNativeVideoReady(pVia)) return;
+    if (exit) {'''),
+        ('    unsigned count = 50000;\n', '''    if (!viaNativeVideoReady(pVia) || DisplayBufferIndex > 1) return;
+'''),
+        ('            if ((pPriv->old_src_w != src_w) || (pPriv->old_src_h != src_h)) {\n                ViaSwovSurfaceDestroy(pScrn, pPriv);\n            }',
+         '''            if (pPriv->FourCC && (pPriv->FourCC != id ||
+                pVia->swov.overlayRecordV1.dwV1OriWidth != width ||
+                pVia->swov.overlayRecordV1.dwV1OriHeight != height)) {
+                viaStopVideo(pScrn, pPriv, TRUE);
+                if (!viaNativeVideoReady(pVia)) return BadAlloc;
+            }'''),
+        ('                Flip(pVia, pPriv, id, pVia->dwFrameNum & 1);',
+         '''                Flip(pVia, pPriv, id, pVia->dwFrameNum & 1);
+                if (!viaNativeVideoReady(pVia)) return BadAlloc;'''),
+        ('                        (" via_xv.c : call v4l updateoverlay fail. \\n"));',
+         '''                        (" via_xv.c : call v4l updateoverlay fail. \\n"));
+                viaXvError(pScrn, pPriv, xve_general);
+                return BadAlloc;'''),
+    ],
+    'via_xv_overlay.c': [
+        ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_screen.h"\n#include <limits.h>'),
+        ('    while (num-- > 0)\n#if X_BYTE_ORDER', '    for (; num >= 2; num -= 2)\n#if X_BYTE_ORDER'),
+        ('    if (pVia->ChipId == PCI_CHIP_VT3259 &&\n        !(pVia->swov.gdwVideoFlagSW & VIDEO_1_INUSE))\n        proReg = PRO_HQV1_OFFSET;\n\n    isplanar =',
+         '''    if (numbuf < 1 || numbuf > 3 || pVia->swov.HQVMem)
+        return BadValue;
+    if (pVia->ChipId == PCI_CHIP_VT3259 &&
+        !(pVia->swov.gdwVideoFlagSW & VIDEO_1_INUSE))
+        proReg = PRO_HQV1_OFFSET;
+
+    isplanar ='''),
+        ('    fbsize = pitch * height * (isplanar ? 2 : 1);',
+         '''    if (!width || !height || !pitch || height > INT_MAX / pitch / (isplanar ? 2 : 1))
+        return BadValue;
+    fbsize = pitch * height * (isplanar ? 2 : 1);
+    if (numbuf > INT_MAX / fbsize) return BadAlloc;'''),
+        ('    buf = drm_bo_map(pScrn, pVia->swov.HQVMem);\n\n    ViaYUVFillBlack(pVia, buf, fbsize);',
+         '''    buf = drm_bo_map(pScrn, pVia->swov.HQVMem);
+    if (!buf) {
+        drm_bo_free(pScrn, pVia->swov.HQVMem);
+        pVia->swov.HQVMem = NULL;
+        return BadAlloc;
+    }
+    ViaYUVFillBlack(pVia, buf, pVia->swov.HQVMem->size);'''),
+        ('    drm_bo_unmap(pScrn, pVia->swov.HQVMem);\n    return Success;',
+         '''#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) {
+        pVia->xv_surface_quarantined = TRUE;
+        return BadAlloc;
+    }
+#endif
+    drm_bo_unmap(pScrn, pVia->swov.HQVMem);
+    return Success;'''),
+        ('    pVia->swov.SrcFourCC = FourCC;\n    pVia->swov.gdwVideoFlagSW = ViaInitVideoStatusFlag(pVia);',
+         '''    if (!Width || !Height || pVia->swov.SWfbMem) return BadValue;
+#ifndef HAVE_DRI
+    if (FourCC == FOURCC_XVMC) return BadMatch;
+#endif
+    pVia->swov.SrcFourCC = FourCC;
+    pVia->swov.gdwVideoFlagSW = ViaInitVideoStatusFlag(pVia);'''),
+        ('            isplanar = TRUE;\n            pitch = ALIGN_TO(Width, 32);\n            fbsize = pitch * Height * 1.5;',
+         '''            if ((Width | Height) & 1) return BadValue;
+            isplanar = TRUE;
+            pitch = ALIGN_TO(Width, 32);
+            if (Height > INT_MAX / pitch / 3) return BadValue;
+            fbsize = (unsigned long) pitch * Height + (unsigned long) (pitch >> 1) * (Height >> 1) * 2;'''),
+        ('        case FOURCC_RV32:\n            pitch = ALIGN_TO(Width << 2, 32);\n            fbsize = pitch * Height;',
+         '        case FOURCC_RV32:\n            pitch = ALIGN_TO(Width << 2, 32);\n            if (Height > INT_MAX / pitch / 2) return BadValue;\n            fbsize = pitch * Height;'),
+        ('        default:\n            pitch = ALIGN_TO(Width << 1, 32);',
+         '        case FOURCC_YUY2:\n        case FOURCC_RV15:\n        case FOURCC_RV16:\n            pitch = ALIGN_TO(Width << 1, 32);'),
+        ('            fbsize = pitch * Height;\n            break;\n    }\n\n    if (doalloc)',
+         '''            if (Height > INT_MAX / pitch / 2) return BadValue;
+            fbsize = pitch * Height;
+            break;
+        default:
+            return BadMatch;
+    }
+    if (fbsize > INT_MAX / 2) return BadValue;
+
+    if (doalloc)'''),
+        ('        buf = drm_bo_map(pScrn, pVia->swov.SWfbMem);\n\n        ViaYUVFillBlack(pVia, buf, fbsize);',
+         '''        buf = drm_bo_map(pScrn, pVia->swov.SWfbMem);
+        if (!buf) {
+            drm_bo_free(pScrn, pVia->swov.SWfbMem);
+            pVia->swov.SWfbMem = NULL;
+            return BadAlloc;
+        }
+        ViaYUVFillBlack(pVia, buf, pVia->swov.SWfbMem->size);'''),
+        ('    if ((pVia->VideoStatus & VIDEO_SWOV_SURFACE_CREATED)\n        && (FourCC == pPriv->FourCC))\n        return Success;',
+         '''#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return BadAlloc;
+#endif
+    if (pVia->VideoStatus & VIDEO_SWOV_SURFACE_CREATED)
+        return FourCC == pPriv->FourCC && Width == pVia->swov.overlayRecordV1.dwV1OriWidth &&
+               Height == pVia->swov.overlayRecordV1.dwV1OriHeight ? Success : BadMatch;
+    if (pVia->swov.SWfbMem || pVia->swov.HQVMem) return BadAlloc;
+    typeof(pVia->swov) saved_swov = pVia->swov;
+    CARD32 saved_fourcc = pPriv->FourCC;'''),
+        ('        default:\n            break;\n    }\n\n    if (retCode == Success)',
+         '        default:\n            retCode = BadMatch;\n            break;\n    }\n\n    if (retCode == Success)'),
+        ('    return retCode;\n}\n\n/*\n *  Destroy Surface',
+         '''    if (retCode != Success && !pVia->xv_surface_quarantined) {
+        drm_bo_free(pScrn, pVia->swov.SWfbMem);
+        drm_bo_free(pScrn, pVia->swov.HQVMem);
+        pVia->swov = saved_swov;
+        pPriv->FourCC = saved_fourcc;
+    }
+    return retCode;
+}
+
+/*
+ *  Destroy Surface'''),
+        ('        pVia->VideoStatus |= VIDEO_SWOV_SURFACE_CREATED | VIDEO_SWOV_ON;',
+         '''#ifdef HAVE_DRI
+        pVia->VideoStatus |= VIDEO_SWOV_SURFACE_CREATED | VIDEO_SWOV_ON;
+#else
+        pVia->VideoStatus |= VIDEO_SWOV_SURFACE_CREATED;
+#endif'''),
+        ('    DBG_DD(ErrorF("ViaSwovSurfaceDestroy: FourCC =0x%08lx\\n", pPriv->FourCC));',
+         '''#ifndef HAVE_DRI
+    if (!viaNativeVideoReady(pVia)) return;
+    if ((pVia->VideoStatus & VIDEO_SWOV_ON) || pVia->swov.SWVideo_ON) {
+        viaNativeVideoFail(pVia, "openchrome_video_stop_required");
+        return;
+    }
+#endif
+    DBG_DD(ErrorF("ViaSwovSurfaceDestroy: FourCC =0x%08lx\\n", pPriv->FourCC));'''),
+        ('        pPriv->FourCC = 0;\n        pVia->VideoStatus &= ~VIDEO_SWOV_SURFACE_CREATED;',
+         '''        pVia->swov.SWfbMem = pVia->swov.HQVMem = NULL;
+        memset(&pVia->swov.SWDevice, 0, sizeof(pVia->swov.SWDevice));
+        memset(&pVia->swov.overlayRecordV1, 0, sizeof(pVia->swov.overlayRecordV1));
+        pPriv->FourCC = 0;
+        pVia->VideoStatus &= ~(VIDEO_SWOV_SURFACE_CREATED | VIDEO_SWOV_ON);'''),
+    ],
+    'via_display.c': [
+        ('    dst = drm_bo_map(pScrn, iga->cursor_bo);\n    memset(dst, 0x00, iga->cursor_bo->size);\n    memcpy(dst, image, iga->cursor_bo->size);',
+         '''    if (!image || !iga || !iga->cursor_bo || iga->cursor_bo->size < 64 * 64 * sizeof(CARD32))
+        return;
+    dst = drm_bo_map(pScrn, iga->cursor_bo);
+    if (!dst) return;
+    memset(dst, 0x00, iga->cursor_bo->size);
+    memcpy(dst, image, 64 * 64 * sizeof(CARD32));'''),
+    ],
+    'via_memmgr.c': [
+        ('#include <sys/mman.h>', '#include <sys/mman.h>\n#include <limits.h>'),
+        ('                   unsigned long size)', '                   unsigned long size, unsigned int alignment)'),
+        ('    int depth = pScrn->bitsPerPixel >> 3;\n    FBLinearPtr linear;',
+         '''    int depth = pScrn->bitsPerPixel >> 3;
+    unsigned int granularity = 32, divisor;
+    unsigned long pixels;
+    FBLinearPtr linear;
+
+    if (pScrn->bitsPerPixel < 8 || pScrn->bitsPerPixel > 32 ||
+        (pScrn->bitsPerPixel & 7) || !size)
+        return BadAlloc;
+    pixels = size / depth + !!(size % depth);
+    if (pixels > INT_MAX) return BadAlloc;
+    /* alignment is a power of two; depth may be three bytes. */
+    divisor = depth & -depth;
+    if (alignment / divisor > granularity) granularity = alignment / divisor;'''),
+        ('                                        (size + depth - 1) / depth,\n                                        32, NULL, NULL, NULL);',
+         '                                        pixels,\n                                        granularity, NULL, NULL, NULL);'),
+        ('    obj->offset = linear->offset * depth;', '    obj->offset = (unsigned long) linear->offset * depth;'),
+        ('    int pitch;\n\n    switch (format)',
+         '''    unsigned int pitch, cpp;
+
+    if (!width || !height || !alignment || (alignment & (alignment - 1)) || alignment > INT_MAX)
+        return NULL;
+    switch (format)'''),
+        ('        pitch = width;', '        cpp = 1;'),
+        ('        pitch = width * 2;', '        cpp = 2;'),
+        ('        pitch = width * 3;', '        cpp = 3;'),
+        ('        pitch = width * 4;', '        cpp = 4;'),
+        ('        cpp = 4;\n        break;\n    }', '        cpp = 4;\n        break;\n    default:\n        return NULL;\n    }'),
+        ('    pitch = ALIGN_TO(pitch, alignment);',
+         '''    if (width > (INT_MAX - (alignment - 1)) / cpp) return NULL;
+    /* RGB888 rows must also contain complete pixels (LCM(alignment, 3)). */
+    if (cpp == 3) {
+        if (alignment > INT_MAX / 3 || width > INT_MAX / 3 - (alignment - 1)) return NULL;
+        pitch = ALIGN_TO(width, alignment) * 3;
+    } else {
+        pitch = ALIGN_TO(width * cpp, alignment);
+    }
+    if (height > UINT_MAX / pitch) return NULL;'''),
+        ('    if (!obj->pitch)', '    if (obj && !obj->pitch)'),
+        ('    obj = xnfcalloc(1, sizeof(*obj));',
+         '''    if (!size || !alignment || (alignment & (alignment - 1)) || alignment > INT_MAX)
+        return NULL;
+#ifndef HAVE_DRI
+    if (pVia->directRenderingType != DRI_NONE) return NULL;
+#endif
+    obj = xnfcalloc(1, sizeof(*obj));'''),
+        ('viaOffScreenLinear(obj, pScrn, size)', 'viaOffScreenLinear(obj, pScrn, size, alignment)'),
+        ('    if (pVia->directRenderingType == DRI_2) {\n        obj->ptr = mmap',
+         '''#ifndef HAVE_DRI
+    if (pVia->directRenderingType != DRI_NONE) return NULL;
+#endif
+    if (!obj || !obj->size) return NULL;
+    if (obj->ptr) return obj->ptr;
+    if (pVia->directRenderingType == DRI_2) {
+        obj->ptr = mmap'''),
+        ('            obj->ptr = (pVia->FBBase + obj->offset);',
+         '''            if (!pVia->FBBase || obj->offset > pVia->videoRambytes ||
+                obj->size > pVia->videoRambytes - obj->offset)
+                return NULL;
+            obj->ptr = (pVia->FBBase + obj->offset);'''),
+        ('    if (pVia->directRenderingType == DRI_2) {\n        munmap(obj->ptr, obj->size);',
+         '    if (!obj || !obj->ptr) return;\n    if (pVia->directRenderingType == DRI_2) {\n        munmap(obj->ptr, obj->size);'),
+        ('    if (obj) {\n        DEBUG(ErrorF("Freed',
+         '    if (obj) {\n        drm_bo_unmap(pScrn, obj);\n        DEBUG(ErrorF("Freed'),
+        ('    Bool ret = TRUE;\n\n    if (pVia->directRenderingType == DRI_2)',
+         '''    Bool ret = TRUE;
+
+#ifndef HAVE_DRI
+    if (pVia->directRenderingType != DRI_NONE) return FALSE;
+#endif
+    if (pVia->directRenderingType == DRI_2)'''),
+    ],
+    'via_driver.c': [
+        ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_cursor.h"\n#include "via_screen.h"'),
+        ('    viaExitAccel(pScreen);', '''#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif
+    viaExitAccel(pScreen);
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif'''),
+        ('    if (pScrn->vtSema)\n        VIALeaveVT(VT_FUNC_ARGS(0));',
+         '''    if (pScrn->vtSema)
+        VIALeaveVT(VT_FUNC_ARGS(0));
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif'''),
+        ('    xf86CrtcConfigPtr xf86_config = XF86_CRTC_CONFIG_PTR(scrn);\n    xf86CrtcPtr crtc = NULL;',
+         '''#ifndef HAVE_DRI
+    return viaNativeResize(scrn, width, height, map_legacy_formats(scrn->bitsPerPixel, scrn->depth));
+#else
+    xf86CrtcConfigPtr xf86_config = XF86_CRTC_CONFIG_PTR(scrn);
+    xf86CrtcPtr crtc = NULL;'''),
+        ('    return FALSE;\n}\n\nstatic const\nxf86CrtcConfigFuncsRec via_xf86crtc_config_funcs',
+         '    return FALSE;\n#endif /* HAVE_DRI: original DRI/KMS resize, not admitted. */\n}\n\nstatic const\nxf86CrtcConfigFuncsRec via_xf86crtc_config_funcs'),
+        ('    if (!(*pScreen->CreateScreenResources)(pScreen))\n        return FALSE;\n    pScreen->CreateScreenResources = VIACreateScreenResources;',
+         '''    Bool chained = pScreen->CreateScreenResources &&
+                   (*pScreen->CreateScreenResources)(pScreen);
+    pScreen->CreateScreenResources = VIACreateScreenResources;
+    if (!chained) return FALSE;'''),
+        ('    PixmapPtr rootPixmap;\n    void *surface;',
+         '''    PixmapPtr rootPixmap;
+    void *surface;
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif'''),
+        ('    if (!pScreen->ModifyPixmapHeader(rootPixmap, pScrn->virtualX,',
+         '    PixmapRec saved_root = *rootPixmap;\n    if (!pScreen->ModifyPixmapHeader(rootPixmap, pScrn->virtualX,'),
+        ('                                        surface))\n        return FALSE;',
+         '                                        surface)) {\n        *rootPixmap = saved_root;\n        return FALSE;\n    }'),
+        ('                        viaShadowWindow, 0, NULL))\n            return FALSE;',
+         '                        viaShadowWindow, 0, NULL)) {\n            *rootPixmap = saved_root;\n            return FALSE;\n        }'),
+        ('    rootPixmap = pScreen->GetScreenPixmap(pScreen);',
+         '''    if (!pScreen->GetScreenPixmap || !pScreen->ModifyPixmapHeader ||
+        !pVia->drmmode.front_bo) return FALSE;
+    rootPixmap = pScreen->GetScreenPixmap(pScreen);
+    if (!rootPixmap) return FALSE;'''),
+        ('    if (pVia->shadowFB)\n        surface = pVia->ShadowPtr;',
+         '    if (pVia->shadowFB) {\n        if (!pVia->ShadowPtr) return FALSE;\n        surface = pVia->ShadowPtr;\n    }'),
+        ('    DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIACloseScreen\\n"));',
+         '''    DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIACloseScreen\\n"));
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif'''),
+        ('    pScrn->pScreen = pScreen;\n    pScrn->displayWidth = pScrn->virtualX;',
+         '''#ifndef HAVE_DRI
+    /* The shared native server has no Shadow/Damage update provider. */
+    if (!viaNativeScreenReady(pScrn) || pVia->shadowFB || pVia->ShadowPtr ||
+        pVia->directRenderingType != DRI_NONE || pVia->KMS ||
+        pScrn->virtualX <= 0 || pScrn->virtualY <= 0 ||
+        pScrn->virtualX > 32767 || pScrn->virtualY > 32767 ||
+        pScrn->bitsPerPixel < 8 || pScrn->bitsPerPixel > 32 || (pScrn->bitsPerPixel & 7))
+        return FALSE;
+#endif
+    pScrn->pScreen = pScreen;
+    pScrn->displayWidth = pScrn->virtualX;'''),
+        ('    if (!pVia->drmmode.front_bo)\n        return FALSE;',
+         '''    if (!pVia->drmmode.front_bo)
+        return FALSE;
+    pScrn->displayWidth = pVia->drmmode.front_bo->pitch / (pScrn->bitsPerPixel / 8);
+    pVia->Bpl = pVia->drmmode.front_bo->pitch;'''),
+        ('        }\n    }\n    return ret;\n} /* VIAGetRec */',
+         '        } else {\n            free(pVia);\n        }\n    }\n    return ret;\n} /* VIAGetRec */'),
+        ('    xf86_cursors_fini(pScreen);\n\n    for (i = 0; i < xf86_config->num_crtc; i++) {\n        xf86CrtcPtr crtc = xf86_config->crtc[i];\n        drmmode_crtc_private_ptr iga = crtc->driver_private;\n\n        if (iga->cursor_bo)\n            drm_bo_free(pScrn, iga->cursor_bo);\n    }',
+         '    viaCursorExit(pScrn);'),
+        ('        drm_bo_free(pScrn, pVia->drmmode.front_bo);\n    }',
+         '        drm_bo_free(pScrn, pVia->drmmode.front_bo);\n        pVia->drmmode.front_bo = NULL;\n    }'),
+    ],
+    'via_fp.c': [
+        ('    if (!Panel)\n        return;',
+         '    if (!Panel || !Options) {\n        free(Panel);\n        free(Options);\n        return;\n    }'),
+        ('    if (!cr3b) {\n        return;\n    }',
+         '    if (!cr3b) {\n        free(Panel);\n        free(Options);\n        return;\n    }'),
+        ('    /* The code to dynamically designate a particular FP',
+         '    free(Options);\n\n    /* The code to dynamically designate a particular FP'),
+    ],
+    'via_exa.c': [
+        ('#include "via_rop.h"', '#include "via_rop.h"\n#include "via_accel.h"'),
+        ('    ExaDriverPtr pExa = exaDriverAlloc();', '    ExaDriverPtr pExa;'),
+        ('    Bool nPOTSupported = TRUE;\n    VIAPtr pVia = VIAPTR(pScrn);',
+         '''    Bool nPOTSupported = TRUE;
+    VIAPtr pVia = VIAPTR(pScrn);
+    if (!viaNativeAccelReady(pVia) || pVia->cb.buf || pVia->exaDriverPtr) return FALSE;
+    pExa = exaDriverAlloc();'''),
+        ('    viaAccelSync(pScrn);\n    viaTearDownCBuffer(&pVia->cb);',
+         '''    if (!viaNativeAccelIdle(pScrn, TRUE)) return;
+    if (pVia->exaDriverPtr) {
+        struct xddx_screen *screen = xddx_screen(pScrn);
+        exaDriverFini(pScreen);
+        if (!screen || screen->exa || xddx_current->fault) {
+            viaNativeAccelFail(pVia, "openchrome_exa_stop_failed");
+            return;
+        }
+    }
+    viaTearDownCBuffer(&pVia->cb);'''),
+        ('            exaDriverFini(pScreen);',
+         '            /* EXA was drained/detached before releasing any engine BO. */'),
+        ('void\nviaExitAccel(ScreenPtr pScreen)', '''/* Future production boundary idle_2d hook; does not enable 3D ownership. */
+int
+viaNativeHandoffIdle(ScrnInfoPtr pScrn)
+{
+    if (!xddx_current || xddx_current->state != XDDX_ACTIVE ||
+        !xddx_current->current || xddx_current->current->scrn != pScrn)
+        return -22;
+    if (viaNativeAccelIdle(pScrn, TRUE)) return 0;
+    return xddx_current->engine_timeouts ? -110 : -5;
+}
+
+void
+viaExitAccel(ScreenPtr pScreen)'''),
+        ('    if (Success != viaSetupCBuffer(pScrn, &pVia->cb, 0)) {\n        pVia->NoAccel = TRUE;\n        return FALSE;\n    }\n\n    if (!pExa)\n        return FALSE;',
+         '''    if (!pExa)
+        return FALSE;
+    if (Success != viaSetupCBuffer(pScrn, &pVia->cb, 0)) {
+        free(pExa);
+        pVia->NoAccel = TRUE;
+        return FALSE;
+    }'''),
+        ('    if (!exaDriverInit(pScreen, pExa)) {\n        free(pExa);',
+         '    if (!exaDriverInit(pScreen, pExa)) {\n        viaTearDownCBuffer(&pVia->cb);\n        free(pExa);'),
+        ('            drm_bo_free(pScrn, pVia->vq_bo);',
+         '            drm_bo_free(pScrn, pVia->vq_bo);\n            pVia->vq_bo = NULL;\n            pVia->VQStart = pVia->VQEnd = 0;'),
+        ('            drm_bo_free(pScrn, pVia->exa_sync_bo);',
+         '            drm_bo_free(pScrn, pVia->exa_sync_bo);\n            pVia->exa_sync_bo = NULL;\n            pVia->markerBuf = NULL;\n            pVia->markerOffset = 0;'),
+    ],
+    'via_ums.c': [
+        ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_accel.h"'),
+        ('    Bool ret = FALSE;\n',
+         '''    Bool ret = FALSE;
+    if (!viaNativeAccelReady(pVia) || pVia->vq_bo || pVia->exa_sync_bo) return FALSE;
+'''),
+        ('    /* Sync marker space. */\n    pVia->exa_sync_bo = drm_bo_alloc(pScrn, 32, 32, TTM_PL_FLAG_VRAM);\n    if (!pVia->exa_sync_bo)\n        goto err;\n',
+         '    /* Sync marker space uses the BO just allocated above. */\n'),
+        ('        if (pVia->exa_sync_bo)\n            drm_bo_free(pScrn, pVia->exa_sync_bo);\n        if (pVia->vq_bo)\n            drm_bo_free(pScrn, pVia->vq_bo);',
+         '''        if (pVia->exa_sync_bo)
+            drm_bo_free(pScrn, pVia->exa_sync_bo);
+        pVia->exa_sync_bo = NULL;
+        if (pVia->vq_bo)
+            drm_bo_free(pScrn, pVia->vq_bo);
+        pVia->vq_bo = NULL;
+        pVia->VQStart = pVia->VQEnd = pVia->markerOffset = 0;'''),
+        ('    clockRanges->next = NULL;', '    if (!clockRanges) return FALSE;\n    clockRanges->next = NULL;'),
+        ('    int maxY;\n\n#ifdef HAVE_DRI',
+         '''    int maxY;
+
+    /* Native EXA owns all its BOs, including the front buffer, through the
+     * shared nonmoving manager. No independent X pixmap heap is present. */
+    if (pVia->directRenderingType == DRI_NONE) {
+        if (pScrn->bitsPerPixel < 8 || pScrn->bitsPerPixel > 32 ||
+            (pScrn->bitsPerPixel & 7) || pVia->Bpp != pScrn->bitsPerPixel / 8 ||
+            pVia->Bpl <= 0 || pVia->FBFreeStart < 0 || pVia->FBFreeStart >= pVia->FBFreeEnd ||
+            pVia->FBFreeEnd > pVia->videoRambytes)
+            return FALSE;
+        offset = pVia->FBFreeStart / pVia->Bpp + !!(pVia->FBFreeStart % pVia->Bpp);
+        size = pVia->FBFreeEnd / pVia->Bpp - offset;
+        if (size <= 0) return FALSE;
+        return xf86InitFBManagerLinear(pScreen, offset, size);
+    }
+
+#ifdef HAVE_DRI'''),
+        ('    int bMemSize = 0;\n\n    if (!xf86LoadSubModule',
+         '''    int bMemSize = 0;
+
+#ifdef HAVE_PCIACCESS
+    /* Required UMA functions must exist before the upstream ID dereference. */
+    switch (pVia->Chipset) {
+    case VIA_CLE266:
+        if (!bridge) return FALSE;
+        break;
+    case VIA_KM400:
+        if (!bridge || (DEVICE_ID(bridge) == 0x0296 && !vgaDevice)) return FALSE;
+        break;
+    case VIA_PM800: case VIA_P4M800PRO: case VIA_K8M800:
+    case VIA_P4M890: case VIA_K8M890: case VIA_P4M900:
+    case VIA_CX700: case VIA_VX800: case VIA_VX855: case VIA_VX900:
+        if (!vgaDevice) return FALSE;
+        break;
+    }
+#endif
+
+    if (!xf86LoadSubModule''')],
+    'via_kms.c': [
+        ('#include <xf86drm.h>', '#ifdef HAVE_DRI\n#include <xf86drm.h>\n#endif'),
+        ('                area = largest;', '                largest = area;'),
+        ('static void\ndrmmode_ConvertFromKMode', '#ifdef HAVE_DRI\nstatic void\ndrmmode_ConvertFromKMode'),
+    ],
     'via_rop.h': [('(VIAROP[vRop].copy << 24)', '((CARD32)VIAROP[vRop].copy << 24)'),
                   ('(VIAROP[vRop].pattern << 24)', '((CARD32)VIAROP[vRop].pattern << 24)')],
     'via_regs.h': [
@@ -17,7 +476,11 @@ PATCHES = {
     'via_exa_h6.c': [('CARD32 modeMask = (1 << ((1 << tdc->bytesPPShift) << 3)) - 1;',
                       'CARD32 modeMask = (CARD32)((1ULL << ((1u << tdc->bytesPPShift) << 3)) - 1u);')],
     'via_sii164.h': [('const xf86OutputFuncsRec via_sii164_funcs;', 'extern const xf86OutputFuncsRec via_sii164_funcs;')],
-    'via_driver.h': [('const xf86CrtcFuncsRec iga1_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga1_crtc_funcs;'), ('const xf86CrtcFuncsRec iga2_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga2_crtc_funcs;')],
+    'via_driver.h': [('const xf86CrtcFuncsRec iga1_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga1_crtc_funcs;'), ('const xf86CrtcFuncsRec iga2_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga2_crtc_funcs;'),
+                     ('    drmmode_rec         drmmode;', '    drmmode_rec         drmmode;\n    struct buffer_object *resize_retained_bo; /* failed native scanout restore */\n    Bool xv_surface_quarantined;\n    Bool accel_quarantined;\n    Bool video_regs_valid;\n    XF86VideoAdaptorPtr xv_adaptors[1];\n    XF86VideoAdaptorPtr *xv_all_adaptors;'),
+                     ('#include "xf86Cursor.h"', '#include "xf86Cursor.h"\n#include "xf86xv.h"'),
+                     ('int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size);',
+                      'int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size, unsigned int alignment);')],
     'via_vt1632.h': [('const xf86OutputFuncsRec via_vt1632_funcs;', 'extern const xf86OutputFuncsRec via_vt1632_funcs;')],
     'via_memcpy.c': [('#ifdef __i386__\n', '#if defined(__i386__) && !defined(CIUKI_NO_FPU)\n')],
 }
@@ -42,9 +505,198 @@ def main():
         patches = PATCHES.get(name, [])
         text = (TREE / 'upstream/src' / name).read_bytes().decode('utf-8')
         for old, new in patches:
-            if text.count(old) != 1:
+            expected = 2 if name == 'via_display.c' else 1
+            if text.count(old) != expected:
                 raise SystemExit('compilation view anchor changed: ' + name)
             text = text.replace(old, new)
+        if name == 'via_exa.c':
+            # The entire release file was authenticated above. Replace only
+            # these completion loops, keeping the release's public callbacks.
+            start = text.index('void\nviaFlushPCI(ViaCommandBuffer *cb)\n{')
+            end = text.index('\n#ifdef HAVE_DRI', start)
+            text = text[:start] + '''void
+viaFlushPCI(ViaCommandBuffer *cb)
+{
+    viaNativeFlushPCI(cb);
+}
+''' + text[end:]
+            start = text.index('void\nviaAccelSync(ScrnInfoPtr pScrn)\n{')
+            end = text.index('\n/*\n * Wait for the value', start)
+            text = text[:start] + '''void
+viaAccelSync(ScrnInfoPtr pScrn)
+{
+    (void)viaNativeAccelIdle(pScrn, TRUE);
+}
+''' + text[end:]
+            start = text.index('static void\nviaAccelWaitMarker(ScreenPtr pScreen, int marker)\n{')
+            end = text.index('\n#ifdef HAVE_DRI', start)
+            text = text[:start] + '''static void
+viaAccelWaitMarker(ScreenPtr pScreen, int marker)
+{
+    (void)viaNativeAccelWaitMarker(xf86ScreenToScrn(pScreen), (CARD32)marker);
+}
+''' + text[end:]
+        if name == 'via_driver.c':
+            start = text.index('    if (pVia->drmmode.hwcursor) {', text.index('VIAScreenInit(SCREEN_INIT_ARGS_DECL)\n{'))
+            end = text.index('\n    pScrn->vtSema = TRUE;', start)
+            original = (TREE / 'upstream/src/via_driver.c').read_text()
+            # Authenticate the full replaced block, rather than accepting a
+            # nearby matching label after an upstream change.
+            assert hashlib.sha256(original.encode()).hexdigest() == record['files']['upstream/src/via_driver.c']
+            text = text[:start] + '''    if (pVia->drmmode.hwcursor && !viaCursorInit(pScrn)) {
+        pVia->drmmode.hwcursor = FALSE;
+        xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
+                   "Hardware cursor unavailable; using software cursor.\\n");
+    }
+''' + text[end:]
+        if name == 'via_kms.c':
+            text += '\n#else /* Native UMS: no DRM modesetting provider. */\nBool KMSCrtcInit(ScrnInfoPtr scrn, drmmode_ptr drmmode)\n{ return FALSE; }\n#endif /* HAVE_DRI */\n'
+        if name == 'via_xv.c':
+            text = text.replace('viaAdaptPtr', 'pVia->xv_adaptors').replace('allAdaptors', 'pVia->xv_all_adaptors')
+            text = text.replace('    vmmtr viaVidEng = (vmmtr) (pVia->MapBase + 0x200);\n', '')
+            text = text.replace('    memcpy(pVia->VideoRegs, (void*)viaVidEng, sizeof(video_via_regs));', '''    if (!viaNativeVideoReady(pVia)) return;
+    pVia->video_regs_valid = FALSE;
+    if (!pVia->VideoRegs) {
+        viaNativeVideoFail(pVia, "openchrome_video_save_missing");
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(video_via_regs) / sizeof(CARD32); i++) {
+        ((CARD32 *)pVia->VideoRegs)[i] = VIAGETREG(0x200 + i * sizeof(CARD32));
+        if (!viaNativeVideoReady(pVia)) return;
+    }''')
+            text = re.sub(r'viaVidEng->(\w+)\s*=\s*([^;]+);',
+                lambda m: 'VIASETREG(0x200 + offsetof(video_via_regs, ' + m[1] + '), ' + m[2] + ');', text)
+            text = re.sub(r'\(\(vmmtr\) viaVidEng\)->(\w+)',
+                lambda m: 'VIAGETREG(0x200 + offsetof(video_via_regs, ' + m[1] + '))', text)
+            start = text.index('void\nviaSaveVideo(', text.index('static void\nviaResetVideo('))
+            end = text.index('\nvoid\nviaRestoreVideo(', start)
+            save = text[start:end]
+            save = save[:save.rindex('}')] + '    pVia->video_regs_valid = viaNativeVideoReady(pVia);\n}\n'
+            text = text[:start] + save + text[end:]
+            text = text.replace('    video_via_regs  *localVidEng = pVia->VideoRegs;', '''    video_via_regs  *localVidEng = pVia->VideoRegs;
+    if (!viaNativeVideoReady(pVia)) return;
+    if (!localVidEng || !pVia->video_regs_valid) {
+        viaNativeVideoFail(pVia, "openchrome_video_save_invalid");
+        return;
+    }''')
+            start = text.index('void\nviaExitVideo(', text.index('static void\nviaResetVideo('))
+            end = text.index('\nvoid\nviaInitVideo(', start)
+            text = text[:start] + '''#include "via_xv_lifetime.h"
+
+void
+viaExitVideo(ScrnInfoPtr pScrn)
+{
+    VIAPtr pVia = VIAPTR(pScrn);
+    if (!viaNativeVideoReady(pVia)) return;
+#ifdef HAVE_DRI
+    /* Still unadmitted: the shared provider must prove DMA/XvMC stop. */
+    ViaCleanupXVMC(pScrn, pVia->xv_adaptors, XV_ADAPT_NUM);
+#endif
+    VIASETREG(V1_CONTROL, 0);
+    VIASETREG(V3_CONTROL, 0);
+    VIASETREG(V_COMPOSE_MODE, V1_COMMAND_FIRE);
+    VIASETREG(V_COMPOSE_MODE, V3_COMMAND_FIRE);
+    if (!viaNativeVideoWait(pVia, V_COMPOSE_MODE,
+            V1_COMMAND_FIRE | V3_COMMAND_FIRE, 0, 0, 50000, FALSE)) return;
+    for (int i = 0; i < XV_ADAPT_NUM; i++) {
+        XF86VideoAdaptorPtr a = pVia->xv_adaptors[i];
+        if (!a || !a->pPortPrivates || !a->pPortPrivates[0].ptr) continue;
+        for (int j = 0; j < a->nPorts; j++) {
+            viaStopVideo(pScrn, (viaPortPrivPtr)a->pPortPrivates[0].ptr + j, TRUE);
+            if (!viaNativeVideoReady(pVia)) return;
+        }
+    }
+    viaFreeAdaptors(pScrn);
+    free(pVia->VidRegBuffer);
+    pVia->VidRegBuffer = NULL;
+    pVia->VidRegCursor = 0;
+}
+''' + text[end:]
+            text = text.replace('    viaResetVideo(pScrn);\n    *adaptors = pVia->xv_adaptors;', '''    viaResetVideo(pScrn);
+    if (!viaNativeVideoReady(pVia)) {
+        viaFreeAdaptors(pScrn);
+        return 0;
+    }
+    *adaptors = pVia->xv_adaptors;''')
+            old = '''            while ((VIAGETREG(HQV_CONTROL + proReg) & HQV_SW_FLIP)
+                    && --count);'''
+            assert text.count(old) == 2
+            text = text.replace(old, '''            if (!viaNativeVideoWait(pVia, HQV_CONTROL + proReg,
+                    HQV_SW_FLIP, 0, 0, 50000, FALSE)) return;''')
+            text = text.replace('    /* Find out which CRTC the surface will belong to */', '''    if (!viaNativeVideoReady(pVia)) return BadAlloc;
+#ifndef HAVE_DRI
+    if (!pPriv || !buf || !clipBoxes || !pDraw || !pScrn->currentMode ||
+        !viaFastVidCpy || width <= 0 || height <= 0 ||
+        width > VIA_MAX_XVIMAGE_X || height > VIA_MAX_XVIMAGE_Y ||
+        src_x < 0 || src_y < 0 || src_w <= 0 || src_h <= 0 ||
+        src_x > width - src_w || src_y > height - src_h ||
+        drw_w <= 0 || drw_h <= 0 || drw_x > 32767 - drw_w ||
+        drw_y > 32767 - drw_h) return BadValue;
+    switch (id) {
+    case FOURCC_YV12: case FOURCC_I420:
+        if ((width | height) & 1) return BadValue;
+        break;
+    case FOURCC_YUY2: case FOURCC_RV15: case FOURCC_RV16: case FOURCC_RV32:
+        break;
+    default: return BadMatch;
+    }
+#endif
+
+    /* Find out which CRTC the surface will belong to */''')
+            text = text.replace('    /* Color Key */\n    if (attribute == xvColorKey)',
+                '    if (!viaNativeVideoReady(pVia)) return BadAlloc;\n\n    /* Color Key */\n    if (attribute == xvColorKey)')
+            start = text.index('void\nviaRestoreVideo(', text.index('static void\nviaResetVideo('))
+            end = text.index('\n}\n', start)
+            text = text[:end] + '\n    viaNativeVideoReady(pVia); /* retain live BOs on an access failure */' + text[end:]
+            # All remaining functions with a final success return must check
+            # access faults rather than report the driver's former success.
+            for symbol in ('viaSetPortAttribute', 'viaPutImage'):
+                start = text.index('\n' + symbol + '(', text.index('static void\nviaResetVideo('))
+                end = text.index('\n}\n', start)
+                body = text[start:end]
+                body = body.replace('    return Success;',
+                    '    return viaNativeVideoReady(pVia) ? Success : BadAlloc;')
+                text = text[:start] + body + text[end:]
+            assert 'viaVidEng' not in text
+        if name == 'via_xv_overlay.c':
+            text = text.replace('if (!viaNativeScreenReady(pScrn)) return BadAlloc;',
+                'if (!viaNativeVideoReady(pVia)) return BadAlloc;')
+            # Full original file authenticated above. Replace only transport
+            # helpers; offsets/predicates and the chipset algorithms remain.
+            start = text.index('static void\nviaWaitVideoCommandFire(')
+            end = text.index('/*\n * HW Difference Flag', start)
+            text = text[:start] + '#include "via_overlay.h"\n\n' + text[end:]
+            text = text.replace('#define IN_VIDEO_DISPLAY (*((unsigned long volatile *)(pVia->MapBase + V_FLAGS)) & VBI_STATUS)\n', '')
+            text = text.replace('    ResetVidRegBuffer(pVia);', '    if (!ResetVidRegBuffer(pVia)) return FALSE;', 1)
+            # Hide has a void signature; it must leave status/backing intact
+            # on failure, including a completed disable with a failed drain.
+            hide = text.index('void\nViaOverlayHide(')
+            text = text[:hide] + text[hide:].replace('    ResetVidRegBuffer(pVia);', '    if (!ResetVidRegBuffer(pVia)) return;')
+            text = text[:hide] + text[hide:].replace('    FlushVidRegBuffer(pVia);',
+                '    if (!FlushVidRegBuffer(pVia) || !viaWaitVideoStopped(pVia, videoFlag)) return;')
+            before, after = text[:hide], text[hide:]
+            before = before.replace('FlushVidRegBuffer(pVia);', 'if (!FlushVidRegBuffer(pVia)) return FALSE;')
+            before = before.replace('viaWaitHQVDone(pVia);', 'if (!viaWaitHQVDone(pVia)) return FALSE;')
+            before = before.replace('viaWaitHQVFlip(pVia);', 'if (!viaWaitHQVFlip(pVia)) return FALSE;')
+            before = before.replace('viaWaitVBI(pVia);', 'if (!viaWaitVBI(pVia)) return FALSE;')
+            before = before.replace('                    viaWaitHQVFlipClear(pVia,', '                    if (!viaWaitHQVFlipClear(pVia,')
+            before = before.replace('HQV_FLIP_STATUS) & ~HQV_ENABLE);', 'HQV_FLIP_STATUS) & ~HQV_ENABLE)) return FALSE;')
+            start = before.index('                CARD32 volatile *HQVCtrl =')
+            end = before.index('                VIASETREG(HQV_CONTROL + proReg, hqvCtl & ~HQV_SW_FLIP);', start)
+            before = before[:start] + '''                if (!viaNativeVideoWait(pVia, HQV_CONTROL + proReg,
+                        HQV_IDLE, HQV_IDLE, 0, 50000, TRUE)) return FALSE;
+
+''' + before[end:]
+            start = before.index('                    for (i = 0; (i < 50) && !(*HQVCtrl & HQV_FLIP_STATUS);')
+            end = before.index('                } else {', start)
+            before = before[:start] + '''                    if (!viaNativeVideoWait(pVia, HQV_CONTROL + proReg,
+                            HQV_FLIP_STATUS, HQV_FLIP_STATUS,
+                            HQV_SW_FLIP | HQV_FLIP_STATUS, 50, TRUE)) return FALSE;
+''' + before[end:]
+            before = before.replace('*HQVCtrl', 'VIAGETREG(HQV_CONTROL + proReg)')
+            before = before.replace('    pVia->swov.SWVideo_ON = TRUE;',
+                '    if (!viaNativeVideoReady(pVia)) return FALSE;\n    pVia->swov.SWVideo_ON = TRUE;')
+            text = before + after
         out = HERE / 'gen' / name
         if '--check' in sys.argv:
             if not out.is_file() or out.read_bytes() != text.encode('utf-8'):

@@ -2,6 +2,8 @@
 /* F1 LFB presenter and f1-23 quiesced runtime remapping.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 /* Batch slice timing reads the TSC directly instead of including cpu.h, whose
  * P2V/irq_save macros collide with host harness stubs that include this file
  * (test_boot_modes); same unserialized P6 RDTSC as cpu.h. Lead fix 2026-10-23. */
@@ -3567,14 +3569,24 @@ static struct {
     unsigned excluded;            /* a 3D frame is being written to the scanout */
     int32_t x, y;
     uint32_t w, h, serial;
-    uint32_t palette[256];        /* the program's (indexed leases) */
-    uint32_t argb[LCUR_MAX * LCUR_MAX];
-    struct lcur_saved page[3];    /* [0] row 0, [1] the flip's second page, [2] a DRI1 module's flipped plane */
+    uint32_t *palette, *argb;
+    struct lcur_saved *page;    /* [0] row 0, [1] the flip's second page, [2] a DRI1 module's flipped plane */
     struct fbdev_lease_cursor_stats stats;
 } lsc;
+static struct lease_cursor_backing {
+    uint32_t palette[256], argb[LCUR_MAX * LCUR_MAX];
+    struct lcur_saved page[3];
+} *cursor_backing;
+int fbdev_buffers_reserve(void)
+{
+    if (!cursor_backing) cursor_backing=kpages_alloc(sizeof(*cursor_backing));
+    if (!cursor_backing) return -ENOMEM;
+    lsc.palette=cursor_backing->palette; lsc.argb=cursor_backing->argb; lsc.page=cursor_backing->page;
+    return 0;
+}
 static bool lsc_lease(uint32_t generation)
 {
-    return lsc.generation && lsc.generation==device.generation && generation==device.generation && device.present;
+    return cursor_backing && lsc.generation && lsc.generation==device.generation && generation==device.generation && device.present;
 }
 static void lsc_format(struct lcur_format *f)
 {
@@ -3761,7 +3773,7 @@ static int lsc_sync(unsigned slot)
     if (!e) lsc_paid(slot);
     return e;
 }
-static void lsc_forget(unsigned slot) { lsc.page[slot].drawn=false; }
+static void lsc_forget(unsigned slot) { if (cursor_backing) lsc.page[slot].drawn=false; }
 /* Before a band is written to SLOT at x,y,w,h (caller: presenter, drawing
  * claim): the pointer's saved pixels go back where the band overlaps it. */
 static void lsc_exclude(unsigned slot, unsigned x, unsigned y, unsigned w, unsigned h)
@@ -3877,16 +3889,18 @@ static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err)
 }
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed)
 {
+    if (!cursor_backing) return;
     kmutex_lock(&presenter);
     lsc.generation=generation==device.generation ? generation : 0;
     lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.indexed=indexed; lsc.excluded=0;
     lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false; lsc.serial++;
-    memset(lsc.palette,0,sizeof(lsc.palette));   /* the lease's palette starts black (display_present.c grant) */
+    memset(lsc.palette,0,sizeof(cursor_backing->palette));   /* the lease's palette starts black (display_present.c grant) */
     lsc.stats=(struct fbdev_lease_cursor_stats){0};
     presenter_unlock();
 }
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
 {
+    if (!cursor_backing) { if (out) memset(out,0,sizeof(*out)); return; }
     kmutex_lock(&presenter);
     /* fx-hlcursor: which pointer showed it when the lease ended. */
     lsc.stats.final=lsc.sw && lsc.visible && lsc.shape ? 1u : !lsc.sw && lsc.hw_visible ? 2u : 0u;
@@ -3916,7 +3930,7 @@ void fbdev_lease_cursor_palette(uint32_t generation, const uint32_t palette[256]
 {
     kmutex_lock(&presenter);
     if (lsc_lease(generation) && lsc.indexed) {
-        memcpy(lsc.palette,palette,sizeof(lsc.palette));
+        memcpy(lsc.palette,palette,sizeof(cursor_backing->palette));
         lsc.serial++;   /* the pointer's colours are the nearest entries of the new palette */
         if (lsc.sw) lsc_page_ready(lsc_shown());
     }
@@ -3962,6 +3976,7 @@ void fbdev_lease_cursor_include(uint32_t generation)
 int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uint32_t h, bool show,
                       const uint32_t *pixels)
 {
+    if (!cursor_backing) return -ENOMEM;
     if (!pixels || !w || !h || w>LCUR_MAX || h>LCUR_MAX) return -EINVAL;
     if (!initialized || !device.present) return -ENODEV;
     if (changing) return -EBUSY;

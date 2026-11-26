@@ -40,7 +40,7 @@ CKM_META_BYTES = 192
 CKM_META_PROVIDER, CKM_META_PCI, CKM_META_ISAPNP, CKM_META_COMPANION = 1, 2, 3, 4
 CKM_ANY16 = 0xFFFF
 CKM_FB_BAR_MAX = 6                   # CKM_FB_BAR(5): a display PCI record's own BAR + 1 (0 = the provider's)
-CKM_CLASS = {"display": 1, "audio": 2, "net": 3}
+CKM_CLASS = {"display": 1, "audio": 2, "net": 3, "addin": 4}
 CKM_VERSION_NAME_BYTES = 60
 MANIFEST_MAGIC = 0x314D4D4B
 MANIFEST_VERSION = 1
@@ -652,7 +652,7 @@ def check_cross_module(modules: list[ModuleBuild]) -> None:
                 raise ModuleError(f"provider id {p['id']!r} is declared by {seen_ids[k]} and {m.name}")
             seen_ids[k] = m.name
         for d in m.meta.devices:
-            if d["kind"] != CKM_META_PCI or cls != CKM_CLASS["display"]:
+            if d["kind"] != CKM_META_PCI or cls not in (CKM_CLASS["display"], CKM_CLASS["addin"]):
                 continue
             k = (d["vendor"], d["device"], d["subvendor"], d["subdevice"], d["class_code"], d["class_mask"])
             if k in pci and pci[k] != m.name:
@@ -665,7 +665,8 @@ def band_guard(modules: list[ModuleBuild]) -> dict:
     NIC modules must fit in half of the band (1,024 pages)."""
     def top(cls: str, n: int) -> list[int]:
         return sorted((m.ro_pages for m in modules if m.class_name == cls), reverse=True)[:n]
-    parts = {"display": top("display", 1), "audio": top("audio", 1), "net": top("net", 2)}
+    parts = {"display": top("display", 1), "audio": top("audio", 1), "net": top("net", 2),
+             "addin": top("addin", 1)}
     total = sum(sum(v) for v in parts.values())
     if total > BAND_GUARD_PAGES:
         raise ModuleError(f"band guard: {total} RO pages (largest display + audio + two NIC) exceed {BAND_GUARD_PAGES}")

@@ -116,8 +116,9 @@ The [newlib upstream logarithm history](https://sourceware.org/legacy-ml/newlib/
 distinguishes its newer implementation from the explicitly selected
 `__OBSOLETE_MATH` fdlibm path.
 
-The lane is **not admitted**. Neither the fx-i915 directive/interface nor
-an i915 GEM/KMS implementation is present in this checkout. The existing
+The lane is **not admitted**. The integrated i915 port now supplies GEM/GT
+through the shared Linux DRM layer; its module has no DRIVER_MODESET/KMS
+provider or authenticated DDX display-context transport yet. The existing
 kernel AGP seam has untyped normal allocations and does not expose the
 physical address needed for legacy type-2 cursor allocation. Native VBE
 DDC is host-tested through the shared broker seam; production wiring remains.
@@ -184,8 +185,9 @@ The [Linux 6.1 i915 documentation](https://docs.kernel.org/6.1/gpu/i915.html)
 describes shared display/GEM driver infrastructure and symmetric ownership
 of hardware access. The exact calls below are read from the pinned Intel
 2.21.15 `src/uxa/{intel_driver,intel_display,intel_memory,intel_batchbuffer}.c`,
-not inferred from another chipset's API. No fx-i915/gpuplat implementation
-or agreed native libdrm-intel transport exists in this worktree.
+not inferred from another chipset's API. The integrated fx-i915/gpuplat
+GEM/GT implementation and shared KMS core are present. An agreed native
+libdrm-intel display transport and the i915 module's KMS provider remain.
 
 | Owner | Required contract |
 | --- | --- |
@@ -194,7 +196,7 @@ or agreed native libdrm-intel transport exists in this worktree.
 | fx-i915 | One authenticated native display DRM context, shared by UXA and Mesa, with generation and lifetime references. Provide ioctl, CPU/GTT mmap/unmap and event/poll transport for compatible complete libdrm-intel (>=2.4.29) and libdrm (>=2.4.20). The DDX borrows it instead of opening a second card/master. Errors must remain negative errno; no success stubs. |
 | fx-i915 GEM | Actual BO create/close, pwrite/pread/mmap/GTT mapping, domains/cache publication, tiling/swizzle, busy/wait, relocation/aperture validation, execbuffer and throttle. Intel batch submission uses `drm_intel_bo_mrb_exec`; i865 restricts its batch to one 4 KiB page in upstream `bo_alloc`. Preserve this code. |
 | fx-i915 KMS | GETRESOURCES/CRTC/CONNECTOR/ENCODER/PROPERTY/BLOB/FB, SETCRTC, ADDFB/RMFB, cursor/move, gamma, connector properties/DPMS, pageflip and DRM event delivery, master borrow/release, original console state restore. `intel_mode_init` uses KMS even on gen2; a legacy MMIO fill engine cannot supply it. |
-| Shared xddx server ABI | Import/implement once: pinned `xf86Crtc.h`, `xf86RandR12.h`, `dri2.h`, `damage.h`, Render picture/glyph/transform services; Screen/GC lifetimes, CPU fallback/composite regions; CRTC/output/mode discovery and RandR properties; block-handler/event integration. Round 4 supplies real CPU pixmap/private lifetimes and exact native pixmap records; round 5 supplies integer regions, span clipping and the original XVideo clip helper. Remaining Screen/GC/Render vocabulary still cannot execute `uxa.c`, `uxa-accel.c`, `uxa-render.c`, `uxa-glyphs.c` or `uxa-unaccel.c`. GEM BO access also needs fx-i915. No per-card substitute server is added. |
+| Shared xddx server ABI | The unified server has pinned CRTC/RandR headers, native CRTC/output bookkeeping, CPU pixmap/private lifetimes, regions and the XVideo clip helper. This continuation supplies the shared FB bit engines and native color-key fill. Still required: complete Screen/GC/window CPU dispatch, Render picture/glyph/transform/composite, Damage/DRI2, UXA's RandR property and event paths. `uxa.c`, `uxa-accel.c`, `uxa-render.c`, `uxa-glyphs.c`, `uxa-unaccel.c` remain uncompiled; GEM BO access also needs the native display transport. No per-card substitute server is added. |
 
 The next dependent implementation step is the shared UXA server vocabulary
 and complete libdrm-intel transport, then compilation of **all** C files of
@@ -369,3 +371,153 @@ A YXBANDED rectangle list with zero-sized entries can leave just one valid
 box. Normalize it to the compact one-box representation before returning,
 as pixman's init_rects does, rather than leaving a noncanonical allocated
 one-box region. Cover that case and append-to-self/overlap validation.
+
+## Continuation on the unified server
+
+The shared server remains the only owner of CPU drawing services. Import
+the pinned 1.7.7 FB bit operations (solid, blit, tile and stipple, including
+packed 24 bpp) there once, with their original raster-operation tables and
+bit-order macros. The native target is little endian with 32-bit bitmap
+padding. Do not replace these algorithms with per-card drawing code or a
+system libpixman dependency. Keep each original source in the existing
+hash inventory, and enumerate compilation-view changes in PATCHES.md.
+
+The callable native boundary validates pixmap storage, pitches, bit depths,
+rectangle bounds and clip regions before invoking the FB routines. It must
+handle overlapping copies with the upstream reverse/upsidedown ordering,
+all 16 GX operations and plane masks. Clip regions keep their holes. Bad
+inputs return negative errno without touching memory. The XVideo color-key
+helper can use this shared solid-pixmap operation for the native screen;
+it must require active VT ownership and never draw after a lease/fault or
+while Mesa borrows the device. This supplies bitmap primitives only; full
+GC/window dispatch, Render, Damage and DRI2 remain explicit services.
+
+Evidence: independent per-pixel truth-table and snapshot-copy oracles for
+1/8/16/24/32 bpp, pitch padding and guards, clipping holes, every GX/plane
+mask and overlap direction; source inventory and deterministic generation;
+all previous Intel/shared/other-DDX host gates; one-server link, undefined
+symbols and no-FPU checks. Measure the Intel driver's own target sections
+separately from its shared-server dependency and the combined reachable
+object. Do not admit an incomplete UXA port based on these primitives.
+
+Current i915 integration is no longer absent: `intel2d/i915/i915_port.h`
+and `linuxdrm/linuxdrm.h` provide GEM/GT device/files/ioctl services. Its
+probe explicitly selects the GEM/GT subset, rather than the full display
+initialization and KMS ioctl contract required by `intel_display.c`.
+Use that existing owner for the eventual display-context transport;
+never add another device, master or GTT publisher in the DDX.
+
+### Round 6: shared GC rectangle and span dispatch
+
+The next independent CPU service is the pinned FB rectangle/span clipping
+dispatch, used by `uxa-unaccel.c`. Import `include/gcstruct.h`,
+`fb/fbfillrect.c` and `fb/fbfillsp.c` from the same retained 1.7.7 archive.
+Replace the abbreviated native GC/GCOps vocabulary with the complete pinned
+records, checked against their original declarations at both pointer widths.
+Keep these records private to xddx; this changes no SDK or kernel syscall ABI.
+
+The native checked boundary borrows a GC synchronously and accepts pixmaps
+only. Its composite clip is already in drawable coordinates; intersect a
+temporary copy with the pixmap bounds, leaving caller state untouched.
+Validate the complete batch, GC, storage and pattern before drawing. Retain
+the pinned rectangle/span clipping loops and dispatch their clipped boxes
+to the existing shared bitmap engines. Propagate each engine/access error
+immediately. Do not publish a partial GCOps table as a complete renderer.
+The normal void FB entry points may latch a server fault on an error; the
+native entry points return the actual errno. No panic or silent successful
+fallback is appropriate. Empty batches and clips perform no drawing.
+
+Patterns use the existing GX/plane-mask, origin, alias and ownership rules.
+Solid tiles (`tileIsPixel`) use the tile pixel. Span coordinates are already
+translated, as in the original FB API; rectangle coordinates are drawable
+relative. Bound counts and span arithmetic before entering the original
+loops. Allocation failure during clip intersection must leave pixels and
+the caller's region/GC unchanged. A later lease/sync failure may stop a
+partially executed batch and must never execute subsequent boxes.
+
+Sources: the [original X server 1.7.7 release](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2)
+(exact local archive checked against its inventory), Intel's pinned
+`src/uxa/uxa-unaccel.c`, the [official release index](https://www.x.org/releases/individual/xserver/)
+and [DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The latter documents server 1.9.3, so the pinned records remain authoritative.
+The owner's read-only Resource Kit `wrkc24_3.htm`, Display Driver Overview,
+supports shared CPU drawing services; it supplies no X.Org layout authority.
+The [Linux 6.1 i915 contract](https://docs.kernel.org/6.1/gpu/i915.html)
+still requires the single GEM/display owner; these CPU services do not
+resolve KMS, authenticated BO transport, GC/window lifetime, other GC
+operations, Render, Damage or DRI2. Whole UXA remains uncompiled and outside
+production admission until those services exist.
+
+### Round 7: shared native scratch GC and client clips
+
+Before implementing the next UXA prerequisite, compare the pinned
+`mi/migc.c` pixmap composite-clip branch and region destruction routines
+with the shared server. The server currently has borrowed GC fills, but no
+owned scratch GC or client-clip lifecycle. Import the original file and
+compile its pixmap composite branch once, with checked allocation and
+intersection returns. Keep the original clipping/origin algorithm and
+copyright; do not fabricate the absent Window subtree.
+
+Add a private checked native scratch-GC API: allocate and track per screen,
+clone borrowed region/rectangle client clips, copy clips independently,
+recompute composite clips before every checked fill, and free GC regions
+and DIX privates before screen pixmaps at generation teardown. Preserve the
+old clip on failed replacement and the old composite on failed validation;
+the failed draw must return before pixels change. NULL client clip means
+unclipped; an empty region means draw nothing. Clip origins remain signed
+16-bit X coordinates, with the original local-pixmap branch leaving the
+client region unchanged. Patterns/fonts/dashes are borrowed; these scratch
+objects install no partial GCOps/GCFuncs table and do not claim complete
+protocol GC/Window or UXA support. Existing synchronous borrowed GCs remain
+supported, without retaining or rewriting them.
+
+Use independent pixel tests for clipping holes/origins and distinct empty
+clips, plus every allocation failure ordinal, retry, deep-copy isolation,
+DIX private callbacks and generation cleanup. Continue the existing access,
+VT/lease and damage gates. This is shared server glue, with no public ABI
+change and no second DDX server. Primary sources: the
+[original X server release](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+[original Intel release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2)
+and [i915 documentation](https://docs.kernel.org/6.1/gpu/i915.html).
+The owner's read-only Resource Kit Display Driver Overview again supports
+the common CPU drawing boundary; it supplies no X record specification.
+
+### Round 8: bitmap client clips through the shared FB converter
+
+Research of the retained original 1.7.7 `fb/fbpixmap.c` and `mi/migc.c`
+shows that MI converts bitmap client clips to regions immediately. The
+shared server already imports that entire original FB file but only builds
+its pixmap allocation/destruction routines. Compile its bitmap scan/run and
+vertical band coalescing algorithm once as a separate generated unit.
+Retain the original bit-order macros and copyright. Check the broken-region
+allocation sentinel and every ADDRECT growth failure before writing boxes;
+release the temporary region on failure. Omit debug-only fatal assertions.
+The native wrapper validates depth/bpp 1, aligned padded storage, local
+coordinates and shared framebuffer-access rules before reading any bits.
+Its errno-returning API publishes an output region only on success.
+
+A managed scratch GC can borrow a bitmap synchronously, convert it, then
+replace its old client region only after success. NULL clears the clip;
+an all-zero bitmap installs an empty region, preserving the existing
+empty-versus-unclipped distinction. Never retain, modify or destroy the
+borrowed pixmap; later bitmap changes cannot alter the installed region.
+Expose the original fbPixmapToRegion name and Screen.BitmapToRegion hook
+for server users, with NULL on error. This is not a protocol ChangeClip
+implementation: DIX resource/refcount ownership remains a separate task.
+
+Verify bit transitions at word boundaries, final-word padding, extra pitch,
+vertical coalescing, empty/full masks, independent pixel membership and GC
+origin/fill behavior. Sweep every converter allocation failure, retaining
+old client/composite regions and source bytes, then retry and tear down.
+Reject wrong depth/screen/storage and stale or revoked framebuffer aliases.
+Keep the single server, no new public ABI/panic path, and existing gates.
+Primary sources: [original X server release](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2)
+and [release index](https://www.x.org/releases/individual/xserver/),
+[pinned Intel release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+[DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+(the online text describes 1.9.3, not the pinned records), and
+[Linux 6.1 i915](https://docs.kernel.org/6.1/gpu/i915.html).
+The actual i915 device still selects GEM/RENDER, without MODESET; bitmap
+clipping supplies no KMS/BO transport or production-owner integration.
+The read-only Resource Kit `wrkc24_3.htm` describes common in-memory DIB
+services and initialization-failure VGA recovery; it is not an X ABI source.

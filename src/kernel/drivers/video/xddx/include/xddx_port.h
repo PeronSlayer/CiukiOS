@@ -39,6 +39,8 @@ struct xddx_pci {
     uint64_t bar0;
     bool primary; /* the VGA-enabled adapter (xf86IsPrimaryPci) */
     uint64_t bar[6], bar_bytes[6]; /* bar[0] == bar0; zero: absent */
+    uint16_t domain;
+    uint8_t bus, dev, func; /* actual bound function; read-only PCI discovery */
 };
 /* X server configuration options (xorg.conf Option lines). No entry selects
  * every upstream default. Frequency options are given in kHz. */

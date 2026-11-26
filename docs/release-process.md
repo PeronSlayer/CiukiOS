@@ -164,7 +164,7 @@ notices installed byte for byte), the private-data scan of installed bytes
 (private keys, the owner's logs, build-host home paths, and the inventory's
 private roots such as `build/rskt` and the Win32 workloads), and the tester
 guide (install steps for every artifact, minimum hardware, Collect logs, and the
-`[REPORT-DESTINATION]` placeholder kept until the owner fills it in). Findings
+manual upload form on ciukios.com; unresolved destination placeholders are refused). Findings
 are listed together and refuse the run after the manifest is printed.
 `--with-conversions` also converts the VM disks under `build/codex` and records
 their hashes.

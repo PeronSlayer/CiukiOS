@@ -124,6 +124,8 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     *out = NULL;
     if (!ldrm.initialised) return -ENODEV;
     if (ldrm.bound || ldrm.binding) return -EBUSY;
+    if (!ldrm.native_devices.next) INIT_LIST_HEAD(&ldrm.native_devices);
+    if (!list_empty(&ldrm.native_devices)) return -EBUSY;
     /* Round 4: every service (the KMS object core with the module's D3
      * policy, doc 13.2); AGP and firmware only with the platform's seam for
      * them (doc 4.1). */
@@ -152,6 +154,7 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     }
     dev = ldrm_kmalloc(sizeof(*dev), GFP_KERNEL | __GFP_ZERO);
     if (!dev) { ldrm_leave(&f); return -ENOMEM; }
+    list_add_tail(&dev->retained_ciuki, &ldrm.native_devices);
     f.device = dev;
     dev->module = m;
     dev->kms_policy = (uint32_t)policy;
@@ -180,9 +183,18 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     }
     if (ret) {
         ldrm_devres_release_all(&dev->parent);
-        (void)ldrm_irq_unbind(dev);
+        int detached = ldrm_irq_unbind(dev);
         ldrm_agp_unbind();
         ldrm_kms_unbind(dev);
+        ldrm_synchronize_rcu();
+        if (detached || ldrm_callbacks_pending() || dev->parent.refs_ciuki > 1) {
+            dev->quarantined = 1;
+            ldrm_record("[linuxdrm] failed probe retained: callbacks, device or interrupt");
+            ldrm_leave_quiet(&f);
+            return ret;
+        }
+        ldrm_put_device(&dev->parent);
+        list_del_init(&dev->retained_ciuki);
         ldrm_kfree(dev);
         ldrm_leave(&f);
         return ret;
@@ -203,14 +215,24 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     if (dev->module->remove) dev->module->remove(dev); else generic_remove(dev);
     ldrm_devres_release_all(&dev->parent);
-    ldrm_put_device(&dev->parent);
     ldrm_kms_unbind(dev);      /* the OBJECTS guard's funcs copies, after the objects' teardown */
     /* Round 3: what the module left behind is released with a record (an
      * interrupt handler, the AGP bridge); pages still allocated stay and
-     * are recorded (doc section 6). A refused interrupt detach is retried
-     * at the next bind. */
-    (void)ldrm_irq_unbind(dev);
+     * are recorded (doc section 6). A refused final interrupt detach keeps
+     * the device quarantined and blocks replacement until restart. */
+    int detached=ldrm_irq_unbind(dev);
     ldrm_agp_unbind();
+    ldrm_synchronize_rcu();
+    if (detached || ldrm_callbacks_pending() || dev->parent.refs_ciuki>1) {
+        /* Removal has crossed its commit point. Retain the device/module
+         * and block all future dispatch rather than freeing callback data. */
+        dev->quarantined=1;
+        ldrm_record("[linuxdrm] unbind refused: retained callbacks, device or interrupt");
+        ldrm_leave_quiet(&f);
+        return -EBUSY;
+    }
+    ldrm_put_device(&dev->parent);
+    list_del_init(&dev->retained_ciuki);
     ldrm.bound = NULL;
     ldrm_kfree(dev);
     ldrm_leave(&f);
@@ -258,7 +280,8 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ldrm_set_pid(pid);
-    struct drm_minor *minor = render ? dev->drm->render : dev->drm->primary;
+    struct drm_minor *minor = render && drm_core_check_feature(dev->drm, DRIVER_RENDER)
+                            ? dev->drm->render : dev->drm->primary;
     if (!minor) { ldrm_leave(&f); return -ENODEV; }
     file = ldrm_kmalloc(sizeof(*file), GFP_KERNEL | __GFP_ZERO);
     if (!file) { ldrm_leave(&f); return -ENOMEM; }

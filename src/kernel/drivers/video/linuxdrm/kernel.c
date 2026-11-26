@@ -339,6 +339,21 @@ static int ldk_irq_detach(void *ctx, uint32_t irq)
     if (!e) { ldk.irq_line = 0; ldk.irq_attached = NULL; }
     return e;
 }
+static int ldk_irq_thread_queue(void *ctx, uint32_t irq)
+{
+    (void)ctx;
+    const struct linuxdrm_platform *r = ldk.irq_attached;
+    /* An interrupt may arrive inside attach before it publishes r. */
+    if (!r) r = ldk.irq_route ? ldk.irq_route : linuxdrm_kernel_irq_default(irq);
+    return r && r->irq_thread_queue ? r->irq_thread_queue(r->ctx, irq) : -ENODEV;
+}
+static void ldk_irq_thread_complete(void *ctx, uint32_t irq, int recognized)
+{
+    (void)ctx;
+    const struct linuxdrm_platform *r = ldk.irq_attached;
+    if (!r) r = ldk.irq_route ? ldk.irq_route : linuxdrm_kernel_irq_default(irq);
+    if (r && r->irq_thread_complete) r->irq_thread_complete(r->ctx, irq, recognized);
+}
 static unsigned long ldk_irq_save(void *ctx) { (void)ctx; return LDK_IRQ_SAVE(); }
 static void ldk_irq_restore(void *ctx, unsigned long flags) { (void)ctx; LDK_IRQ_RESTORE((uint32_t)flags); }
 
@@ -398,7 +413,8 @@ static const struct linuxdrm_platform platform = {
     .log = ldk_log, .dma_alloc = ldk_dma_alloc, .dma_free = ldk_dma_free, .unmap = ldk_unmap,
     .dma_alloc_run = ldk_dma_alloc_run, .dma_free_run = ldk_dma_free_run, .vmap = ldk_vmap, .vunmap = ldk_vunmap,
     .set_caching = ldk_set_caching, .ram_bytes = ldk_ram_bytes, .irq_attach = ldk_irq_attach,
-    .irq_detach = ldk_irq_detach, .irq_save = ldk_irq_save, .irq_restore = ldk_irq_restore, .wake = NULL,
+    .irq_detach = ldk_irq_detach, .irq_thread_queue = ldk_irq_thread_queue,
+    .irq_thread_complete = ldk_irq_thread_complete, .irq_save = ldk_irq_save, .irq_restore = ldk_irq_restore, .wake = NULL,
     /* Round 6 (N6): the FIRMWARE folder's file of the Linux name, checked
      * against the folder's manifest (firmware_kernel.c). */
     .firmware = linuxdrm_kernel_firmware, .firmware_release = linuxdrm_kernel_firmware_release,

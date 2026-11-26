@@ -4002,9 +4002,12 @@ iga1_crtc_load_cursor_argb(xf86CrtcPtr crtc, CARD32 *image)
     ScrnInfoPtr pScrn = crtc->scrn;
     void *dst;
 
+    if (!image || !iga || !iga->cursor_bo || iga->cursor_bo->size < 64 * 64 * sizeof(CARD32))
+        return;
     dst = drm_bo_map(pScrn, iga->cursor_bo);
+    if (!dst) return;
     memset(dst, 0x00, iga->cursor_bo->size);
-    memcpy(dst, image, iga->cursor_bo->size);
+    memcpy(dst, image, 64 * 64 * sizeof(CARD32));
     drm_bo_unmap(pScrn, iga->cursor_bo);
 
     viaIGA1InitHI(pScrn);
@@ -4420,9 +4423,12 @@ iga2_crtc_load_cursor_argb(xf86CrtcPtr crtc, CARD32 *image)
     ScrnInfoPtr pScrn = crtc->scrn;
     void *dst;
 
+    if (!image || !iga || !iga->cursor_bo || iga->cursor_bo->size < 64 * 64 * sizeof(CARD32))
+        return;
     dst = drm_bo_map(pScrn, iga->cursor_bo);
+    if (!dst) return;
     memset(dst, 0x00, iga->cursor_bo->size);
-    memcpy(dst, image, iga->cursor_bo->size);
+    memcpy(dst, image, 64 * 64 * sizeof(CARD32));
     drm_bo_unmap(pScrn, iga->cursor_bo);
 
     viaIGA2InitHI(pScrn);

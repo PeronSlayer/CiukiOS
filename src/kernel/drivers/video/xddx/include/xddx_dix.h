@@ -99,6 +99,7 @@ typedef unsigned char KeyCode;
 #define BadValue 2
 #define BadMatch 8
 #define BadAlloc 11
+#define BadAccess 10
 #define BadImplementation 17
 #define LSBFirst 0
 #define MSBFirst 1
@@ -161,6 +162,8 @@ typedef unsigned char KeyCode;
 #define DRAWABLE_PIXMAP 1
 #define min(a, b) (((a) < (b)) ? (a) : (b))
 #define max(a, b) (((a) > (b)) ? (a) : (b))
+/* include/misc.h: signed remainder in [0,b), shared by Render and FB. */
+#define modulus(a,b,d) if (((d) = (a) % (b)) < 0) (d) += (b)
 #define MAXSHORT 32767
 #define MINSHORT (-MAXSHORT)
 #define BitmapBytePad(w) ((((w) + 31) >> 5) << 2)
@@ -187,7 +190,7 @@ typedef struct _Visual *VisualPtr;
 typedef struct _DrawableStub *DrawablePtr;
 typedef struct _PixmapStub *PixmapPtr;
 struct _ScrnInfoRec;
-typedef struct _GCStub GC, *GCPtr; /* the X GC vocabulary below (fx-ddxmga) */
+typedef struct _GC *GCPtr; /* complete pinned record below */
 typedef void (*GetSpansProcPtr)(void);
 typedef void (*BackingStoreSaveAreasProcPtr)(void);
 typedef void (*BackingStoreRestoreAreasProcPtr)(void);
@@ -216,12 +219,17 @@ typedef struct _CursorBits {
     int refcnt;
     CARD32 *argb;
 } CursorBits, *CursorBitsPtr;
+typedef CursorBits XddxCursorBits; /* retained-upload views use the one layout */
 typedef struct _CursorStub {
     CursorBitsPtr bits;
     unsigned short foreRed, foreGreen, foreBlue, backRed, backGreen, backBlue;
     int refcnt;
 } CursorRec, *CursorPtr;
 typedef struct _PictureStub *PicturePtr;
+typedef struct _XvPort *XvPortPtr;
+typedef struct _XvAdaptor *XvAdaptorPtr;
+typedef struct _XvImage *XvImagePtr;
+pointer exaGetPixmapDriverPrivate(PixmapPtr);
 typedef struct _FontStub *FontPtr;
 typedef struct _CharInfoStub *CharInfoPtr;
 typedef struct _GlyphStub *GlyphPtr;
@@ -282,7 +290,10 @@ typedef struct _PictFormatStub *PictFormatPtr;
 #define PICT_b8g8r8 PICT_FORMAT(24,3,0,8,8,8)
 typedef uint32_t PictFormatShort;
 typedef int32_t xFixed;
-typedef struct { xFixed matrix[3][3]; } PictTransform;
+typedef struct { xFixed matrix[3][3]; } PictTransform, *PictTransformPtr;
+/* xorg-server 1.7.7 render/picturestr.h: filter indices. */
+#define PictFilterNearest 0
+#define PictFilterBilinear 1
 struct pict_f_transform { double m[3][3]; };
 typedef void *PictFilterPtr;
 typedef struct _damage *DamagePtr; /* miext/damage/damage.h (opaque here) */
@@ -294,6 +305,8 @@ struct _PictureStub {
     PictFormatShort format;
     PictTransform *transform;
     int repeat, repeatType, filter, componentAlpha;
+    PictFormatPtr pFormat;
+    union _XddxSourcePict *pSourcePict;
 };
 typedef struct _DeviceIntStub *DeviceIntPtr;
 typedef struct _InputInfoStub *InputInfoPtr;
@@ -303,11 +316,12 @@ typedef struct _xEventStub xEvent;
 typedef struct _NewClientInfoStub NewClientInfoRec;
 typedef struct _SpriteStub *SpritePtr;
 typedef union _DevUnion { pointer ptr; long val; unsigned long uval; pointer (*fptr)(void); } DevUnion;
-typedef struct { short x, y; } DDXPointRec, *DDXPointPtr;
+typedef struct { short x, y; } xPoint;
+/* include/miscstruct.h: DDX points are the protocol point type itself. */
+typedef xPoint DDXPointRec, *DDXPointPtr;
 typedef struct { short x, y; unsigned short width, height; } xRectangle, *xRectanglePtr;
 typedef struct { short x1, y1, x2, y2; } xSegment;
 typedef struct { short x, y; unsigned short width, height; short angle1, angle2; } xArc;
-typedef struct { short x, y; } xPoint;
 typedef struct { CARD16 red, green, blue, alpha; } xRenderColor;
 typedef struct { INT32 x, y; } xPointFixed;
 typedef struct { INT32 l, r, y; } xSpanFix;
@@ -332,31 +346,23 @@ typedef void (*CopyWindowProcPtr)(WindowPtr, DDXPointRec ptOldOrg, RegionPtr prg
 CARD32 xddx_time(void);
 TimeStamp xddx_timestamp(void);
 
-/* X GC vocabulary used by MGA's XAA registration. CiukiOS dispatches
- * drawing through the native port; no X protocol client creates a GC. */
+/* The complete pinned GC, GCFuncs and GCOps records are shared by every
+ * native port. Their presence does not imply a full X client renderer. */
 #define GCFunction (1u << 0)
 #define GCPlaneMask (1u << 1)
 #define GCLineWidth (1u << 4)
 #define GCLineStyle (1u << 5)
 #define GCFillStyle (1u << 8)
 #define FillSolid 0
+#define FillTiled 1
+#define FillStippled 2
+#define FillOpaqueStippled 3
 #define LineSolid 0
 #define CoordModeOrigin 0
 #define CoordModePrevious 1
-/* rgnIN/rgnOUT/rgnPART, REGION_INIT and RECT_IN_REGION: native_regions.h. */
-typedef struct {
-    void (*PolyArc)(DrawablePtr, GCPtr, int, xArc *);
-    void (*PolyPoint)(DrawablePtr, GCPtr, int, int, xPoint *);
-} GCOps;
-struct _GCStub {
-    ScreenPtr pScreen;
-    unsigned long fgPixel, planemask;
-    int alu, lineWidth, fillStyle, lineStyle;
-    RegionPtr pCompositeClip;
-    GCOps *ops;
-};
+#include "native_gcstruct.h"
 void miZeroPolyArc(DrawablePtr,GCPtr,int,xArc *);
-void miPolyPoint(DrawablePtr,GCPtr,int,int,xPoint *);
+void miPolyPoint(DrawablePtr,GCPtr,int,int,DDXPointPtr);
 void miPolyArc(DrawablePtr,GCPtr,int,xArc *);
 void XAAMoveDWORDS(CARD32 *,const CARD32 *,int);
 GCOps *XAAGetFallbackOps(void);
@@ -421,6 +427,11 @@ typedef struct _Screen {
      * driver may wrap (fx-svga round 2). Last members. */
     GetImageProcPtr GetImage;
     CopyWindowProcPtr CopyWindow;
+    PixmapPtr (*GetWindowPixmap)(WindowPtr);
+    pointer randr_private;
+    pointer shadow_private;
+    int subpixel_order; /* native display metadata, no Render protocol object */
+    RegionPtr (*BitmapToRegion)(PixmapPtr);
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
@@ -430,6 +441,13 @@ typedef struct { CARD16 red, green, blue, pad; } xColorItemStub;
 typedef int (*ProcFunctionPtr)(ClientPtr);
 typedef struct _OsTimerRec *OsTimerPtr;
 typedef CARD32 (*OsTimerCallback)(OsTimerPtr, CARD32, pointer);
+#define TimerAbsolute (1 << 0)
+#define TimerForceOld (1 << 1)
+Bool TimerForce(OsTimerPtr);
+void TimerCancel(OsTimerPtr);
+void TimerFree(OsTimerPtr);
+void TimerCheck(void);
+OsTimerPtr TimerSet(OsTimerPtr, int, CARD32, OsTimerCallback, pointer);
 
 /* X server 1.7.7 os-support/xf86_OSproc.h AGP ABI. */
 typedef struct _AgpInfo {
@@ -491,6 +509,8 @@ int pci_device_has_kernel_driver(struct pci_device *);
  * byte); returns the image size (byte 2 * 512, at most max) or 0. */
 unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max);
 int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
+int pci_device_cfg_read(struct pci_device *, void *, pciaddr_t, pciaddr_t, pciaddr_t *);
+int pci_device_cfg_write(struct pci_device *, const void *, pciaddr_t, pciaddr_t, pciaddr_t *);
 struct pci_device *xddx_host_bridge(void);
 int pci_device_cfg_read_u32(struct pci_device *, uint32_t *, pciaddr_t);
 int pci_device_cfg_write_u32(struct pci_device *, uint32_t, pciaddr_t);

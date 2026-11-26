@@ -172,11 +172,13 @@ static int crystal_capture_halt(struct audio_dma_device *d)
 static bool crystal_ack(struct audio_dma_device *d)
 {
     if(crystal.owner!=d || !crystal.interrupt)return false;
-    /* Read/ack only an asserted source on this device. Linux's CS46xx IRQ
-     * helper also writes EOI for IRQ_NONE, so qualify it first. */
-    u32 status=audio_hw_read(d,0,4);
-    if(status==UINT32_MAX || !(status&0x7fffffff))return false;
-    if(d->kind==AUDIO_CS4281 && !(status&0x80000000u))return false;
+    /* CS46xx HISR is read-to-clear: upstream must own the single snapshot
+     * and its HICR EOI, including IRQ_NONE (docs/design/fx-irqack.md).
+     * CS4281 qualifies HISR here and consumes DMA status through HDSR. */
+    if(d->kind==AUDIO_CS4281) {
+        u32 status=audio_hw_read(d,0,4);
+        if(status==UINT32_MAX || !(status&0x7fffffff) || !(status&0x80000000u))return false;
+    }
     return crystal.interrupt(d->state.irq,crystal.irq_cookie)==IRQ_HANDLED;
 }
 int crystal_release(struct audio_dma_device *d)

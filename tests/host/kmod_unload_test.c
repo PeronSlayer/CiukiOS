@@ -750,6 +750,14 @@ static void requests_every_bus(void)
     CHECK(!bind_display(&dev_a, &a, &e)); kmod_binding_commit(a);
     CHECK(!bind_display(&dev_b, &b, &e)); kmod_binding_commit(b);
     CHECK(modules[0].bindings == 2);
+    const enum kmod_binding_state unresolved[]={KMOD_B_PENDING,KMOD_B_STOPPING,KMOD_B_QUARANTINED};
+    for(unsigned i=0;i<sizeof(unresolved)/sizeof(unresolved[0]);i++) {
+        bindings[b.index].state=unresolved[i];
+        CHECK(kmod_request_execute(3,&accel,"",&e)==-EBUSY && e.reason==KMOD_R_BUSY);
+        CHECK(kmod_request_execute(4,&accel,"",&e)==-EBUSY && !rebinds && !stops);
+        CHECK(bindings[a.index].state==KMOD_B_BOUND && bindings[b.index].state==unresolved[i]);
+    }
+    bindings[b.index].state=KMOD_B_BOUND;
     /* another bus: not_bound, no stop, no class rebind, the module stays */
     CHECK(kmod_request_execute(3, &com1, "", &e) == -ENODEV && e.reason == KMOD_R_NOT_BOUND && stops == 0);
     CHECK(kmod_request_execute(4, &com1, "", &e) == -ENODEV && e.reason == KMOD_R_NOT_BOUND && rebinds == 0);

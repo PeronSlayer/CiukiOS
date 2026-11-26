@@ -121,7 +121,7 @@ static inline bool system_ssh_parse(const char *input, size_t size)
  * performance.cfg and trial.cfg; its own file, because trial.cfg accepts
  * only the update lane's keys). Grammar of trial.cfg: one key=value per line,
  * LF or CRLF, '#'/';' comments, blanks around a line tolerated. Keys:
- *   agp=0|1              AGP GART bring-up and the Mesa AGP texture heap
+ *   agp=auto|0|1         family default / PCI GART / AGP
  *   present_overlap=0|1  3D presentation with one frame in flight
  *   shadow=auto|0|1      fx-q3cpu round 6: the Savage shadow status page,
  *                        X.Org's Option "ShadowStatus" (xf86-video-savage
@@ -133,7 +133,8 @@ static inline bool system_ssh_parse(const char *input, size_t size)
  *                        X's non-DRI status area (ConfigShadowStatus,
  *                        SavageInitShadowStatus savage_driver.c 3192-3219)
  *                        for the desktop's waits (s3savage/owner.c).
- * agp and present_overlap default to 0, shadow to auto. An unknown key or
+ * agp defaults to auto (R300 on, legacy families keep their default off),
+ * present_overlap to 0, shadow to auto. An unknown key or
  * another value makes the whole file invalid: every switch keeps its
  * default. With agp/present_overlap at 0 the code path is the one before
  * fx-agpport (no bridge is ever programmed; the presentation drains). The
@@ -145,9 +146,14 @@ static inline bool system_ssh_parse(const char *input, size_t size)
 #define SYSTEM_SHADOW_OFF 0u
 #define SYSTEM_SHADOW_ON 1u
 #define SYSTEM_SHADOW_AUTO 2u
-struct system_display3d { bool agp, present_overlap; unsigned shadow; };
+#define SYSTEM_AGP_OFF 0u
+#define SYSTEM_AGP_ON 1u
+#define SYSTEM_AGP_AUTO 2u
+struct system_display3d { unsigned agp; bool present_overlap; unsigned shadow; };
 static inline struct system_display3d system_display3d_default(void)
-{ return (struct system_display3d){false, false, SYSTEM_SHADOW_AUTO}; }
+{ return (struct system_display3d){SYSTEM_AGP_AUTO, false, SYSTEM_SHADOW_AUTO}; }
+static inline const char *system_agp_name(unsigned agp)
+{ return agp == SYSTEM_AGP_OFF ? "0" : agp == SYSTEM_AGP_ON ? "1" : "auto"; }
 static inline const char *system_shadow_name(unsigned shadow)
 { return shadow == SYSTEM_SHADOW_OFF ? "0" : shadow == SYSTEM_SHADOW_ON ? "1" : "auto"; }
 static inline bool system_display3d_parse(const char *input, size_t size, struct system_display3d *out)
@@ -170,6 +176,10 @@ static inline bool system_display3d_parse(const char *input, size_t size, struct
             else return false;
             continue;
         }
+        if (system_key(p, eq, "agp") && system_key(v, vn, "auto")) {
+            d.agp = SYSTEM_AGP_AUTO;
+            continue;
+        }
         if (vn != 1 || (v[0] != '0' && v[0] != '1')) return false;
         bool on = v[0] == '1';
         if (system_key(p, eq, "agp")) d.agp = on;
@@ -186,7 +196,7 @@ static inline size_t system_display3d_format(const struct system_display3d *d, c
 {
     const char *eol = crlf ? "\r\n" : "\n";
     const char *parts[] = {comment ? "# " : "", comment ? comment : "", comment ? eol : "",
-        "agp=", d->agp ? "1" : "0", eol, "present_overlap=", d->present_overlap ? "1" : "0", eol,
+        "agp=", system_agp_name(d->agp), eol, "present_overlap=", d->present_overlap ? "1" : "0", eol,
         d->shadow != SYSTEM_SHADOW_AUTO ? "shadow=" : "", d->shadow != SYSTEM_SHADOW_AUTO ? system_shadow_name(d->shadow) : "",
         d->shadow != SYSTEM_SHADOW_AUTO ? eol : ""};
     size_t at = 0;
@@ -234,9 +244,12 @@ static inline bool system_watchdog_parse(const char *input, size_t size, struct 
 }
 const struct system_watchdog *system_watchdog_settings(void) __attribute__((weak));
 CKM_EXPORT bool system_agp_enabled(void) __attribute__((weak));
+CKM_EXPORT unsigned system_agp_setting(void) __attribute__((weak));
 CKM_EXPORT bool system_present_overlap_enabled(void) __attribute__((weak));
 CKM_EXPORT unsigned system_shadow_setting(void) __attribute__((weak));
 static inline bool system_agp_switch(void) { return system_agp_enabled && system_agp_enabled(); }
+static inline unsigned system_agp_mode(void)
+{ return system_agp_setting ? system_agp_setting() : SYSTEM_AGP_AUTO; }
 static inline bool system_present_overlap_switch(void)
 { return system_present_overlap_enabled && system_present_overlap_enabled(); }
 static inline unsigned system_shadow_switch(void)

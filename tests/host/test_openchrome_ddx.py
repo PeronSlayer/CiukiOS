@@ -28,6 +28,76 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_upstream_bo_engine_and_cursor_lifetime(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-bo-cursor-', dir=folder) as tmp:
+            objects = []
+            sets = (([*shared['SHARED'], *shared['EXTRA_SERVER']], [*shared['SERVER_DEFINES']], shared['server_includes'](False)),
+                    (shared['driver_sources'](RECIPE['sources']()),
+                     ['-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-DNDEBUG', '-DCIUKI_NO_FPU'], RECIPE['includes'](False)))
+            for files, flags, includes in sets:
+                for source in files:
+                    # Exercise static release screen-resource entry points in
+                    # the fixture TU; every other release unit is linked once.
+                    if source in (DDX / 'ciuki/gen/via_driver.c', DDX / 'ciuki/gen/via_xv_overlay.c',
+                                  DDX / 'ciuki/gen/via_xv.c'):
+                        continue
+                    obj = Path(tmp) / f'{len(objects)}.o'
+                    run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                         '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                         *flags, *includes, '-c', source, '-o', obj])
+                    objects.append(obj)
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-Wno-everything', *SANITIZE,
+                 *RECIPE['includes'](False), ROOT / 'tests/host/openchrome_bo_cursor_test.c',
+                 '-DCHROME_DRIVER_SOURCE="' + str(DDX / 'ciuki/gen/via_driver.c') + '"',
+                 '-DCHROME_OVERLAY_SOURCE="' + str(DDX / 'ciuki/gen/via_xv_overlay.c') + '"',
+                 '-DCHROME_XV_SOURCE="' + str(DDX / 'ciuki/gen/via_xv.c') + '"',
+                 *objects, '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
+    def test_unified_pci_and_cursor_services(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-unified-services-', dir=folder) as tmp:
+            for source in ('xddx_pci_discovery_test.c', 'xddx_crtc_cursor_test.c'):
+                binary = Path(tmp) / source.removesuffix('.c')
+                run(['clang', '-std=gnu99', '-O1', '-g', *shared['SERVER_DEFINES'],
+                     '-ffunction-sections', '-fdata-sections', '-Wno-everything',
+                     '-Werror=implicit-function-declaration', *SANITIZE,
+                     *shared['server_includes'](False), ROOT / 'tests/host' / source,
+                     *shared['server_sources'](), '-Wl,--gc-sections', '-o', binary])
+                run([binary], timeout=30)
+
+    def test_upstream_common_crtc_selection(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-crtc-selection-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-DHAVE_CONFIG_H', '-Wno-everything', '-Werror=implicit-function-declaration',
+                 *SANITIZE, *RECIPE['includes'](False), ROOT / 'tests/host/openchrome_crtc_selection_test.c',
+                 DDX / 'ciuki/gen/via_kms.c', *shared['SHARED'], '-Wl,--gc-sections', '-o', binary])
+            run([binary], timeout=30)
+
+    def test_upstream_uma_and_mapping_lifecycle(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='chrome-uma-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-DHAVE_CONFIG_H',
+                 '-ffunction-sections', '-fdata-sections', '-Wno-everything',
+                 '-Werror=implicit-function-declaration', *SANITIZE,
+                 *RECIPE['includes'](False), ROOT / 'tests/host/openchrome_uma_test.c',
+                 DDX / 'ciuki/gen/via_ums.c', DDX / 'ciuki/gen/via_vgahw.c', DDX / 'ciuki/gen/via_exa.c',
+                 *RECIPE['XDDX']['SHARED'],
+                 '-Wl,--gc-sections', '-o', binary])
+            run([binary], timeout=30)
+
     def test_archive_and_compilation_views(self):
         run([sys.executable, '-B', DDX / 'ciuki/generate.py', '--check'])
         record = json.loads((DDX / 'UPSTREAM.json').read_text())
@@ -142,8 +212,9 @@ class OpenChromeDdxTests(unittest.TestCase):
         generator = VIDEO / 'xddx/generate.py'
         run([sys.executable, '-B', generator, '--check'])
         shared = runpy.run_path(str(generator))
-        # I1 is the include-comment pass; E1/E6 are the mode_helpers() selection.
-        applied = {row[0] for row in shared['PATCHES']} | {'I1', 'E1', 'E6'}
+        # U0 selects whole definitions; I1 is the include-comment pass;
+        # E1/E6 are the mode_helpers() selection.
+        applied = {row[0] for row in shared['PATCHES']} | {'U0', 'I1', 'E1', 'E6'}
         documented = set(re.findall(r'^\| ([A-Z][A-Z0-9]*[0-9]) \|',
                          (ROOT / 'third_party/xorg-server-headers/PATCHES.md').read_text(), re.M))
         self.assertEqual(applied, documented)
@@ -170,10 +241,16 @@ class OpenChromeDdxTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='openchrome-target-', dir=folder) as tmp:
             out = Path(tmp)
             objects = []
-            for index, source in enumerate(RECIPE['sources']()):
+            shared = RECIPE['XDDX']
+            # The kernel's exact unified composition: server configuration
+            # sees no driver config.h, compiled once; port sources see theirs.
+            source_sets = ((shared['server_sources'](), shared['server_flags'](build['KERNEL_FRAME_LIMIT']), shared['server_includes']()),
+                           (shared['driver_sources'](RECIPE['sources']()),
+                            [*RECIPE['flags'](build['KERNEL_FRAME_LIMIT']), *shared['SECTION_FLAGS']], RECIPE['includes']()))
+            for source, flags, includes in ((s, f, i) for files, f, i in source_sets for s in files):
+                index = len(objects)
                 obj = out / f'{index}.o'
-                run(['clang', *build['CFLAGS'], *RECIPE['flags'](build['KERNEL_FRAME_LIMIT']),
-                     *RECIPE['includes'](), '-c', source, '-o', obj])
+                run(['clang', *build['CFLAGS'], *flags, *includes, '-c', source, '-o', obj])
                 objects.append(obj)
             # This real link catches the upstream tentative-definition bugs;
             # accepting duplicate definitions would hide an invalid import.
@@ -182,6 +259,18 @@ class OpenChromeDdxTests(unittest.TestCase):
             listing = run(['llvm-nm', '-u', combined], capture_output=True, text=True).stdout
             unresolved = {line.split()[-1] for line in listing.splitlines()} - RECIPE['ALLOWED_UNDEFINED']
             print('OpenChrome outstanding service symbols: ' + ', '.join(sorted(unresolved)))
+            self.assertEqual(unresolved, set())
+            symbols = run(['llvm-nm', '--defined-only', '--extern-only', combined], capture_output=True, text=True).stdout
+            defined = [line.split()[-1] for line in symbols.splitlines()]
+            self.assertEqual(len(defined), len(set(defined)))
+            for index, (name, units) in enumerate((('OpenChrome driver only', objects[len(shared['server_sources']()):]),
+                                                   ('Shared server', objects[:len(shared['server_sources']())]))):
+                measured = out / f'measured-{index}.o'
+                run(['ld.lld', '-m', 'elf_i386', '-r', *units, '-o', measured])
+                sizes = run(['llvm-size', measured], capture_output=True, text=True).stdout
+                rows = [line.split() for line in sizes.splitlines()[1:]]
+                totals = [sum(int(row[n]) for row in rows) for n in range(3)]
+                print(f'{name}: text={totals[0]} data={totals[1]} bss={totals[2]} bytes; object file={measured.stat().st_size} bytes (before collection)')
             dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', combined], capture_output=True, text=True).stdout
             self.assertEqual(build['audit_disassembly'](dis, {}), [])
             # The incomplete source stack cannot accidentally be published
@@ -208,7 +297,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                     units.append(obj)
                 ports.append(recipe['combine'](run, units, out / (family + '.o')))
             run(['ld.lld', '-m', 'elf_i386', '-r', *ports, '-o', out / 'all-ports.o'])
-            print('OpenChrome: 23 upstream source units, no FPU/SIMD, six source stacks linked; admission REFUSED as required')
+            print('OpenChrome: 24 UMS/common upstream units + cursor/screen lifetime glue, one unified server, no FPU/SIMD, six stacks linked; admission REFUSED')
 
 
 if __name__ == '__main__':

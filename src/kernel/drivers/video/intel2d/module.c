@@ -56,7 +56,9 @@ CKM_PROVIDER(intel2d_gen3_driver, .index = 3, .class_id = CKM_DISPLAY, .framebuf
     .id = "intel2d", .name = "Intel integrated graphics", .attempt_files = {"intel2d-%04x.cfg"}, .attempt_3d_mask = 0);
 CKM_PCI_IDS(i740_driver,
     CKM_PCI_ID(0, 0x8086, 0x7800, 3, 255),
-    CKM_PCI_ID(0, 0x8086, 0x00d1, 3, 255));
+    CKM_PCI_ID(0, 0x8086, 0x00d1, 3, 255),
+    CKM_PCI_ID(0, 0x003d, 0x7800, 3, 255),
+    CKM_PCI_ID(0, 0x003d, 0x00d1, 3, 255));
 CKM_PCI_IDS(i810_driver,
     CKM_PCI_ID(1, 0x8086, 0x7121, 3, 255),
     CKM_PCI_ID(1, 0x8086, 0x7123, 3, 255),

@@ -11,7 +11,7 @@ static struct touchpad_events touchpad_events(void)
     unsigned next_axis = 0;
     while (input_read(&e)) {
         result.count++;
-        CHECK(e.source == INPUT_NATIVE && e.generation == native.stats.generation);
+        CHECK(e.source == INPUT_NATIVE && e.generation == native_storage->stats.generation);
         if (e.type == INPUT_ABS) {
             CHECK(e.code == next_axis);
             result.sample[next_axis] = e.value;
@@ -38,8 +38,8 @@ static void touchpad_boot(unsigned kind, unsigned version)
         hw.syn_model = version ? 0x80 : 0;
         hw.syn_caps = 0x804700 | (version ? 0x83 : 0);
     } else hw.alps_model = version;
-    CHECK(!i8042_init() && native.stats.active && !native.stats.quarantined);
-    CHECK(!hw.resets && !hw.count && !native.queue.stats.pending);
+    CHECK(!i8042_init() && native_storage->stats.active && !native_storage->stats.quarantined);
+    CHECK(!hw.resets && !hw.count && !native_storage->queue.stats.pending);
 }
 
 /* Synthetic coordinates encode the documented bit fields independently. */
@@ -61,7 +61,7 @@ static void touchpad_position(unsigned protocol, int x, int y, int pressure, uns
         p[2] = ((buttons & 1) << 4) | ((buttons & 2) << 2);
         p[3] = (y >> 7) & 7; p[4] = y & 127; p[5] = pressure;
     } else {
-        p[0] = native.touchpad.byte0; p[1] = x & 127;
+        p[0] = native_storage->touchpad.byte0; p[1] = x & 127;
         p[2] = (x >> 4) & 0x78; p[3] = ((y >> 3) & 0x70) | 8 | (buttons & 7);
         p[4] = y & 127; p[5] = pressure;
     }
@@ -82,7 +82,7 @@ static void test_touchpad_protocols(void)
     for (unsigned version = 0; version < 4; version++) {
         touchpad_boot(version < 2 ? 1 : 2, version < 2 ? version : version - 2);
         unsigned protocol = version + 1;
-        CHECK(native.touchpad.info.protocol == protocol);
+        CHECK(native_storage->touchpad.info.protocol == protocol);
         struct touchpad_info info;
         i8042_touchpad_snapshot(&info);
         CHECK(info.protocol == protocol && info.x_max > info.x_min && info.y_max > info.y_min);
@@ -145,14 +145,14 @@ static void test_touchpad_protocols(void)
         /* Incomplete packet gap/parity loss cancels tap and coordinate history. */
         native_packet(packets[version], 2); g_ticks += 501;
         native_packet(packets[version], 6);
-        e = touchpad_events(); CHECK(e.absolute == 5 && !e.x && !e.y && native.queue.stats.resync);
-        capture_at(&native, 0xa1, 0, g_ticks);
+        e = touchpad_events(); CHECK(e.absolute == 5 && !e.x && !e.y && native_storage->queue.stats.resync);
+        capture_at(native_storage, 0xa1, 0, g_ticks);
         native_packet(packets[version], 6);
-        e = touchpad_events(); CHECK(e.absolute == 5 && !e.x && !e.y && native.queue.stats.errors);
+        e = touchpad_events(); CHECK(e.absolute == 5 && !e.x && !e.y && native_storage->queue.stats.errors);
         /* Corrupt framing and retain suffix headers; subsequent packet reanchors. */
         const uint8_t bad[] = {0,0x40,0x40}; native_packet(bad, sizeof(bad));
         native_packet(packets[version], 6); native_packet(packets[version], 6);
-        touchpad_events(); CHECK(!native.queue.mouse_pos);
+        touchpad_events(); CHECK(!native_storage->queue.mouse_pos);
         touchpad_position(protocol, 0, 0, 0, 4, 0);
         e = touchpad_events(); CHECK(!e.down); /* resync cannot synthesize a tap */
         uint32_t random = 0x8042u + version;
@@ -168,7 +168,7 @@ static void test_touchpad_protocols(void)
             }
         }
         /* Detectable loss always permits a clean bounded reanchor. */
-        capture_at(&native, 0xa1, 0, g_ticks);
+        capture_at(native_storage, 0xa1, 0, g_ticks);
         native_packet(packets[version], 6);
         e = touchpad_events(); CHECK(e.absolute == 5 && !e.x && !e.y);
     }
@@ -205,13 +205,13 @@ static void test_touchpad_protocols(void)
     native_packet(stick, 6); e = touchpad_events();
     CHECK(!e.absolute && e.x == 2 && e.y == -1 && !e.up && !e.down);
     touchpad_position(2, 2020, 2000, 40, 4, 0); e = touchpad_events();
-    CHECK(e.x == 4 && !e.up && native.queue.stats.buttons == 1);
+    CHECK(e.x == 4 && !e.up && native_storage->queue.stats.buttons == 1);
     const uint8_t release[] = {0x84,0x08,0,0xc4,0,0};
     native_packet(release, 6); e = touchpad_events(); CHECK(e.up == 1 && !e.absolute);
     /* Every audited ALPS v1/v2 signature variant selects by query, not DMI. */
     for (unsigned i = 0; i < 21; i++) {
         touchpad_boot(2, i);
-        CHECK(native.touchpad.info.protocol == (i ? TOUCHPAD_ALPS_V2 : TOUCHPAD_ALPS_V1));
+        CHECK(native_storage->touchpad.info.protocol == (i ? TOUCHPAD_ALPS_V2 : TOUCHPAD_ALPS_V1));
     }
     touchpad_boot(2, 1);
     touchpad_position(4, 300, 300, 40, 4, 0); touchpad_events();
@@ -232,45 +232,45 @@ static void test_touchpad_protocols(void)
     CHECK(e.absolute == 5 && e.x == -2 && e.y == 1 && e.sample[0] == 300 && e.sample[1] == 300);
     /* A legitimate v2 packet with all buttons held is flushed after 20 ms. */
     touchpad_position(4, 300, 300, 40, 4, 7);
-    CHECK(native.queue.mouse_pos == 6); g_ticks += 20;
-    e = touchpad_events(); CHECK(e.absolute == 5 && e.down == 7 && !native.queue.mouse_pos);
+    CHECK(native_storage->queue.mouse_pos == 6); g_ticks += 20;
+    e = touchpad_events(); CHECK(e.absolute == 5 && e.down == 7 && !native_storage->queue.mouse_pos);
     /* Unknown ALPS, unsupported Synaptics, mode refusal and missing bytes
      * all retain a proved compatibility format. */
-    touchpad_boot(2, 21); CHECK(!native.touchpad.info.protocol && native.stats.aux_id == 0);
+    touchpad_boot(2, 21); CHECK(!native_storage->touchpad.info.protocol && native_storage->stats.aux_id == 0);
     native_packet(bare, 3); e = touchpad_events();
     CHECK(!e.absolute && e.x == 2 && e.y == -1 && e.down == 1);
     reset_native(); hw.touchpad_kind = 1; hw.syn_major = 7;
-    CHECK(!i8042_init() && !native.touchpad.info.protocol && !hw.syn_mode);
+    CHECK(!i8042_init() && !native_storage->touchpad.info.protocol && !hw.syn_mode);
     reset_native(); hw.touchpad_kind = 1; hw.syn_model = 0x80; hw.syn_caps = 0x804783; hw.mode_mismatch = true;
-    CHECK(!i8042_init() && !native.touchpad.info.protocol && !hw.syn_mode);
-    CHECK(native.touchpad.info.fallback_error == -I8042_EPROTO);
+    CHECK(!i8042_init() && !native_storage->touchpad.info.protocol && !hw.syn_mode);
+    CHECK(native_storage->touchpad.info.fallback_error == -I8042_EPROTO);
     /* All ACKs and query data may be captured before write() returns. */
     reset_native(); hw.touchpad_kind = 1; hw.syn_model = 0x80; hw.syn_caps = 0x804783; hw.burst_reply = true;
-    CHECK(!i8042_init() && native.touchpad.info.protocol == TOUCHPAD_SYNAPTICS_NEW && !hw.count);
+    CHECK(!i8042_init() && native_storage->touchpad.info.protocol == TOUCHPAD_SYNAPTICS_NEW && !hw.count);
     /* A transient refusal anywhere in the optional Synaptics negotiation
      * must take the verified compatibility path without a controller reset. */
     unsigned optional_end = hw.aux_sends - 2;
     for (unsigned command = 3; command <= optional_end; command++) {
         reset_native(); hw.touchpad_kind = 1; hw.syn_model = 0x80; hw.syn_caps = 0x804783;
         hw.fail_aux_send = command; hw.fault_reply = 0xFC;
-        CHECK(!i8042_init() && !native.touchpad.info.protocol && !native.stats.quarantined && !hw.resets);
-        CHECK(native.touchpad.info.fallback_error == -I8042_EPROTO);
+        CHECK(!i8042_init() && !native_storage->touchpad.info.protocol && !native_storage->stats.quarantined && !hw.resets);
+        CHECK(native_storage->touchpad.info.fallback_error == -I8042_EPROTO);
     }
     touchpad_boot(2, 1);
     optional_end = hw.aux_sends - 2;
     for (unsigned command = 3; command <= optional_end; command++) {
         reset_native(); hw.touchpad_kind = 2; hw.alps_model = 1;
         hw.fail_aux_send = command; hw.fault_reply = 0xFC;
-        CHECK(!i8042_init() && !native.touchpad.info.protocol && !native.stats.quarantined && !hw.resets);
-        CHECK(native.stats.last_elapsed_ms <= I8042_SETUP_MS);
+        CHECK(!i8042_init() && !native_storage->touchpad.info.protocol && !native_storage->stats.quarantined && !hw.resets);
+        CHECK(native_storage->stats.last_elapsed_ms <= I8042_SETUP_MS);
     }
     for (unsigned i = 1; i <= 3; i++) {
         reset_native(); hw.missing_query_byte = i; hw.query_missing_once = true;
-        CHECK(!i8042_init() && !native.touchpad.info.protocol && !native.stats.quarantined);
-        CHECK(native.touchpad.info.fallback_error == -I8042_ETIMEDOUT);
+        CHECK(!i8042_init() && !native_storage->touchpad.info.protocol && !native_storage->stats.quarantined);
+        CHECK(native_storage->touchpad.info.fallback_error == -I8042_ETIMEDOUT);
     }
     reset_native(); hw.touchpad_kind = 1; hw.syn_major = 7; hw.rollback_bad = true;
-    CHECK(i8042_init() == -I8042_EPROTO && native.stats.quarantined && !native.stats.active && !hw.resets);
+    CHECK(i8042_init() == -I8042_EPROTO && native_storage->stats.quarantined && !native_storage->stats.active && !hw.resets);
     struct ciuki_touchpad_settings pref={.version=1,.size=sizeof(pref)};
     CHECK(!input_touchpad_settings(&pref,true));
     touchpad_boot(1,1);

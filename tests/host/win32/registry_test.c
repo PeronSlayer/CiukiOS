@@ -562,9 +562,12 @@ static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
     static const char *const input_classes[][2]={
+        {"CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32","ddraw.dll"},
+        {"CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32","ddraw.dll"},
+        {"CLSID\\{593817A0-7DB3-11CF-A2DE-00AA00B93356}\\InprocServer32","ddraw.dll"},
         {"CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput.dll"},
         {"CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput8.dll"}};
-    for(unsigned i=0;i<2;i++) {
+    for(unsigned i=0;i<sizeof(input_classes)/sizeof(*input_classes);i++) {
         CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,input_classes[i][0],"",0,NULL,0,0));
         uint32_t key=r.key;CHECK(!get(&s,key,"") && r.type==1);
         CHECK(r.data_bytes==2*(strlen(input_classes[i][1])+1));

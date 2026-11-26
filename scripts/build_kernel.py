@@ -680,7 +680,7 @@ MODULES = [
      "sources": ["drivers/video/riva128/driver.c", "drivers/video/riva128/engine.c", "drivers/video/riva128/module.c"],
      "recipes": ["drivers/video/riva128/build.py"]},
     {"name": "S3.CKM", "class": "display",
-     "sources": ["drivers/video/s3legacy/engine.c", "drivers/video/s3legacy/driver.c", "drivers/video/s3legacy/platform.c", "drivers/video/s3legacy/module.c", "drivers/video/s3trio64/engine.c", "drivers/video/s3virge/driver.c", "drivers/video/s3virge/ddx.c"],
+     "sources": ["drivers/video/s3legacy/engine.c", "drivers/video/s3legacy/driver.c", "drivers/video/s3legacy/platform.c", "drivers/video/s3legacy/module.c", "drivers/video/s3trio64/engine.c", "drivers/video/s3virge/driver.c", "drivers/video/s3virge/ddx.c", "drivers/video/historical/s3v_verify.c"],
      "recipes": ["drivers/video/s3virge/build.py"]},
     {"name": "SAVAGE.CKM", "class": "display",
      "sources": ["drivers/video/s3savage/register.c", "drivers/video/s3savage/owner.c", "drivers/video/s3savage/savage3d.c", "drivers/video/s3savage/savage3d_owner.c", "drivers/video/s3savage/mesa_drm.c", "drivers/video/s3savage/platform.c", "drivers/video/s3savage/engine_ddx.c", "drivers/video/s3savage/module.c"],
@@ -716,8 +716,11 @@ MODULES = [
      "recipes": ["drivers/video/tdfx/build.py"],
      "prebuilt": ["tdfx_linux"]},
     {"name": "INTEL.CKM", "class": "display",
-     "sources": ["drivers/video/intel2d/engine.c", "drivers/video/intel2d/driver.c", "drivers/video/intel2d/module.c", "drivers/video/i810/driver.c", "drivers/video/i810/memory.c", "drivers/video/i810/i8103d.c", "drivers/video/i810/i8103d_runtime.c", "drivers/video/i810/i8103d_probe.c", "drivers/video/i810/i8103d_owner.c", "drivers/video/i810/mesa_drm.c", "drivers/video/i740/driver.c"],
+     "sources": ["drivers/video/intel2d/engine.c", "drivers/video/intel2d/driver.c", "drivers/video/intel2d/module.c", "drivers/video/i810/driver.c", "drivers/video/i810/memory.c", "drivers/video/i810/i8103d.c", "drivers/video/i810/i8103d_runtime.c", "drivers/video/i810/i8103d_probe.c", "drivers/video/i810/i8103d_owner.c", "drivers/video/i810/mesa_drm.c", "drivers/video/i740/ddx.c", "drivers/video/i740/owner.c", "drivers/video/i740/platform.c"],
+     "recipes": ["drivers/video/i740/build.py"],
      "prebuilt": ["i915"]},
+    {"name": "VOODOO.CKM", "class": "addin",
+     "sources": ["drivers/video/voodoo/voodoo_hw.c", "drivers/video/voodoo/voodoo_verify.c", "drivers/video/voodoo/voodoo_owner.c", "drivers/video/voodoo/driver.c", "drivers/video/voodoo/module.c"]},
     {"name": "VMSVGA.CKM", "class": "display",
      "sources": ["drivers/video/vmwaresvga/engine.c", "drivers/video/vmwaresvga/driver.c", "drivers/video/vmwaresvga/io.c", "drivers/video/vmwaresvga/ddx.c", "drivers/video/vmwaresvga/vmwaresvga3d.c", "drivers/video/vmwaresvga/vmwaresvga3d_owner.c", "drivers/video/vmwaresvga/vmwgfx_owner.c", "drivers/video/vmwaresvga/module.c"],
      "recipes": ["drivers/video/vmwaresvga/ddx/build.py"],
@@ -1373,7 +1376,7 @@ def main(argv: list[str] | None = None) -> int:
     for c in sorted(list((SRC / "core").glob("*.c")) + list((SRC / "lib").glob("*.c")) +
                     list((SRC / "arch").glob("*.c")) + list((SRC / "probes").glob("*.c")) +
                     list((SRC / "drivers").glob("*.c")) +
-                    [SRC / "drivers/video" / name for name in ("registry.c", "panelprobe/panel_detect.c", "attempt.c", "swdib.c", "native.c", "batch.c",
+                    [SRC / "drivers/video" / name for name in ("registry.c", "addin.c", "panelprobe/panel_detect.c", "attempt.c", "swdib.c", "native.c", "batch.c",
                         "native_hw.c", "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "intel2d/engine.c", "intel2d/driver.c",
                         "unichrome/engine.c", "unichrome/driver.c", "unichrome/unichrome3d.c", "unichrome/unichrome3d_state.c",
                         "unichrome/unichrome3d_backend.c", "unichrome/unichrome3d_probe.c", "unichrome/unichrome3d_owner.c", "unichrome/mesa_drm.c", "unichrome/mesa_owner.c", "sis/engine.c",
@@ -1383,7 +1386,9 @@ def main(argv: list[str] | None = None) -> int:
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
-                        "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
+                        "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c")] +
+                    # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
+                    [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c")] +
                     [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +

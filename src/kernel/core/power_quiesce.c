@@ -22,6 +22,14 @@ extern void power_shutdown_stage(const char *) __attribute__((weak));
  * the device (docs/validation/standby.md: an EIO with no owner named). */
 extern void power_resume_record(int ata, int usb, int audio, int net, int result) __attribute__((weak));
 extern void power_shutdown_display(void) __attribute__((weak));
+/* fx-voodoo12 round 4, fx-integfix6 (ciuki/display_addin.h; weak for the
+ * harnesses without drivers/video/addin.c): the terminal sequences end a 3D
+ * add-in board session whose process is still there. Bounded, never a
+ * refusal; a board records its own stage. Round 5 (point 1): not called
+ * before standby; the board's binding records why (its upstream Windows 9x
+ * driver has no suspend/resume handling). */
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_power_down
 static void stage(const char *name) { if (power_shutdown_stage) power_shutdown_stage(name); }
 static bool display_terminal,display_held,display_preparing;
 static unsigned sleep_stage;
@@ -62,6 +70,7 @@ int power_devices_quiesce(void)
 {
     int e=terminal_begin();if(e)return e;
     e = display_prepare();
+    if (!e && display_addin_power_down) display_addin_power_down();
     if (!e) e = net_power_quiesce();
     if (!e) e = audio_power_quiesce();
     if (!e) e = usb_power_quiesce();
@@ -89,6 +98,7 @@ int power_devices_quiesce_terminal(void)
     /* fx-t34-reboot: a restart returns the accelerator to its firmware
      * state after the DOS owner returned it (core/power.c; never a refusal). */
     if (!e && power_shutdown_display) power_shutdown_display();
+    if (!e && display_addin_power_down) display_addin_power_down();
     if (!e) { stage("network"); e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce()); }
     if (!e) { stage("audio"); e = refuse(CIUKI_POWER_COMPONENT_AUDIO, 0, audio_power_quiesce()); }
     if (!e) { stage("usb"); e = refuse(CIUKI_POWER_COMPONENT_USB, 0, usb_power_quiesce()); }

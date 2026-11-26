@@ -651,7 +651,9 @@ static const struct kfam_meta metas[]={KFAM_META(i740_driver),KFAM_META(i810_dri
     KFAM_META(intel2d_gen2_driver),KFAM_META(intel2d_gen3_driver)};
 static void module_tests(bool newer)
 {
-    kfam_declarations(&ckm_module,0,&metas[0]); kfam_declarations(&ckm_module,1,&metas[1]);
+    /* The i740 donor remains a regression fixture; its replacement DDX
+     * owner has its own production module gate in test_i740_ddx.py. */
+    kfam_declarations(&ckm_module,1,&metas[1]);
     assert(ckm_module.exit && !ckm_module.init && ckm_module.provider_count==4);
     display_driver_unbind(); setup(newer,24); window_reserves=window_releases=0; kfam_enters=kfam_leaves=0;
     const struct display_driver *stub=kfam_nominate(&live);
