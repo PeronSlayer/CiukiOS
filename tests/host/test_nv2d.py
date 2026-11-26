@@ -172,7 +172,7 @@ class NativeTests(unittest.TestCase):
         folder = ROOT / "build/host"
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="nv2d-target-", dir=folder) as tmp:
-            for source in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c"):
+            for source in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "rom.c"):
                 subprocess.run(["clang", *module.CFLAGS, "-I", str(ROOT / "src/kernel/include"),
                     "-c", str(DRIVER / source), "-o", str(Path(tmp) / (source + ".o"))], check=True)
             symbols = subprocess.check_output(["nm", "-g", "--defined-only",

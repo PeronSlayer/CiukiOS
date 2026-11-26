@@ -1,0 +1,613 @@
+# fx-nvvieux: NV04-NV2x port continuation
+
+Date: 2026-11-26. Directive: [fx-nvvieux](../directives/fx-nvvieux.md).
+Status: **partial port; automatic provisional admission/attempt policy implemented;
+shared platform/output/AGP and K2 integration remain**.
+
+Round 3 research (2026-11-26): the pinned Mesa 7.11.2
+`nv04_render.c`, `nv10_render.c`, `nv20_render.c`, `nouveau_render_t.c`,
+`nouveau_util.h:173` and the three generated `nv*_3d.xml.h` headers define
+the actual TL vertices, immediate/array vertex methods, row-major emitted
+projection matrices, viewport translation and linear render-target formats.
+Cross-checked the [upstream envytools NV10 method database](https://raw.githubusercontent.com/envytools/envytools/master/rnndb/graph/nv10_3d.xml)
+and [DMA pusher documentation](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html)
+online. The [Mesa release index](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+and [nouveau source map](https://nouveau.freedesktop.org/Source.html) confirm
+the pinned classic-driver source boundary. Decision: extend the existing
+model with bounded linear-target, untextured Gouraud triangle rasterization
+from these decoded methods, then verify interior and exterior pixels through
+the original Mesa/libdrm/DRM path. This is a functional fixture subset, not a
+claim of complete GPU emulation or production admission. Leave the advanced
+texture/depth/stencil command-coverage cases outside this explicit subset.
+
+The round-3 containment audit also follows the [Linux PCI driver API](https://docs.kernel.org/driver-api/pci/pci.html):
+bus-master disable is an ownership operation. A failed PCI command-register
+write/read-back cannot authorize release of the owner's DMA reservation.
+Preserve a conservative master flag on failed changes; propagate failed
+teardown over an earlier nonfatal request error, and retain leases/pages on
+the resulting fault. Exercise these paths at the real platform/owner seam.
+
+This record supersedes the hardware/tester prerequisite of
+[fx-mesanv](fx-mesanv.md) and the previous complete-module plan. The directive
+requires a whole driver and automatic admission; the current source does not
+meet that acceptance criterion yet.
+
+## Research and source decisions
+
+Round 5 source decision (2026-11-26): retain the original v3.3 channel/fence
+initialization and Mesa's disposable context, but make the first GL OPEN
+provisional through the existing private DRM admission callback. A copied,
+client-bound private result follows the triangle and its context/screen cleanup;
+PRESENT remains refused until that result succeeds. Require kernel-observed
+push submissions, BO reads and disposal of the temporary channel before accepting
+success. This is a functional runtime check, with no pixel-exact comparison.
+BEGIN of `display_attempt_session` precedes the first hardware initialization;
+END requires both a successful check and clean teardown. Owner-stop cleanup
+under the presenter defers END to the desktop notification outside it. Any failed
+check/initialization or marker operation suppresses further attempts for the boot.
+
+Sources researched online: [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/),
+[Linux PCI API](https://docs.kernel.org/driver-api/pci/pci.html), and
+[NV4 DMA submission](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html).
+The online v3.3 fence source could not be fetched; the pinned local
+`nouveau_fence.c:232-267` and Mesa `nouveau_context.c:68-100` were read.
+Read-only Windows 98 Resource Kit `wrkc27_2.htm:873-906` describes ASD's durable
+before/after record and disabling failed operations; use the existing shared
+CiukiOS session policy rather than inventing another persistence format.
+`wrkc30_3.htm:426-436` continues to place GART ownership in the OS.
+
+- [Linux v3.3 nouveau source](https://github.com/torvalds/linux/tree/v3.3/drivers/gpu/drm/nouveau),
+  [release archive](https://cdn.kernel.org/pub/linux/kernel/v3.x/linux-3.3.tar.xz).
+  The pinned local tree was read; individual web source fetches were unavailable.
+  `nouveau_bios.c:6375-6503` selects POSTed versus un-POSTed initialization.
+  `nouveau_hw.c:481` obtains the real core clock; `nouveau_i2c.c:241-285`
+  supplies its bit-banging algorithm. These original units replace the previous
+  BIOS/clock/GPIO no-ops. The release/hash remain those of `UPSTREAM.json`.
+- [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+  and [libdrm releases](https://dri.freedesktop.org/libdrm/): preserve the
+  existing 7.11.2/2.4.33 combination and its libdrm_nouveau 0.6 API. Both native
+  and PE builds use the existing shared core and family recipe.
+- [envytools DMA pusher](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html)
+  describes DMA_PUSHER faults, GET/PUT and pre-NV1A control flow;
+  [puller](https://envytools.readthedocs.io/en/latest/hw/fifo/puller.html)
+  describes normal software-object CACHE_ERROR delivery. Consequently only
+  DMA_PUSHER and an inaccessible PMC status trigger the added interrupt fault
+  containment; normal NV04 software methods/fences still run upstream handlers.
+- Linux v3.3 `nouveau_fence.c:232-267` bounds a synchronous fence wait to three
+  seconds. The glue wraps the original function and quarantines on its timeout.
+  A nonblocking CPU_PREP refusal is not classified as a hang.
+- Windows 98 Resource Kit, read-only
+  `/home/peronslayer/Desktop/CiukiOS/build/rskt/wrkc12_1.htm:22` and
+  `wrkc30_3.htm:426-436`: the OS owns the adapter and AGP/GART setup, while
+  applications reach the adapter through the graphics API. No memory limits,
+  RAM reservations or AGP ownership rules were changed.
+
+## Implemented
+
+Six Linux v3.3 units were added byte for byte: `nouveau_bios.c`,
+`nouveau_hw.c`, `nouveau_calc.c`, `nouveau_gpio.c`, `nv10_gpio.c` and
+`nouveau_i2c.c`. Their original notices, paths and hashes are recorded in
+`third_party/linux-nouveau-3.3/`. The round-1 recipe compiled 47 units (53 after round 2) and retains
+only `nv_mesa_*` exports. New services include the I2C adapter/transfer boundary,
+SMBus byte-data translation and the Linux records used by these units.
+PROM/PRAMIN use the existing bounded BAR0 accessors.
+
+Bring-up now performs a real fence round trip on the display server's channel
+using the original nouveau fence code. Failed PCI bus-master activation is
+returned to the owner. Failed BIOS initialization drops any I2C registrations;
+failed module load also frees the aperture record normally released by fbcon.
+
+A synchronous fence timeout, inaccessible PMC status or DMA_PUSHER error ends
+use of this instance. The glue attempts to disable PCI DMA, disables submission,
+logs the fault reason and the DMA-disable result, and refuses later controls,
+presents and reload. The owner marks its service faulted/quarantined. Teardown
+checks every channel idle before releasing files/objects. If idle is unproved,
+the entire instance and backing allocations remain rooted for the boot. A
+private allocation prefix retains memory even when upstream unwinds a failed
+initialization; page release and register writes are suppressed after loss. No
+resource is returned to the allocator. Owner/module unload must continue to
+refuse this state. No `panic()` path was added.
+
+The old end-to-end test callback still expected direct wire records after
+fx-q3cpu introduced `cm_nouveau_request`. It now uses production `cm_device`
+and the family's wire encoder before entering the real kernel port, covering
+that transport boundary as well as Mesa/libdrm. The nv61 platform fixture
+also supplies PCI-inventory storage after bootmap2 moved the production array
+from BSS to boot storage; the previous fixture wrote through its NULL pointer.
+This fixture correction changes no NV30+ driver behavior. The native SDK
+consumer oracle also excludes the Voodoo PE builder, which mentions the
+shared core as a dependency but invokes its own Mesa build with target `pe`;
+the permitted native consumers and stack bound remain unchanged.
+
+## Changes to upstream
+
+**None to upstream file contents in this lane.** All 97 pinned files pass their
+hash oracle. There are two additional symbol adaptations at the glue boundary:
+
+| Unit | Definition for this unit only | Glue behavior |
+| --- | --- | --- |
+| `nouveau_fence.c` | `mesa/fence.c` includes the original unit after parsing `nouveau_drv.h`, then renames only the wait definition | The inline wait keeps calling the containment wrapper, including same-unit `nouveau_fence_sync` calls. Calls the original three-second wait and quarantines a timeout. |
+| `nouveau_bios.c` | `nouveau_bios_init=ciuki_nv_linux_bios_init` | Calls the original initializer; on error releases I2C registrations if their list was initialized. |
+
+The pre-existing `nouveau_mem.c` allocation interception remains. The client
+Mesa changes are still exactly those listed in [fx-mesanv](fx-mesanv.md).
+
+## Evidence and limits
+
+Host checks use synthetic, freely distributable ROM data. For each of NV04,
+NV05, NV10, NV11, NV15, NV17, NV18, NV20, NV25 and NV28, the upstream parser
+validates the ROM and an init script writes a model scratch register only for
+an un-POSTed adapter. POSTed initialization leaves it unchanged. Successful
+runs release all allocations and DMA pages. Missing ROM is refused with no
+allocation remaining. The existing M2MF/TTM, swap/present and owner-range
+checks continue to pass.
+
+Each chip has five fault cases, run as separate boot instances: a hang during
+initialization, a fence hang after bring-up, a hang first discovered during
+CLOSE, a bus fault and a DMA_PUSHER error.
+They verify the reason record, bounded wait, DMA-disable callback, refusal of
+later use/reload, and retention of all backing allocations. Reachable retained
+resources in these fault cases are intentional quarantine, distinct from the
+zero-allocation requirement of a clean unload.
+
+The original 23 Mesa chipset/format runs checked commands, no software
+fallback, swaps and BO read-back. Round 3 extends these runs with actual
+untextured triangle rasterization and the production-shared private checker
+`cm_nouveau_admission_triangle`: two interior colours and a preserved exterior,
+with dropped-draw and exterior-corruption mutations refused. Separate Gouraud
+and scissor cases test interpolation and clipping. Advanced texture/depth/
+stencil frames still check commands only; they are not rasterized. The
+checker component does not complete the production admission transaction.
+Exact commands/results and sandbox reruns are in
+`build/codex/nvvieux-report.md`.
+
+## Remaining acceptance work and K2 boundary
+
+Round 5 completes the provisional/commit and durable session transaction below.
+The descriptor is `R3D_UNQUALIFIED`; no separate probe is required. Remaining:
+
+1. Complete platform coverage: PCI ROM fallback, framebuffer mappings for
+   destructive un-POSTed memory scripts, DFP/output binding and remaining
+   KMS/PM sensor/ACPI/backlight/AGP paths. `excluded.c` and the refusal services explicitly
+   retain these gaps. A synthetic scratch-register script does not qualify
+   every VBIOS script or an un-POSTed physical adapter.
+2. K2 (`docs/design/kernel-modules.md`, `NVIDIA.CKM`) must absorb the 55-unit
+   `mesa/build.py` combined object plus `mesa_owner.c`/`mesa_platform.c` in the
+   same family module as nv2d. Keep internal Linux symbols local and the
+   singleton's serialization/owner-stop rule. The linked recipe still resides
+   in `scripts/build_kernel.py` on this branch; no NVIDIA CKM is produced here.
+   K2 must veto unload while quarantine retains objects/pages or a client is
+   active. The lead integrates the provider operations and manifest.
+
+These are implementation/integration items. A tester or physical board is not
+a prerequisite for implementing them. The lane must not be marked complete.
+
+## Round 2 source decisions (2026-11-26)
+
+The pinned Linux v3.3 `nouveau_pm.c`, `nouveau_volt.c`, `nouveau_perf.c`,
+`nouveau_temp.c` and `nv04_pm.c` are the next complete units. They initialize
+the boot clock/profile and firmware voltage/temperature tables; the original
+`nouveau_pm_fini` restores the boot profile. Compile them unchanged rather
+than retaining the successful no-op PM initializer. Linux sysfs is not present;
+its device-file publication must return an explicit refusal, while the real PM
+initialization and teardown still execute. CONFIG_HWMON and CONFIG_ACPI are
+not selected by this private v3.3 environment; their OS-facing services need
+the shared platform, not fabricated success.
+
+Sources: [Linux v3.3 release](https://cdn.kernel.org/pub/linux/kernel/v3.x/linux-3.3.tar.xz),
+[original nouveau directory](https://github.com/torvalds/linux/tree/v3.3/drivers/gpu/drm/nouveau),
+[PCI ROM API](https://docs.kernel.org/driver-api/pci/pci.html),
+[Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/).
+The PCI documentation and Mesa index were checked online; raw v3.3 GitHub
+fetches failed, so implementation details were read in the pinned local
+release source. PCI ROM mapping must restore decoding and retain the original
+image-size bound. Framebuffer memory-sizing scripts need an exclusive whole
+BAR1 lease: the current heap lease excludes both the scanout and instance
+memory and cannot authorize those destructive writes. The Resource Kit's
+`wrkc30_3.htm`, “Supporting Accelerated Graphics Port”, likewise places GART
+setup/mapping in the OS. No independent GART implementation or memory-limit
+change is justified.
+
+### Round 2 implementation and current integration boundary
+
+The five PM units above are vendored byte for byte with their notices/hashes;
+all 102 pinned files remain unchanged. There are 53 compiled units (the original
+fence unit remains included in `mesa/fence.c`). PM initialization records the
+original boot core/memory clocks in `nv_mesa_stats`; the host model verifies
+both are discovered. Teardown runs the original PM cleanup. This does not
+publish a CiukiOS power-management control interface: sysfs file creation
+returns `-ENOSYS`, and requests for unlinked I2C sensor drivers return failure.
+CONFIG_HWMON/CONFIG_ACPI are still absent. No alternate clock/fan/voltage
+algorithm was introduced.
+
+`mesa/bios_platform.c` implements PCI-ROM fallback through an owner-owned
+snapshot, at most 64 KiB (`NV_PROM_SIZE`), and the interpreter's io_mapping
+through a full-aperture lease. The private callbacks are declared with lifetime
+and ownership requirements in `nv_mesa.h`. The BIOS wrapper now propagates
+memory-map failures that the original parser could swallow. It tears down
+initialized I2C registrations on failure. The production VBE/nv2d owner leaves
+these optional callbacks unset: the host fixture alone supplies them. This
+completes the port-side service implementation, not production ROM mapping or
+POST on an uninitialized physical board.
+
+Each chipset now runs POSTed and un-POSTed VBIOS initialization, forced PCI-ROM
+fallback with PROM/PRAMIN unavailable, original INIT_COMPUTE_MEM with a granted
+whole-aperture lease, and refused INIT_COMPUTE_MEM with complete cleanup. No
+DMA page exists while the lease is borrowed; all successful borrows are
+returned. Clean unload releases all allocations/pages, and unload readiness
+returns true. A second live create is rejected without touching the original
+instance, its pages or bus-master state.
+
+The failed-create audit found two paths that discarded `nv_mesa_destroy`'s
+error (server creation failure and a detected/owner VRAM-size mismatch).
+They now propagate teardown loss, so the owner retains backing on `-EIO`.
+A sixth fault case per chipset injects a hang during the mismatch's teardown;
+it verifies the caller receives `-EIO`, bus mastering is disabled, backing
+remains rooted, and both unload and reload refuse. The other five fault
+cases still pass. `nv_mesa_unload_ready()` returns `-EBUSY` for any live or
+quarantined instance; it is an integration hook, not evidence that a CKM
+unload path exists here.
+
+Remaining code is explicitly conditional on the shared interfaces listed in
+the Round 2 report: a v3.3 KMS/legacy-DRM bridge to the v6.1 shared layer,
+exclusive full-aperture and ROM ownership, shared AGP requester binding,
+provider-managed automatic rendered admission with durable attempts, and K2's
+NVIDIA family module. The current self-test-probe gate is still present;
+no whole-driver or rendered-triangle admission claim is made.
+
+## Round 3: functional checker and cleanup containment (2026-11-26)
+
+The shared native/PE recipe now builds the private
+`cm_nouveau_admission_triangle` component. Its contract in
+`sdk/mesa/drivers/nouveau/admission.h` requires a fresh nonshared context on
+hidden DRI2 buffers. Original Mesa renders two colours, reads their interior
+and an unchanged exterior, and must submit hardware commands without SWRAST.
+It does not swap, present or publish admission. The shared bootstrap still
+must own the generation, persistent attempt, close/drain and software fallback.
+
+All 23 Mesa chipset/format/depth cases exercise the rasterizing subset and
+the checker, including dropped-triangle and exterior-corruption mutations.
+Independent Gouraud/scissor cases exercise interpolation and clipping. Complex
+texture/depth/stencil cases retain command/copy coverage only. The kernel
+port stays at 53 units and 102 unchanged pinned Linux files; no new upstream
+adaptation was added in this round.
+
+The platform now retains possible bus-master ownership after a failed PCI
+command-register update/read-back. Failed DMA disable, unpin or heap release
+returns `-EIO` and retains affected owner resources. Failed teardown outranks
+an earlier request refusal, including a failed OPEN whose owner cleanup then
+loses the device. This is tested through the real platform/owner/DRM dispatcher
+with five additional scenarios and safeguard mutations. Retained owner
+resources can outlive a clean port unload: K2 must check platform/provider
+ownership as well as `nv_mesa_unload_ready()`.
+
+Exact commands, results, remaining service interfaces and outside-sandbox
+LSan/H1 reruns are recorded in `build/codex/nvvieux-report.md`, Round 3.
+Automatic production admission, full platform/KMS/AGP/PM integration and
+`NVIDIA.CKM` remain incomplete; the separate probe gate remains present.
+
+
+## Round 4: automatic client bootstrap and Mesa sub-owner exit (2026-11-26)
+
+The shared native/PE `cm_device_context` calls the private optional
+`cm_driver.bootstrap` once before the first application context on each
+opened device. Nouveau supplies a disposable, nonshared context, executes
+`cm_nouveau_admission_triangle`, finishes and destroys it, and checks the
+DRI screen's accumulated transport status after channel/BO/screen cleanup.
+The personality remembers errors that upstream void destructors discard,
+continues the remaining cleanup calls, and refuses bootstrap even when the
+triangle itself passed; a lost cleanup-reply injection exercises this path.
+Only then does the adapter create the application's fresh GL state. Failure
+is sticky on that `cm_device`; further context creation/submission is refused,
+while CLOSE remains available. WGL's existing failure path closes it and
+uses software. Shares on the same successful device do not repeat the check
+or modify the application's objects. Capability QUERY devices never bootstrap.
+
+The checker accepts 1..2048 dimensions. Below 16 in either dimension it draws
+one covering triangle in two successive colours and reads both; an exterior
+sample is impossible on a 1x1 target. Larger targets retain the interior and
+unchanged-exterior check. The functional model exercises both paths. These
+are original Mesa GL calls, not replacement rendering commands. The older
+DRM stand-in now uses the same bounded method rasterizer through BO/handle
+lookups so its WGL test also executes this check; complex texture/depth tests
+continue to claim command/copy coverage only.
+
+`nv2d_mesa_unload_ready()` rejects an attached consumer, in-flight probe/stop,
+loaded/lost owner, possible DMA ownership, retained heap/pages/pin, or a live
+Linux port. `nv2d_mesa_fini()` requires that answer before releasing the
+sub-owner's reserved MMIO cookie; a refusal changes nothing, and repeated
+clean finalization releases it once. The caller must first drain provider
+entries and serialize against all entry points. Tests cover clean CLOSE
+with a still-attached consumer, final detach/release, and failed PCI disable,
+heap release or unpin after a clean Linux-port unload. K2 still must package
+the whole family and call this hook alongside the nv2d/nv61 exits.
+
+Research: [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/),
+[libdrm](https://dri.freedesktop.org/libdrm/),
+[Linux v3.3 source](https://github.com/torvalds/linux/tree/v3.3/drivers/gpu/drm/nouveau),
+[Linux DRM lifetime](https://docs.kernel.org/gpu/drm-internals.html),
+[PCI ownership](https://docs.kernel.org/driver-api/pci/pci.html).
+The release indices and current DRM/PCI documentation were checked online;
+raw v3.3 source requests failed, so the pinned local original remains the
+implementation source. Mesa `nouveau_context.c:68-100,268-300` and
+`nouveau_screen.c:139-150` define context/screen lifetime; the glue retains
+the screen until disposable-context teardown finishes to observe late errors.
+The current DRM lifetime documentation supports draining users before releasing
+resources; it does not authorize mixing its v6.1 records with v3.3. Read the
+supplied Resource Kit `wrkc30_3.htm:426-436`: GART/device memory ownership
+stays with the OS. No new AGP mapping or memory-limit policy was introduced.
+No upstream bytes changed in this round; no public ABI/SDK header changed.
+
+The new client bootstrap is automatic **after kernel OPEN**. It does not yet
+implement the kernel's generation-bound provisional/commit protocol, durable
+attempt or boot-wide failure policy; the old separate probe prerequisite is
+still present. A per-device sticky client failure is not a boot-wide kernel
+quarantine. Full KMS/AGP/ROM/POST ownership and NVIDIA.CKM remain incomplete.
+Seventeen host/build/audit commands pass; the supplemental direct i686
+CONTROL_REF target builds but execution dies on SIGSYS (-31) in the sandbox.
+No i686 runtime, H1 or LeakSanitizer pass is claimed. The exact outside-sandbox
+reruns, verification results and remaining integration interfaces are in
+Round 4 of `build/codex/nvvieux-report.md`.
+
+
+## Round 5: provisional kernel admission and durable attempt
+
+Date: 2026-11-26. This section supersedes the earlier rounds' missing
+provisional/attempt transaction and separate-probe prerequisite.
+
+The native/PE bootstrap sends `CM_NOUVEAU_ADMISSION` only after destroying
+its disposable context and screen, including their late cleanup status. The
+existing DRM dispatcher authenticates the process/context/token/generation;
+there is no generation-free admission function. Both CONTROL and CONTROL_REF
+reach the same port validation. Success requires at least two submissions and
+BO reads and exactly the original kernel/display-server channels, after the
+temporary GL channel has gone. Replayed or positive-errno results refuse. The
+record and envelope are private, uninstalled headers; no public ABI changed.
+A late result cannot restore qualification after owner-stop revocation.
+The source of the two permanent channels is pinned `nouveau_state.c:738-749`
+and `mesa/device.c:server_init`, not an assumed single-channel model.
+
+The existing `drm_qualified` callback admits provisional metadata/OPEN/control;
+`qualified` reports only a successful rendered result. PRESENT refuses for a
+provisional or failed client. A failed result disables controls but leaves
+CLOSE available for cleanup. Attaching plans the heap without allocating it or
+touching registers, and has no diagnostic-probe prerequisite. Attach and the
+copy diagnostic are serialized; a diagnostic refuses while a service is
+attached, so it cannot replace that service's admission callbacks.
+
+The production nv2d adapter supplies its VFS at attempt_begin. OPEN durably
+arms `display_attempt_session` with the bounded, background `3d-nvvieux`
+request before entering the presenter and initializing hardware. QUERY does
+not arm it. A previous attempt or storage failure suppresses initialization.
+Successful rendered admission keeps the marker armed until a clean CLOSE.
+The presenter refusal before hardware access may cancel a fresh marker and
+retry; failure after initialization, an absent/failed rendered result or lost
+teardown retains it and disables attempts for the boot. A failed policy also
+vetoes sub-owner unload, preventing reload from erasing the boot refusal.
+
+An owner-stop CLOSE defers its marker END. The adapter's desktop_presented
+notification, explicitly outside the presenter, completes it; a later OPEN
+flushes the same deferred completion first. END failure retains the attempt
+and disables the boot. No disk I/O occurs in the CONTROL result callback,
+under the presenter, or in an IRQ. Original hang/bus/DMA fault quarantine and
+resource retention remain unchanged. No new panic path or memory limit.
+
+Host evidence combines the original ten-chip Mesa/DRM functional fixture,
+production WGL-to-port fixture, production platform/owner/dispatcher lifecycle
+fixture (with a bounded-VFS stand-in), and the actual shared ASD/attempt tests.
+The platform fixture covers automatic admission without a probe, wrong
+client/generation, replay/malformed results, failed/missing results, marker
+write/previous-attempt refusals, marker cancellation, deferred completion and
+completion failure, alongside all inherited concurrency/fault scenarios.
+These fixtures do not supply production ROM/KMS/AGP ownership or turn the
+remaining port exclusions into a whole driver. Exact verification commands,
+results and outside-sandbox reruns are in `build/codex/nvvieux-report.md`.
+
+Primary sources and the decisions made before implementation are recorded
+above. Also rechecked the [libdrm release index](https://dri.freedesktop.org/libdrm/)
+and [DRM lifecycle documentation](https://docs.kernel.org/gpu/drm-internals.html).
+The v3.3 online source remained unavailable; the pinned originals were read.
+No vendored source bytes changed; no new upstream unit was added this round.
+The kernel recipe remains 53 units / 102 pinned source hashes. Remaining:
+production ROM/whole-BAR1 service, v3.3 KMS/output/IRQ/console and PM/AGP bridges,
+and K2 NVIDIA.CKM with whole-family lifetime/manifest integration.
+
+
+## Round 6 source decision: v3.3 AGP lifetime bridge (2026-11-26)
+
+Read the pinned original v3.3 `ttm_agp_backend.c`, `nouveau_mem.c`
+AGP initialization/cleanup and `nouveau_bo.c` TT selection/mappings.
+The online [v3.3 source](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/gpu/drm/ttm/ttm_agp_backend.c?h=v3.3)
+was unavailable; the extracted pinned archive supplies the original bytes.
+The [PCI ownership API](https://docs.kernel.org/driver-api/pci/pci.html)
+and [NV4 DMA submission](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html)
+retain exclusive requester ownership and backing until DMA has stopped.
+Windows 98 Resource Kit `wrkc30_3.htm:426-436` assigns GART ownership to
+the OS; reuse `linuxdrm_agp` rather than creating another chipset driver.
+
+Build the original AGP backend through a private wrapper. Correct its
+per-bind allocation overwrite and bound-memory destruction leak in listed
+glue, without editing upstream
+bytes. Missing requester-bound operations or aperture mapping services keep
+the original PCI GART fallback. Failures to unbind retain backing and
+quarantine; never release the bridge while memory or CPU mappings survive.
+Production binding remains an fx-gpuplat integration interface.
+
+`ttm_tt_init` already invokes the backend destructor on page-directory
+allocation failure; keep that original path and test it to prevent double free.
+
+### Implemented and checked
+
+The new private bridge is `mesa/agp.c`, with original backend inclusion and
+lifetime wrappers in `mesa/agp_ttm.c`. The recipe has 55 units / 103 pinned
+source hashes. Upstream bytes remain unchanged; the original backend is not
+also compiled separately. Its `ttm_agp_tt_create` definition is renamed inside
+the included unit. After original creation the wrapper installs callbacks
+that release old unbound records before rebind and finish bound destruction.
+The original allocation-failure destructor is preserved. The private AGP head,
+bridge and memory records are independent of the shared layer's Linux records.
+
+`nv_mesa_io.agp` uses the existing shared `linuxdrm_agp` operations, with
+`agp_map(ctx, bus, bytes)` / `agp_unmap(ctx, mapping, bytes)` for bounded CPU
+aperture borrows. The owner must bind the group to this PCI requester; the
+port never queries `linuxdrm_active()`. Incomplete callbacks or invalid
+aperture information preserve original PCI GART fallback. Original AGP
+initialization, NV18 fast-write suppression, TT selection, populate/unpopulate
+and aperture-mapping branches now compile. Shared handles are created at
+bind time after original type selection; pages and failed binds remain
+tracked through cleanup. Cache flushes use the acquired shared owner.
+
+Failed unbind/flush or release with live allocations/mappings disables DMA,
+quarantines and retains real backing and bridge ownership. An initial fault
+test exposed upstream `ttm_tt_unbind`'s BUG_ON on callback error. The wrapper
+now acknowledges only TTM's logical transition after containment, while
+keeping the actual bound record/pages and refusing destruction/release.
+This prevents a new trap/panic path.
+
+ASan/UBSan and independent UBSan port runs pass: original NV18 AGP setup,
+service/refusal/mapping bounds, dummy page, failed bind, unbind/rebind, bound
+destruction, every local allocation failure, and unbind/flush/live-release
+containment. Counted allocations, shared handles and mappings all return on
+clean paths; fault cases retain them. Existing ten-chip tests, 60 GPU fault
+cases, Mesa functional bootstrap and WGL-to-real-port integration also pass.
+The complete final command table is in `build/codex/nvvieux-report.md`.
+
+These AGP tests exercise the production personality/backend with shared-owner
+fixtures, not an AGP-rendered triangle or a physical GATT. Production
+requester/aperture binding remains absent from `mesa_platform.c`. ROM/whole-
+BAR1 ownership, v3.3 KMS/output/IRQ/console/PM services and K2 NVIDIA.CKM
+remain open. LSan and i386 H1 are not claimed; the report lists exact reruns.
+
+## Round 7: requester-bound production AGP integration
+
+Research before implementation (2026-11-26): the original Linux v3.3
+[TTM AGP backend](https://github.com/torvalds/linux/blob/v3.3/drivers/gpu/drm/ttm/ttm_agp_backend.c)
+and local `nouveau_mem.c:273-391` acquire the bridge before enabling/binding
+TT memory; the original algorithms stay unchanged. The online raw v3.3
+fetch failed, so the pinned local units supply the source audit.
+[PCI ownership documentation](https://docs.kernel.org/driver-api/pci/pci.html)
+requires device-specific resource ownership. The current shared AGP adapter
+resolves its requester through `linuxdrm_active()`; the independent v3.3
+instance never installs that object. Add an explicit registry-bound consumer
+to the existing shared adapter, preserving the default v6.1 consumer and
+one shared agpgart owner. Never reuse a bridge initialized for another PCI
+requester. Preserve failed free/release as sticky errors across void service
+callbacks; the nouveau consumer must contain them and retain backing.
+
+The read-only Windows 98 Resource Kit `wrkc30_3.htm:426-436` assigns GART
+initialization/mapping to the OS and describes uncached/write-combined
+aperture memory. Use the existing freeable `vmm_ioremap` WC/UC service only
+inside the acquired aperture, with a matched `vmm_iounmap`; do not add a
+second GATT implementation or map the whole aperture.
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/) and
+[libdrm](https://dri.freedesktop.org/libdrm/) release indexes were checked
+online: the client pairing remains unchanged.
+[envytools DMA submission](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html)
+confirms that PFIFO fetches bus-addressed pushbuffers; AGP service tests
+alone do not establish rendered AGP output.
+
+Implemented the explicit binder as
+`linuxdrm_kernel_agp_bind(const struct pci_func *, struct linuxdrm_kernel_agp_binding *)`
+in the existing shared `agp_kernel.c`. The stable record owns its callback
+context, acquisition flag and sticky error; it cannot be reset while live
+or failed. It validates the registered PCI function and never resolves
+`linuxdrm_active()` for the bound consumer. Legacy/default operations cannot
+release, free or mutate the explicit consumer's acquisition. The shared
+agpgart singleton now rejects re-bring-up for another BDF/vendor/device,
+without changing the original requester's status or ownership.
+
+`mesa_platform.c` installs the group at begin and lends only mappings inside
+the acquired bridge aperture through `vmm_ioremap` WC (UC fallback accepted)
+and `vmm_iounmap`. Original nouveau still selects AGP or PCI GART. Clean
+end requires no AGP acquisition, mapping or sticky error; otherwise DMA is
+disabled and the owner retains its heap/pages and vetoes module unload.
+The private `nv_mesa_io.agp_status` propagates errors from void free/release
+callbacks. The original included TTM unit remains byte-identical; wrapper
+callbacks stop immediately after a contained error, including rebind cleanup.
+No public SDK header or `ciuki/abi.h` changed, and no new panic path exists.
+
+Host evidence combines three boundaries: real shared requester binding over
+OS-service fixtures; original shared agpgart chipset algorithms on PCI/GATT
+models; and original v3.3 nouveau/TTM plus Mesa/libdrm on the GPU model with
+coherent MAP_SHARED CPU aliases of GATT-bound pages. The latter passes 23
+AGP rendering/format cases across ten chipsets, including functional triangle
+read-back, exterior preservation, Gouraud/scissor and failed-draw refusals.
+Each chipset then passes a post-render hang and a bus-fault containment case,
+retaining bridge/GATT/backing with DMA off and unload refused. CPU aliases
+and GPU bus fetches share actual fixture pages; mappings, GATT entries,
+handles and allocations drain on successful unload. Complex textured/depth/
+stencil coverage remains command/copy coverage, not a complete GPU rasterizer.
+This is neither physical AGP evidence nor an execution of the complete
+CiukiOS production memory/PCI stack.
+
+The broader AGP suite exposed a stale boolean fixture that expected missing
+`agp` to mean off. It now checks the existing three-valued parser's
+`SYSTEM_AGP_AUTO` default and explicit `agp=auto`; runtime settings and
+family defaults are unchanged. The command table, sandbox exclusions and
+remaining shared integration interfaces are in the Round 7 report.
+
+## Round 8 research and implementation decision (2026-11-27)
+
+Before implementation, read Linux v3.3 `drivers/pci/rom.c:16-178` from the
+pinned local release archive and nouveau `nouveau_bios.c:161-208`. Online
+v3.3 raw/blob requests failed; the [PCI ROM API](https://docs.kernel.org/driver-api/pci/pci.html)
+was available and confirms the decode-sharing warning and paired mapping
+lifetime. [Original v3.3 ROM source](https://github.com/torvalds/linux/blob/v3.3/drivers/pci/rom.c)
+enables bit 0 of the ROM BAR, walks PCIR image lengths, and bounds the result
+by the resource window. The original nouveau PCIROM path consumes a bounded
+snapshot and then tries its other original sources when unavailable.
+
+Decision: implement a requester-bound, exclusive ROM resource borrower for
+nv2d's existing owner. Use the registry's already measured ROM extent, never
+size/relocate a live BAR; reject RAM/kernel overlap and missing assignment.
+Claim the complete decode aperture, map only the bounded copy window UC,
+save/read back/restore the exact ROM BAR, and unmap before the registry idle
+proof/release. Keep PCI command/status untouched. A malformed or oversized
+image is an ordinary refusal; failed decode restoration or resource cleanup
+is a contained fault that retains the claim and prevents module unload.
+Presenter serialization excludes concurrent nv2d/MMIO access while ROM decode
+may share the device's address decoder. No ROM pointer escapes the callback.
+Missing firmware assignment remains an explicit shared PCI allocation gap;
+do not infer a boot-shadow owner from its physical address.
+
+The [Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/),
+[libdrm release archive](https://dri.freedesktop.org/libdrm/) and
+[NV4 DMA specification](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html)
+were rechecked online. Keep the original renderer, FIFO/fence path and client
+pairing. The read-only Resource Kit `wrkc30_3.htm:234-236` explains firmware
+selection of primary VGA; this does not prove that C0000h belongs to any
+arbitrarily bound function. No production memory limit changes.
+
+Round 8 implements that assigned-ROM borrower in `nv2d/rom.c` and installs
+it in `mesa_platform.c`. `nv2d_mesa_unload_ready` includes its busy/retained
+state. Faults from its `-EIO` result disable DMA, invalidate platform MMIO,
+quarantine the v3.3 instance with reason `rom_owner`, and make the BIOS wrapper
+fail despite any other source. Clean PCIROM refusals preserve the original
+source fallbacks. The canonical recipe includes the new private source;
+no kernel/image build was run. Extent checks use `bootinfo_get`, with no new
+mutable boot-info module import, public ABI record or SDK API.
+
+All 28 final commands in the Round 8 report passed, sequentially at niceness
+19 with sandbox-only `ASAN_OPTIONS=detect_leaks=0`. The production borrower
+passes 30 cases under ASan/UBSan and independent UBSan, including complete
+multi-image copying, preserved pre-enabled decode, malformed/truncated/zero
+length chains, requester/removal/extent refusals, recursion, mapping and enable
+refusal, plus retained activation/restoration/quiesce/release faults. Each
+retained fault refuses a second copy without further config or release work.
+The target compile uses canonical freestanding i686 flags. Presenter tests
+include two new ROM callback/error cases (24 scenarios total plus ten mutation
+checks). Ten original nouveau models each pass the ROM-owner fault case,
+with DMA off and allocations/module retained; the full port now has 70 GPU/
+ROM fault cases. Prior PCI/AGP rendered-triangle/hang/bus coverage, WGL-to-real-
+port, shared DRM/AGP, client, SDK/PE, marker/self-test and ledger checks stay
+green. SDK link and both nm audits find no unresolved SDK symbols or duplicate
+strong exports; original included fence/TTM globals remain localized.
+
+These are separate host compositions of the actual borrower, real presenter
+policy and original nouveau. Physical ROM decode/bridge forwarding, the full
+production PCI/memory stack and physical output are not established. The
+existing GPU model's advanced texture/depth/stencil paths remain command/copy
+coverage. Shared ROM assignment/shadow ownership, whole-BAR1 BIOS ownership,
+v3.3 KMS/output/IRQ/console/PM and K2 family packaging remain open. Exact final
+commands, results and outside-sandbox LSan/H1/CONTROL_REF reruns are recorded
+in `build/codex/nvvieux-report.md`, Round 8; no sandbox approval is requested.

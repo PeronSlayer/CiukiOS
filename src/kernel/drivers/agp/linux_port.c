@@ -667,7 +667,19 @@ static void enumerate(const struct ciuki_agp_pci *requester)
 }
 int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_status *out)
 {
-    if (started || failed) { if (out) *out = status; return status.up ? 0 : -ENODEV; }
+    if (started || failed) {
+        if (out) *out = status;
+        if (!status.up) return -ENODEV;
+        /* The singleton bridge/DRM owner belongs to the original requester.
+         * A second personality must not reuse it for another PCI function. */
+        if (!requester || !requester_dev || requester->bus != requester_dev->bus->number ||
+            requester->dev != PCI_SLOT(requester_dev->devfn) || requester->fn != PCI_FUNC(requester_dev->devfn) ||
+            requester->vendor != requester_dev->vendor || requester->device != requester_dev->device) {
+            if (out) { out->up = false; out->reason = "requester_mismatch"; }
+            return -EBUSY;
+        }
+        return 0;
+    }
     plat = ciuki_agp_platform_get ? ciuki_agp_platform_get() : NULL;
     if (!plat || !plat->pci_count || !plat->pci_get || !plat->cfg_read || !plat->cfg_write ||
         !plat->alloc_pages || !plat->free_pages || !plat->phys_to_virt || !plat->virt_to_phys ||

@@ -31,7 +31,8 @@
 /* ---- configuration: what Linux v3.3 would see on an i686 PCI box ---------- */
 #define CONFIG_X86 1
 #define CONFIG_X86_32 1
-#define __OS_HAS_AGP 0          /* PCI GART (nouveau_sgdma.c) only; AGP is a later stage */
+#define CONFIG_AGP 1
+#define __OS_HAS_AGP 1          /* optional requester-bound shared AGP; PCI fallback */
 #define __OS_HAS_MTRR 0
 #define BITS_PER_LONG (__SIZEOF_LONG__ * 8)
 #define PAGE_SIZE 4096UL
@@ -56,7 +57,7 @@ typedef unsigned int uid_t;
 typedef unsigned int mode_t;
 typedef unsigned int umode_t;
 typedef long ssize_t;
-typedef unsigned long pgoff_t;
+typedef unsigned long pglong;
 typedef s64 ktime_t_value;
 typedef unsigned long cycles_t;
 #define __iomem
@@ -165,6 +166,8 @@ static inline unsigned long __ffs(unsigned long x) { return (unsigned long)__bui
 static inline int fls(int x) { return x ? 32 - __builtin_clz((unsigned)x) : 0; }
 static inline int ilog2_u32(u32 n) { return 31 - __builtin_clz(n); }
 #define ilog2(n) ilog2_u32((u32)(n))
+#define abs(x) ({ typeof(x) _v = (x); _v < 0 ? -_v : _v; })
+static inline unsigned long rounddown_pow_of_two(unsigned long n) { unsigned long r = 1; while (n >>= 1) r <<= 1; return r; }
 static inline bool is_power_of_2(unsigned long n) { return n && !(n & (n - 1)); }
 static inline unsigned long roundup_pow_of_two(unsigned long n) { unsigned long r = 1; while (r < n) r <<= 1; return r; }
 static inline unsigned long order_base_2(unsigned long n) { unsigned long b = 0; while ((1UL << b) < n) b++; return b; }
@@ -225,6 +228,7 @@ __printf(1, 2) int printk(const char *, ...);
 int ciuki_nv_snprintf(char *, size_t, const char *, ...) __printf(3, 4);
 /* sysfs store handlers (never called: no sysfs) parse nothing. */
 int ciuki_nv_sscanf(const char *, const char *, ...);
+long simple_strtol(const char *, char **, unsigned int);
 #define sscanf ciuki_nv_sscanf
 #define snprintf ciuki_nv_snprintf
 #define sprintf(buf, ...) ciuki_nv_snprintf((buf), 64, __VA_ARGS__)
@@ -479,10 +483,17 @@ struct kobject *ciuki_nv_kobject_create(const char *);
 #define sysfs_create_file(k, a) ((void)(k), (void)(a), 0)
 #define sysfs_remove_file(k, a) ((void)(k), (void)(a))
 struct device_type;
-struct device { struct kobject kobj; void *driver_data; const struct device_type *type; void (*release)(struct device *); };
+struct device { struct device *parent; struct kobject kobj; void *driver_data; const struct device_type *type; void (*release)(struct device *); };
 struct device_attribute { struct attribute attr;
     ssize_t (*show)(struct device *, struct device_attribute *, char *);
     ssize_t (*store)(struct device *, struct device_attribute *, const char *, size_t); };
+/* No Linux sysfs filesystem exists. Refuse publication explicitly; the
+ * upstream PM initialization still records/restores the real boot profile. */
+#define DEVICE_ATTR(n, m, r, w) struct device_attribute dev_attr_##n = { {#n, (m)}, (r), (w) }
+static inline int device_create_file(struct device *d, const struct device_attribute *a)
+{ (void)d; (void)a; return -ENOSYS; }
+static inline void device_remove_file(struct device *d, const struct device_attribute *a) { (void)d; (void)a; }
+#define sysfs_attr_init(a) ((void)(a))
 #define dev_name(d) "nouveau"
 struct device_type { const char *name; void (*release)(struct device *); };
 #define dev_set_name(d, ...) ((void)(d), 0)
@@ -601,10 +612,11 @@ extern struct cpuinfo_x86 boot_cpu_data;
 struct sysinfo { unsigned long totalram, totalhigh, freeram, mem_unit; };
 void ciuki_nv_si_meminfo(struct sysinfo *);
 #define si_meminfo(si) ciuki_nv_si_meminfo(si)
-/* x86 caches are coherent for snooped PCI DMA. */
-#define drm_clflush_pages(p, n) ((void)(p), (void)(n))
-#define flush_agp_cache() ((void)0)
-#define wbinvd() ((void)0)
+/* Snooped PCI DMA needs no flush. Acquired AGP uses the OS cache service. */
+void ciuki_nv_agp_flush(void);
+#define drm_clflush_pages(p, n) ((void)(p), (void)(n), ciuki_nv_agp_flush())
+#define flush_agp_cache() ciuki_nv_agp_flush()
+#define wbinvd() ciuki_nv_agp_flush()
 /* shrinkers are registered but memory pressure never calls them. */
 struct shrink_control { gfp_t gfp_mask; unsigned long nr_to_scan; };
 struct shrinker { int (*shrink)(struct shrinker *, struct shrink_control *); int seeks; long batch; struct list_head list; };
@@ -647,7 +659,6 @@ void ciuki_nv_memset_io(void __iomem *, int, size_t);
 #define memcpy_fromio(d, s, n) ciuki_nv_memcpy_fromio((d), (s), (n))
 #define memcpy_toio(d, s, n) ciuki_nv_memcpy_toio((d), (s), (n))
 #define memset_io(d, v, n) ciuki_nv_memset_io((d), (v), (n))
-#define io_mapping_create_wc(b, n) NULL
 #define mmiowb() wmb()
 
 /* ---- user copies: every "user" pointer is a copied wire record ------------ */
@@ -769,7 +780,7 @@ struct path { struct dentry *dentry; };
 struct file { void *private_data; struct address_space *f_mapping; struct path f_path; };
 struct poll_table_struct;
 struct vm_area_struct;
-struct vm_fault { unsigned int flags; pgoff_t pgoff; void __user *virtual_address; struct page *page; };
+struct vm_fault { unsigned int flags; pglong pgoff; void __user *virtual_address; struct page *page; };
 struct vm_operations_struct {
     void (*open)(struct vm_area_struct *);
     void (*close)(struct vm_area_struct *);
@@ -841,6 +852,7 @@ struct pci_dev {
     void *drvdata;
     bool msi_enabled;
 };
+#define to_pci_dev(d) container_of(d, struct pci_dev, dev)
 struct pci_driver;
 typedef struct pm_message { int event; } pm_message_t;
 #define PM_EVENT_SUSPEND 2
@@ -916,15 +928,29 @@ struct tasklet_struct { void (*func)(unsigned long); unsigned long data; };
 #define tasklet_schedule(t) ((t)->func((t)->data))
 #define tasklet_kill(t) ((void)(t))
 
-/* ---- AGP (not used: __OS_HAS_AGP is 0; declarations for headers) ------------ */
-struct agp_memory;
-struct agp_bridge_data;
+/* ---- Linux v3.3 AGP personality over the requester-bound shared seam ------- */
+#define AGP_USER_MEMORY (1u << 16)
+#define AGP_USER_CACHED_MEMORY ((1u << 16) + 1)
+#define PCI_AGP_COMMAND_FW 0x10
+struct agp_bridge_data { struct ciuki_nv_port *port; };
+struct agp_memory {
+    struct list_head link;
+    struct agp_bridge_data *bridge;
+    struct page **pages;
+    u32 *bus;
+    unsigned long page_count, capacity;
+    u32 handle;
+    int type, is_bound, is_flushed, allocated;
+};
+struct agp_memory *agp_allocate_memory(struct agp_bridge_data *, size_t, u32);
+int agp_bind_memory(struct agp_memory *, long);
+int agp_unbind_memory(struct agp_memory *);
+void agp_free_memory(struct agp_memory *);
 struct agp_kern_info { unsigned long aper_base; size_t aper_size; int cant_use_aperture; unsigned long mode; };
-/* drm_agp_head: dev->agp stays NULL (no AGP); the record lists the memory
- * the AGP paths of nouveau_mem.c name. */
+/* Private v3.3 head; never cast records from another Linux personality. */
 struct ciuki_nv_agp_head { struct agp_kern_info agp_info; struct list_head memory; struct agp_bridge_data *bridge;
     int acquired, enabled; unsigned long mode, base; int agp_mtrr, cant_use_aperture; unsigned long page_mask; };
-#define drm_pci_device_is_agp(dev) 0
+#define drm_pci_device_is_agp(dev) ((dev)->agp != NULL)
 
 /* ---- consoles, misc headers ------------------------------------------------- */
 #define console_lock() do { } while (0)
@@ -939,9 +965,10 @@ struct fb_info;
 struct backlight_device;
 struct acpi_device;
 struct i2c_client;
-/* linux/i2c.h records embedded by nouveau_i2c.h and drm_encoder_slave.h
- * (the I2C code itself is display code, outside the port). */
-struct i2c_algorithm;
+/* linux/i2c.h records used by the original nouveau I2C/VBIOS/PM code. */
+struct i2c_adapter;
+struct i2c_msg;
+struct i2c_algorithm { int (*master_xfer)(struct i2c_adapter *, struct i2c_msg *, int); u32 (*functionality)(struct i2c_adapter *); };
 struct i2c_adapter { struct module *owner; unsigned int class; const struct i2c_algorithm *algo; void *algo_data;
     int timeout, retries; struct device dev; char name[48]; };
 struct i2c_algo_bit_data { void *data; void (*setsda)(void *, int); void (*setscl)(void *, int);
@@ -951,9 +978,44 @@ struct i2c_msg { u16 addr, flags, len; u8 *buf; };
 struct i2c_board_info { char type[20]; unsigned short flags, addr; void *platform_data; };
 struct i2c_device_id { char name[20]; unsigned long driver_data; };
 struct i2c_driver { unsigned int class; int (*probe)(struct i2c_client *, const struct i2c_device_id *);
-    int (*remove)(struct i2c_client *); const struct i2c_device_id *id_table; };
-struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapter *adapter; struct device dev; };
+    int (*remove)(struct i2c_client *); int (*detect)(struct i2c_client *, struct i2c_board_info *);
+    const struct i2c_device_id *id_table; };
+struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapter *adapter; struct device dev; struct i2c_driver *driver; };
 #define I2C_NAME_SIZE 20
+#define I2C_M_RD 0x0001
+#define I2C_FUNC_I2C 0x00000001
+#define I2C_FUNC_SMBUS_EMUL 0x0eff0008
+#define I2C_SMBUS_READ 1
+#define I2C_SMBUS_WRITE 0
+#define I2C_SMBUS_BYTE_DATA 2
+union i2c_smbus_data { u8 byte; u16 word; u8 block[34]; };
+static inline void i2c_set_adapdata(struct i2c_adapter *a, void *d) { a->dev.driver_data = d; }
+static inline int i2c_add_adapter(struct i2c_adapter *a) { return a->algo && a->algo->master_xfer ? 0 : -EINVAL; }
+static inline void i2c_del_adapter(struct i2c_adapter *a) { (void)a; }
+int i2c_transfer(struct i2c_adapter *, struct i2c_msg *, int);
+s32 i2c_smbus_xfer(struct i2c_adapter *, u16, unsigned short, char, u8, int, union i2c_smbus_data *);
+static inline int i2c_register_driver(struct module *m, struct i2c_driver *d) { (void)m; (void)d; return -ENODEV; }
+static inline void i2c_del_driver(struct i2c_driver *d) { (void)d; }
+/* Linux sensor-driver autoloading is unavailable in this private port.
+ * A missing driver must not claim to have detected a temperature sensor. */
+#define I2C_MODULE_PREFIX "i2c:"
+#define I2C_BOARD_INFO(n, a) .type = n, .addr = a
+static inline int request_module(const char *fmt, ...) { (void)fmt; return -ENODEV; }
+static inline struct i2c_client *i2c_new_device(struct i2c_adapter *a, const struct i2c_board_info *b)
+{ (void)a; (void)b; return NULL; }
+static inline void i2c_unregister_device(struct i2c_client *c) { (void)c; }
+/* Original PCI-ROM API over an owner-owned bounded snapshot. */
+int pci_enable_rom(struct pci_dev *);
+void pci_disable_rom(struct pci_dev *);
+void *pci_map_rom(struct pci_dev *, size_t *);
+void pci_unmap_rom(struct pci_dev *, void *);
+struct io_mapping { resource_size_t base; unsigned long size; void *mapping; };
+struct io_mapping *io_mapping_create_wc(resource_size_t, unsigned long);
+void io_mapping_free(struct io_mapping *);
+void *io_mapping_map_atomic_wc(struct io_mapping *, unsigned long);
+void io_mapping_unmap_atomic(void *);
+int strcasecmp(const char *, const char *);
+
 /* linux/fb.h records named by drm_fb_helper.h. */
 struct fb_var_screeninfo { u32 xres, yres, xres_virtual, yres_virtual, xoffset, yoffset, bits_per_pixel; };
 struct fb_fix_screeninfo { unsigned long smem_start; u32 smem_len, line_length; };

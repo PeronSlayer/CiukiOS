@@ -9,7 +9,7 @@ def sources(root, variables):
     libdrm = root / 'third_party/libdrm-nouveau/nouveau'
     return ([mesa / p for p in variables(mesa / 'Makefile')('DRIVER_SOURCES')] +
             [libdrm / p for p in variables(libdrm / 'Makefile.am')('libdrm_nouveau_la_SOURCES') if p.endswith('.c')] +
-            [root / 'sdk/mesa/drivers/nouveau' / p for p in ('nouveau.c', 'wire.c')])
+            [root / 'sdk/mesa/drivers/nouveau' / p for p in ('nouveau.c', 'wire.c', 'admission.c')])
 
 
 def nouveau_includes(root):

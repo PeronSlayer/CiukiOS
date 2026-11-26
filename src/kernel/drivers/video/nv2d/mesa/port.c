@@ -13,6 +13,51 @@ struct ciuki_nv_port *ciuki_nv_current;
 unsigned int drm_debug;
 struct cpuinfo_x86 boot_cpu_data;
 
+/* A real fault ends this boot's use of the device. Stop submission and
+ * PCI DMA before any caller can release memory. Allocations are retained
+ * by device.c if the hardware cannot be proved idle. CACHE_ERROR alone is
+ * deliberately excluded: NV04 fences and software methods use it normally. */
+void ciuki_nv_fail(struct ciuki_nv_port *p, const char *reason)
+{
+    if (!p || p->lost) return;
+    p->lost = 1;
+    int dma = p->io->bus_master ? p->io->bus_master(p->io->ctx, 0) : -ENODEV;
+    p->io->write(p->io->ctx, NV03_PMC_INTR_EN_0, 0);
+    p->io->write(p->io->ctx, NV04_PFIFO_MODE, 0);
+    p->io->write(p->io->ctx, NV04_PFIFO_CACHE1_PULL0, 0);
+    p->io->write(p->io->ctx, NV04_PGRAPH_FIFO, 0);
+    printk(KERN_ERR "nouveau port: quarantine reason=%s dma_disable=%d (resources retained)\n", reason, dma);
+}
+
+/* nouveau_card_init unwinds from a failed nouveau_bios_init without
+ * calling nouveau_bios_takedown. Release I2C registrations if initialization
+ * reached that stage; a missing/invalid ROM has no initialized list. */
+int ciuki_nv_linux_bios_init(struct drm_device *);
+int nouveau_bios_init(struct drm_device *dev)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    p->in_bios = 1;
+    p->bios_error = 0;
+    int ret = ciuki_nv_linux_bios_init(dev);
+    p->in_bios = 0;
+    pci_disable_rom(&p->pdev);
+    if (!ret && p->bios_error) ret = p->bios_error;
+    if (p->lost) ret = -EIO;
+    struct drm_nouveau_private *priv = dev->dev_private;
+    if (ret && priv->i2c_ports.next) nouveau_bios_takedown(dev);
+    return ret;
+}
+
+/* Original v3.3 wait, including its three-second deadline. A synchronous
+ * fence timeout is a device fault; a nonblocking CPU_PREP -EBUSY is not. */
+int ciuki_nv_linux_fence_wait(void *, void *, bool, bool);
+int __nouveau_fence_wait(void *sync, void *arg, bool lazy, bool intr)
+{
+    int ret = ciuki_nv_linux_fence_wait(sync, arg, lazy, intr);
+    if (ret == -EBUSY) ciuki_nv_fail(ciuki_nv_current, "fence_timeout");
+    return ciuki_nv_current && ciuki_nv_current->lost ? -EIO : ret;
+}
+
 void ciuki_nv_enter(struct ciuki_nv_port *p)
 {
     ciuki_nv_current = p;
@@ -193,6 +238,36 @@ int printk(const char *fmt, ...)
     return n;
 }
 
+/* lib/vsprintf.c simple_strtol semantics: sign, base autodetection, end
+ * pointer and unsigned accumulation (defined wrap, including LONG_MIN). */
+long simple_strtol(const char *s, char **end, unsigned int base)
+{
+    const char *p = s;
+    int negative = *p == '-';
+    unsigned long value = 0;
+    if (negative) p++;
+    if (!base) {
+        base = 10;
+        if (*p == '0') {
+            base = 8;
+            if ((p[1] == 'x' || p[1] == 'X') &&
+                ((p[2] >= '0' && p[2] <= '9') || (p[2] >= 'a' && p[2] <= 'f') ||
+                 (p[2] >= 'A' && p[2] <= 'F'))) base = 16;
+        }
+    }
+    if (base == 16 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+    if (base >= 2 && base <= 16) for (;;) {
+        unsigned digit = *p >= '0' && *p <= '9' ? (unsigned)(*p - '0') :
+            *p >= 'a' && *p <= 'f' ? (unsigned)(*p - 'a' + 10) :
+            *p >= 'A' && *p <= 'F' ? (unsigned)(*p - 'A' + 10) : 16;
+        if (digit >= base) break;
+        value = value * base + digit;
+        p++;
+    }
+    if (end) *end = (char *)p;
+    return (long)(negative ? 0ul - value : value);
+}
+
 int ciuki_nv_sscanf(const char *buf, const char *fmt, ...)
 {
     (void)buf; (void)fmt;
@@ -216,20 +291,38 @@ u64 ciuki_nv_div64(u64 n, u32 d, u32 *rem)
  * ZERO_SIZE_PTR and kfree ignores it, as mm/slab.c (nouveau_gem.c
  * u_memcpya copies zero relocations that way). */
 #define CIUKI_NV_ZERO_SIZE_PTR ((void *)16)
+/* A private prefix keeps all allocations rooted while a faulting Linux
+ * handler unwinds. After a fault kfree/page-free retain their backing, even
+ * if upstream drops the last pointer before returning to the seam. */
+union ciuki_nv_allocation {
+    struct { union ciuki_nv_allocation *prev, *next; } link;
+    u64 alignment[2]; /* 16-byte prefix on host and i686 */
+};
 void *ciuki_nv_kmalloc(size_t n, gfp_t flags)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
-    if (!p) return NULL;
+    if (!p || p->lost || n > SIZE_MAX - sizeof(union ciuki_nv_allocation)) return NULL;
     if (!n) return CIUKI_NV_ZERO_SIZE_PTR;
-    void *out = p->io->alloc(p->io->ctx, n);
-    if (out && (flags & __GFP_ZERO)) memset(out, 0, n);
+    union ciuki_nv_allocation *a = p->io->alloc(p->io->ctx, n + sizeof(*a));
+    if (!a) return NULL;
+    a->link.prev = NULL; a->link.next = p->allocations;
+    if (p->allocations) p->allocations->link.prev = a;
+    p->allocations = a;
+    void *out = a + 1;
+    if (flags & __GFP_ZERO) memset(out, 0, n);
     return out;
 }
 
 void ciuki_nv_kfree(const void *ptr)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
-    if (p && (uintptr_t)ptr > (uintptr_t)CIUKI_NV_ZERO_SIZE_PTR) p->io->free(p->io->ctx, (void *)ptr);
+    if (!p || p->lost || (uintptr_t)ptr <= (uintptr_t)CIUKI_NV_ZERO_SIZE_PTR) return;
+    union ciuki_nv_allocation *a = (union ciuki_nv_allocation *)ptr - 1;
+    if (a->link.prev) a->link.prev->link.next = a->link.next;
+    else p->allocations = a->link.next;
+    if (a->link.next) a->link.next->link.prev = a->link.prev;
+    if (ptr == p->apertures) p->apertures = NULL;
+    p->io->free(p->io->ctx, a);
 }
 
 /* mm/page_alloc: one pinned coherent page from the owner (DMA32 always). */
@@ -255,7 +348,7 @@ struct page *ciuki_nv_alloc_page(gfp_t flags)
 void ciuki_nv_free_page(struct page *page)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
-    if (!page) return;
+    if (!page || p->lost) return;
     p->io->dma_free(p->io->ctx, page->virtual, page->bus);
     ciuki_nv_kfree(page);
 }
@@ -341,7 +434,7 @@ void ciuki_nv_fput(struct file *f)
 struct apertures_struct *ciuki_nv_alloc_apertures(unsigned int n)
 {
     struct apertures_struct *a = ciuki_nv_kmalloc(sizeof(*a) + n * sizeof(a->ranges[0]), __GFP_ZERO);
-    if (a) a->count = n;
+    if (a) { a->count = n; ciuki_nv_current->apertures = a; }
     return a;
 }
 
@@ -368,13 +461,15 @@ void __iomem *ciuki_nv_ioremap(resource_size_t addr, unsigned long size)
     u64 first = (u64)p->cfg.bar1 + p->cfg.heap_first;
     if (addr >= first && addr - first < p->cfg.heap_bytes && size <= p->cfg.heap_bytes - (addr - first))
         return (void __iomem *)(p->cfg.heap + (uintptr_t)(addr - first));
-    printk(KERN_ERR "nouveau port: ioremap outside the heap refused\n");
+    void *agp = ciuki_nv_agp_map(addr, size);
+    if (agp) return agp;
+    printk(KERN_ERR "nouveau port: ioremap outside the heap/aperture refused\n");
     return NULL;
 }
 
 void ciuki_nv_iounmap(void __iomem *a)
 {
-    (void)a;
+    ciuki_nv_agp_unmap(a);
 }
 
 /* NV03_PMC_INTR_EN_0 stays 0: no interrupt line is wired, so the adapter
@@ -392,6 +487,7 @@ void ciuki_nv_iowrite32(u32 v, void __iomem *a)
 {
     u32 off;
     if (bar0_cookie(a, &off)) {
+        if (ciuki_nv_current->lost) return;
         if (off == CIUKI_NV_PMC_INTR_EN_0) v = 0;
         ciuki_nv_current->io->write(ciuki_nv_current->io->ctx, off, v);
         return;
@@ -410,6 +506,7 @@ void ciuki_nv_iowrite16(u16 v, void __iomem *a)
 {
     u32 off;
     if (bar0_cookie(a, &off)) {
+        if (ciuki_nv_current->lost) return;
         ciuki_nv_current->io->write8(ciuki_nv_current->io->ctx, off, (u8)v);
         ciuki_nv_current->io->write8(ciuki_nv_current->io->ctx, off + 1, (u8)(v >> 8));
         return;
@@ -427,7 +524,10 @@ u8 ciuki_nv_ioread8(const void __iomem *a)
 void ciuki_nv_iowrite8(u8 v, void __iomem *a)
 {
     u32 off;
-    if (bar0_cookie(a, &off)) { ciuki_nv_current->io->write8(ciuki_nv_current->io->ctx, off, v); return; }
+    if (bar0_cookie(a, &off)) {
+        if (!ciuki_nv_current->lost) ciuki_nv_current->io->write8(ciuki_nv_current->io->ctx, off, v);
+        return;
+    }
     *(volatile u8 *)a = v;
 }
 
@@ -466,7 +566,8 @@ void ciuki_nv_pci_set_master(struct pci_dev *pdev)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
     (void)pdev;
-    if (p && p->io->bus_master) p->io->bus_master(p->io->ctx, 1);
+    if (p && !p->lost && p->io->bus_master && p->io->bus_master(p->io->ctx, 1))
+        ciuki_nv_fail(p, "pci_master");
 }
 
 /* The port reads no configuration space (AGP and nForce paths are off). */
@@ -512,18 +613,21 @@ void ciuki_nv_wait_step(void)
     if (!p) return;
     p->stats.wait_steps++;
     if (p->io->step) p->io->step(p->io->ctx);
-    if (p->in_step) return;
+    if (p->lost || p->in_step) return;
     p->in_step = 1;
     if (p->irq_installed && p->dev && p->driver->irq_handler && !p->in_irq) {
         u32 stat = p->io->read(p->io->ctx, NV03_PMC_INTR_0);
-        if (stat && stat != ~0u) {
+        if (stat == ~0u) ciuki_nv_fail(p, "bus_fault");
+        else if (p->io->read(p->io->ctx, NV03_PFIFO_INTR_0) & NV_PFIFO_INTR_DMA_PUSHER)
+            ciuki_nv_fail(p, "dma_pusher");
+        else if (stat) {
             p->in_irq = 1;
             p->stats.interrupts++;
             p->driver->irq_handler(p->pdev.irq, p->dev);
             p->in_irq = 0;
         }
     }
-    ciuki_nv_run_work(0);
+    if (!p->lost) ciuki_nv_run_work(0);
     p->in_step = 0;
 }
 
@@ -685,7 +789,7 @@ void drm_pci_exit(struct drm_driver *driver, struct pci_driver *pdriver)
     if (p->dev && pdriver->remove) pdriver->remove(&p->pdev);
 }
 
-/* drm_stub.c drm_get_pci_dev + drm_fill_in_dev (GEM, no AGP, no legacy
+/* drm_stub.c drm_get_pci_dev + drm_fill_in_dev (GEM, optional AGP, no legacy
  * contexts); the minor is the primary node record only. */
 int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struct drm_driver *driver)
 {
@@ -716,6 +820,7 @@ int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struc
     p->primary = (struct drm_minor){.index = 0, .type = 0, .dev = dev};
     dev->primary = &p->primary;
     p->dev = dev;
+    ciuki_nv_agp_init(p, dev);
     if (driver->load) {
         ret = driver->load(dev, ent->driver_data);
         if (ret) goto out_gem;
@@ -723,6 +828,7 @@ int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struc
     list_add_tail(&dev->driver_item, &driver->device_list);
     return 0;
 out_gem:
+    ciuki_nv_agp_fini(dev);
     p->dev = NULL;
     pci_set_drvdata(pdev, NULL);
     if (driver->driver_features & DRIVER_GEM) drm_gem_destroy(dev);
@@ -739,6 +845,7 @@ void drm_put_dev(struct drm_device *dev)
     struct ciuki_nv_port *p = ciuki_nv_current;
     if (!dev) return;
     if (dev->driver->unload) dev->driver->unload(dev);
+    ciuki_nv_agp_fini(dev);
     drm_ht_remove(&dev->map_hash);
     if (dev->driver->driver_features & DRIVER_GEM) drm_gem_destroy(dev);
     list_del(&dev->driver_item);
@@ -815,4 +922,36 @@ int drm_class_device_register(struct device *dev)
 void drm_class_device_unregister(struct device *dev)
 {
     if (dev && dev->release) dev->release(dev);
+}
+
+/* v3.3 i2c-core.c: adapters are serialized by the display-owner section;
+ * nouveau supplies the full bit-banging master_xfer implementation. */
+int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *msgs, int count)
+{
+    if (!a || !a->algo || !a->algo->master_xfer || count < 0) return -EINVAL;
+    return a->algo->master_xfer(a, msgs, count);
+}
+s32 i2c_smbus_xfer(struct i2c_adapter *a, u16 address, unsigned short flags,
+                   char rw, u8 command, int size, union i2c_smbus_data *data)
+{
+    if (!data || size != I2C_SMBUS_BYTE_DATA || flags || address > 0x7f) return -EOPNOTSUPP;
+    u8 tx[2] = {command, data->byte}, rx = 0;
+    struct i2c_msg msgs[2] = {{address, 0, 1, tx}, {address, I2C_M_RD, 1, &rx}};
+    int count = rw == I2C_SMBUS_READ ? 2 : 1;
+    if (count == 1) msgs[0].len = 2;
+    int ret = i2c_transfer(a, msgs, count);
+    if (ret != count) return ret < 0 ? ret : -EIO;
+    if (count == 2) data->byte = rx;
+    return 0;
+}
+int strcasecmp(const char *a, const char *b)
+{
+    unsigned char x, y;
+    do {
+        x = (unsigned char)*a++; y = (unsigned char)*b++;
+        if (x >= 'A' && x <= 'Z') x += 'a' - 'A';
+        if (y >= 'A' && y <= 'Z') y += 'a' - 'A';
+        if (x != y) return (int)x - (int)y;
+    } while (x);
+    return 0;
 }

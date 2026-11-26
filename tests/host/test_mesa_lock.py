@@ -96,12 +96,25 @@ class Nouveau(Family, unittest.TestCase):
     name = 'nv2d'
     test = 'nv2d_mesa_lock_test.c'
     # fx-nv30 round 6: the real render3d.c serves the owner stop's service close
-    units = ('nv2d/mesa_owner.c', 'drm/drm.c', 'render3d.c')
-    scenarios = ('concurrent', 'refused', 'probe', 'handoff', 'handoff_refused', 'handoff_lost')
+    units = ('nv2d/mesa_owner.c', 'drm/drm.c', 'render3d.c', 'linuxdrm/agp_kernel.c')
+    scenarios = ('concurrent', 'refused', 'probe', 'handoff', 'handoff_refused', 'handoff_lost',
+                 'probe_teardown', 'probe_dma', 'open_cleanup', 'close_heap', 'close_unpin',
+                 'admission', 'admission_fail', 'admission_missing', 'marker_store', 'marker_previous',
+                 'marker_deferred', 'marker_end', 'marker_cancel', 'agp', 'agp_map_refused', 'agp_retained',
+                 'rom', 'rom_lost')
     # fx-nv30 round 6 (the DOS hand-off, design f7-family-nvidia-nv30.md
     # 18.1): one safeguard of mesa_platform.c taken out of a scratch copy;
     # the named scenario must fail.
     mutants = (
+        ('probe discards teardown loss after request refusal',
+         'if (d) e = d; /* teardown loss outranks an earlier request refusal */', 'if (!e) e = d;', 'probe_teardown'),
+        ('failed PCI update discards possible DMA ownership',
+         'else { platform.master = true; platform.lost = true; }',
+         'else platform.master = false;', 'probe_dma'),
+        ('probe discards owner cleanup loss after request refusal',
+         'if (r) e = r;', 'if (!e) e = r;', 'probe_dma'),
+        ('end ignores a failed heap release or unpin',
+         'if (platform.lost) { e = -EIO; clean = false; }', '', 'close_heap'),
         ('close in the stop re-enters the presenter',
          '    if (platform.stopping) return 0;\n    return fbdev_render3d_enter', '    return fbdev_render3d_enter',
          'handoff_refused'),

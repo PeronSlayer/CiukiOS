@@ -26,10 +26,18 @@ struct ciuki_nv_port {
     int fault;
     int irq_installed, in_irq, in_step, in_work;
     int lost;
+    int in_bios, bios_error;
+    void *rom_snapshot;
+    uint32_t rom_bytes;
+    struct agp_bridge_data agp_bridge;
+    struct list_head agp_memory, agp_maps;
+    struct ciuki_nv_agp_head agp_head;
+    union ciuki_nv_allocation *allocations; /* root backing even during a failed-load unwind */
     uint64_t start_ns;
     /* Owner VRAM outside the heap, pinned when TTM's VRAM manager starts. */
     struct nouveau_bo *reserve_low, *reserve_high;
     int reserve_error;
+    struct apertures_struct *apertures; /* fbcon is excluded: freed here on failed load */
     struct nv_mesa_stats stats;
     /* fx-q3cpu round 5: inside nv_mesa_control_ref, the caller's memory
      * ranges an original handler may copy (checked before the kernel
@@ -44,8 +52,14 @@ struct ciuki_nv_port {
     int reloc_refused;
 };
 
+void ciuki_nv_agp_init(struct ciuki_nv_port *, struct drm_device *);
+void ciuki_nv_agp_fini(struct drm_device *);
+void *ciuki_nv_agp_map(resource_size_t, unsigned long);
+void ciuki_nv_agp_unmap(void *);
+
 /* The single port instance (one display owner, one operation at a time). */
 extern struct ciuki_nv_port *ciuki_nv_current;
+void ciuki_nv_fail(struct ciuki_nv_port *, const char *reason);
 void ciuki_nv_enter(struct ciuki_nv_port *);
 void ciuki_nv_leave(void);
 /* Copy windows: the copied wire payload and the glue's result records are

@@ -187,6 +187,7 @@ struct drm_device {
     struct list_head filelist;
     struct list_head maplist;
     struct drm_open_hash map_hash;
+    int vblank_enabled[2];
     int irq_enabled;
     struct device *dev;
     struct ciuki_nv_agp_head *agp;
@@ -207,7 +208,7 @@ struct drm_device {
 };
 static inline int drm_core_check_feature(struct drm_device *dev, int feature)
 { return (dev->driver->driver_features & feature) != 0; }
-#define drm_core_has_AGP(dev) 0
+#define drm_core_has_AGP(dev) drm_core_check_feature((dev), DRIVER_USE_AGP)
 #define drm_core_has_MTRR(dev) 0
 #define drm_dev_to_irq(dev) ((dev)->pdev->irq)
 
@@ -238,10 +239,13 @@ int drm_mmap(struct file *, struct vm_area_struct *);
 void drm_vm_open_locked(struct vm_area_struct *);
 void drm_vm_close_locked(struct vm_area_struct *);
 int drm_order(unsigned long size);
-/* AGP helpers of drm_agpsupport.c: unreachable without dev->agp. */
-#define drm_unbind_agp(m) ((void)(m), 0)
-#define drm_free_agp(m, p) ((void)(m))
-#define drm_agp_release(d) ((void)(d), 0)
+/* drm_agpsupport.c semantics over the shared requester-bound AGP owner. */
+#define drm_unbind_agp(m) agp_unbind_memory(m)
+#define drm_free_agp(m, p) agp_free_memory(m)
+int drm_agp_acquire(struct drm_device *);
+int drm_agp_release(struct drm_device *);
+int drm_agp_info(struct drm_device *, struct drm_agp_info *);
+int drm_agp_enable(struct drm_device *, struct drm_agp_mode);
 
 /* drm_gem.c (vendored, unchanged). */
 int drm_gem_init(struct drm_device *dev);

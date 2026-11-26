@@ -95,6 +95,7 @@ int main(void) {
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
     nvgm_init(&gpu,0x11,0x0110,32u<<20);
+    gpu.raster_enabled=1;
     cookie=malloc(16u<<20);assert(cookie); /* an exclusive, never dereferenced range */
     for(uint32_t i=0;i<640*480*4;i++) gpu.vram[i]=0x11;
     owner.generation=12;
@@ -111,6 +112,8 @@ int main(void) {
     window_model_case("nouveau (kernel driver)", model.dc, model.service, NULL, 0); /* fx-d3dsav round 5 */
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.begins==1);
+    assert(gpu.triangles>=2 && gpu.fragments && !gpu.raster_errors);
+    gpu.raster_enabled=0; /* advanced frames below retain command/copy coverage */
     GLint viewport[4]={0};w32_glGetIntegerv(GL_VIEWPORT,viewport);assert(viewport[2]==640 && viewport[3]==480);
     GLint stencil=-1;w32_glGetIntegerv(GL_STENCIL_BITS,&stencil);assert(stencil==8);
     printf("Mesa vendor=%s renderer=%s\n",w32_glGetString(GL_VENDOR),w32_glGetString(GL_RENDERER));
@@ -149,7 +152,9 @@ int main(void) {
     assert(w32_glGetError()==GL_NO_ERROR);
     /* Share group: a second context on the same lease and device. */
     HGLRC peer=wglCreateContext(model.dc);assert(peer && wglShareLists(rc,peer));
+    unsigned peer_triangles=gpu.triangles;
     assert(wglMakeCurrent(model.dc,peer) && w32_glIsTexture(textures[0]) && model.begins==1);
+    assert(gpu.triangles==peer_triangles); /* one bootstrap per device, no share-group mutation */
     w32_glViewport(0,0,640,480);w32_glBindTexture(GL_TEXTURE_2D,textures[0]);w32_glEnable(GL_TEXTURE_2D);
     triangle();assert(w32_glGetError()==GL_NO_ERROR && w32_gl_swap(model.dc));
     assert(wglMakeCurrent(model.dc,rc) && wglDeleteContext(peer) && !model.ends);
@@ -164,14 +169,26 @@ int main(void) {
     pfd=(PIXELFORMATDESCRIPTOR){.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL,
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24};
     format=ChoosePixelFormat(model.dc,&pfd);assert(format && SetPixelFormat(model.dc,format,&pfd));
+    gpu.raster_enabled=1;
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.begins==2);
+    gpu.raster_enabled=0;
     GLboolean double_buffer=1;w32_glGetBooleanv(GL_DOUBLEBUFFER,&double_buffer);assert(!double_buffer);
     unsigned blits=gpu.blits;
     w32_glViewport(0,0,640,480);triangle();w32_glFlush();assert(w32_glGetError()==GL_NO_ERROR);
     assert(gpu.blits==blits+1); /* front -> scanout only, no back copy */
     puts("WGL nouveau single buffer: front flush presents without a back copy PASS");
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    /* A functional failure after a successful kernel OPEN must close the
+     * DRM port and leave this WGL context on the software provider. */
+    gpu.raster_enabled=1;gpu.drop_triangles=1;
+    unsigned failed_begins=model.begins,failed_ends=model.ends;
+    rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    assert(!gl_current()->mesa_private && !model.service->drm);
+    assert(model.begins>failed_begins && model.begins-failed_begins==model.ends-failed_ends);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    gpu.drop_triangles=0;gpu.raster_enabled=0;
+    puts("WGL nouveau: automatic rendered bootstrap failure closes the port and selects software PASS");
     /* Without qualification the software provider remains. */
     model.qualified=0;rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(!gl_current()->mesa_private);

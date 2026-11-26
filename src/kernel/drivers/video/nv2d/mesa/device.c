@@ -66,6 +66,15 @@ struct nv_mesa {
     int loaded;
 };
 
+/* The failed device retains its objects/pages for the remainder of the boot.
+ * A static root also prevents another instance from reusing live DMA memory. */
+static struct nv_mesa *quarantined_nv;
+static struct nv_mesa *active_nv;
+
+/* K2 query: no module text/data may leave while an instance or its retained
+ * DMA backing exists. The caller still drains its own owner/provider entries. */
+int nv_mesa_unload_ready(void) { return active_nv || quarantined_nv ? -EBUSY : 0; }
+
 /* ---- VRAM reservation (the -D rename of nouveau_mem.c lands here) -------- */
 /* Reservations are GEM objects (nouveau_gem_new), so the server can name
  * the scanout; dropping the last GEM reference unpins and frees them
@@ -482,7 +491,10 @@ static int server_open(struct nv_mesa *nv)
 /* ---- seam ------------------------------------------------------------------ */
 int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg, struct nv_mesa **out)
 {
+    if (!out) return -EINVAL;
     *out = NULL;
+    if (quarantined_nv) return -EIO;
+    if (active_nv) return -EBUSY;
     if (!io || !cfg || !io->alloc || !io->free || !io->read || !io->write || !io->read8 || !io->write8 ||
         !io->now_ns || !io->dma_alloc || !io->dma_free || !cfg->heap || !cfg->mmio_cookie || !cfg->bar0 ||
         !cfg->bar1 || !cfg->width || !cfg->height || (cfg->cpp != 2 && cfg->cpp != 4) ||
@@ -499,6 +511,7 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
     struct nv_mesa *nv = io->alloc(io->ctx, sizeof(*nv));
     if (!nv) return -ENOMEM;
     memset(nv, 0, sizeof(*nv));
+    active_nv = nv;
     struct ciuki_nv_port *p = &nv->port;
     p->io = io;
     p->cfg = *cfg;
@@ -510,7 +523,13 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
         .class = PCI_BASE_CLASS_DISPLAY << 16, .irq = (int)cfg->irq};
     p->pdev.resource[0] = (struct resource){cfg->bar0, (u64)cfg->bar0 + CIUKI_NV_BAR0_BYTES - 1, 0};
     p->pdev.resource[1] = (struct resource){cfg->bar1, (u64)cfg->bar1 + cfg->bar1_bytes - 1, 0};
-    if (io->bus_master) io->bus_master(io->ctx, 1);
+    if (io->bus_master && io->bus_master(io->ctx, 1)) {
+        (void)io->bus_master(io->ctx, 0);
+        ciuki_nv_leave(); ciuki_nv_current = NULL;
+        active_nv = NULL;
+        io->free(io->ctx, nv);
+        return -EIO;
+    }
     drm_global_init();
     nouveau_vram_pushbuf = 1;
     int ret = ciuki_nv_init_ttm_module();
@@ -524,16 +543,27 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
                 nv->client = file_open(p->dev, 0);
                 if (!nv->client) ret = -ENOMEM;
             }
-            if (ret) { ciuki_nv_leave(); nv_mesa_destroy(nv); return ret; }
+            if (ret) {
+                ciuki_nv_leave();
+                int teardown = nv_mesa_destroy(nv);
+                return teardown ? teardown : ret;
+            }
         } else {
             ciuki_nv_exit_nouveau_drv();
             ciuki_nv_exit_ttm_module();
         }
     }
+    if (ret && p->lost) {
+        quarantined_nv = nv; /* includes allocations retained during Linux unwind */
+        ciuki_nv_leave();
+        return -EIO;
+    }
     if (ret) {
+        kfree(p->apertures); /* original failed load never reaches fbcon release */
         drm_global_release();
         if (io->bus_master) io->bus_master(io->ctx, 0);
         ciuki_nv_leave();
+        active_nv = NULL;
         io->free(io->ctx, nv);
         return ret;
     }
@@ -541,8 +571,19 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
     if ((u32)dev_priv->vram_size != cfg->vram_bytes) {
         printk(KERN_ERR "nouveau port: VRAM %u bytes detected, owner says %u\n", (u32)dev_priv->vram_size, cfg->vram_bytes);
         ciuki_nv_leave();
-        nv_mesa_destroy(nv);
-        return -ENODEV;
+        int teardown = nv_mesa_destroy(nv);
+        return teardown ? teardown : -ENODEV;
+    }
+    struct nouveau_fence *fence = NULL;
+    struct nouveau_channel *channel = dev_priv->channels.ptr[nv->server_channel];
+    int check = nouveau_fence_new(channel, &fence, true);
+    if (!check) check = nouveau_fence_wait(fence, true, false);
+    nouveau_fence_unref(&fence);
+    if (check) {
+        ciuki_nv_fail(p, "bringup_fence");
+        quarantined_nv = nv;
+        ciuki_nv_leave();
+        return -EIO;
     }
     p->stats.chipset = (u32)dev_priv->chipset;
     p->stats.vram_bytes = (u32)dev_priv->vram_size;
@@ -560,6 +601,20 @@ int nv_mesa_destroy(struct nv_mesa *nv)
     struct ciuki_nv_port *p = &nv->port;
     const struct nv_mesa_io *io = p->io;
     ciuki_nv_enter(p);
+    /* Prove all submitted work idle before file release can drop a GEM
+     * object's last reference. A timeout in nouveau_channel_idle is caught
+     * by the fence wrapper; retain the entire instance on that path. */
+    ciuki_nv_wait_step();
+    if (!p->lost && nv->loaded && p->dev) {
+        struct drm_nouveau_private *priv = p->dev->dev_private;
+        for (int i = 0; i < priv->engine.fifo.channels && !p->lost; i++)
+            if (priv->channels.ptr[i]) nouveau_channel_idle(priv->channels.ptr[i]);
+    }
+    if (p->lost) {
+        quarantined_nv = nv;
+        ciuki_nv_leave();
+        return -EIO; /* no unproved teardown or release of DMA backing */
+    }
     if (nv->loaded && p->dev) {
         file_close(p->dev, nv->client);
         nv->client = NULL;
@@ -583,8 +638,14 @@ int nv_mesa_destroy(struct nv_mesa *nv)
     drm_global_release();
     if (io->bus_master) io->bus_master(io->ctx, 0);
     int lost = p->lost;
+    if (lost) {
+        quarantined_nv = nv;
+        ciuki_nv_leave();
+        return -EIO;
+    }
     ciuki_nv_leave();
     ciuki_nv_current = NULL;
+    active_nv = NULL;
     io->free(io->ctx, nv);
     return lost ? -EIO : 0;
 }
@@ -593,9 +654,22 @@ int nv_mesa_control(struct nv_mesa *nv, uint32_t command, void *payload, uint32_
 {
     struct ciuki_nv_port *p = &nv->port;
     int ret;
+    if (p->lost) return -EIO;
     if (!payload && bytes) return -EINVAL;
     ciuki_nv_enter(p);
     switch (command) {
+    case CM_NOUVEAU_ADMISSION: {
+        int32_t result;
+        if (bytes != sizeof(result)) { ret = -EINVAL; break; }
+        memcpy(&result, payload, sizeof(result));
+        struct nv_mesa_stats st;
+        nv_mesa_get_stats(nv, &st);
+        /* Only the original kernel and display-server channels remain. The
+         * client result cannot replace kernel-observed submissions, reads
+         * or cleanup. A negative result needs no hardware evidence. */
+        ret = result > 0 || (!result && (st.channels != 2 || st.pushbufs < 2 || st.bo_reads < 2)) ? -EINVAL : 0;
+        break;
+    }
     case DRM_NOUVEAU_GEM_PUSHBUF:
         ret = pushbuf(nv, nv->client, payload, bytes);
         break;
@@ -624,7 +698,7 @@ int nv_mesa_control(struct nv_mesa *nv, uint32_t command, void *payload, uint32_
     ciuki_nv_windows_clear();
     ciuki_nv_wait_step();
     ciuki_nv_leave();
-    return ret;
+    return p->lost ? -EIO : ret;
 }
 
 /* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 1): CONTROL_REF.
@@ -672,7 +746,8 @@ int nv_mesa_control_ref(struct nv_mesa *nv, uint32_t command, void *argument, ui
 {
     struct cm_nouveau_wire *w = argument;
     if (!nv || !user || !user->read || !user->write || !w || argument_bytes < sizeof(*w) ||
-        w->version != CM_NOUVEAU_WIRE_VERSION || w->command != command || w->bytes != argument_bytes - sizeof(*w))
+        w->version != CM_NOUVEAU_WIRE_VERSION || w->command != command || w->reserved ||
+        w->bytes != argument_bytes - sizeof(*w))
         return -EINVAL;
     void *payload = w + 1;
     if (command != CM_NOUVEAU_BO_WRITE && command != CM_NOUVEAU_BO_READ) {
@@ -681,6 +756,7 @@ int nv_mesa_control_ref(struct nv_mesa *nv, uint32_t command, void *argument, ui
     }
     struct ciuki_nv_port *p = &nv->port;
     int ret;
+    if (p->lost) return -EIO;
     ciuki_nv_enter(p);
     p->user = user;
     if (command == DRM_NOUVEAU_GEM_PUSHBUF) {
@@ -695,7 +771,7 @@ int nv_mesa_control_ref(struct nv_mesa *nv, uint32_t command, void *argument, ui
     ciuki_nv_windows_clear();
     ciuki_nv_wait_step();
     ciuki_nv_leave();
-    return ret;
+    return p->lost ? -EIO : ret;
 }
 
 /* Linux drm_ioctl copies back _IOC_SIZE bytes of an ioctl whose command has
@@ -728,22 +804,24 @@ int nv_mesa_wire(struct nv_mesa *nv, uint32_t command, void *record, uint32_t by
 {
     struct cm_nouveau_wire *w = record;
     if (!w || bytes < sizeof(*w) || bytes > CM_NOUVEAU_WIRE_LIMIT || w->version != CM_NOUVEAU_WIRE_VERSION ||
-        w->command != command || w->bytes != bytes - sizeof(*w)) return -EINVAL;
+        w->command != command || w->reserved || w->bytes != bytes - sizeof(*w)) return -EINVAL;
     return nv_mesa_control(nv, command, w + 1, w->bytes);
 }
 
 int nv_mesa_swap(struct nv_mesa *nv)
 {
+    if (nv->port.lost) return -EIO;
     ciuki_nv_enter(&nv->port);
     int ret = nv->accel_ready ? server_copy(nv, nv->dri2_handle[1], nv->dri2_pitch[1], nv->dri2_handle[0], 0,
                                             nv->dri2_pitch[0]) : -ENODEV;
     if (!ret) nv->port.stats.swaps++;
     ciuki_nv_leave();
-    return ret;
+    return nv->port.lost ? -EIO : ret;
 }
 
 int nv_mesa_present(struct nv_mesa *nv)
 {
+    if (nv->port.lost) return -EIO;
     ciuki_nv_enter(&nv->port);
     const struct nv_mesa_config *c = &nv->port.cfg;
     int ret = nv->accel_ready ? server_copy(nv, nv->dri2_handle[0], nv->dri2_pitch[0], nv->scanout_handle,
@@ -751,7 +829,7 @@ int nv_mesa_present(struct nv_mesa *nv)
     if (!ret) nv->port.stats.presents++;
     ciuki_nv_wait_step();
     ciuki_nv_leave();
-    return ret;
+    return nv->port.lost ? -EIO : ret;
 }
 
 int nv_mesa_poll(struct nv_mesa *nv)
@@ -768,6 +846,9 @@ void nv_mesa_get_stats(const struct nv_mesa *nv, struct nv_mesa_stats *out)
     *out = nv->port.stats;
     struct drm_nouveau_private *dev_priv = nv->port.dev ? nv->port.dev->dev_private : NULL;
     if (dev_priv) {
+        out->boot_core_khz = dev_priv->engine.pm.boot.core;
+        out->boot_memory_khz = dev_priv->engine.pm.boot.memory;
+        out->performance_levels = dev_priv->engine.pm.nr_perflvl;
         unsigned live = 0;
         for (int i = 0; i < dev_priv->engine.fifo.channels; i++) live += dev_priv->channels.ptr[i] != NULL;
         out->channels = live;

@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "sdk/mesa/drivers/nouveau/protocol.h"
 #undef CLOCKS_PER_SEC
 #include <ciuki/kernel.h>
 #define CIUKI_CPU_H
@@ -47,17 +48,20 @@ _Alignas(4096) static unsigned char physical_ram[10u*1024u*1024u];
 #define V2P(p) ((uint32_t)((unsigned char *)(p)-physical_ram)+0x100000u)
 #define P2V(p) ((void *)(physical_ram+((p)-0x100000u)))
 static uint16_t pci_command=2;
+static int fail_disable, fail_create, fail_destroy, fail_swap, fail_heap, fail_unpin;
+static int rom_result, rom_retained;
 void klog(const char *fmt,...) { (void)fmt; }
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t flags) { (void)flags; }
 static void outl(uint16_t port,uint32_t value) { (void)port;(void)value; }
 static uint16_t cpu_inw(uint16_t port) { (void)port;return pci_command; }
-static void cpu_outw(uint16_t port,uint16_t value) { (void)port;pci_command=value; }
+static void cpu_outw(uint16_t port,uint16_t value) { (void)port;if (!fail_disable || (value&4u)) pci_command=value; }
 /* round 6: test_mesa_lock.py's mutants compile a changed scratch copy */
 #ifndef NV2D_MESA_PLATFORM_SOURCE
 #define NV2D_MESA_PLATFORM_SOURCE "src/kernel/drivers/video/nv2d/mesa_platform.c"
 #endif
 #include NV2D_MESA_PLATFORM_SOURCE
+#include <ciuki/agp.h>
 
 #define GEN 7u
 #define ITERATIONS 200u
@@ -66,7 +70,7 @@ static void cpu_outw(uint16_t port,uint16_t value) { (void)port;pci_command=valu
 #define PFIFO_PUSH0 0x3200u
 #define PGRAPH_STATUS 0x400700u
 static struct nv2d engine_model;
-static struct pci_func pci_model={.device=0x0110,.irq_line=11};
+static struct pci_func pci_model={.vendor=0x10de,.device=0x0110,.irq_line=11};
 static uint8_t *heap_model;
 static uint32_t registers_model[NV2D_MMIO_BYTES/4];
 static _Thread_local int me;
@@ -78,6 +82,29 @@ static int refuse;
 static unsigned next_pfn;
 static unsigned heap_claims,heap_releases,port_live;
 static bool heap_live;
+static unsigned marker_begins,marker_ends;
+static int marker_live,marker_previous,marker_failure;
+static const struct vfs_request *marker_request;
+void fs_request_enter(struct fs_request_scope *scope,const struct vfs_request *r)
+{
+    (void)scope;assert(holder!=me && !marker_request);marker_request=r;
+    assert(r->background && r->deadline>r->now(r->arg) && r->pause);
+}
+void fs_request_leave(struct fs_request_scope *scope) { (void)scope;assert(marker_request);marker_request=NULL; }
+void task_sleep_ms(uint32_t ms) { (void)ms; }
+int display_attempt_session(struct vfs *vfs,const char *key,const struct pci_func *p,bool clear,bool *previous)
+{
+    assert(vfs && p->vendor==0x10de && p->device==0x0110 && !strcmp(key,"3d-nvvieux"));
+    assert(marker_request && holder!=me);
+    if (clear) { marker_ends++;if(marker_failure==2)return -EIO;assert(marker_live);marker_live=0; }
+    else {
+        marker_begins++;
+        if(marker_failure==1)return -EIO;
+        assert(previous);*previous=marker_previous;
+        if(!*previous) { assert(!marker_live);marker_live=1; }
+    }
+    return 0;
+}
 
 static void access_check(void) { accesses++; if(holder!=me)unlocked++; }
 static uint32_t read_model(void *ctx,uint32_t reg) {
@@ -129,10 +156,46 @@ volatile uint8_t *nv2d_mesa_heap(uint32_t first,uint32_t bytes) {
 }
 int nv2d_mesa_heap_release(void) {
     assert(heap_live && !port_live); /* only once nouveau is unloaded */
+    if (fail_heap) return -EIO;
     heap_live=false;heap_releases++;return 0;
 }
 unsigned nv2d_architecture(uint16_t device) { (void)device;return 0x10; }
 const struct pci_func *display_driver_owner(void) { return &pci_model; }
+int nv2d_rom_copy(const struct pci_func *p,void *out,uint32_t capacity) {
+    assert(p==&pci_model && out && capacity==65536 && holder==me && engine_model.lent);
+    return rom_result ? rom_result : -ENODEV;
+}
+int nv2d_rom_unload_ready(void) { return rom_retained ? -EBUSY : 0; }
+/* Real requester binder over the OS GART service boundary. */
+unsigned pci_count(void) { return 1; }
+const struct pci_func *pci_get(unsigned i) { return i ? NULL : &pci_model; }
+struct linuxdrm_device *linuxdrm_active(void) { abort(); } /* forbidden for v3.3 */
+const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *d) { (void)d;abort(); }
+static unsigned agp_acquires,agp_releases,agp_maps,agp_unmaps;
+static int agp_map_refused;
+static uint8_t agp_mapping[8192];
+int ciuki_agp_bringup(const struct ciuki_agp_pci *r,struct ciuki_agp_status *out) {
+    assert(r->vendor==0x10de && r->device==0x0110);
+    *out=(struct ciuki_agp_status){.up=true,.reason="up"};return 0;
+}
+int ciuki_agp_set_master(void) { return 0; }
+int ciuki_agp_drm_acquire(void) { agp_acquires++;return 0; }
+int ciuki_agp_drm_release(void) { agp_releases++;return 0; }
+int ciuki_agp_drm_info(struct ciuki_agp_info *out) {
+    *out=(struct ciuki_agp_info){.aperture_base=0x80000000,.aperture_bytes=16u<<20,.mode=0x207};return 0;
+}
+int ciuki_agp_drm_enable(uint32_t mode) { (void)mode;return 0; }
+int ciuki_agp_user_alloc(uint32_t n,bool c,uint32_t *h) { (void)n;(void)c;*h=1;return 0; }
+int ciuki_agp_user_bind(uint32_t h,uint32_t s,const uint32_t *b,uint32_t n) { (void)h;(void)s;(void)b;(void)n;return 0; }
+int ciuki_agp_user_unbind(uint32_t h) { (void)h;return 0; }
+int ciuki_agp_user_free(uint32_t h) { (void)h;return 0; }
+int ciuki_agp_flush(void) { return 0; }
+void *vmm_ioremap(uint32_t bus,uint32_t bytes,int mode,int *applied) {
+    assert(bus==0x80003000 && bytes==sizeof(agp_mapping) && mode==VMM_CACHE_WC);
+    if(agp_map_refused)return NULL;
+    agp_maps++;*applied=VMM_CACHE_UC;return agp_mapping; /* legitimate WC -> UC fallback */
+}
+void vmm_iounmap(void *p,uint32_t bytes) { assert(p==agp_mapping && bytes==sizeof(agp_mapping));agp_unmaps++; }
 static unsigned live_pages;
 uint32_t pmm_alloc_contig(uint32_t pages) {
     if(next_pfn+pages>2304)return 0;
@@ -143,9 +206,11 @@ void pmm_free_owned(uint32_t phys,enum mm_owner owner) { (void)owner;pmm_free(ph
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags) { (void)phys;(void)bytes;(void)flags;return true; }
 static unsigned held_pins;
 int mm_pin(struct mm_pin *p) { p->ticket=++held_pins;return 0; }
-int mm_unpin(struct mm_pin *p,uint32_t generation) { (void)generation;p->ticket=0;held_pins--;return 0; }
+int mm_unpin(struct mm_pin *p,uint32_t generation) { (void)generation;if (fail_unpin) return -EBUSY;p->ticket=0;held_pins--;return 0; }
 static char cookie[16];
 void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;return cookie; }
+static unsigned cookie_releases;
+void vmm_release_mmio(void *p,uint32_t bytes) { assert(p==cookie && bytes==(16u<<20));cookie_releases++; }
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner) { (void)owner;return malloc(bytes); }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner) { (void)bytes;(void)owner;free(p); }
 /* render3d.c is linked (round 6); the DRM-only service runs no software job. */
@@ -162,18 +227,22 @@ void fbdev_render3d_leave(void) { assert(holder==me);holder=0;pthread_mutex_unlo
 /* ---- the Linux v3.3 nouveau port (mesa/port.c), modelled through its io ---- */
 struct nv_mesa { const struct nv_mesa_io *io; uint32_t sequence; };
 int nv_mesa_create(const struct nv_mesa_io *io,const struct nv_mesa_config *c,struct nv_mesa **out) {
+    assert(marker_live);
     (void)c;struct nv_mesa *m=io->alloc(io->ctx,sizeof(*m));if(!m)return -ENOMEM;
     m->io=io;m->sequence=0;
     /* nouveau_load: PFIFO reinitialised with its own channels, PGRAPH reset. */
     io->write(io->ctx,PFIFO_CACHES,0x11);io->write(io->ctx,PFIFO_PUSH0,0x11);
     (void)io->bus_master(io->ctx,1);
+    if (fail_create) { io->free(io->ctx,m); return fail_create; }
     port_live++;
     *out=m;return 0;
 }
 int nv_mesa_destroy(struct nv_mesa *m) {
+    if (fail_destroy) return fail_destroy;
     m->io->write(m->io->ctx,PFIFO_CACHES,0);m->io->write(m->io->ctx,PFIFO_PUSH0,0);
     m->io->free(m->io->ctx,m);assert(port_live);port_live--;return 0;
 }
+int nv_mesa_unload_ready(void) { return port_live ? -EBUSY : 0; }
 static int submit(struct nv_mesa *m,uint32_t word) {
     /* A pushbuf through the port's channel: the DMA put, then the fence. */
     m->io->write(m->io->ctx,PFIFO_PUSH0,0x11u|(word<<8));
@@ -181,7 +250,14 @@ static int submit(struct nv_mesa *m,uint32_t word) {
     if(m->io->read(m->io->ctx,PFIFO_CACHES)!=(0x11u|(m->sequence<<8)))return -EIO;
     return m->io->read(m->io->ctx,PGRAPH_STATUS)?-EBUSY:0;
 }
-int nv_mesa_wire(struct nv_mesa *m,uint32_t command,void *record,uint32_t bytes) { (void)record;(void)bytes;return submit(m,command); }
+int nv_mesa_wire(struct nv_mesa *m,uint32_t command,void *record,uint32_t bytes) {
+    if(command==CM_NOUVEAU_ADMISSION) {
+        struct cm_nouveau_wire *w=record;
+        if(bytes!=sizeof(*w)+sizeof(int32_t) || w->version!=CM_NOUVEAU_WIRE_VERSION || w->command!=command ||
+            w->bytes!=sizeof(int32_t) || *(int32_t *)(w+1)>0)return -EINVAL;
+    }
+    return submit(m,command);
+}
 int nv_mesa_control(struct nv_mesa *m,uint32_t command,void *payload,uint32_t bytes) { return nv_mesa_wire(m,command,payload,bytes); }
 /* fx-q3cpu round 5: CONTROL_REF and the reply size reach the same model. */
 int nv_mesa_control_ref(struct nv_mesa *m,uint32_t command,void *argument,uint32_t argument_bytes,uint32_t data_address,
@@ -189,7 +265,7 @@ int nv_mesa_control_ref(struct nv_mesa *m,uint32_t command,void *argument,uint32
     (void)data_address;(void)data_bytes;(void)user;return nv_mesa_wire(m,command,argument,argument_bytes);
 }
 uint32_t nv_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes) { (void)command;(void)record;(void)bytes;return 0; }
-int nv_mesa_swap(struct nv_mesa *m) { return submit(m,0xa); }
+int nv_mesa_swap(struct nv_mesa *m) { return fail_swap ? fail_swap : submit(m,0xa); }
 int nv_mesa_present(struct nv_mesa *m) { return submit(m,0xb); }
 int nv_mesa_poll(struct nv_mesa *m) { return m->io->read(m->io->ctx,0x100u)==UINT32_MAX?-EIO:0; /* NV03_PMC_INTR_0 */ }
 void nv_mesa_get_stats(const struct nv_mesa *m,struct nv_mesa_stats *s) { (void)m;memset(s,0,sizeof(*s)); }
@@ -237,16 +313,26 @@ static bool presenter_free(void) {
 static void *host_alloc(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
 static void host_free(void *ctx,void *p) { (void)ctx;free(p); }
 static uint64_t host_now(void *ctx) { (void)ctx;return ++clock_model; }
-static void setup(void) {
+static void model_init(void) {
     heap_model=calloc(1,VRAM);assert(heap_model);
     engine_model=(struct nv2d){.active=true,.cpu_safe=true,.touched=true,.device=0x0110,.architecture=0x10};
     engine_model.io=(struct nv2d_io){0,read_model,write_model,read8_model,write8_model,now_model,delay_model,drain_model,valid_model};
     engine_model.fb=(struct fb_device){.generation=GEN,.width=640,.height=480,.bpp=32,.pitch=2560,.size=640*480*4};
     fb=engine_model.fb;
     me=9;
-    /* The self-test's hardware probe: one section, then the take-back. */
-    assert(!nv2d_mesa_probe(GEN) && platform.qualified && restarts==1 && !engine_model.lent);
-    assert(sections_entered==1 && !unlocked && presenter_free());
+    nv2d_mesa_bind_vfs((struct vfs *)&pci_model); /* policy stand-in; never dereferenced */
+}
+static int admission(int result) {
+    struct { struct cm_nouveau_wire header; int32_t result; } record={
+        {CM_NOUVEAU_WIRE_VERSION,CM_NOUVEAU_ADMISSION,sizeof(int32_t),0},result};
+    struct ciuki_w32_render3d_args a=base;
+    a.kind=CIUKI_DRM_CONTROL;a.format=0;a.resource=CM_NOUVEAU_ADMISSION;a.bytes=sizeof(record);
+    return drm_dispatch(service,10,&a,&record,sizeof(record),&fb,true);
+}
+static void setup(bool admit) {
+    model_init();
+    /* A fresh first OPEN has no self-test/probe prerequisite. */
+    assert(!platform.probed && !accesses && !marker_begins);
     service=calloc(1,sizeof(*service));assert(service);
     struct render3d_host h={.alloc=host_alloc,.free=host_free,.now_us=host_now};
     assert(!render3d_nouveau_backend()->attach(service,&h,GEN));
@@ -256,6 +342,9 @@ static void setup(void) {
     assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true) && service->drm && a.context);
     base.context=a.context;
     assert(sections_entered==1 && !unlocked && engine_model.lent && platform.loaded && presenter_free());
+    assert(nv2d_mesa_unload_ready()==-EBUSY && nv2d_mesa_fini()==-EBUSY && !cookie_releases);
+    assert(!platform.qualified && marker_live && marker_begins==1 && !marker_ends);
+    if(admit) { assert(!admission(0) && platform.qualified); }
     unlocked=overlaps=accesses=sections_entered=0;
 }
 static void teardown(void) {
@@ -265,6 +354,11 @@ static void teardown(void) {
     /* round 6: the clean close released the heap claim, the pages and bus mastering */
     assert(!heap_live && heap_releases==heap_claims && !live_pages && !held_pins && !(pci_command&4u));
     assert(!engine_model.port_stop);
+    assert(nv2d_mesa_unload_ready()==-EBUSY); /* an attached provider still refers to module state */
+    assert(!render3d_close(service) && !platform.consumer);
+    assert(!nv2d_mesa_unload_ready() && !nv2d_mesa_fini());
+    assert(cookie_releases==1 && !platform.cookie && !platform.owner.ready);
+    assert(!nv2d_mesa_fini() && cookie_releases==1); /* no double release */
     free(service);free(heap_model);
 }
 static void concurrent(void) {
@@ -371,18 +465,17 @@ static void handoff(void) {
     /* Restore: nothing of the old generation is reused. */
     struct render3d_host h={.alloc=host_alloc,.free=host_free,.now_us=host_now};
     me=9;
-    assert(render3d_nouveau_backend()->attach(service,&h,GEN)==-ENODEV);
     mode_set(GEN+1u);
-    assert(render3d_nouveau_backend()->attach(service,&h,GEN+1u)==-ENODEV);  /* owner_stopped: not qualified */
     unsigned claims_before=heap_claims;
-    assert(!nv2d_mesa_probe(GEN+1u) && platform.qualified && !platform.ended && engine_model.active);
-    assert(heap_claims==claims_before+1 && !heap_live);   /* the probe claimed and released the new mode's heap */
+    assert(render3d_nouveau_backend()->attach(service,&h,GEN)==-ENODEV);
     assert(!render3d_nouveau_backend()->attach(service,&h,GEN+1u) && platform.consumer==service);
+    assert(heap_claims==claims_before && !heap_live && !platform.qualified);
     base.generation=GEN+1u;
     struct ciuki_drm_info info;
     struct ciuki_w32_render3d_args a=base;a.kind=CIUKI_DRM_OPEN;a.bytes=sizeof(info);
     assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true) && service->drm && a.context);
     base.context=a.context;
+    assert(!admission(0) && platform.qualified);
     assert(platform.loaded && heap_live && engine_model.lent && engine_model.port_stop);
     me=2;assert(!dispatch(CIUKI_DRM_PRESENT,NULL,0));
     assert(!unlocked && presenter_free());
@@ -428,12 +521,230 @@ static void handoff_lost(void) {
     assert(!unlocked && presenter_free());
 }
 
+/* A request refusal is followed by lost teardown or an unconfirmed PCI
+ * disable. The original refusal must never authorize freeing DMA backing. */
+static void probe_cleanup_fault(int dma)
+{
+    model_init();
+    fail_swap=-EINVAL;
+    if (dma) fail_disable=1; else fail_destroy=-EIO;
+    assert(nv2d_mesa_probe(GEN)==-EIO);
+    assert(platform.lost && !platform.qualified && !platform.loaded && !engine_model.lent);
+    assert(live_pages && held_pins && heap_live && !heap_releases && !restarts);
+    assert(dma ? (platform.master && (pci_command&4u) && !port_live) : (!platform.master && port_live));
+    assert(!unlocked && presenter_free());
+    assert(nv2d_mesa_probe(GEN)==-EACCES);
+    assert(nv2d_mesa_unload_ready()==-EBUSY && nv2d_mesa_fini()==-EBUSY && !cookie_releases);
+}
+static void open_cleanup_fault(void)
+{
+    assert(!drm_close_service(service));
+    unsigned before=restarts;
+    fail_create=-ENOMEM; fail_disable=1;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a=base;
+    a.context=0; a.kind=CIUKI_DRM_OPEN; a.bytes=sizeof(info);
+    assert(drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true)==-EIO);
+    assert(service->quarantined && !service->admission && platform.lost && !platform.owner.ready);
+    assert(live_pages && held_pins && heap_live && platform.master && (pci_command&4u));
+    assert(!port_live && restarts==before && !unlocked && presenter_free());
+    platform.consumer=NULL; /* loader has drained/detached provider entries; retained owner backing still vetoes */
+    assert(!nv_mesa_unload_ready() && nv2d_mesa_unload_ready()==-EBUSY && nv2d_mesa_fini()==-EBUSY && !cookie_releases);
+}
+static void close_cleanup_fault(int heap)
+{
+    unsigned before=restarts;
+    if (heap) fail_heap=1; else fail_unpin=1;
+    assert(drm_close_service(service)==-EIO);
+    assert(service->quarantined && !service->admission && platform.lost && !platform.owner.ready);
+    assert(!port_live && heap_live && restarts==before && !engine_model.lent);
+    assert(heap ? (!live_pages && !held_pins) : (live_pages && held_pins));
+    assert(!(pci_command&4u) && !unlocked && presenter_free());
+    platform.consumer=NULL; /* a clean port unload is insufficient after owner cleanup loss */
+    assert(!nv_mesa_unload_ready() && nv2d_mesa_unload_ready()==-EBUSY && nv2d_mesa_fini()==-EBUSY && !cookie_releases);
+}
+
+static void provisional_admission(int fail)
+{
+    assert(!platform.probed && !platform.qualified && marker_live);
+    platform.binding=true;
+    struct render3d_host h=service->host;
+    assert(nv2d_mesa_probe(GEN)==-EBUSY && render3d_nouveau_backend()->attach(service,&h,GEN)==-EBUSY);
+    platform.binding=false;
+    assert(dispatch(CIUKI_DRM_PRESENT,NULL,0)==-EACCES && !accesses);
+    struct ciuki_w32_render3d_args saved=base;
+    base.context++;
+    assert(admission(0)==-EACCES && !platform.qualified);
+    base=saved;base.generation++;
+    assert(admission(0)==-EACCES && !platform.qualified);
+    base=saved;
+    assert(admission(1)==-EINVAL && !platform.qualified); /* malformed success */
+    assert(!admission(fail ? -EIO : 0));
+    assert(platform.qualified==!fail && platform.failed==!!fail);
+    assert(admission(0)==-EINVAL); /* same-client replay never changes result */
+    assert(!marker_ends && marker_live); /* no durable success before idle/close */
+    if(fail) {
+        assert(dispatch(CIUKI_DRM_PRESENT,NULL,0)==-EACCES);
+        uint32_t payload[4]={0};
+        assert(dispatch(CIUKI_DRM_CONTROL,payload,sizeof(payload))==-EACCES);
+        assert(!dispatch(CIUKI_DRM_CLOSE,NULL,0)); /* failed client may close */
+        assert(!platform.loaded && !port_live && !live_pages && !heap_live);
+        assert(platform.failed && marker_live && !marker_ends);
+        struct ciuki_drm_info info;
+        struct ciuki_w32_render3d_args a=base;a.context=0;a.kind=CIUKI_DRM_OPEN;a.bytes=sizeof(info);
+        assert(drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true)==-EACCES);
+        assert(marker_begins==1 && nv2d_mesa_unload_ready()==-EBUSY); /* cannot reload away boot refusal */
+    } else {
+        assert(!dispatch(CIUKI_DRM_PRESENT,NULL,0));
+        teardown();
+        assert(marker_begins==marker_ends && !marker_live);
+    }
+}
+static void cancelled_marker(void)
+{
+    assert(!drm_close_service(service) && !marker_live);
+    unsigned before=accesses,begins=marker_begins,ends=marker_ends;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a=base;a.context=0;a.kind=CIUKI_DRM_OPEN;a.bytes=sizeof(info);
+    refuse=1;
+    assert(drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true)==-EBUSY);
+    assert(marker_begins==begins+1 && marker_ends==ends+1 && !marker_live && !platform.failed);
+    assert(accesses==before && !platform.loaded && !service->drm);
+    refuse=0;
+    assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true));
+    base.context=a.context;
+    assert(!admission(0));
+    teardown();
+}
+static void unreported_admission(void)
+{
+    assert(!platform.qualified && !platform.failed && marker_live);
+    assert(!dispatch(CIUKI_DRM_CLOSE,NULL,0));
+    assert(platform.failed && marker_live && !marker_ends && !platform.loaded && !port_live);
+    assert(!live_pages && !heap_live && !service->drm);
+    assert(nv2d_mesa_fini()==-EBUSY); /* a new module instance cannot bypass the boot refusal */
+}
+static void marker_refusal(int previous)
+{
+    model_init();
+    marker_previous=previous;marker_failure=previous ? 0 : 1;
+    service=calloc(1,sizeof(*service));assert(service);
+    struct render3d_host h={.alloc=host_alloc,.free=host_free,.now_us=host_now};
+    assert(!render3d_nouveau_backend()->attach(service,&h,GEN));
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a=base;a.kind=CIUKI_DRM_QUERY;a.bytes=sizeof(info);a.context=0;
+    assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true));
+    assert(!marker_begins && !accesses && !heap_claims); /* metadata has no attempt */
+    a.kind=CIUKI_DRM_OPEN;
+    assert(drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true)<0);
+    assert(platform.failed && !accesses && !heap_claims && !platform.loaded && !port_live);
+    marker_previous=marker_failure=0;
+    assert(drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true)<0 && marker_begins==1);
+    assert(!marker_ends && nv2d_mesa_unload_ready()==-EBUSY);
+}
+static void deferred_marker(void)
+{
+    unsigned before=marker_ends;
+    assert(!mode_change_stop() && !service->drm && !platform.loaded);
+    assert(platform.pending_end && platform.attempt && marker_live && marker_ends==before);
+    assert(!platform.failed && !live_pages && !heap_live);
+    nv2d_mesa_maintain(); /* same entry as the outside-presenter desktop notification */
+    assert(!platform.pending_end && !platform.attempt && !marker_live && marker_ends==before+1);
+    assert(!nv2d_mesa_fini());
+    free(service);free(heap_model);
+}
+static void failed_marker_end(void)
+{
+    marker_failure=2;
+    assert(drm_close_service(service)==-EIO);
+    assert(platform.failed && platform.lost && platform.attempt && marker_live);
+    assert(!platform.loaded && !port_live && !live_pages && !heap_live);
+    assert(service->quarantined && !service->admission && nv2d_mesa_fini()==-EBUSY);
+}
+
+static void agp_platform(const char *mode) {
+    setup(true);
+    const struct linuxdrm_agp *a=io.agp;
+    assert(a->ctx==&platform.agp && !platform.agp.acquired);
+    assert(!io.agp_map(io.ctx,0x80003000,sizeof(agp_mapping)));
+    assert(!a->acquire(a->ctx) && agp_acquires==1);
+    assert(!io.agp_map(io.ctx,0x7fffffff,1));
+    assert(!io.agp_map(io.ctx,0x80ffffff,2));
+    assert(!io.agp_map(io.ctx,0x80003000,0));
+    agp_map_refused=!strcmp(mode,"agp_map_refused");
+    void *p=io.agp_map(io.ctx,0x80003000,sizeof(agp_mapping));
+    if(agp_map_refused)assert(!p && !platform.agp_maps && !agp_maps);
+    else {
+        assert(p==agp_mapping && platform.agp_maps==1 && agp_maps==1);
+        io.agp_unmap(io.ctx,p,sizeof(agp_mapping));
+        assert(!platform.agp_maps && agp_unmaps==1);
+    }
+    if(!strcmp(mode,"agp_retained")) {
+        platform.agp.error=-EIO;
+        assert(io.agp_status(io.ctx)==-EIO && end(NULL,0)==-EIO);
+        assert(platform.lost && heap_live && held_pins && live_pages && !restarts);
+        assert(nv2d_mesa_unload_ready()==-EBUSY);
+    } else {
+        a->release(a->ctx);assert(agp_releases==1 && !platform.agp.acquired);
+        teardown();
+    }
+}
+static void rom_platform(bool lost) {
+    setup(true);
+    uint8_t *buffer=malloc(65536);assert(buffer);
+    me=9;assert(!fbdev_render3d_enter(GEN));
+    assert(io.rom_copy && io.rom_copy(io.ctx,buffer,65536)==-ENODEV);
+    assert(!platform.lost && (pci_command&4u));
+    if(lost) {
+        rom_result=-EIO;rom_retained=1;
+        assert(io.rom_copy(io.ctx,buffer,65536)==-EIO);
+        assert(platform.lost && !platform.master && !(pci_command&4u));
+        assert(io.rom_copy(io.ctx,buffer,65536)==-ENODEV);
+        assert(nv2d_mesa_unload_ready()==-EBUSY);
+    }
+    fbdev_render3d_leave();free(buffer);
+    if(!lost)teardown();
+}
 int main(int argc,char **argv) {
     assert(argc==2);
-    setup();
+    if(!strncmp(argv[1],"rom",3)) {
+        rom_platform(!strcmp(argv[1],"rom_lost"));fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;
+    }
+    if(!strncmp(argv[1],"agp",3)) {
+        agp_platform(argv[1]);fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;
+    }
+    if(!strcmp(argv[1],"marker_store") || !strcmp(argv[1],"marker_previous")) {
+        marker_refusal(!strcmp(argv[1],"marker_previous"));
+        fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;
+    }
+    if(!strcmp(argv[1],"probe_teardown") || !strcmp(argv[1],"probe_dma")) {
+        probe_cleanup_fault(!strcmp(argv[1],"probe_dma"));
+        fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]); return 0;
+    }
+    bool unreported=!strcmp(argv[1],"admission_missing");
+    bool provisional=!strcmp(argv[1],"admission") || !strcmp(argv[1],"admission_fail") || unreported;
+    setup(!provisional);
+    if(unreported || !strcmp(argv[1],"marker_cancel")) {
+        if(unreported) unreported_admission(); else cancelled_marker();
+        fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;
+    }
+    if(provisional || !strcmp(argv[1],"marker_deferred") || !strcmp(argv[1],"marker_end")) {
+        if(provisional) provisional_admission(!strcmp(argv[1],"admission_fail"));
+        else if(!strcmp(argv[1],"marker_deferred")) deferred_marker();
+        else failed_marker_end();
+        fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;
+    }
+    if(!strcmp(argv[1],"open_cleanup") || !strcmp(argv[1],"close_heap") || !strcmp(argv[1],"close_unpin")) {
+        if(!strcmp(argv[1],"open_cleanup")) open_cleanup_fault();
+        else close_cleanup_fault(!strcmp(argv[1],"close_heap"));
+        fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]); return 0;
+    }
     if(!strcmp(argv[1],"concurrent"))concurrent();
     else if(!strcmp(argv[1],"refused"))refused();
-    else if(!strcmp(argv[1],"probe")) { }
+    else if(!strcmp(argv[1],"probe")) {
+        assert(nv2d_mesa_probe(GEN)==-EBUSY && platform.owner.session_begin==session_begin);
+        assert(!accesses && marker_begins==1 && !platform.probed);
+    }
     else if(!strcmp(argv[1],"handoff"))handoff();
     else if(!strcmp(argv[1],"handoff_refused")) { handoff_refused(); fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]); return 0; }
     else if(!strcmp(argv[1],"handoff_lost")) { handoff_lost(); fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]); return 0; }

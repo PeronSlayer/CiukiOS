@@ -1,4 +1,122 @@
-# F7 NVIDIA NV04–NV20: software-only admission
+# fx-nvvieux implementation research (2026-11-26)
+
+The current directive supersedes the historical software-only policy below.
+Admission must be automatic after a functional channel/fence/triangle check on
+this machine; a tester or physical board is not an approval prerequisite.
+An incomplete functional check must not be represented as completed admission.
+
+Primary sources checked before implementation:
+
+- [Linux v3.3 nouveau](https://github.com/torvalds/linux/tree/v3.3/drivers/gpu/drm/nouveau),
+  read from the pinned local linux-3.3 tree (archive/hash in
+  `third_party/linux-nouveau-3.3/UPSTREAM.json`; web file fetch unavailable).
+  `nouveau_bios.c:6375-6503` parses ROM, determines whether the adapter is
+  POSTed, and executes initialization tables only when required. The prior
+  no-op BIOS and unknown-clock stubs omit this behavior. Port the original
+  parser/interpreter and clock code rather than assume firmware initialization.
+- [Mesa 7.11.2 release archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+  and [libdrm release archive](https://dri.freedesktop.org/libdrm/): retain the
+  existing nouveau_vieux / libdrm 0.6 API pairing and shared Mesa core.
+- [envytools DMA pusher](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html):
+  GET/PUT, old jump and NV1A+ call/return, DMA_PUSHER fault semantics.
+- [envytools puller](https://envytools.readthedocs.io/en/latest/hw/fifo/puller.html):
+  software-object CACHE_ERROR is normal on these chips; it must continue to
+  reach nouveau's software-method handlers, not be quarantined indiscriminately.
+- Windows 98 Resource Kit, read-only `wrkc12_1.htm:22` and
+  `wrkc30_3.htm:426-436`: applications use the adapter's functionality through
+  the API; the OS owns AGP initialization and memory mapping. No RAM limit or
+  GART ownership inference is changed here.
+
+The existing host model counts draw methods but implements only M2MF and 2D
+copies in the earlier evidence. Round 3 adds a bounded, explicit untextured
+Gouraud triangle rasterizer and the private shared native/PE
+`cm_nouveau_admission_triangle` component. The checker requires changed
+interior pixels for two colours, unchanged exterior pixels, actual Mesa
+submission and no SWRAST fallback; dropped draws must fail. Gouraud and
+scissor checks exercise model interpolation and clipping independently.
+Round 4 wires the client check into the shared native/PE device adapter: a
+new device renders with a disposable nonshared GL context before an application
+context is returned. Its failure is sticky on that device and WGL closes it
+and selects software. Shared contexts reuse the device result. Small drawables
+(1..15 pixels in either dimension) require two successive colours from a
+covering triangle; larger drawables also require exterior preservation.
+Round 5 removes the separate probe prerequisite. The existing DRM-specific
+admission callback permits a provisional, lease/generation-bound first OPEN;
+the native feature callback remains unqualified until the rendered result.
+The private `CM_NOUVEAU_ADMISSION` record follows disposable-context/screen
+cleanup. The kernel requires BO reads, submissions and exactly the original
+kernel/server channels before accepting success; PRESENT stays blocked until
+then. Failed results reject further controls and presentations; CLOSE remains
+available. Initialization/check/marker failure disables attempts for the boot.
+The existing `display_attempt_session` policy, key `3d-nvvieux`, runs in a
+bounded background VFS scope before initialization and finishes only after
+successful admission and clean teardown. An owner stop defers disk completion
+to the desktop notification outside the presenter. The copy probe remains a
+diagnostic and cannot qualify 3D. No public ABI or upstream source changes.
+The private K2 hooks `nv2d_mesa_unload_ready` / `nv2d_mesa_fini` now refuse
+live/attached/retained state and release the sub-owner MMIO cookie only after
+proved clean teardown. They do not constitute NVIDIA.CKM packaging.
+The implementation report records the remaining production platform and
+shared-platform/module integration dependencies.
+
+Round 2 adds five unmodified PM units (`nouveau_pm`, `nouveau_volt`,
+`nouveau_perf`, `nouveau_temp`, `nv04_pm`), including boot clock discovery and
+original teardown. Linux sysfs and unlinked I2C sensor-driver requests explicitly
+refuse; ACPI/hwmon/backlight remain shared-platform integration work. The
+private `nv_mesa_io.rom_copy` service accepts at most `NV_PROM_SIZE` bytes and
+restores all ROM ownership in its platform callback. `bios_fb_map`/`unmap`
+requires an exclusive full BAR1 lease before TTM/scanout ownership, including
+all pages the unmodified interpreter can access. Missing leases fail
+initialization even when the original interpreter swallowed a script error.
+The current VBE/nv2d owner does not implement these two platform services.
+Host evidence covers original PCI-ROM fallback and INIT_COMPUTE_MEM, not
+production ROM/whole-aperture ownership. `nv_mesa_unload_ready()` refuses
+while a port instance or quarantined backing exists; K2 must combine that
+answer with provider-entry draining and owner-lease release.
+
+Round 6 compiles the original v3.3 TTM AGP backend through `agp_ttm.c`
+and the shared `linuxdrm_agp` bridge in `agp.c` (55 kernel units, 103 pinned
+source hashes). The owner supplies a complete requester-bound operation group
+and CPU aperture map/unmap callbacks in the private `nv_mesa_io`; missing
+services retain PCI GART fallback. Two listed wrappers fix per-bind allocation
+overwrite and bound-record destruction. A failed unbind quarantines and keeps
+real backing/bridge ownership while acknowledging TTM's logical transition to
+avoid its upstream BUG_ON. Host tests exercise original NV18 AGP initialization,
+TTM rebind/destroy/failure paths, mapping bounds and fault retention. Production
+requester/aperture binding remains a shared-platform interface; no AGP hardware
+or AGP-rendered triangle evidence is claimed.
+
+Round 7 implements production requester binding in the existing shared AGP
+adapter, independent of the v6.1 active-device singleton. The v3.3 owner
+installs this group with freeable WC/UC aperture mappings; original Linux
+selects AGP when its bridge initialization succeeds and PCI GART otherwise.
+The singleton rejects another requester. Void free/release errors remain
+sticky and cause DMA disable, quarantine and unload refusal; the TTM wrappers
+stop before any subsequent allocation/destruction. Host evidence now includes
+coherent MAP_SHARED aliases of GATT-bound pages, Mesa-rendered/read-back
+triangles on ten chipsets, followed by hangs or bus faults with retained
+bridge/backing. This is modeled AGP evidence; physical chipset/GATT/output
+validation remains lead-owned. ROM/whole-BAR1, v3.3 KMS/output/IRQ/console/PM
+services and NVIDIA.CKM integration remain incomplete.
+
+Round 8 supplies `nv2d/rom.c`: the presenter's bound NVIDIA function borrows
+its already assigned/measured expansion-ROM aperture exclusively, copies a
+bounded complete PCIR image chain through a temporary UC mapping, restores
+and reads back the exact decode register, then unmaps/quiesces/releases.
+Command/status are untouched; live BAR sizing/relocation is forbidden.
+Decode or ownership-cleanup uncertainty disables DMA, quarantines the port,
+retains the claim/module and refuses further sources/admission for the boot.
+The existing nv2d platform installs this callback. Unassigned ROM resources
+and proven primary-shadow ownership still need the shared PCI owner; original
+PRAMIN/PROM fallback remains available on clean refusals. Host coverage includes
+the actual borrower on config/resource fixtures, presenter policy, and original
+nouveau PCIROM-owner faults on ten chipsets. The whole-BAR1 BIOS lease, KMS/
+output/IRQ/console/PM services and whole-family K2 packaging remain incomplete.
+
+
+---
+
+# F7 NVIDIA NV04–NV20: historical software-only admission (superseded)
 
 Date: 2026-10-28. Applies to f7-26, all its lead notes, D-F1–D-F7 and the
 owner's explicit software-only exception.

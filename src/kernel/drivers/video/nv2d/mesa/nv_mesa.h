@@ -30,6 +30,7 @@
  * pool when an allocation fails inside a fill (upstream defect, recorded in
  * docs/validation/fx-mesanv.md). step is one wait step of the owner (on
  * the host: the GPU model advances); it may be NULL. */
+struct linuxdrm_agp;
 struct nv_mesa_io {
     void *ctx;
     void *(*alloc)(void *, size_t);
@@ -45,6 +46,33 @@ struct nv_mesa_io {
     int (*bus_master)(void *, int);
     void (*step)(void *);
     void (*log)(void *, const char *);
+    /* Optional platform services for the original VBIOS loader/interpreter.
+     * rom_copy returns the image byte count (1..capacity) or -errno. The
+     * owner alone enables ROM decode, claims/maps it, copies its PCI image
+     * and restores decoding/mappings on every clean return. No pointer escapes.
+     * -EIO means uncertain restoration/ownership: stop DMA, quarantine and
+     * retain the module/claim; no subsequent source may rescue admission.
+     * bios_fb_map lends the WHOLE BAR1 aperture exclusively, before TTM or
+     * scanout creation (destructive INIT_COMPUTE_MEM). It must establish
+     * every page up front; the v3.3 interpreter assumes page maps succeed.
+     * A heap/scanout lease is insufficient. bios_fb_unmap returns the lease;
+     * its mapping must remain CPU-valid until that call, including on fault.
+     * The existing nv2d owner cannot grant this lease; a KMS owner supplies
+     * it. Missing callbacks cause explicit initialization refusal. */
+    /* Requester-bound shared AGP operations, optional as a complete group.
+     * The owner must bind these to this PCI function, never linuxdrm_active().
+     * map/unmap borrow CPU mappings of the acquired AGP aperture only.
+     * Backing pages remain pinned until a successful unbind. No callback
+     * may silently discard a failed unbind. Missing services use PCI GART. */
+    const struct linuxdrm_agp *agp;
+    /* Optional sticky platform error for the shared group's void free/release.
+     * Nonzero means retain backing and quarantine, including after release. */
+    int (*agp_status)(void *);
+    void *(*agp_map)(void *, uint32_t bus, uint32_t bytes);
+    void (*agp_unmap)(void *, void *, uint32_t bytes);
+    int (*rom_copy)(void *, void *, uint32_t capacity);
+    void *(*bios_fb_map)(void *, uint32_t bytes);
+    void (*bios_fb_unmap)(void *, void *, uint32_t bytes);
 };
 
 /* The adapter as the owner found it. bar0/bar1 are bus addresses; irq is
@@ -72,13 +100,21 @@ struct nv_mesa_stats {
     uint64_t ioctls, refused, pushbufs, interrupts, swaps, presents, bo_writes, bo_reads;
     uint64_t write_bytes, read_bytes, wait_steps, works;
     uint32_t chipset, vram_bytes, fb_available, gart_bytes, channels;
+    uint32_t boot_core_khz, boot_memory_khz, performance_levels;
 };
 
 struct nv_mesa;
+/* A failed create with -EIO ends hardware use for this boot. The owner
+ * must retain its DMA reservation/heap and refuse module unload: the port
+ * may retain backing while the original Linux initializer unwinds. */
 int nv_mesa_create(const struct nv_mesa_io *, const struct nv_mesa_config *, struct nv_mesa **);
 /* Closes both files, unloads the modules and frees every allocation. A
  * failure leaves the adapter quarantined (the GPU may still own pages). */
 int nv_mesa_destroy(struct nv_mesa *);
+/* K2 unload query, serialized with all other port operations: -EBUSY for
+ * a live instance or any quarantine retained for the boot, zero otherwise.
+ * The owner must also drain presenter/provider entries and its own leases. */
+int nv_mesa_unload_ready(void);
 /* One copied wire request (sdk/mesa/drivers/nouveau/wire.h): payload holds
  * bytes of the record; the reply is written in place. */
 int nv_mesa_control(struct nv_mesa *, uint32_t command, void *payload, uint32_t bytes);

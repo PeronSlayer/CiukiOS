@@ -36,6 +36,23 @@ struct nv_mesa_owner {
      * NULL only in fixtures whose caller already serialises. */
     int (*enter)(void *);
     void (*leave)(void *);
+    /* Private provisional-session policy. BEGIN runs before entering the
+     * presenter or touching hardware. END follows proved teardown; inside
+     * an owner stop it must defer persistence until outside the presenter.
+     * checked is notification only: no disk I/O, bound to this DRM client. */
+    int (*session_begin)(void *);
+    int (*session_end)(void *, int success);
+    void (*checked)(void *, int result);
 };
 extern const struct drm_driver nv_mesa_drm_driver;
+/* K2 sub-owner teardown, after provider entries have been drained and the
+ * render3d service detached. The family loader serializes both calls with
+ * every attach/probe/OPEN/stop. Retained resources veto unload even when
+ * the Linux port itself has already unloaded cleanly. fini releases only
+ * this sub-owner's reserved MMIO cookie; nv2d and nv61 have their own exits. */
+int nv2d_mesa_unload_ready(void);
+int nv2d_mesa_fini(void);
+struct vfs;
+void nv2d_mesa_bind_vfs(struct vfs *);
+void nv2d_mesa_maintain(void);
 #endif

@@ -19,11 +19,11 @@
  * - The VRAM heap claim, the DMA pages and bus mastering live from begin to
  *   end (the heap claim since round 6: a later mode's framebuffer may cover
  *   it).
- * - Admission: a DRM-only render3d backend (no native features), qualified
- *   only after the hardware probe of this boot passed: the self-test check
- *   display.nouveau_port loads the port, runs a DRI2 swap through the 2D
- *   engine on the hidden heap, unloads it and gives the engines back. Without
- *   that proof every OpenGL client keeps the software provider (f7-26).
+ * - Admission: the first DRM OPEN is provisional, under a durable session
+ *   attempt. Original channel/fence bring-up and the native/PE disposable
+ *   Mesa triangle precede the client-bound result; PRESENT is refused until
+ *   success. Failed checks disable further attempts for the boot. The copy
+ *   probe is a diagnostic, never a prerequisite or rendered qualification.
  * Kernel log records: "[3d] nouveau-mesa begin|end|probe|declined". */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -34,8 +34,13 @@
 #include <ciuki/display_driver.h>
 #include "nv2d.h"
 #include "mesa_owner.h"
+#include "rom.h"
+#include "../linuxdrm/agp_kernel.h"
 #include "../render3d.h"
 #include "../drm/drm.h"
+#include "../attempt_session.h"
+#include "../../../fs/fs_port.h"
+#include <ciuki/task.h>
 const struct render3d_backend *render3d_nouveau_backend(void);
 
 /* adapter.c: this owner's state for the port. */
@@ -67,8 +72,86 @@ static struct {
      * under the 2D stop's presenter; probing while the hardware probe runs;
      * ended once an owner stop ended the generation's qualification. */
     struct render3d_service *consumer;
-    bool stopping, probing, ended;
+    bool stopping, probing, ended, binding;
+    struct vfs *marker_vfs;
+    struct pci_func marker_pci;
+    bool attempt, pending_end, failed;
+    struct linuxdrm_kernel_agp_binding agp;
+    unsigned agp_maps;
 } platform;
+
+/* The durable record covers initialization, provisional Mesa rendering and
+ * the entire open lifetime. Never issue VFS work under the presenter. */
+#define NV_MESA_MARKER_US 2000000u
+static void marker_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
+static uint64_t marker_now(void *ctx)
+{
+    (void)ctx;
+    return platform.view.engine->io.now(platform.view.engine->io.ctx);
+}
+static int marker(bool clear, bool *previous)
+{
+    if (!platform.marker_vfs || !platform.view.engine) return -ENODEV;
+    struct vfs_request request = {.deadline = marker_now(NULL) + NV_MESA_MARKER_US, .now = marker_now,
+        .pause = marker_pause, .operation = "3d-nvvieux-marker", .site = "native", .background = true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope, &request);
+    int e = display_attempt_session(platform.marker_vfs, "3d-nvvieux", &platform.marker_pci, clear, previous);
+    fs_request_leave(&scope);
+    klog("[3d] nouveau-mesa attempt %s pci=%04x:%04x previous=%u error=%d", clear ? "end" : "begin",
+        platform.marker_pci.vendor, platform.marker_pci.device, previous && *previous ? 1u : 0u, e);
+    return e;
+}
+void nv2d_mesa_bind_vfs(struct vfs *vfs) { if (vfs) platform.marker_vfs = vfs; }
+void nv2d_mesa_maintain(void)
+{
+    /* Called by desktop_presented, outside the presenter, after a clean
+     * owner-stop close. OPEN flushes the same pending completion first. */
+    if (!__atomic_exchange_n(&platform.pending_end, false, __ATOMIC_ACQ_REL)) return;
+    if (platform.failed || platform.lost || marker(true, NULL)) platform.failed = true;
+    else platform.attempt = false;
+}
+static int session_begin(void *ctx)
+{
+    (void)ctx;
+    nv2d_mesa_maintain();
+    if (platform.failed || platform.lost) return -ENODEV;
+    if (platform.attempt) return -EBUSY;
+    const struct pci_func *pci = display_driver_owner();
+    if (!pci) return -ENODEV;
+    platform.marker_pci = *pci;
+    bool previous = false;
+    int e = marker(false, &previous);
+    if (e || previous) {
+        platform.failed = true;
+        platform.qualified = false;
+        return e ? e : -EOPNOTSUPP;
+    }
+    platform.attempt = true;
+    platform.qualified = false;
+    return 0;
+}
+static int session_end(void *ctx, int success)
+{
+    (void)ctx;
+    platform.qualified = false;
+    if (!success || platform.lost) { platform.failed = true; return 0; }
+    if (!platform.attempt) return 0;
+    __atomic_store_n(&platform.pending_end, true, __ATOMIC_RELEASE);
+    if (!platform.stopping) nv2d_mesa_maintain();
+    return platform.failed ? -EIO : 0;
+}
+static void session_checked(void *ctx, int result)
+{
+    (void)ctx;
+    /* A stop may have revoked the owner while this CONTROL was in flight.
+     * Its result must never restore qualification after that revocation. */
+    platform.qualified = !result && !platform.failed && !platform.lost && platform.owner.ready && !platform.ended;
+    platform.qualified_generation = platform.owner.generation;
+    if (result) platform.failed = true;
+    klog("[3d] nouveau-mesa admission generation=%u result=%d qualified=%u", platform.owner.generation,
+        result, (unsigned)platform.qualified);
+}
 
 static bool valid(void)
 {
@@ -156,7 +239,10 @@ static int bus_master(void *ctx, int enabled)
     int e = old == 0xffffu || !(old & 2u) ? -EIO : 0;
     if (!e) { cpu_outw(0xcfc, next); if (cpu_inw(0xcfc) != next) e = -EIO; }
     irq_restore(f);
-    platform.master = enabled && !e;
+    /* A failed write/read-back proves neither state. Keep possible DMA
+     * ownership until a successful disable; the owner must retain pages. */
+    if (!e) platform.master = enabled;
+    else { platform.master = true; platform.lost = true; }
     return e;
 }
 static void log_line(void *ctx, const char *line)
@@ -164,9 +250,46 @@ static void log_line(void *ctx, const char *line)
     (void)ctx;
     if (line && line[0] == '<' && line[1] <= '4') klog("[3d] nouveau-mesa linux %s", line + 3);
 }
+static int agp_status(void *ctx) { (void)ctx; return platform.agp.error; }
+static int rom_copy(void *ctx, void *buffer, uint32_t capacity)
+{
+    (void)ctx;
+    if (!platform.loaded || !valid()) return -ENODEV;
+    int e = nv2d_rom_copy(display_driver_owner(), buffer, capacity);
+    if (e == -EIO) {
+        /* Restore failure may leave shared ROM/MMIO decoding uncertain.
+         * PCI config remains accessible; cease DMA before invalidating MMIO. */
+        (void)bus_master(NULL, 0);
+        platform.lost = true;
+    }
+    return e;
+}
+static void *agp_map(void *ctx, uint32_t bus, uint32_t bytes)
+{
+    (void)ctx;
+    struct linuxdrm_agp_info i;
+    if (!valid() || !platform.agp.acquired || platform.agp.error || !bytes ||
+        platform.agp.ops.info(platform.agp.ops.ctx, &i) || bus < i.aperture_base ||
+        (uint64_t)bus + bytes > (uint64_t)i.aperture_base + i.aperture_bytes) return NULL;
+    int applied = VMM_CACHE_UC;
+    void *p = vmm_ioremap(bus, bytes, VMM_CACHE_WC, &applied);
+    if (p) platform.agp_maps++;
+    return p;
+}
+static void agp_unmap(void *ctx, void *ptr, uint32_t bytes)
+{
+    (void)ctx;
+    if (!platform.agp.acquired || platform.agp.error || !platform.agp_maps) {
+        platform.lost = true;
+        return;
+    }
+    vmm_iounmap(ptr, bytes);
+    platform.agp_maps--;
+}
 static const struct nv_mesa_io io = {.alloc = allocate, .free = deallocate, .read = read32, .write = write32,
     .read8 = read8, .write8 = write8, .now_ns = now_ns, .delay_us = delay_us, .dma_alloc = dma_page,
-    .dma_free = dma_page_free, .bus_master = bus_master, .log = log_line};
+    .dma_free = dma_page_free, .bus_master = bus_master, .log = log_line, .rom_copy = rom_copy,
+    .agp = &platform.agp.ops, .agp_status = agp_status, .agp_map = agp_map, .agp_unmap = agp_unmap};
 
 static void release_pages(void)
 {
@@ -248,6 +371,14 @@ static int begin(void *ctx, struct nv_mesa_config *c)
     if (platform.loaded || platform.lost) return -EBUSY;
     int e = nv2d_mesa_view(&platform.view);
     if (!e && (platform.view.device < 0x0020 || nv2d_architecture(platform.view.device) >= 0x30)) e = -EOPNOTSUPP;
+    if (!e) {
+        /* Binding installs callbacks only; original nouveau_mem_init_agp does
+         * the first bridge request. No v6.1 active-device singleton is used. */
+        int a = linuxdrm_kernel_agp_bind(display_driver_owner(), &platform.agp);
+        if (a && (platform.agp.acquired || platform.agp.error)) e = -EIO;
+        else if (a) memset(&platform.agp, 0, sizeof(platform.agp));
+        /* No registered requester leaves an empty group: original PCI GART. */
+    }
     if (!e) e = layout(c);
     if (!e) e = reserve_pages();
     if (!e) {
@@ -270,13 +401,14 @@ static int end(void *ctx, int lost)
 {
     (void)ctx;
     if (!platform.loaded) return 0;
-    if (platform.master) (void)bus_master(NULL, 0);
-    int e = lost || platform.lost ? -EIO : 0;
+    int e = lost || platform.lost || platform.agp.error || platform.agp.acquired || platform.agp_maps ? -EIO : 0;
+    if (platform.master && bus_master(NULL, 0)) e = -EIO;
     if (!e) release_pages();
     bool clean = !e && !platform.lost;
     /* nouveau is unloaded: the heap claim goes (a failed release
      * quarantines it, no 3D for the boot; the 2D take-back still runs) */
     if (clean) release_heap();
+    if (platform.lost) { e = -EIO; clean = false; }
     if (clean && !platform.stopping) e = nv2d_mesa_restart();
     else nv2d_mesa_unlend();
     platform.loaded = false;
@@ -337,8 +469,7 @@ static void section_leave(void *ctx) { (void)ctx; if (!platform.stopping) fbdev_
  * nv2d's stop then proves PFIFO and PGRAPH stopped (pfifo_off; a failed
  * proof quarantines the 2D owner and the mode set falls back to VESA).
  * Restore: the new mode's 2D start (nv2d_engine_init, DM9) and a fresh
- * qualification in the new generation (this port's hardware probe in the
- * self-test check display.3d_qualification, fx-mesanv lead decision 3);
+ * provisional GL OPEN and rendered check in the new generation;
  * nothing of the old generation is reused: a VBE mode set or a DOS program
  * may write any VRAM below its frame size and the VBIOS may reprogram the
  * board (Windows 98 manages the video memory of a full-screen MS-DOS session
@@ -351,7 +482,7 @@ static int stop_refused(int e)
 }
 int nv2d_mesa_owner_stop(void)
 {
-    if (platform.probing) return stop_refused(-EBUSY);
+    if (platform.probing || __atomic_load_n(&platform.binding, __ATOMIC_ACQUIRE)) return stop_refused(-EBUSY);
     struct render3d_service *s = platform.consumer;
     platform.qualified = false;        /* the qualification of this generation ends */
     platform.ended = true;
@@ -397,7 +528,8 @@ int nv2d_mesa_owner_stop(void)
 static bool qualified(void *device, uint32_t generation)
 {
     (void)device;
-    return platform.qualified && !platform.lost && platform.qualified_generation == generation;
+    return platform.qualified && !platform.lost && platform.owner.ready && !platform.ended &&
+        platform.qualified_generation == generation;
 }
 static void quarantine(void *device)
 {
@@ -405,26 +537,50 @@ static void quarantine(void *device)
     platform.lost = true;
     platform.owner.ready = 0;
 }
-static int attach(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
+static bool provisional(void *device, uint32_t generation)
 {
-    if (!platform.qualified || platform.lost || platform.qualified_generation != generation) {
-        /* round 6: after an owner stop, or in a generation the probe did
-         * not run in, a fresh qualification is required */
-        klog("[3d] nouveau-mesa declined reason=%s", platform.lost ? "lost" : platform.ended ? "owner_stopped" :
-             !platform.probed ? "hardware_probe_required" : !platform.qualified ? "probe_failed" :
-             "generation_unqualified");
+    (void)device;
+    /* A failed provisional client may still clean up and CLOSE. Fresh
+     * OPEN is separately refused by session_begin's boot-wide latch. */
+    return !platform.lost && platform.owner.ready && platform.owner.generation == generation &&
+        (!platform.failed || platform.loaded);
+}
+static int attach_locked(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
+{
+    if (!generation || platform.lost || platform.failed || platform.probing || platform.stopping) {
+        klog("[3d] nouveau-mesa declined reason=unavailable");
         return -ENODEV;
     }
-    if (platform.consumer && platform.consumer != s && platform.loaded) {
+    if (platform.consumer && platform.consumer != s) {
         klog("[3d] nouveau-mesa declined reason=consumer_busy");   /* another service's client holds the port */
         return -ENODEV;
     }
-    platform.owner.generation = generation;
-    platform.owner.ready = 1;
+    if (platform.consumer == s) return s->generation == generation ? 0 : -EBUSY;
+    struct nv2d_mesa_view view;
+    int e = nv2d_mesa_view(&view);
+    if (e || view.fb.generation != generation || view.device < 0x0020 ||
+        nv2d_architecture(view.device) >= 0x30 || view.vram_bytes <= (1u << 20)) return -ENODEV;
+    uint32_t first = (view.fb.size + 0xfffffu) & ~0xfffffu;
+    uint32_t heap_end = view.vram_bytes - (1u << 20);
+    if (first >= heap_end || heap_end - first < (4u << 20)) return -ENOSPC;
+    platform.view = view;
+    platform.heap_first = first;
+    platform.heap_bytes = heap_end - first;
+    platform.ended = false;
+    platform.owner = (struct nv_mesa_owner){.io = &io, .generation = generation, .ready = 1,
+        .pci_device = view.device, .begin = begin, .end = end, .enter = section_enter, .leave = section_leave,
+        .session_begin = session_begin, .session_end = session_end, .checked = session_checked};
     render3d_init(s, host, generation, render3d_nouveau_backend(), &platform.owner,
                   (struct render3d_extent){platform.heap_first, platform.heap_bytes});
     platform.consumer = s;
     return 0;
+}
+static int attach(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
+{
+    if (__atomic_exchange_n(&platform.binding, true, __ATOMIC_ACQ_REL)) return -EBUSY;
+    int e = attach_locked(s, host, generation);
+    __atomic_store_n(&platform.binding, false, __ATOMIC_RELEASE);
+    return e;
 }
 static void detach(struct render3d_service *s, void *device)
 {
@@ -432,7 +588,7 @@ static void detach(struct render3d_service *s, void *device)
     if (platform.consumer == s) platform.consumer = NULL;
 }
 static const struct render3d_backend backend = {.drm = &nv_mesa_drm_driver, .features = 0, .qualified = qualified,
-                                                .quarantine = quarantine, .attach = attach, .detach = detach};
+    .quarantine = quarantine, .attach = attach, .detach = detach, .drm_qualified = provisional};
 const struct render3d_backend *render3d_nouveau_backend(void) { return &backend; }
 
 /* ---- hardware probe (self-test check display.nouveau_port) ------------------- */
@@ -441,23 +597,31 @@ static int probe_enter(void)
 {
     return platform.lost ? -EACCES : fbdev_render3d_enter(platform.owner.generation);
 }
-int nv2d_mesa_probe(uint32_t generation)
+static int probe_board(uint32_t generation)
 {
     struct nv_mesa_config c = {.width = 64, .height = 64, .cpp = 4, .zcpp = 4};
-    if (platform.lost || platform.loaded || platform.stopping) {
+    if (platform.lost || platform.loaded || platform.stopping || platform.probing || platform.consumer) {
         int e = platform.lost ? -EACCES : -EBUSY;   /* a lost port is never probed again */
         klog("[3d] nouveau-mesa probe refused=%d", e);
         return e;
     }
+    /* A diagnostic must never overwrite the provisional service's owner
+     * callbacks, even when its client is not open yet. Claim it before
+     * the marker can sleep, so attachment cannot race that interval. */
+    platform.probing = true;
     platform.owner = (struct nv_mesa_owner){.io = &io, .generation = generation, .ready = 1, .begin = begin, .end = end,
         .enter = section_enter, .leave = section_leave};
+    int armed = nv2d_mesa_view(&platform.view);
+    if (!armed) armed = session_begin(NULL);
+    if (armed) { platform.probing = false; return armed; }
     /* The hand-off, load, swap and unload in one section; end after it. */
     int e = probe_enter();
     if (e) {
+        (void)session_end(NULL, 1); /* presenter refused; no hardware access */
+        platform.probing = false;
         klog("[3d] nouveau-mesa probe refused=%d", e);
         return e;
     }
-    platform.probing = true;
     e = begin(NULL, &c);
     bool loaded = !e;
     if (!e && c.cpp * 8u != platform.view.fb.bpp) e = -EOPNOTSUPP;
@@ -473,19 +637,49 @@ int nv2d_mesa_probe(uint32_t generation)
             klog("[3d] nouveau-mesa probe load chipset=%02x vram=%u fb=%u gart=%u swap=%d interrupts=%u",
                  st.chipset, st.vram_bytes, st.fb_available, st.gart_bytes, e, (unsigned)st.interrupts);
             int d = nv_mesa_destroy(nv);
-            if (!e) e = d;
+            if (d) e = d; /* teardown loss outranks an earlier request refusal */
         }
     }
     fbdev_render3d_leave();
     if (loaded) {
         int r = end(NULL, e == -EIO);
-        if (!e) e = r;
+        if (r) e = r;
     }
     platform.probing = false;
     platform.probed = true;
-    platform.qualified = !e;
+    /* This diagnostic only tests a copy: it never replaces rendered
+     * admission. Its clean teardown may retire its own fresh marker. */
+    int finished = session_end(NULL, !e);
+    if (finished) e = finished;
+    platform.qualified = false;
     platform.qualified_generation = generation;
     platform.ended = false;
     klog("[3d] nouveau-mesa probe result=%d qualified=%d", e, platform.qualified);
     return e;
+}
+int nv2d_mesa_probe(uint32_t generation)
+{
+    if (__atomic_exchange_n(&platform.binding, true, __ATOMIC_ACQ_REL)) return -EBUSY;
+    int e = probe_board(generation);
+    __atomic_store_n(&platform.binding, false, __ATOMIC_RELEASE);
+    return e;
+}
+
+int nv2d_mesa_unload_ready(void)
+{
+    if (platform.consumer || platform.probing || platform.binding || platform.stopping || platform.loaded || platform.lost || platform.failed ||
+        platform.attempt || platform.pending_end || platform.agp.acquired || platform.agp.error || platform.agp_maps ||
+        platform.master || platform.heap || platform.pages_count || platform.page_used || platform.pin.ticket)
+        return -EBUSY;
+    int e = nv2d_rom_unload_ready();
+    return e ? e : nv_mesa_unload_ready();
+}
+
+int nv2d_mesa_fini(void)
+{
+    int e = nv2d_mesa_unload_ready();
+    if (e) return e; /* No release or state reset on a refusal. */
+    if (platform.cookie) vmm_release_mmio(platform.cookie, NV_MESA_COOKIE_BYTES);
+    memset(&platform, 0, sizeof(platform));
+    return 0;
 }

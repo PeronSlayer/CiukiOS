@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 ROOT = Path(__file__).resolve().parents[2]
-ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
+ENV = dict(os.environ, ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1'))
 PORT = ROOT / 'src/kernel/drivers/video/nv2d/mesa'
 LINUX = ROOT / 'third_party/linux-nouveau-3.3'
 
@@ -115,10 +115,25 @@ def main():
     common, lib = host_build(san, out)
     inc = ['-I', str(out), '-I', str(ROOT), '-I', str(PORT), '-I', str(LINUX / 'drivers/gpu/drm/nouveau'),
            '-I', str(LINUX / 'include/drm'), '-I', str(ROOT / 'tests/host')]
+    # Exercise the actual private AGP seam and original TTM backend before
+    # full GPU runs; no shared object localization hides the private APIs here.
+    recipe = load('nv_agp_port', PORT / 'build.py')
+    objects = [out / (c.parent.name + '_' + c.stem + '.o') for c in recipe.sources()]
+    agp_test = out / 'nouveau_agp_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_agp_test.c'), *map(str, objects), '-o', str(agp_test)], check=True)
+    for mode in ([], ['unbind'], ['flush'], ['release'], ['free-error'], ['release-error'], ['rebind-free']):
+        subprocess.run([str(agp_test), *mode], check=True, cwd=ROOT, env=ENV)
     binary = out / 'nouveau_port_test'
     subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-D__user=', *inc,
                     str(ROOT / 'tests/host/nouveau_port_test.c'), str(lib), f'-Wl,-rpath,{out}', '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
+    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem'):
+        subprocess.run([str(binary), mode], check=True, cwd=ROOT, env=ENV)
+    for chip in range(10):
+        for fault in ('init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom'):
+            subprocess.run([str(binary), '--fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
     if '--mesa' in sys.argv:
         mesa = load('mesa_build', ROOT / 'sdk/mesa/build.py')
         nv = load('nv_recipe', ROOT / 'sdk/mesa/drivers/nouveau/recipe.py')
@@ -132,6 +147,10 @@ def main():
                         str(ROOT / 'tests/host/mesa_nouveau_kernel_test.c'), str(lib), f'-Wl,-rpath,{out}', str(mlib), '-lm', '-pthread',
                         '-o', str(e2e)], check=True)
         subprocess.run([str(e2e)], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(e2e), '--agp'], check=True, cwd=ROOT, env=ENV)
+        for chip in range(10):
+            for fault in ('--agp-hang', '--agp-bus'):
+                subprocess.run([str(e2e), fault, str(chip)], check=True, cwd=ROOT, env=ENV)
 
 
 main()

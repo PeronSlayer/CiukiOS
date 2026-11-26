@@ -43,7 +43,7 @@ const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *d)
 
 /* ---- the agpgart port ---- */
 static struct {
-    int bringup_error, acquired, enable_error;
+    int bringup_error, acquired, enable_error, free_error, release_error;
     unsigned bringups, masters, acquires, releases, infos, enables, allocs, binds, unbinds, frees, flushes;
     struct ciuki_agp_pci requester;
     uint32_t mode, alloc_pages, bind_start, bind_pages, bind_first;
@@ -60,7 +60,7 @@ int ciuki_agp_bringup(const struct ciuki_agp_pci *r, struct ciuki_agp_status *ou
 }
 int ciuki_agp_set_master(void) { port.masters++; return 0; }
 int ciuki_agp_drm_acquire(void) { port.acquires++; if (port.acquired) return -EBUSY; port.acquired = 1; return 0; }
-int ciuki_agp_drm_release(void) { port.releases++; port.acquired = 0; return 0; }
+int ciuki_agp_drm_release(void) { port.releases++; if (port.release_error) return port.release_error; port.acquired = 0; return 0; }
 int ciuki_agp_drm_info(struct ciuki_agp_info *out)
 {
     port.infos++;
@@ -78,7 +78,7 @@ int ciuki_agp_user_bind(uint32_t handle, uint32_t pg_start, const uint32_t *phys
     return handle == 0x40000003u ? 0 : -EINVAL;
 }
 int ciuki_agp_user_unbind(uint32_t handle) { port.unbinds++; return handle == 0x40000003u ? 0 : -EINVAL; }
-int ciuki_agp_user_free(uint32_t handle) { port.frees++; return handle == 0x40000003u ? 0 : -EINVAL; }
+int ciuki_agp_user_free(uint32_t handle) { port.frees++; return port.free_error ? port.free_error : (handle == 0x40000003u ? 0 : -EINVAL); }
 int ciuki_agp_flush(void) { port.flushes++; return 0; }
 
 /* Second process (argument "refused"): the port refuses the bring-up (no
@@ -102,8 +102,64 @@ static int refused(void)
     return 0;
 }
 
+static int explicit_binding(const char *mode)
+{
+    struct linuxdrm_kernel_agp_binding b = {0}, other = {0};
+    struct pci_func invalid = funcs[2]; invalid.device++;
+    CHECK(linuxdrm_kernel_agp_bind(NULL, &b) == -EINVAL);
+    CHECK(linuxdrm_kernel_agp_bind(&invalid, &b) == -ENODEV && !b.ops.ctx);
+    CHECK(!linuxdrm_kernel_agp_bind(&funcs[2], &b) && b.ops.ctx == &b && b.requester == &funcs[2]);
+    CHECK(!binding && !port.bringups); /* binding is lazy; no active v6.1 device */
+    const struct linuxdrm_agp *a = &b.ops;
+    struct linuxdrm_agp_info i;
+    CHECK(a->enable(a->ctx, 1) == -ENODEV && !port.enables);
+    CHECK(a->alloc(a->ctx, 2, 0, NULL) == -ENODEV && !port.allocs);
+    if (!strcmp(mode, "bound-refused")) port.bringup_error = -ENODEV;
+    int e = a->info(a->ctx, &i);
+    if (port.bringup_error) {
+        CHECK(e == -ENODEV && a->acquire(a->ctx) == -ENODEV && port.bringups == 1);
+    } else {
+        CHECK(!e && !binding && port.bringups == 1 && port.requester.device == funcs[2].device);
+        CHECK(!linuxdrm_kernel_agp_bind(&funcs[0], &other));
+        CHECK(other.ops.info(other.ops.ctx, &i) == -EBUSY && other.ops.acquire(other.ops.ctx) == -EBUSY);
+        port.acquired = 1; /* another classic DRI client holds the shared bridge */
+        CHECK(a->acquire(a->ctx) == -EBUSY && !b.acquired);
+        a->release(a->ctx); CHECK(!port.releases && port.acquired);
+        port.acquired = 0;
+        CHECK(!a->acquire(a->ctx) && a->acquire(a->ctx) == -EBUSY);
+        CHECK(linuxdrm_kernel_agp_bind(&funcs[2], &b) == -EBUSY && b.acquired);
+        const struct linuxdrm_agp *legacy = &linuxdrm_kernel_agp;
+        unsigned releases_before = port.releases, frees_before = port.frees;
+        legacy->release(legacy->ctx); legacy->free(legacy->ctx, 0x40000003u);
+        CHECK(port.releases == releases_before && port.frees == frees_before && port.acquired);
+        CHECK(legacy->enable(legacy->ctx, 1) == -EBUSY && legacy->flush(legacy->ctx) == -EBUSY);
+        CHECK(!a->enable(a->ctx, 0x207));
+        uint32_t h = 0, bus[2] = {0x01000000, 0x02000000};
+        CHECK(!a->alloc(a->ctx, 2, 1, &h) && !a->bind(a->ctx, h, 4, bus, 2));
+        CHECK(!a->flush(a->ctx) && !a->unbind(a->ctx, h));
+        if (!strcmp(mode, "bound-free")) port.free_error = -EIO;
+        a->free(a->ctx, h);
+        if (port.free_error) {
+            CHECK(b.error == -EIO && b.acquired && a->flush(a->ctx) == -EIO);
+            a->release(a->ctx); CHECK(!port.releases && port.acquired);
+        } else {
+            if (!strcmp(mode, "bound-release")) port.release_error = -EIO;
+            a->release(a->ctx);
+            CHECK(b.acquired == !!port.release_error && b.error == port.release_error);
+            if (!port.release_error) {
+                CHECK(!port.acquired && a->flush(a->ctx) == -ENODEV);
+                CHECK(!a->acquire(a->ctx)); a->release(a->ctx);
+            }
+        }
+        if (b.error) CHECK(linuxdrm_kernel_agp_bind(&funcs[2], &b) == -EBUSY && b.acquired);
+        CHECK(port.bringups == 1 && !binding);
+    }
+    printf("AGP explicit %s: %u checks, %d failures\n", mode, checks, failures);
+    return failures ? 1 : 0;
+}
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strncmp(argv[1], "bound", 5)) return explicit_binding(argv[1]);
     if (argc > 1 && !strcmp(argv[1], "refused")) return refused();
     const struct linuxdrm_agp *a = &linuxdrm_kernel_agp;
     struct linuxdrm_agp_info info;

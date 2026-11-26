@@ -14,9 +14,8 @@
 #include "../render3d.h"
 /* fx-mesanv stage 2: hardware 3D is the complete Linux v3.3 nouveau DRM
  * port (mesa/, mesa_owner.c, mesa_platform.c) for NV04-NV2x, behind a
- * DRM-only backend that admits nothing until this boot's hardware probe
- * (self-test check display.nouveau_port) passed; until then, and on NV3x+,
- * OpenGL keeps the software provider (f7-26). Potential values describe the
+ * DRM-only backend with automatic provisional channel/fence/triangle
+ * admission and durable session attempts (fx-nvvieux). Potential values describe the
  * broader 2D match table, never application caps. */
 const struct render3d_backend *render3d_nouveau_backend(void);
 /* fx-nv30 round 8 (docs/design/f7-family-nvidia-nv30.md 20.4): the board's one
@@ -34,6 +33,8 @@ const struct render3d_backend *nv2d_nv61_backend(void) __attribute__((weak));
 void nv2d_nv61_detected(uint32_t, uint64_t (*)(void *), void *) __attribute__((weak));
 void nv2d_nv61_desktop_presented(uint32_t) __attribute__((weak));
 void nv2d_nv61_bind_vfs(struct vfs *) __attribute__((weak));
+void nv2d_mesa_bind_vfs(struct vfs *) __attribute__((weak));
+void nv2d_mesa_maintain(void) __attribute__((weak));
 static int board_port;
 static const struct render3d_backend *family_backend(void)
 {
@@ -481,6 +482,7 @@ done:
 static int attempt_begin(struct vfs *vfs)
 {
     if (nv2d_nv61_bind_vfs) nv2d_nv61_bind_vfs(vfs);   /* round 10: the 3D bind's session marker store */
+    if (nv2d_mesa_bind_vfs) nv2d_mesa_bind_vfs(vfs);
     if (!eligible(fbdev_get())) return -EOPNOTSUPP;
     bool previous=false;
     int e=marker(vfs,false,false,&previous);
@@ -563,6 +565,7 @@ static int qualify_3d(const struct pci_func *p,const struct fb_device *fb)
  * frame (display_driver.h): round 10, the module's bind worker waits for it. */
 static void desktop_presented(uint32_t generation)
 {
+    if (nv2d_mesa_maintain) nv2d_mesa_maintain();
     if (nv2d_nv61_desktop_presented) nv2d_nv61_desktop_presented(generation);
 }
 const struct display_driver nv2d_driver={

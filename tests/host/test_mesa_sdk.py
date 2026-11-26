@@ -14,6 +14,10 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
 # fx-d3dsav round 5: native programs allowed to link sdk/mesa, with the reason.
+# PE builders mention the shared core but produce no native executable.
+# voodoo.py lists sdk/mesa/build.py as a dependency of its separate Mesa 6
+# PE module; its build passes the literal 'pe' target (fx-voodoo12).
+PE_BUILDERS={'scripts/win32/opengl32.py', 'scripts/win32/voodoo.py'}
 NATIVE_USERS={
     'apps/desktop/build_desktop.py': 'fx-anim3d: the window animations draw through the complete Mesa 7.11.2 '
         'savage driver over the DRM node (anim3d_mesa.c registers the Savage family alone)',
@@ -42,7 +46,7 @@ def check(sdk):
     out=ROOT/'build/codex/mesa-sdk';out.mkdir(parents=True,exist_ok=True)
     lib=mesa.build(out,sdk=sdk)
     source=out/'link.c';image=out/'link.elf'
-    source.write_text('#include "ciuki_mesa.h"\nint main(void) { struct cm_display d={0}; struct cm_context *c=cm_create(&d,0); if(c) cm_destroy(c); return cm_get_proc("glBegin")==0; }\n')
+    source.write_text('#include "ciuki_mesa.h"\n#include "drivers/nouveau/admission.h"\nint main(void) { struct cm_display d={0}; struct cm_context *c=cm_create(&d,0); if(c) cm_destroy(c); if(cm_nouveau_admission_triangle(0,0,0)!=-22) return 1; return cm_get_proc("glBegin")==0; }\n')
     subprocess.run([str(sdk/'bin/ciuki-cc'),'-I',str(ROOT/'sdk/mesa'),str(source),str(lib),'-o',str(image)],check=True)
     assert not subprocess.check_output(['nm','-u',str(image)],text=True).strip(),'undefined symbols in final ELF'
     symbols=definitions(lib)
@@ -83,7 +87,7 @@ def check(sdk):
     users=[]
     for tree in ('apps','sdk/libgl','sdk/win32','scripts'):
         for path in (ROOT/tree).rglob('*'):
-            if path.suffix in ('.c','.h','.sh','.py','.mk','.json') and path.is_file() and 'win32/opengl32.py' not in str(path):
+            if path.suffix in ('.c','.h','.sh','.py','.mk','.json') and path.is_file() and str(path.relative_to(ROOT)) not in PE_BUILDERS:
                 text=path.read_text(errors='ignore')
                 if 'ciuki_mesa.h' in text or 'libmesa-' in text or "sdk/mesa/build.py" in text:
                     users.append(str(path.relative_to(ROOT)))

@@ -7,7 +7,10 @@
  * context code, five frames (smooth strips, two-unit modulate, blending,
  * alpha test, fog, lines, stencil, glDrawElements), a texture update and a
  * ReadPixels read-back, no GL error and no software fallback, draw methods
- * on the chip's 3D class executed by the model's PFIFO/PGRAPH, every swap a
+ * on the chip's 3D class executed by the model's PFIFO/PGRAPH, the private
+ * native/PE triangle checker on an explicitly rasterized untextured subset
+ * (two colours, exterior preservation, drop/corruption mutations, Gouraud
+ * interpolation and scissor), every swap a
  * real 2D-engine copy, and an unload that returns everything. */
 #define USE_MGL_NAMESPACE 1
 #define GL_GLEXT_PROTOTYPES
@@ -18,13 +21,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include "ciuki_mesa.h"
+#include "sdk/mesa/device.h"
+#include "sdk/mesa/drivers/nouveau/admission.h"
+#include <sys/mman.h>
 #include "nouveau_gpu_model.h"
 #include "nv_mesa.h"
 #include "sdk/mesa/drivers/nouveau/wire.h"
 
 static struct nvgm gpu;
+#include "nouveau_agp_model.h"
+static int use_agp, agp_fault, master;
+static int t_master(void *ctx, int enabled) { (void)ctx; master = enabled; return 0; }
 static long live_allocs;
 static void *t_alloc(void *c, size_t n) { (void)c; void *p = malloc(n); if (p) live_allocs++; return p; }
 static void t_free(void *c, void *p) { (void)c; if (p) { live_allocs--; free(p); } }
@@ -40,20 +48,29 @@ static void t_step(void *c) { (void)c; gpu.now_ns += 1000; nvgm_pump(&gpu); }
 static void t_log(void *c, const char *line) { (void)c; if (getenv("NV_LOG")) fprintf(stderr, "%s", line); }
 static const struct nv_mesa_io io = {
     .alloc = t_alloc, .free = t_free, .read = t_read, .write = t_write, .read8 = t_read8, .write8 = t_write8,
-    .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free, .step = t_step, .log = t_log,
+    .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free, .step = t_step, .log = t_log, .bus_master = t_master,
 };
 
 /* cm_display.ioctl: the copied wire record; the kernel side checks the
  * header as the CiukiOS DRM driver does, then runs the port. */
 static unsigned kernel_swaps, refused;
-static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes)
+struct kernel_device { struct nv_mesa *nv; struct ciuki_drm_info info; int fail_cleanup; };
+static int kernel_exchange(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
 {
-    struct cm_nouveau_wire *w = data;
-    if (!data || bytes < sizeof(*w) || bytes > CM_NOUVEAU_WIRE_LIMIT || w->version != CM_NOUVEAU_WIRE_VERSION ||
-        w->command != command || w->bytes != bytes - sizeof(*w)) return -EINVAL;
-    int e = nv_mesa_control(opaque, command, w + 1, w->bytes);
-    if (e) { refused++; if (getenv("NV_LOG")) fprintf(stderr, "wire command 0x%x: %d\n", command, e); }
-    if (!e && command == CM_NOUVEAU_SWAP) kernel_swaps++;
+    struct kernel_device *d = opaque;
+    if (a->kind == CIUKI_DRM_OPEN) {
+        if (a->bytes != sizeof(d->info)) return -EINVAL;
+        memcpy(data, &d->info, sizeof(d->info)); a->context = 1; return 0;
+    }
+    if (a->kind == CIUKI_DRM_CLOSE) return 0; /* test owns module lifetime */
+    if (a->kind != CIUKI_DRM_CONTROL) return -EINVAL;
+    int e = nv_mesa_wire(d->nv, a->resource, data, a->bytes);
+    if (!e && d->fail_cleanup && a->resource == DRM_NOUVEAU_CHANNEL_FREE) {
+        d->fail_cleanup = 0;
+        return -EIO; /* lost reply during void libdrm/Mesa destructor */
+    }
+    if (e) { refused++; if (getenv("NV_LOG")) fprintf(stderr, "wire command 0x%x: %d\n", a->resource, e); }
+    if (!e && a->resource == CM_NOUVEAU_SWAP) kernel_swaps++;
     return e;
 }
 
@@ -128,11 +145,58 @@ static void frame(unsigned n, GLuint t0, GLuint t1, int stencil)
     glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
 }
 
-static void run(const struct chip *chip, int bits, unsigned depth)
+/* Functional admission oracle: compare interior and exterior, without a
+ * bit-exact edge rule or a dependency on the unmodelled 2D clear engine. */
+static int functional_triangle(unsigned w, unsigned h)
 {
-    const unsigned w = 160, h = 120, cpp = bits / 8, zbits = depth ? depth : bits == 16 ? 16 : 24, zcpp = zbits == 16 ? 2 : 4;
+    unsigned char before[4], inside[4], outside[4];
+    glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, before);
+    glViewport(0, 0, (GLsizei)w, (GLsizei)h);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    for (unsigned pass = 0; pass < 2; pass++) {
+        glColor3f(pass ? 0 : 1, pass ? 1 : 0, 0);
+        glBegin(GL_TRIANGLES);
+        glVertex2f(-.7f, -.7f); glVertex2f(.7f, -.7f); glVertex2f(0, .7f);
+        glEnd(); glFinish();
+        glReadPixels((GLint)w / 2, (GLint)h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, inside);
+        glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, outside);
+        if (glGetError() != GL_NO_ERROR || inside[pass] < 200 || inside[1 - pass] > 40 || inside[2] > 40 ||
+            memcmp(before, outside, 3)) return 0;
+    }
+    /* Distinct vertex colours ensure the fixture interpolates, rather than
+     * painting an expected sample colour regardless of decoded vertices. */
+    glBegin(GL_TRIANGLES);
+    glColor3f(1, 0, 0); glVertex2f(-.7f, -.7f);
+    glColor3f(0, 1, 0); glVertex2f(.7f, -.7f);
+    glColor3f(0, 0, 1); glVertex2f(0, .7f);
+    glEnd(); glFinish();
+    glReadPixels((GLint)w / 2, (GLint)h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, inside);
+    for (unsigned i = 0; i < 3; i++) if (inside[i] < 35 || inside[i] > 180) return 0;
+    unsigned char preserved[4];
+    glReadPixels((GLint)w / 2, (GLint)h / 3, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, preserved);
+    glEnable(GL_SCISSOR_TEST); glScissor((GLint)w / 2, (GLint)h / 2, (GLsizei)w / 4, (GLsizei)h / 4);
+    glColor3f(0, 0, 1);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-.7f, -.7f); glVertex2f(.7f, -.7f); glVertex2f(0, .7f);
+    glEnd(); glFinish(); glDisable(GL_SCISSOR_TEST);
+    glReadPixels((GLint)w / 2 + 1, (GLint)h * 3 / 5, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, inside);
+    glReadPixels((GLint)w / 2, (GLint)h / 3, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, outside);
+    return glGetError() == GL_NO_ERROR && inside[0] < 40 && inside[1] < 40 && inside[2] > 200 &&
+           !memcmp(preserved, outside, 3);
+}
+
+static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, unsigned h)
+{
+    const unsigned cpp = bits / 8, zbits = depth ? depth : bits == 16 ? 16 : 24, zcpp = zbits == 16 ? 2 : 4;
+    int small = w < 16 || h < 16;
     const uint32_t vram = chip->chipset < 0x10 ? 16u << 20 : 32u << 20;
     nvgm_init(&gpu, chip->chipset, chip->device, vram);
+    struct nv_mesa_io effective = io;
+    if (use_agp) {
+        model_agp_init(); effective.agp = &model_agp_ops;
+        effective.agp_map = model_agp_map; effective.agp_unmap = model_agp_unmap;
+    }
     void *cookie = mmap(NULL, 16u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(cookie != MAP_FAILED);
     struct nv_mesa_config cfg = {.pci_device = (uint16_t)chip->device, .bar0 = 0xd0000000u, .bar1 = NVGM_BAR1,
@@ -140,17 +204,79 @@ static void run(const struct chip *chip, int bits, unsigned depth)
         .heap = gpu.vram + (2u << 20), .heap_first = 2u << 20, .heap_bytes = vram - (3u << 20),
         .ram_budget = 32u << 20, .width = w, .height = h, .cpp = cpp, .zcpp = zcpp, .scanout_pitch = 1024};
     struct nv_mesa *nv = NULL;
-    int e = nv_mesa_create(&io, &cfg, &nv);
+    int e = nv_mesa_create(&effective, &cfg, &nv);
     if (e) { fprintf(stderr, "%s: create %d\n", chip->name, e); abort(); }
     int stencil = zbits == 24;
     kernel_swaps = refused = 0;
-    struct cm_display d = {.driver = CM_NOUVEAU_DRIVER_ID, .chipset = chip->device, .width = w, .height = h,
-        .color_bits = bits, .depth_bits = zbits, .double_buffer = 1, .alpha_bits = bits == 32 ? 8 : 0,
-        .stencil_bits = stencil ? 8 : 0, .color_pitch = (w * cpp + 63u) & ~63u, .depth_pitch = (w * zcpp + 63u) & ~63u,
-        .opaque = nv, .ioctl = kernel_ioctl};
-    struct cm_context *ctx = cm_create(&d, NULL);
+    struct kernel_device d = {.nv = nv, .info = {.version = CIUKI_DRM_VERSION,
+        .driver = CM_NOUVEAU_DRIVER_ID, .chipset = chip->device, .generation = 1,
+        .width = w, .height = h, .color_bits = bits, .depth_bits = zbits,
+        .color_pitch = (w * cpp + 63u) & ~63u, .depth_pitch = (w * zcpp + 63u) & ~63u,
+        .heap_first = cfg.heap_first, .heap_bytes = cfg.heap_bytes, .aperture_pitch = w * 4}};
+    struct ciuki_w32_render3d_args request = {.generation = 1, .width = w, .height = h,
+        .format = bits, .levels = zbits, .token = 1};
+    gpu.raster_enabled = 1;
+    /* Production cm_device_context must run the checker itself and refuse
+     * to return an application context if the GPU does not render. The
+     * refusal is sticky on this device, even if the model recovers. */
+    for (unsigned test = 0; test < (small ? 2u : 3u); test++) {
+        unsigned fault = small && test == 1 ? 2 : test;
+        struct cm_device *bad = cm_device_open(kernel_exchange, &d, &request);
+        assert(bad);
+        gpu.drop_triangles = fault == 0;
+        gpu.smear_triangles = fault == 1;
+        d.fail_cleanup = fault == 2;
+        assert(!cm_device_context(bad, NULL, 1, bits == 32 ? 8 : 0, stencil ? 8 : 0));
+        assert(!d.fail_cleanup);
+        struct cm_device_status status;
+        cm_device_state(bad, &status);
+        if (status.error != -EIO || kernel_swaps) fprintf(stderr, "bootstrap fault %u: error %d swaps %u\n", fault, status.error, kernel_swaps);
+        assert(status.error == -EIO && !kernel_swaps);
+        gpu.drop_triangles = gpu.smear_triangles = 0;
+        unsigned triangles = gpu.triangles;
+        assert(!cm_device_context(bad, NULL, 1, bits == 32 ? 8 : 0, stencil ? 8 : 0));
+        assert(gpu.triangles == triangles);
+        cm_device_close(bad);
+    }
+    unsigned bootstrap_triangles = gpu.triangles;
+    struct cm_device *device = cm_device_open(kernel_exchange, &d, &request);
+    assert(device);
+    struct cm_context *ctx = cm_device_context(device, NULL, 1, bits == 32 ? 8 : 0, stencil ? 8 : 0);
     if (!ctx) { fprintf(stderr, "%s %d-bit: context creation failed (refused %u)\n", chip->name, bits, refused); abort(); }
+    assert(gpu.triangles >= bootstrap_triangles + 2 && !kernel_swaps);
+    GLfloat default_colour[4];
+    glGetFloatv(GL_CURRENT_COLOR, default_colour);
+    assert(default_colour[0] == 1 && default_colour[1] == 1 && default_colour[2] == 1 && default_colour[3] == 1);
+    GLint default_matrix;
+    glGetIntegerv(GL_MATRIX_MODE, &default_matrix);
+    assert(default_matrix == GL_MODELVIEW); /* disposable check did not modify app GL state */
+    if (small) {
+        assert(glGetError() == GL_NO_ERROR && !gpu.raster_errors && !refused);
+        cm_destroy(ctx); cm_device_close(device);
+        struct nv_mesa_stats st;
+        nv_mesa_get_stats(nv, &st);
+        assert(st.channels == 2 && !nv_mesa_destroy(nv));
+        assert(!live_allocs && !gpu.pages_live);
+        munmap(cookie, 16u << 20); nvgm_free(&gpu);
+        printf("%s %ux%u: automatic small-drawable bootstrap, fresh app state, sticky dropped-draw refusal, clean unload PASS\n", chip->name, w, h);
+        return;
+    }
     const char *renderer = (const char *)glGetString(GL_RENDERER);
+    gpu.drop_triangles = 1;
+    assert(cm_nouveau_admission_triangle(ctx, w, h) == -EIO); /* fence success is insufficient */
+    gpu.drop_triangles = 0;
+    gpu.smear_triangles = 1;
+    assert(cm_nouveau_admission_triangle(ctx, w, h) == -EIO); /* exterior corruption */
+    gpu.smear_triangles = 0;
+    assert(cm_nouveau_admission_triangle(NULL, w, h) == -EINVAL);
+    assert(cm_nouveau_admission_triangle(ctx, 0, h) == -EINVAL);
+    if (cm_nouveau_admission_triangle(ctx, w, h) || !functional_triangle(w, h) || !gpu.triangles || !gpu.fragments || gpu.raster_errors) {
+        fprintf(stderr, "%s %d-bit: triangle read-back failed: triangles=%u fragments=%u errors=%u\n",
+                chip->name, bits, gpu.triangles, gpu.fragments, gpu.raster_errors);
+        abort();
+    }
+    printf("%s %d-bit: automatic device bootstrap, fresh app state, sticky draw refusals, rendered interior/exterior, Gouraud/scissor PASS\n", chip->name, bits);
+    gpu.raster_enabled = 0; /* advanced cases below check methods, not pixels */
     GLuint t0 = texture(64, 0xff8040c0u), t1 = texture(32, 0x80ffffffu);
     for (unsigned n = 0; n < 4; n++) {
         frame(n, t0, t1, stencil);
@@ -185,21 +311,53 @@ static void run(const struct chip *chip, int bits, unsigned depth)
            chip->name, bits, zbits, renderer, (unsigned long long)st.pushbufs, gpu.methods, gpu.class_methods[chip->tri_class],
            chip->tri_class, gpu.draws, gpu.blits, (unsigned long long)st.interrupts, gpu.ctx_switches, gpu.sw_traps,
            gpu.m2mf_copies, (unsigned long long)st.bo_writes, (unsigned long long)st.bo_reads);
+    if (agp_fault) {
+        assert(gpu.agp_fetches && model_agp.acquired && model_agp.binds && master);
+        if (agp_fault == 1) {
+            gpu.hung = 1;
+            assert(!nv_mesa_swap(nv)); /* asynchronous queue; next round trip observes the timeout */
+            assert(nv_mesa_swap(nv) == -EIO && !master);
+        } else {
+            gpu.bus_fault = 1;
+            assert(nv_mesa_poll(nv) == -EIO && !master);
+        }
+        assert(nv_mesa_destroy(nv) == -EIO && nv_mesa_unload_ready() == -EBUSY);
+        assert(model_agp.acquired && gpu.pages_live && live_allocs);
+        assert(nv_mesa_poll(nv) == -EIO);
+        printf("AGP rendered then %s: DMA off, GATT/pages/bridge retained, unload/reload refused PASS\n",
+               agp_fault == 1 ? "hung" : "bus fault");
+        return; /* intentional boot quarantine */
+    }
     glDeleteTextures(1, &t0); glDeleteTextures(1, &t1);
     cm_destroy(ctx);
+    cm_device_close(device);
     nv_mesa_get_stats(nv, &st);
     assert(st.channels == 2); /* the client's channel is freed; kernel's and server's remain */
     assert(!nv_mesa_destroy(nv));
-    assert(!live_allocs && !gpu.pages_live);
+    assert(!live_allocs && !gpu.pages_live && !master);
+    if (use_agp) model_agp_fini();
     munmap(cookie, 16u << 20);
     nvgm_free(&gpu);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    use_agp = argc > 1 && !strncmp(argv[1], "--agp", 5);
+    agp_fault = argc > 1 ? (!strcmp(argv[1], "--agp-hang") ? 1 : !strcmp(argv[1], "--agp-bus") ? 2 : 0) : 0;
+    if (agp_fault) {
+        assert(argc == 3); unsigned chip = (unsigned)atoi(argv[2]); assert(chip < 10);
+        run(&chips[chip], 32, 0, 160, 120); return 0;
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
-    for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) { run(&chips[i], 32, 0); run(&chips[i], 16, 0); }
-    run(&chips[0], 32, 16); run(&chips[2], 32, 16); run(&chips[7], 32, 16);
+    for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) { run(&chips[i], 32, 0, 160, 120); run(&chips[i], 16, 0, 160, 120); }
+    run(&chips[0], 32, 16, 160, 120); run(&chips[2], 32, 16, 160, 120); run(&chips[7], 32, 16, 160, 120);
+    if (use_agp) return 0;
+    const unsigned tiny_chips[] = {0, 3, 7};
+    for (unsigned i = 0; i < 3; i++) {
+        run(&chips[tiny_chips[i]], 32, 0, 1, 1);
+        run(&chips[tiny_chips[i]], 16, 0, 2, 3);
+        run(&chips[tiny_chips[i]], 32, 0, 15, 7);
+    }
     puts("mesa nouveau -> Linux v3.3 nouveau DRM port: complete Mesa 7.11.2 nouveau_vieux on NV04-NV2x end to end PASS");
     return 0;
 }

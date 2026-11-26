@@ -2,7 +2,7 @@
  * fx-mesanv stage 2: the Linux v3.3 nouveau DRM port on the host model of
  * an NV04-NV2x adapter (nouveau_gpu_model.h), for the ten chipsets of the
  * family. Per chipset: the original module load (nouveau_load and
- * nouveau_card_init without display, VBIOS or power management), the owner
+ * nouveau_card_init including VBIOS and PM, without KMS display), the owner
  * reservation outside the heap, the display server's DRI2 buffers and 2D
  * channel, a client driving the original ioctl handlers through the copied
  * wire records (getparam, channel, objects, GEM, relocated push buffers,
@@ -10,7 +10,10 @@
  * fences, NV04/NV1x PGRAPH context switches, NV04 trapped methods), TTM
  * moves through M2MF, SWAP and PRESENT through the 2D engine (checked
  * pixel for pixel in the model's VRAM), refusals, and an unload that
- * returns every page and allocation. */
+ * returns every page and allocation. Additional modes force PCI-ROM fallback,
+ * execute the original INIT_COMPUTE_MEM scripts over an exclusive BAR1 lease,
+ * and refuse that lease. These are port-service model tests; the production
+ * nv2d owner does not supply the KMS whole-aperture lease. */
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
@@ -30,7 +33,36 @@
 static struct nvgm gpu;
 static long live_allocs;
 static unsigned bus_master;
-static int verbose, failed;
+static int verbose, failed, unposted, pci_rom, compute_mem, refuse_mem;
+static uint8_t rom_image[65536];
+static uint32_t rom_bytes;
+static unsigned rom_copies, bios_maps, bios_unmaps;
+static int mismatch_hang;
+static int rom_owner_fault;
+static int t_rom_copy(void *c, void *out, uint32_t capacity)
+{
+    (void)c;
+    rom_copies++;
+    if (rom_owner_fault) return -EIO;
+    if (!rom_bytes) return -ENODEV;
+    assert(rom_bytes <= capacity);
+    memcpy(out, rom_image, rom_bytes);
+    return (int)rom_bytes;
+}
+static void *t_bios_fb_map(void *c, uint32_t bytes)
+{
+    (void)c;
+    assert(bytes == gpu.vram_bytes && !gpu.pages_live);
+    bios_maps++;
+    return refuse_mem ? NULL : gpu.vram;
+}
+static void t_bios_fb_unmap(void *c, void *mapping, uint32_t bytes)
+{
+    (void)c;
+    assert(mapping == gpu.vram && bytes == gpu.vram_bytes);
+    bios_unmaps++;
+}
+static char fault_record[256];
 #define STAGE(s) do { if (verbose) fprintf(stderr, "== %s\n", s); } while (0)
 
 /* Live allocations with their call sites, printed if any survives an unload
@@ -84,11 +116,17 @@ static void *t_dma_alloc(void *c, uint32_t *bus) { (void)c; return nvgm_page_all
 static void t_dma_free(void *c, void *p, uint32_t bus) { (void)c; nvgm_page_free(&gpu, p, bus); }
 static int t_bus_master(void *c, int on) { (void)c; bus_master = (unsigned)on; return 0; }
 static void t_step(void *c) { (void)c; gpu.now_ns += 1000; nvgm_pump(&gpu); }
-static void t_log(void *c, const char *line) { (void)c; if (verbose) fprintf(stderr, "%s", line); }
+static void t_log(void *c, const char *line) {
+    (void)c;
+    if (mismatch_hang && strstr(line, "detected, owner says")) gpu.hung = 1;
+    if (strstr(line, "quarantine reason=")) snprintf(fault_record, sizeof(fault_record), "%s", line);
+    if (verbose) fprintf(stderr, "%s", line);
+}
 static const struct nv_mesa_io io = {
     .alloc = t_alloc, .free = t_free, .read = t_read, .write = t_write, .read8 = t_read8, .write8 = t_write8,
     .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free,
     .bus_master = t_bus_master, .step = t_step, .log = t_log,
+    .rom_copy = t_rom_copy, .bios_fb_map = t_bios_fb_map, .bios_fb_unmap = t_bios_fb_unmap,
 };
 
 /* One wire request: header + record, as cm_nouveau_wire_control sends it. */
@@ -234,6 +272,23 @@ static void run(const struct chip *chip)
     const uint32_t vram = chip->chipset < 0x10 ? 16u << 20 : 32u << 20;
     const uint32_t w = 160, h = 120, cpp = 4, pitch = 1024; /* scanout pitch of a 256-pixel-wide test mode */
     nvgm_init(&gpu, chip->chipset, chip->device, vram);
+    if (unposted) memset(gpu.crtc, 0, sizeof(gpu.crtc));
+    rom_bytes = rom_copies = bios_maps = bios_unmaps = 0;
+    uint8_t *rom = (uint8_t *)gpu.regs + 0x300000;
+    if (compute_mem) {
+        /* INIT_COMPUTE_MEM before the scratch write: original BIOS code
+         * destructively measures BAR1 before any channel/TTM page exists. */
+        memmove(rom + 0x101, rom + 0x100, 10);
+        rom[0x100] = 0x63;
+        unsigned sum = 0;
+        for (unsigned j = 0; j < 511; j++) sum += rom[j];
+        rom[511] = (uint8_t)-sum;
+    }
+    if (pci_rom) {
+        memcpy(rom_image, rom, sizeof(rom_image));
+        rom_bytes = 512;
+        memset(rom, 0, sizeof(rom_image)); /* force original PCI-ROM fallback */
+    }
     void *cookie = mmap(NULL, 16u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(cookie != MAP_FAILED);
     struct nv_mesa_config cfg = {.pci_device = (uint16_t)chip->device, .bar0 = 0xd0000000u, .bar1 = NVGM_BAR1,
@@ -244,13 +299,34 @@ static void run(const struct chip *chip)
      * through PRESENT. */
     for (uint32_t i = 0; i < (2u << 20); i++) gpu.vram[i] = (uint8_t)(i * 7 + 3);
     struct nv_mesa *nv = NULL;
+    assert(!nv_mesa_unload_ready());
     int e = nv_mesa_create(&io, &cfg, &nv);
+    if (refuse_mem) {
+        assert(e && !nv && bios_maps == 1 && !bios_unmaps);
+        assert(!live_allocs && !gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
+        munmap(cookie, 16u << 20); nvgm_free(&gpu);
+        printf("%s: destructive VBIOS mapping refused, no client/allocation/page/DMA remains PASS\n", chip->name);
+        return;
+    }
     if (e) { fprintf(stderr, "%s: create %d\n", chip->name, e); abort(); }
+    assert(nv_mesa_unload_ready() == -EBUSY);
+    long before_allocs = live_allocs;
+    unsigned before_pages = gpu.pages_live;
+    struct nv_mesa *second = (struct nv_mesa *)(uintptr_t)1;
+    assert(nv_mesa_create(&io, &cfg, &second) == -EBUSY && !second);
+    assert(live_allocs == before_allocs && gpu.pages_live == before_pages && bus_master);
+    assert(rom_copies == (pci_rom ? 1u : 0u));
+    assert(bios_maps == (compute_mem ? 1u : 0u) && bios_unmaps == bios_maps);
+    assert(gpu.regs[0x1100 / 4] == (unposted ? 0x1badb002u : 0));
     struct nv_mesa_stats st;
     nv_mesa_get_stats(nv, &st);
+    assert(st.boot_core_khz > 0 && st.boot_memory_khz > 0); /* original PM boot profile */
     assert(st.chipset == chip->chipset && st.vram_bytes == vram && st.fb_available == vram - (512u << 10));
     assert(bus_master == 1 && st.channels == 2); /* the kernel's and the server's */
-    for (uint32_t i = 0; i < (2u << 20); i++) if (gpu.vram[i] != (uint8_t)(i * 7 + 3)) { fprintf(stderr, "scanout byte %u touched\n", i); abort(); }
+    int32_t premature_admission = 0;
+    assert(control(nv, CM_NOUVEAU_ADMISSION, &premature_admission, sizeof(premature_admission)) == -EINVAL);
+    /* A reported success before any read-back cannot admit the device. */
+    for (uint32_t i = 0; !compute_mem && i < (2u << 20); i++) if (gpu.vram[i] != (uint8_t)(i * 7 + 3)) { fprintf(stderr, "scanout byte %u touched\n", i); abort(); }
 
     STAGE("getparam");
     /* GETPARAM through the original handler. */
@@ -442,7 +518,7 @@ static void run(const struct chip *chip)
     nv_mesa_get_stats(nv, &st);
     printf("%s: load ok, VRAM %u MiB (%u KiB for TTM), GART %u MiB; %llu ioctls (%llu refused), %llu pushbufs, "
            "%llu interrupts, %u PGRAPH context switches, %u PGRAPH software methods, %u PFIFO software methods, "
-           "%u M2MF copies (%u by TTM), %u blits, %u methods, scanout untouched outside PRESENT PASS\n",
+           "%u M2MF copies (%u by TTM), %u blits, %u methods, lease/present checks PASS\n",
            chip->name, st.vram_bytes >> 20, st.fb_available >> 10, st.gart_bytes >> 20,
            (unsigned long long)st.ioctls, (unsigned long long)st.refused, (unsigned long long)st.pushbufs,
            (unsigned long long)st.interrupts, gpu.ctx_switches, gpu.sw_traps, gpu.cache_errors, gpu.m2mf_copies,
@@ -453,6 +529,7 @@ static void run(const struct chip *chip)
     if (chip->chipset < 0x20) assert(gpu.ctx_switches >= 2);
     STAGE("destroy");
     assert(!nv_mesa_destroy(nv));
+    assert(!nv_mesa_unload_ready());
     assert(bus_master == 0);
     /* LeakSanitizer names any leftover at exit; the count fails the run. */
     if (live_allocs || gpu.pages_live) { fprintf(stderr, "%s: %ld allocations, %u pages left\n", chip->name, live_allocs, gpu.pages_live); failed = 1; live_allocs = 0; report_live(); }
@@ -462,6 +539,7 @@ static void run(const struct chip *chip)
 
 static void refusals(void)
 {
+    rom_bytes = 0;
     nvgm_init(&gpu, 0x11, 0x0110, 32u << 20);
     void *cookie = mmap(NULL, 16u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     struct nv_mesa_config cfg = {.pci_device = 0x0110, .bar0 = 0xd0000000u, .bar1 = NVGM_BAR1, .bar1_bytes = 32u << 20,
@@ -474,11 +552,85 @@ static void refusals(void)
     assert(nv_mesa_create(&io, &cfg, &nv) == -EINVAL && !nv);        /* unaligned scanout pitch */
     cfg.scanout_pitch = 256; cfg.vram_bytes = 64u << 20;
     assert(nv_mesa_create(&io, &cfg, &nv) == -ENODEV && !nv);        /* the owner's sizing disagrees with Linux */
+    cfg.vram_bytes = 32u << 20;
+    ((uint8_t *)gpu.regs)[0x300000] = 0; /* no PROM/PRAMIN signature */
+    assert(nv_mesa_create(&io, &cfg, &nv) == -ENODEV && !nv);
     if (live_allocs) { report_live(); failed = 1; live_allocs = 0; }
-    assert(!gpu.pages_live && !bus_master);
+    assert(!gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
     munmap(cookie, 16u << 20);
     nvgm_free(&gpu);
     puts("refusals: heap over instance memory, unaligned scanout pitch, VRAM sizing mismatch (loaded and unloaded); nothing left allocated PASS");
+}
+
+/* Each invocation models one boot. A failed adapter deliberately retains
+ * its DMA backing, rooted by the port, and refuses all future use. */
+static void fault_case(const struct chip *chip, const char *kind)
+{
+    nvgm_init(&gpu, chip->chipset, chip->device, 32u << 20);
+    void *cookie = mmap(NULL, 16u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(cookie != MAP_FAILED);
+    struct nv_mesa_config cfg = {.pci_device = chip->device, .bar0 = 0xd0000000u, .bar1 = NVGM_BAR1,
+        .bar1_bytes = 32u << 20, .vram_bytes = 32u << 20, .irq = 11, .mmio_cookie = (uintptr_t)cookie,
+        .heap = gpu.vram + (2u << 20), .heap_first = 2u << 20, .heap_bytes = 16u << 20,
+        .ram_budget = 64u << 20, .width = 64, .height = 64, .cpp = 4, .zcpp = 4, .scanout_pitch = 256};
+    struct nv_mesa *nv = NULL, *next = NULL;
+    int mismatch = !strcmp(kind, "mismatch");
+    if (!strcmp(kind, "rom")) {
+        /* Force original PCIROM fallback, with an uncertain owner cleanup.
+         * The original BIOS caller must not continue into usable 3D. */
+        memset((uint8_t *)gpu.regs + 0x300000, 0, 65536);
+        rom_owner_fault = 1;
+        assert(nv_mesa_create(&io, &cfg, &nv) == -EIO && !nv);
+        assert(strstr(fault_record, "rom_owner") && rom_copies && !bus_master);
+        assert(live_allocs > 0 && nv_mesa_unload_ready() == -EBUSY);
+        long allocations = live_allocs;
+        assert(nv_mesa_create(&io, &cfg, &nv) == -EIO && !nv && live_allocs == allocations);
+        printf("%s ROM: owner cleanup fault, DMA off, retained backing, unload/reload refused PASS\n", chip->name);
+        return;
+    }
+    if (mismatch) { cfg.vram_bytes *= 2; mismatch_hang = 1; }
+    if (!strcmp(kind, "init") || mismatch) {
+        gpu.hung = !mismatch;
+        assert(nv_mesa_create(&io, &cfg, &nv) == -EIO && !nv);
+        assert(strstr(fault_record, "fence_timeout") || strstr(fault_record, "bringup_fence"));
+        assert(!bus_master && live_allocs > 0 && gpu.pages_live > 0);
+        assert(nv_mesa_unload_ready() == -EBUSY);
+        long allocations = live_allocs; unsigned pages = gpu.pages_live;
+        assert(nv_mesa_create(&io, &cfg, &nv) == -EIO && !nv);
+        assert(live_allocs == allocations && gpu.pages_live == pages);
+        printf("%s %s: failed create/teardown contained, DMA off, backing retained, unload/reload refused PASS\n", chip->name, kind);
+        return;
+    }
+    assert(!nv_mesa_create(&io, &cfg, &nv));
+    uint64_t started = gpu.now_ns;
+    int closing = !strcmp(kind, "close");
+    if (!strcmp(kind, "hang") || closing) {
+        gpu.hung = 1;
+        /* First submission leaves a pending fence. Reusing its push buffer
+         * synchronously waits for that fence and must time out. */
+        assert(!nv_mesa_swap(nv));
+        assert((closing ? nv_mesa_destroy(nv) : nv_mesa_swap(nv)) == -EIO);
+        assert(gpu.now_ns - started >= 2998000000ull); /* jiffies rounds to ms */
+        assert(gpu.now_ns - started < 4000000000ull);
+    } else {
+        if (!strcmp(kind, "bus")) gpu.bus_fault = 1;
+        else { assert(!strcmp(kind, "dma")); gpu.pfifo_intr |= NV_PFIFO_INTR_DMA_PUSHER; }
+        assert(nv_mesa_poll(nv) == -EIO);
+    }
+    assert(strstr(fault_record, (!strcmp(kind, "hang") || closing) ? "fence_timeout" :
+                               !strcmp(kind, "bus") ? "bus_fault" : "dma_pusher"));
+    assert(!bus_master);
+    long allocations = live_allocs;
+    unsigned pages = gpu.pages_live;
+    assert(allocations > 0 && pages > 0);
+    assert(nv_mesa_unload_ready() == -EBUSY);
+    assert(nv_mesa_swap(nv) == -EIO && nv_mesa_present(nv) == -EIO);
+    assert(nv_mesa_control(nv, DRM_NOUVEAU_GETPARAM, NULL, 0) == -EIO);
+    assert(nv_mesa_destroy(nv) == -EIO);
+    assert(live_allocs == allocations && gpu.pages_live == pages);
+    assert(nv_mesa_create(&io, &cfg, &next) == -EIO && !next);
+    printf("%s %s: fault detected, DMA off, requests/reload refused, %ld allocations/%u pages retained for boot PASS\n",
+           chip->name, kind, allocations, pages);
 }
 
 /* Watchdog: a wait that never ends prints where it spins, then fails. */
@@ -495,7 +647,17 @@ int main(int argc, char **argv)
     (void)argv;
     signal(SIGALRM, watchdog);
     alarm(240);
-    verbose = argc > 1;
+    if (argc == 4 && !strcmp(argv[1], "--fault")) {
+        unsigned index = (unsigned)strtoul(argv[2], NULL, 10);
+        assert(index < sizeof(chips) / sizeof(chips[0]));
+        fault_case(&chips[index], argv[3]);
+        return 0;
+    }
+    pci_rom = argc == 2 && !strcmp(argv[1], "--pci-rom");
+    refuse_mem = argc == 2 && !strcmp(argv[1], "--refuse-mem");
+    compute_mem = refuse_mem || (argc == 2 && !strcmp(argv[1], "--compute-mem"));
+    unposted = compute_mem || (argc == 2 && !strcmp(argv[1], "--unposted"));
+    verbose = getenv("NV_VERBOSE") != NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) run(&chips[i]);
     refusals();
