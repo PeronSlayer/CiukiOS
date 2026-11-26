@@ -64,6 +64,16 @@ are gone), and a 24-byte leak per pre-R500 context
 `r300_destroy_context` never frees; suppressed by name in
 `tests/host/test_gallium_r300.py`).
 
+fx-r300 Round 9 (2026-11-26), glue only: the extra ACCEL_WORKING2 screen
+gate in `sdk/gallium/r300.c` is removed (D-G3); the DDX keeps its upstream
+check. `cg_drm_open` already owns its display copy (D-G6), so r300's redundant
+copy is removed. The frontend correction, the leak suppression above and
+the global present lock are retained (D-G1/G2/G9). No upstream byte or new
+Mesa patch changed. D-G7/G8's asynchronous VRAM-back-buffer/DDX copy path
+still requires the integration's unified server; current waits remain until
+that reservation-aware path can replace them. D-G5's single libdrm tree is
+on the integration branch and has not been copied into another local tree.
+
 Round 3 (2026-11-25): the lane's thin libdrm personality (`sdk/gallium/drm_thin.[ch]`) is
 removed; `sdk/gallium/r300.c` opens its device through fx-gpuplat's `libdrm.c`/`cg_drm.h`, and
 the radeon winsys maps buffer objects through it (the forced include above). No vendored byte
@@ -142,4 +152,3 @@ so the result is unchanged for every index a program reads
 (`t->inputMapping[attr]` with `attr` below the caller's bound). The
 `UNIT_SANITIZE` entry of round 2 is gone. This deviation from the wording of
 S11.13 is reported to the lead (fx-svga round 3 report).
-

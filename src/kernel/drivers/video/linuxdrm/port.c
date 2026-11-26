@@ -828,7 +828,9 @@ static void run_deferred(int at_wait);
 void ldrm_wait_step(void)
 {
     if (ldrm.in_irq) BUG();      /* "scheduling while atomic": a handler never waits */
-    if (ldrm.platform && ldrm.platform->step) ldrm.platform->step(ldrm.platform->ctx);
+    struct linuxdrm_device *dev = ldrm.frame ? ldrm.frame->device : ldrm.bound;
+    if (dev && dev->owner.step) dev->owner.step(dev->owner.step_ctx);
+    else if (ldrm.platform && ldrm.platform->step) ldrm.platform->step(ldrm.platform->ctx);
     ldrm_irq_poll();             /* round 3: polled handlers, retried detaches (irq.c) */
     if (!ldrm.rcu_nesting && only_sleeping_locks()) run_deferred(1);
 }

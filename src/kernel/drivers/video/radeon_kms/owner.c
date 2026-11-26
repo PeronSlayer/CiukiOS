@@ -58,6 +58,7 @@ static struct {
     struct radeon_kms_params params;
     unsigned int family, flags;
     unsigned int saved[SAVED];
+    unsigned int saved_mc;
     int bound;
     int depth;        /* nested enter of one 3D session (the CS section inside radeon2d's) */
     int section;      /* radeon2d's presenter section is held */
@@ -184,12 +185,25 @@ static void p_fault(void *ctx, const char *what, const char *file, int line)
 static void save_2d(void)
 {
     for (unsigned i = 0; i < SAVED; i++) o.saved[i] = o.host.read(o.host.ctx, saved_2d[i]);
+    o.saved_mc = o.host.read(o.host.ctx, MC_FB_LOCATION);
 }
 
 /* radeon2d's 2D context back and its engine proved idle; 0 or LOST. */
 static int restore_2d(const char *why)
 {
     if (!o.host.valid(o.host.ctx)) { lose("lent_mapping_invalid"); return -5; }
+    unsigned int mc = o.host.read(o.host.ctx, MC_FB_LOCATION);
+    if (mc != o.saved_mc) {
+        if (mc == 0xffffffffu || !o.host.mc_relocated || o.host.mc_relocated(o.host.ctx, mc)) {
+            lose("mc_relocation_unproved"); return -5;
+        }
+        /* DEFAULT/DST/SRC_PITCH_OFFSET: bits 21:0 are the byte address
+         * divided by 1024. Preserve each surface's offset and pitch. */
+        unsigned int delta = ((mc << 16) - (o.saved_mc << 16)) >> 10;
+        for (unsigned i = 0; i < 3; i++)
+            o.saved[i] = (o.saved[i] & 0xffc00000u) | ((o.saved[i] + delta) & 0x003fffffu);
+        o.saved_mc = mc;
+    }
     for (unsigned i = 0; i < SAVED; i++) o.host.write(o.host.ctx, saved_2d[i], o.saved[i]);
     if (o.host.idle(o.host.ctx)) { lose(why); return -5; }
     return 0;
@@ -237,12 +251,11 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host)
     o.reason = 0;
     o.state = RADEON_KMS_IDLE;
     if (!o.host.valid(o.host.ctx)) return -19;
-    /* r300_mc_init places VRAM at BAR0 (radeon_vram_location with
-     * base = mc.aper_base) and r300_mc_program rewrites MC_FB_LOCATION: admit
-     * only a BIOS layout with the same start, so the live scanout never moves. */
+    /* D8: upstream r300_mc_program relocates VRAM and r100_mc_resume
+     * adjusts the display addresses. The 2D base is rebased at restore. */
     unsigned int fb = o.host.read(o.host.ctx, MC_FB_LOCATION);
-    if (fb == 0xffffffffu || (unsigned long long)(fb & 0xffffu) << 16 != o.host.aperture_base) {
-        o.reason = "fb_location_not_aperture";
+    if (fb == 0xffffffffu) {
+        o.reason = "mc_unreadable";
         return -19;
     }
     /* Round 6 (design 14.2): r300_mc_program (r300.c 1350-1352) also writes
@@ -251,9 +264,8 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host)
      * it reads 0) (r100.c 2790-2816 r100_vram_init_sizes; the DDX programs
      * the same, radeon_driver.c 1441-1448), limited to the BAR0 length when
      * it would pass 4 GiB (radeon_device.c 572-576 radeon_vram_location).
-     * radeon2d's idle proof refuses an MC_FB_LOCATION that is not the one it
-     * was admitted with (radeon2d/engine.c idle_proof): a BIOS top the module
-     * would change is refused here, before anything is touched. */
+     * D8 permits a changed top too; restore_2d updates the owner's record
+     * before its idle proof. Refuse unreadable size registers only. */
     {
         unsigned int aper = o.host.read(o.host.ctx, CONFIG_APER_SIZE), mem = o.host.read(o.host.ctx, CONFIG_MEMSIZE);
         if (aper == 0xffffffffu || mem == 0xffffffffu) { o.reason = "mc_unreadable"; return -19; }
@@ -261,8 +273,7 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host)
         unsigned long long real = mem ? mem : 8ull << 20;
         if (real > size) size = real;
         if (size > 0x100000000ull - o.host.aperture_base) size = o.host.aperture_bytes;
-        unsigned int top = (unsigned int)(((o.host.aperture_base + size - 1) >> 16) & 0xffffu);
-        if (!size || (fb >> 16) != top) { o.reason = "mc_top_moves"; return -19; }
+        if (!size) { o.reason = "mc_unreadable"; return -19; }
     }
     /* Finding 4: the TTM VRAM manager covers the owner's 3D heap only
      * (gpu-platform-complete.md 4.4, 12.2): no heap, no 3D owner. */

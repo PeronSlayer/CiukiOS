@@ -224,3 +224,27 @@ No upstream byte changed; no new interposition. CiukiOS glue only
   platform's AGP seam) are CiukiOS code in `src/kernel/core/vmm.c` and
   `src/kernel/drivers/video/linuxdrm/`, no Linux file
   (gpu-platform-complete.md section 15, round 8 note).
+
+## Round 9 (2026-11-26)
+
+No upstream byte, source pin or link switch changed. The native owner now
+accepts upstream MC relocation, rebases its saved 2D pitch/offsets and
+updates radeon2d's base before the idle proof. Firmware scratch restoration
+at unload/firmware stop remains the existing path. The stolen VGA object
+and 30 s GEM wait remain upstream's. LOST calls the shared owner-quarantine
+API. The shared adapter opens a render minor for DRIVER_RENDER modules;
+the module records its progress callback in the per-owner step fields.
+USERPTR dispatch now reaches upstream argument validation/notifier refusal
+instead of returning the CiukiOS EOPNOTSUPP blanket refusal. Full USERPTR
+still needs the integration's user-memory hooks and the upstream
+radeon_mn unit; no dummy pinning/notifier success is supplied.
+
+The module's owner has a separate durable AGP bring-up attempt, raw marker
+key `agp-r300kms`, before the first bridge access. A previous unfinished
+attempt chooses agpmode -1 (3D retained), commits agp=0 while preserving
+other display3d settings, then clears the AGP record. Its overlapping D23
+load record is retired so that the AGP failure does not also disable 3D.
+An unavailable marker store chooses PCI GART. The boot setting now accepts
+agp=auto|0|1 (auto -> agpmode 0 for this family); legacy families retain
+their previous automatic policy. Successful/bounded bring-up ends the
+AGP attempt; LOST retains it. No change to the upstream AGP retry logic.

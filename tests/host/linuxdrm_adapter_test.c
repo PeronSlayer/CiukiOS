@@ -111,14 +111,14 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     char got[16] = {0};
     CHECK(!ciuki_u_read(NULL, &v, va, sizeof(v)) && !ciuki_u_read(NULL, got, name, 9));
     CHECK(v.version_major == 1 && !strcmp(got, "ciukitest"));
-    /* A GEM object created through the framework; the client's file is the
-     * device's master (first primary open). */
+    /* DRIVER_RENDER clients use the render minor, including the first
+     * client. Mode/master ioctls must remain inaccessible. */
     uint32_t ca = 0x100f1000u;
     struct drm_ciukitest_create c = { .size = 4096 };
     CHECK(!ciuki_u_write(NULL, ca, &c, sizeof(c)));
     CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_CREATE, ca, &fb, &out) == 0 && out == sizeof(c));
     CHECK(!ciuki_u_read(NULL, &c, ca, sizeof(c)) && c.handle && ciuki_test_objects == 1);
-    CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_MASTER, 0, &fb, &out) == 0 && out == 0);
+    CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_MASTER, 0, &fb, &out) == -EACCES && out == 0);
     /* Refusals: data ranges, flags, inline CONTROL, UPLOAD. */
     struct drm_control_ref r = { .user = &(struct drm_user_copy){ NULL, ciuki_u_read, ciuki_u_write },
                                  .record_bytes = sizeof(struct ciuki_drm_ioctl_ref) };

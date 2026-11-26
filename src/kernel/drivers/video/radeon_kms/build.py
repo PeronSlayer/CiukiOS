@@ -101,7 +101,7 @@ UNIT_DEFINES = {
 #  - not_admitted: paths that are not admitted (round 2): the display path
 #    of decision D4 (modeset, connectors, encoders, I2C, backlight, vblank,
 #    fbdev), power-management clock changes, the module's self-test options
-#    and the GEM_USERPTR helpers (refused at dispatch: no MMU notifier);
+#    and the GEM_USERPTR helpers (upstream refuses registration without an MMU notifier);
 #    bound to ciuki_radeon_kms_not_admitted.
 #  - shared: the names the shared Linux DRM layer defines (its combined
 #    object's renamed globals, scripts/linuxdrm_combine.py library_symbols,

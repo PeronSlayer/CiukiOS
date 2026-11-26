@@ -403,7 +403,12 @@ static void cursors(void)
         CHECK(engine.ops.cursor_show(&engine,true)==-EINVAL);
         struct accel_cursor shape={.foreground=swdib_pack(&device,0xffffff),.background=0};
         shape.mask[0]=0xc1000001u; shape.image[0]=0x81ffffffu;
+        /* Round 9: pointer uploads must not wait for a retained CP claim. */
+        model.busy=true; model.fifo_full=true; model.regs[CP_CSQ_CNTL/4]=1;
+        unsigned before_delays=model.delays;
         CHECK(!engine.ops.cursor_set(&engine,&shape) && engine.cursor_loaded && engine.cursor_hidden);
+        CHECK(!engine.quarantined && model.delays==before_delays && model.regs[CP_CSQ_CNTL/4]==1);
+        model.busy=model.fifo_full=false; model.regs[CP_CSQ_CNTL/4]=0;
         CHECK(engine.cursor[0]==0x3e && engine.cursor[8]==0x81 && engine.cursor[3]==0xfe && engine.cursor[11]==1);
         CHECK(engine.cursor[4]==0xff && engine.cursor[12]==0 && engine.cursor[32*16]==0xff);
         CHECK(model.regs[CUR_CLR1/4]==0xffffff && !model.regs[CUR_CLR0/4]);

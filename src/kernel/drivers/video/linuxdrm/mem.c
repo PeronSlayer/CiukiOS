@@ -447,15 +447,20 @@ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
 {
     const struct linuxdrm_device *d = owner_device();
     const struct linuxdrm_platform *p = ldrm.platform;
-    if (!d || !size) return NULL;
-    for (unsigned b = 0; b < 6; b++) {
-        u64 base = d->owner.bar[b], end = base + d->owner.bar_bytes[b];
-        if (!d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
+    if (!d || !size || (u64)addr + size < (u64)addr) return NULL;
+    for (unsigned b = 0; b <= 6; b++) {
+        bool aperture = b == 6;
+        u64 base = aperture ? 0 : d->owner.bar[b];
+        if (aperture) {
+            if (!ldrm_agp_aperture(addr, size)) continue;
+        } else if (!d->owner.bar_bytes[b] || addr < base ||
+                   (u64)addr + size > base + d->owner.bar_bytes[b]) continue;
         /* A BAR the owner does not map whole is mapped on demand, only the
          * range asked for, as Linux ioremap does: by the owner (linuxdrm.h
          * io_map, fx-r300 round 7), else by the platform's freeable ioremap
          * (fx-r300 round 8, lead decision D24). */
-        unsigned maker = d->owner.bar_map[b] ? LDRM_IOMAP_BAR
+        unsigned maker = aperture ? (p && p->ioremap && p->iounmap ? LDRM_IOMAP_PLATFORM : ~0u)
+                     : d->owner.bar_map[b] ? LDRM_IOMAP_BAR
                      : d->owner.io_map && d->owner.io_unmap ? LDRM_IOMAP_OWNER
                      : p && p->ioremap && p->iounmap ? LDRM_IOMAP_PLATFORM : ~0u;
         if (maker == ~0u || (maker != LDRM_IOMAP_BAR && size > UINT32_MAX)) continue;

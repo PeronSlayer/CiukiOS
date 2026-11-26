@@ -127,7 +127,8 @@ struct linuxdrm_platform {
      * ioremap gave/took. The layer calls them only for a range inside one of
      * the owner's BARs that the owner neither maps whole (bar_map) nor maps
      * itself (io_map), thread context, never with interrupts disabled. NULL:
-     * such ranges are refused as before. */
+     * such ranges are refused as before. Round 9 also maps an acquired AGP
+     * bridge's reported aperture here (cant_use_aperture=0, Linux x86). */
     void *(*ioremap)(void *ctx, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied);
     void (*iounmap)(void *ctx, void *mapping, uint32_t bytes);
 };
@@ -220,6 +221,10 @@ struct linuxdrm_owner {
     void *io_ctx;
     void *(*io_map)(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, int caching);
     void (*io_unmap)(void *ctx, void *address, uint32_t bytes);
+    /* Per-device progress, thread context. The platform step remains the
+     * fallback for owners predating this field. No layer re-entry. */
+    void (*step)(void *ctx);
+    void *step_ctx;
 };
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2

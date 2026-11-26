@@ -178,6 +178,13 @@ static int g_marker(void *ctx, bool clear, bool *previous)
     if (previous) *previous = p != 0;
     return e;
 }
+static int g_agp_marker(void *ctx, bool clear, bool *previous)
+{
+    (void)ctx;
+    int p = 0, e = env->agp_marker(env->ctx, clear, &p);
+    if (previous) *previous = p != 0;
+    return e;
+}
 static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
 {
     (void)ctx;
@@ -222,7 +229,8 @@ void rkb_configure(const struct rkb_env *e)
         .heap_end = e->heap_end, .config = e->config, .rom = e->rom, .rom_release = e->rom_release,
         .write8 = e->write8, .copy_from_user = e->copy_from_user, .copy_to_user = e->copy_to_user,
         .services = e->services, .vram_hold = e->vram_hold ? vram_hold : NULL,
-        .vram_release = e->vram_hold ? vram_release : NULL, .marker = e->marker ? g_marker : NULL};
+        .vram_release = e->vram_hold ? vram_release : NULL, .marker = e->marker ? g_marker : NULL,
+        .agp_mode = e->agp_mode, .agp_marker = e->agp_marker ? g_agp_marker : NULL, .agp_fallback = e->agp_fallback};
     if (!hold.held) {   /* a new boot of the test: the window is reserved again */
         hold = (struct radeon_kms_vram_hold){.handle = -1};
         memset(&vc, 0, sizeof(vc));

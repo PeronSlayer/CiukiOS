@@ -106,7 +106,8 @@ int ldrm_irq_frame(struct linuxdrm_device *dev, int (*fn)(void *), void *arg)
 static void thread_work_fn(struct work_struct *w)
 {
     struct ldrm_irq_action *a = container_of(w, struct ldrm_irq_action, thread_work);
-    if (a->used && !a->freed && a->thread_fn) a->thread_fn((int)a->irq, a->dev_id);
+    if (a->used && !a->freed && !a->disabled && a->device && !a->device->quarantined &&
+        !a->device->owner_lost && a->thread_fn) a->thread_fn((int)a->irq, a->dev_id);
 }
 
 static int run_handler(void *arg)

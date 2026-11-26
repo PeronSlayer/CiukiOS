@@ -140,6 +140,7 @@ void ldrm_mem_stats(struct linuxdrm_stats *);
  * owner BAR frame: VRAM). */
 int ldrm_pfn_caching(unsigned long pfn, int *caching);
 void ldrm_mem_unbind_check(void);
+int ldrm_agp_aperture(u64 address, size_t bytes);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);
 void ldrm_firmware_stats(struct linuxdrm_stats *);

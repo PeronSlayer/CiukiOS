@@ -30,7 +30,7 @@
  *    runtime-PM parts (decision D4), .open wrapped to learn the client's
  *    drm_file, .lastclose dropped (fbdev is not built), and .fops a copy of
  *    radeon_driver_kms_fops whose unlocked_ioctl wraps radeon_drm_ioctl
- *    with the GEM_USERPTR refusal, the decision D7 reset policy, the D3
+ *    with the decision D7 reset policy, the D3
  *    revoke at GEM_CLOSE (round 7: no private request: the adapter answers
  *    type 'C'; a CS that wrote the scanout object is waited for);
  *  - clients open the render minor (DRIVER_RENDER): every ioctl the Mesa
@@ -458,9 +458,10 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
      * MAP/UNMAP/PRESENT of abi.h are the adapter's (fx-gpuplat round 5,
      * gpu-platform-complete.md 14.1) and never reach the module. */
     if (_IOC_TYPE(cmd) != DRM_IOCTL_BASE) return -ENOTTY;
-    /* GEM_USERPTR needs an MMU notifier (CONFIG_MMU_NOTIFIER is not built):
-     * refused before upstream would create a half-backed object. */
-    if (cmd == DRM_IOCTL_RADEON_GEM_USERPTR) return -EOPNOTSUPP;
+    /* D-G4: use upstream validation and its notifier registration. Without
+     * CONFIG_MMU_NOTIFIER, radeon_mn_register returns -ENODEV before a
+     * valid writable object can be published; the winsys probe gets Linux's
+     * -EACCES. Never claim that a user-memory object has backing it lacks. */
     /* gpu-platform-complete.md 4.3 (decision D3): a client's CPU mappings
      * of an object end with its handle. Upstream drm_gem_handle_delete keeps
      * an mmap alive (the vma holds the object); CiukiOS closes them first. */
@@ -867,6 +868,7 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
         .subsystem_vendor = (u16)id->subsystem_vendor, .subsystem_device = (u16)id->subsystem_device,
         .vram_first = (u32)heap_first, .vram_bytes = (u32)(heap_end - heap_first),
         .ram_budget = (u32)dev.params.tt_pool_bytes,
+        .step = services->step, .step_ctx = services->ctx,
     };
     for (int i = 0; i < 3; i++) { o.bar[i] = (u32)id->bar[i]; o.bar_bytes[i] = (u32)id->bar_bytes[i]; }
     /* The owner's CPU mappings (the layer's ioremap returns them): the VRAM
@@ -1151,6 +1153,7 @@ void radeon_kms_lost(void)
     /* Every later request is refused (GEM_CLOSE still releases); the owner
      * already knows, so no fault report. */
     if (!dev.quarantined) dev.quarantined = "device lost";
+    if (dev.ld) (void)linuxdrm_quarantine_by_owner(dev.ld, dev.quarantined);
 }
 
 /* ---- clients ------------------------------------------------------------------- */

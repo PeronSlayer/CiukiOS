@@ -2517,3 +2517,20 @@ configuration the upstream way (14.1), unchanged.
 | VRAM client mappings | host end-to-end model | fx-nv30's Mesa tier through the adapter; an R300/NV3x board |
 | Owner quarantine (D20) | host model | fx-r300's LOST path adopting it |
 | fx-nv30 PCI vocabulary | steps in 16.6 | its merge |
+
+### 16.12 fx-r300 Round 9 amendments (2026-11-26)
+
+Listed layer glue changes, pending integration with the newer layer:
+`linuxdrm_owner.step/step_ctx` carry per-device progress (the platform step
+is the compatibility fallback). The common adapter requests a render minor
+for DRIVER_RENDER drivers and keeps primary for other drivers. Queued IRQ
+thread work checks owner loss, quarantine and disable/free before dispatch.
+The R300 LOST path now calls `linuxdrm_quarantine_by_owner` (D20).
+
+The kernel AGP seam now reports x86's `cant_use_aperture=0`. Only an
+acquired bridge's reported aperture is admitted by `ldrm_agp_aperture`;
+`ldrm_ioremap` maps it through the platform's freeable ioremap (not a BAR
+owner's callback), rejecting cached requests and crossing ranges. Existing
+map records retain the platform provenance for iounmap. The family contract
+section 17 records research and the remaining full IRQ-thread service,
+USERPTR and unified DDX presentation dependencies. No upstream byte changed.
