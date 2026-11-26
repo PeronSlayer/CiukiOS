@@ -233,3 +233,69 @@ original 0.125 Y offset is accepted at the clip boundary. Exact silicon edge
 rules, textured/depth rendering, other Blade variants, full DRI/DDX binding,
 trusted kernel ownership/verifier and native/PE/WGL packaging remain open.
 See `docs/design/gpu-historical-ports.md` for sources and the precise boundary.
+
+## Round 11: owner-authorized CiukiOS fallback and primitive additions
+
+Original archive/exposed source bytes remain unchanged. Checked build-copy
+adaptations and new private CiukiOS files implement the following:
+
+- `trident_probe.c`: new `application_primitive` and
+  `gpuhist_trident_application_quad`; the existing
+  `gpuhist_trident_application_triangle` delegates to the former. Two checked
+  triangle packets replace the original experimental quad body in the build
+  copy, using Mesa's `(a,b,d),(b,c,d)` split and last-vertex flat colour.
+  Reserve both before publishing either. Keep the original debug emitter.
+- `trident_render.c`: the existing `gpuhist_trident_i1_packet` additionally
+  enforces the VT8601A p.110 setup-engine extent/attribute-delta limits.
+  Primitives beyond them go to the original Mesa raster fallback, without
+  publishing a hardware packet. No new XP/other Blade register definitions.
+- `trident_span.c`: **every function is a CiukiOS addition**: `refuse`,
+  `begin`, `end`, `make_view`, `pixel`, `store`, `load`, `transfer`,
+  `get_row`, `get_values`, `put_row`, `put_rgb`, `put_mono_row`, `put_values`,
+  `put_mono_values`, `gpuhist_trident_span_functions`,
+  `gpuhist_trident_span_init`, `gpuhist_trident_select_pipeline`,
+  `gpuhist_trident_swap`. These implement checked framebuffer transport,
+  format packing, original Mesa pipeline routing and a bounded CPU swap;
+  none implements a replacement software point/line/triangle rasterizer.
+  Register sources remain the Round 10 sources. CPU callback contracts and
+  flat/fragment semantics follow matching Mesa drirenderbuffer/mtypes/swrast
+  sources and OpenGL 1.5 sections 2.14.7,3,4.3; see the design document links.
+- `trident_span.h`: private owner CPU-access hooks/error record. Missing
+  hooks refuse access; the actual display owner must supply flush, bounded
+  idle, authenticated map/clip pinning and release. No runtime owner or D5
+  implementation is supplied by this interface. The build-copy context
+  embeds it. No installed SDK or public ABI header changes.
+- `trident_context.c` build copy: bind all four disabled span-initializer
+  sites; use the depth format's actual 2/4-byte storage width independently
+  of screen colour format; install Mesa's own clear/read/draw/copy/bitmap/
+  accum functions and route swap to the checked CPU helper. Preserve all
+  original allocation/error/destructor paths. The old hardware clear/swap
+  units remain compiled but are not the registered callbacks.
+- `trident_tris.c` build copy: select the whole Mesa swsetup pipeline for
+  point/line primitives and unsupported fragment/raster/clip state before
+  traversal; restore NDC requirements on both paths. Hardware colour quads
+  use the new checked splitter. Original empty point/line functions remain
+  byte-identical upstream and cannot be selected by the admitted fast path.
+- Matching core `swrast_setup/ss_context.c` build copy: use standard
+  `offsetof(SWvertex, MEMBER)` for its existing attribute offsets, replacing
+  the null-pointer-member/subtraction idiom caught by nonrecovering UBSan.
+  Keep every attribute, code path and sanitizer enabled.
+
+These are private host renderer/fallback additions. Software texture/depth
+rendering does not qualify hardware texture/depth acceleration. Runtime DRI,
+full verifiers, other Blade engines, native/PE/WGL and image inclusion remain
+open. `nm` still audits every compiled external definition and cross-library
+collision, including source units included once through private wrappers.
+- Matching core `swrast/s_blend.c` build copy: the existing `DIV255`
+  macro multiplies `divtemp` by 256 instead of left-shifting a possibly
+  negative channel difference. Input magnitude is at most 255*255, so the
+  signed multiplication fits. Retain the original rounding and blend logic.
+- `trident_context.c` build copy installs `_tnl_default_pipeline` rather
+  than the incomplete local list: the original Mesa fog-coordinate, point
+  attenuation and vertex-program stages join the already retained stages.
+  All stage allocations remain checked by the original pipeline installer
+  and the host constructor-failure sweep; no new transform stage is written.
+- A sticky failed CPU-owner entry also refuses later application packets in
+  `application_primitive`; a subsequent state switch cannot resume copied
+  submission while that error remains. Runtime revoke/quarantine is still
+  the production owner's responsibility.

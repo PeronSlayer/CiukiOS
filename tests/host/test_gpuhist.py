@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """fx-gpuhist source recovery, whole-driver compilation and primitive gate.
 
-No H1, image, guest, network or environment sanitizer override. The executable
-test covers a real ViRGE GL colour triangle, not a runtime GPU owner or WGL.
+No H1, image, guest, network or environment sanitizer override. Executables
+cover real ViRGE/Trident GL primitives and Mesa fallbacks, not a runtime GPU
+owner or WGL.
 """
 from pathlib import Path
 import hashlib
@@ -74,7 +75,7 @@ class HistoricalGPU(unittest.TestCase):
                             '-c', str(ROOT / 'sdk/mesa-historical/s3v_transport.c'),
                             '-o', str(out / 's3v-transport-i386.o')], check=True)
             print('Private ViRGE transport/extent guards i386 object compile PASS', flush=True)
-            for name in ('trident_render.c', 'trident_probe.c'):
+            for name in ('trident_render.c', 'trident_probe.c', 'trident_span.c'):
                 subprocess.run(['clang', *RECIPE['flags'](mesa), '-m32',
                                 '-I', str(mesa / 'src/mesa/drivers/dri/trident'),
                                 '-c', str(ROOT / 'sdk/mesa-historical' / name),

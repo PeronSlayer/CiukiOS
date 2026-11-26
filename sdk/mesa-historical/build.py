@@ -338,17 +338,43 @@ extern unsigned int gpuhist_trident_read(unsigned char *, unsigned int);
 
 def patch_trident_renderer(mesa):
     """Owner-authorized CiukiOS renderer additions, never vendor edits."""
+    path = mesa / 'src/mesa/swrast_setup/ss_context.c'
+    data = path.read_text()
+    old = '#define SWOffset(MEMBER) (((char *)&(SWZ->MEMBER)) - ((char *)SWZ))'
+    assert data.count(old) == 1
+    path.write_text(data.replace(old, '#include <stddef.h>\n'
+        '#define SWOffset(MEMBER) offsetof(SWvertex, MEMBER)'))
+    path = mesa / 'src/mesa/swrast/s_blend.c'
+    data = path.read_text()
+    old = '((divtemp << 8) + divtemp + 256)'
+    assert data.count(old) == 1
+    # Input magnitude is at most 255*255. Multiplication fits signed GLint
+    # and retains the original negative-channel rounding without shift UB.
+    path.write_text(data.replace(old, '((divtemp * 256) + divtemp + 256)'))
     path = mesa / 'src/mesa/drivers/dri/trident/trident_tris.c'
     data = path.read_text()
     marker = '#include "trident_context.h"'
     assert data.count(marker) == 1
     data = data.replace(marker, marker + '\n#include "trident_render.h"\n'
+        '#include "trident_span.h"\n'
         'static void gpuhist_trident_application_triangle(tridentContextPtr,\n'
-        ' const tridentVertex *, const tridentVertex *, const tridentVertex *);')
+        ' const tridentVertex *, const tridentVertex *, const tridentVertex *);\n'
+        'static void gpuhist_trident_application_quad(tridentContextPtr,\n'
+        ' const tridentVertex *, const tridentVertex *, const tridentVertex *,\n'
+        ' const tridentVertex *);')
     marker = ('\t\t\t\t const tridentVertex *v2 )\n{\n}')
     assert data.count(marker) == 1, 'original empty Trident triangle changed'
     data = data.replace(marker, marker[:-1] +
         '   gpuhist_trident_application_triangle(tmesa, v0, v1, v2);\n}')
+    start = data.index('   GLuint vertsize = tmesa->vertex_size;',
+                       data.index('static INLINE void trident_draw_quad('))
+    stop = data.index('\n/***********************************************************************\n'
+                      ' *                    Rasterization fallback helpers', start)
+    data = data[:start] + ('   gpuhist_trident_application_quad(tmesa, v0, v1, v2, v3);\n}\n' +
+                          data[stop:])
+    marker = '   if ( tmesa->new_state )'
+    assert data.count(marker) == 1
+    data = data.replace(marker, '   gpuhist_trident_select_pipeline(ctx);\n\n' + marker)
     path.write_text(data)
     # The shared template initializes format/size, never stride. Its tiny
     # emitter packs four DWORDs contiguously (and ignores its stride arg).
@@ -364,6 +390,34 @@ def patch_trident_renderer(mesa):
     path.write_text(data.replace(marker,
         '   tmesa->vertex_size = setup_tab[ind].vertex_size;\n'
         '   tmesa->vertex_stride_shift = setup_tab[ind].vertex_size == 4 ? 4 : 6;\n' + marker))
+    path = mesa / 'src/mesa/drivers/dri/trident/trident_context.h'
+    data = path.read_text()
+    marker = 'struct trident_context {'
+    assert data.count(marker) == 1
+    path.write_text(data.replace(marker, '#include "trident_span.h"\n' + marker +
+        '\n    struct gpuhist_trident_cpu_access gpuhist_cpu;'))
+    path = mesa / 'src/mesa/drivers/dri/trident/trident_context.c'
+    data = path.read_text()
+    # The four upstream attachment sites are still allocated by Mesa, with
+    # failure checks applied above. Restore each disabled callback binding.
+    for name in ('frontRb', 'backRb', 'depthRb'):
+        old = '         /*\n         tridentSetSpanFunctions(' + name + ', mesaVis);\n         */'
+        assert data.count(old) == (2 if name == 'depthRb' else 1)
+        data = data.replace(old, '         gpuhist_trident_span_functions(' + name + ', mesaVis);')
+    for bits, cpp in ((16, 2), (24, 4)):
+        old = 'driNewRenderbuffer(GL_DEPTH_COMPONENT' + str(bits) + ', NULL, screen->cpp,'
+        assert data.count(old) == 1
+        data = data.replace(old, old.replace('screen->cpp', str(cpp)))
+    marker = '   tridentDDInitStateFuncs( ctx );'
+    assert data.count(marker) == 1
+    data = data.replace(marker, marker + '\n   gpuhist_trident_span_init(ctx);')
+    marker = '_tnl_install_pipeline( ctx, trident_pipeline )'
+    assert data.count(marker) == 1
+    data = data.replace(marker, '_tnl_install_pipeline( ctx, _tnl_default_pipeline )')
+    marker = '         tridentCopyBuffer( dPriv );'
+    assert data.count(marker) == 1
+    data = data.replace(marker, '         gpuhist_trident_swap(dPriv);')
+    path.write_text(data)
 
 
 def patch_drawable_lifetime(mesa):
@@ -797,11 +851,11 @@ def build(out, mesa, family):
     directory = mesa / 'src/mesa/drivers/dri' / family
     originals = driver_sources(mesa, family)
     sources = originals + ([HERE / 's3v_transport.c', HERE / 's3v_records.c']
-                           if family == 's3v' else [HERE / 'trident_render.c'])
+                           if family == 's3v' else [HERE / 'trident_render.c', HERE / 'trident_span.c'])
     for source in sources:
         original = source
         extra = ['-I', str(directory)]
-        if source.name == 'trident_render.c':
+        if source.name in ('trident_render.c', 'trident_span.c'):
             extra += ['-Wall', '-Wextra', '-Werror']
         if source.name == family + '_tris.c':
             source = HERE / (family + '_probe.c')

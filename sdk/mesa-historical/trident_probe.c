@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Compile the complete original unit once. The checked build copy binds its
- * missing triangle slot to a CiukiOS addition; DrawTriangle stays separate. */
+ * missing triangle and experimental quad slots to CiukiOS additions;
+ * DrawTriangle stays separate. */
 #include "probe.h"
 #include <errno.h>
 #include <string.h>
@@ -9,25 +10,29 @@
 #include "trident_tris.c"
 
 /* CiukiOS addition: Mesa's existing transform/clip/lighting/TNL framework
- * calls this from the original triangle slot. Output is copied into a
+ * calls this from the triangle/quad slots. Output is copied into a
  * private host sink, never an MMIO aperture or a second DRM/display owner. */
-static void gpuhist_trident_application_triangle(tridentContextPtr t,
-    const tridentVertex *a, const tridentVertex *b, const tridentVertex *c)
+static void application_primitive(tridentContextPtr t,
+    const tridentVertex *const input[], unsigned vertices)
 {
     struct gpuhist_trident_capture *sink = (void *)t->tridentScreen->mmio.map;
-    struct gpuhist_pair packet[23];
-    struct gpuhist_trident_vertex v[3];
-    const tridentVertex *input[3] = {a, b, c};
+    struct gpuhist_pair packet[46];
+    struct gpuhist_trident_vertex v[4];
     if (!sink || sink->error) {
         if (t->glCtx) _mesa_error(t->glCtx, GL_INVALID_OPERATION,
                                    "Trident copied sink unavailable");
+        return;
+    }
+    if (t->gpuhist_cpu.error) {
+        if (t->glCtx) _mesa_error(t->glCtx, GL_INVALID_OPERATION,
+                                   "Trident owner access remains failed");
         return;
     }
     if (!t->glCtx || !t->driScreen || !t->driScreen->pDevPriv ||
         t->glCtx->Texture._EnabledUnits || t->glCtx->Depth.Test ||
         t->glCtx->Stencil.Enabled || t->glCtx->Color.BlendEnabled ||
         t->glCtx->Color.AlphaEnabled || t->glCtx->Fog.Enabled ||
-        t->glCtx->Light.ShadeModel != GL_SMOOTH || t->vertex_size != 4 ||
+        t->vertex_size != 4 ||
         t->glCtx->Color.ColorMask[0] != 0xff ||
         t->glCtx->Color.ColorMask[1] != 0xff ||
         t->glCtx->Color.ColorMask[2] != 0xff ||
@@ -76,15 +81,32 @@ static void gpuhist_trident_application_triangle(tridentContextPtr t,
         t->glCtx->Scissor.Enabled || t->driScreen->fbSize <= 0) {
         sink->error = -EINVAL;
     } else {
-        for (unsigned i = 0; i < 3; ++i) {
+        for (unsigned i = 0; i < vertices; ++i) {
             v[i].x = input[i]->tv.x;
             v[i].y = input[i]->tv.y;
             v[i].z = input[i]->tv.z;
-            v[i].argb = input[i]->ui[3];
+            v[i].argb = input[t->glCtx->Light.ShadeModel == GL_FLAT ?
+                                   vertices - 1 : i]->ui[3];
         }
-        int count = record->deviceID == 0x8500 ?
-            gpuhist_trident_i1_packet(&target, v, packet, 23) :
-            gpuhist_trident_xp_packet(&target, v, packet, 23);
+        int (*encode)(const struct gpuhist_trident_target *,
+                      const struct gpuhist_trident_vertex *,
+                      struct gpuhist_pair *, unsigned) = record->deviceID == 0x8500 ?
+            gpuhist_trident_i1_packet : gpuhist_trident_xp_packet;
+        /* Match Mesa's QUAD template (a,b,d), (b,c,d). Both packets are
+         * validated/reserved together; a bad fourth vertex cannot submit
+         * half a quad. Flat colour always comes from the quad's last vertex. */
+        struct gpuhist_trident_vertex first[3] = {v[0], v[1], v[vertices - 1]};
+        int count = encode(&target, first, packet, 46);
+        if (count >= 0 && vertices == 4) {
+            struct gpuhist_trident_vertex second[3] = {v[1], v[2], v[3]};
+            int next = encode(&target, second, packet + count, 46 - count);
+            count = next < 0 ? next : count + next;
+        }
+        if (count == -EOPNOTSUPP && record->deviceID == 0x8500) {
+            trident_fallback_tri(t, input[0], input[1], input[vertices - 1]);
+            if (vertices == 4) trident_fallback_tri(t, input[1], input[2], input[3]);
+            return;
+        }
         if (count < 0) sink->error = count;
         else if (!sink->pairs || sink->count > sink->capacity ||
                  (unsigned)count > sink->capacity - sink->count)
@@ -96,6 +118,21 @@ static void gpuhist_trident_application_triangle(tridentContextPtr t,
     }
     if (sink->error) _mesa_error(t->glCtx, GL_INVALID_OPERATION,
                                  "Trident copied packet refused");
+}
+
+static void gpuhist_trident_application_triangle(tridentContextPtr t,
+    const tridentVertex *a, const tridentVertex *b, const tridentVertex *c)
+{
+    const tridentVertex *input[3] = {a, b, c};
+    application_primitive(t, input, 3);
+}
+
+static void gpuhist_trident_application_quad(tridentContextPtr t,
+    const tridentVertex *a, const tridentVertex *b, const tridentVertex *c,
+    const tridentVertex *d)
+{
+    const tridentVertex *input[4] = {a, b, c, d};
+    application_primitive(t, input, 4);
 }
 
 void gpuhist_trident_write(unsigned char *opaque, unsigned reg, unsigned value)

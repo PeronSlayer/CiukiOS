@@ -110,6 +110,27 @@ int gpuhist_trident_i1_packet(const struct gpuhist_trident_target *t,
             v[i].x < 0 || v[i].x > t->width ||
             v[i].y < 0 || v[i].y > t->height + .125f || v[i].z < 0 || v[i].z > 1)
             return -EINVAL;
+    /* VT8601A p.110: the setup engine accepts only small primitives and
+     * attribute deltas below 128. Larger/steeper primitives use Mesa swrast;
+     * never send them and hope that the chip's overflow status is harmless. */
+    float xmin = v[0].x, xmax = xmin, ymin = v[0].y, ymax = ymin;
+    for (unsigned i = 1; i < 3; ++i) {
+        if (v[i].x < xmin) xmin = v[i].x;
+        if (v[i].x > xmax) xmax = v[i].x;
+        if (v[i].y < ymin) ymin = v[i].y;
+        if (v[i].y > ymax) ymax = v[i].y;
+    }
+    if (!((xmax - xmin < 64 && ymax - ymin < 128) ||
+          (xmax - xmin < 128 && ymax - ymin < 64))) return -EOPNOTSUPP;
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        unsigned low = 255, high = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            unsigned c = (v[i].argb >> shift) & 255;
+            if (c < low) low = c;
+            if (c > high) high = c;
+        }
+        if (high - low >= 128) return -EOPNOTSUPP;
+    }
     if (capacity < WORDS) return -ENOSPC;
     double area = ((double)v[1].x - v[0].x) * ((double)v[2].y - v[0].y) -
                   ((double)v[1].y - v[0].y) * ((double)v[2].x - v[0].x);

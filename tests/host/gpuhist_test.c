@@ -245,8 +245,8 @@ static void trident_i1_packets(void)
         .cpp = 4, .framebuffer_bytes = 4096, .x2 = 32, .y2 = 32
     };
     struct gpuhist_trident_vertex v[3] = {
-        {4, 4, .25f, 0xffff0000}, {28, 4, .5f, 0xff00ff00},
-        {4, 28, .75f, 0xff0000ff}
+        {4, 4, .25f, 0xff7f0000}, {28, 4, .5f, 0xff007f00},
+        {4, 28, .75f, 0xff00007f}
     };
     struct gpuhist_pair packet[15], canary[15];
     assert(gpuhist_trident_i1_packet(&t, v, packet, 15) == 15);
@@ -278,7 +278,7 @@ static void trident_i1_packets(void)
             decoded[i].y, decoded[i].colour};
     uint32_t pixels[32][32] = {{0}};
     assert(gpuhist_trident_raster(raster, pixels) == 276);
-    assert(pixels[8][8] == 0xff9f3030 && !pixels[31][31]);
+    assert(pixels[8][8] == 0xff4f1818 && !pixels[31][31]);
     /* The same vertex colours are ARGB input even with a 565 destination. */
     t.cpp = 2; t.framebuffer_bytes = 2048;
     assert(gpuhist_trident_i1_packet(&t, v, packet, 15) == 15);
@@ -302,6 +302,23 @@ static void trident_i1_packets(void)
         assert(gpuhist_trident_i1_packet(&bad, input, packet, capacity) < 0);
         assert(!memcmp(packet, canary, sizeof(packet)));
     }
+    /* p.110: strict setup extent and colour-delta bounds. Refusal never
+     * modifies the caller's stream, even at the exact boundary. */
+    struct gpuhist_trident_vertex steep[3]; memcpy(steep, v, sizeof(steep));
+    steep[0].argb = 0xff800000; /* red delta exactly 128 */
+    assert(gpuhist_trident_i1_packet(&t, steep, packet, 15) == -EOPNOTSUPP);
+    assert(!memcmp(packet, canary, sizeof(packet)));
+    struct gpuhist_trident_target large = t;
+    large.width = large.height = large.pitch_pixels = large.x2 = large.y2 = 256;
+    large.framebuffer_bytes = 256 * 256 * 2;
+    for (unsigned i = 0; i < 3; ++i) steep[i].argb = 0xff7f3f1f;
+    steep[0].x = steep[0].y = 0;
+    steep[1].x = 64; steep[1].y = 0;
+    steep[2].x = 0; steep[2].y = 128;
+    assert(gpuhist_trident_i1_packet(&large, steep, packet, 15) == -EOPNOTSUPP);
+    assert(!memcmp(packet, canary, sizeof(packet)));
+    steep[1].x = 63; steep[2].y = 127;
+    assert(gpuhist_trident_i1_packet(&large, steep, packet, 15) == 15);
     puts("CiukiOS documented i1 sequential packet: 276 independent interior pixels, 565/8888 target, stream order and atomic malformed-input refusal PASS");
 }
 

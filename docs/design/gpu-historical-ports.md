@@ -159,7 +159,7 @@ definitions, not the SiS300 grammar.
 | ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; shared DRI screen/context lifetimes; colour primitive model and narrow packet validator; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, old xddx/DRM bridge, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
-| Trident | Original Mesa release; historical DRM skeleton and complete DDX directory; all five client units plus complete matching core link; shared DRI screen/context lifetimes; byte/dword capture and hardcoded debug trace/model | Ordinary triangle callback empty; texture setup disabled; target/WGL packaging, old xddx/DRM bridge, full verifier/owner/revoke/hang integration and exact-chip evidence |
+| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths | Hardware texture/depth, other Blade encodings, target/WGL packaging, historical xddx/DRM binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
 
@@ -830,3 +830,85 @@ The retained manifest/README, [v6.12 donor](https://github.com/torvalds/linux/bl
 and canonical driver-source glob establish that its sequence adaptations
 are compiled. Add only its existing credit, CD source prefix, release
 classification and three licence/provenance paths; change no storage code.
+
+## Round 11: Trident primitive completion and checked Mesa fallback
+
+Research clock: `date -Is` → `2026-11-26T21:47:46+01:00`.
+The [Mesa 6.5.3 archive](https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz)
+is the source of the renderbuffer callback contract (`drirenderbuffer.[ch]`,
+`mtypes.h`), software rendering (`swrast/`, `swrast_setup/`), texture storage
+and primitive traversal. Keep that complete implementation. Add only checked
+framebuffer access and routing in `sdk/mesa-historical/trident_span.[ch]`;
+those headers are private, never installed SDK headers. The upstream Trident
+point/line slots are empty; the software pipeline must receive those
+primitives. Unsupported hardware state must render through Mesa instead of
+silently losing fragments or reporting every ordinary state as a GL error.
+
+[OpenGL 1.5](https://registry.khronos.org/OpenGL/specs/gl/glspec15.pdf),
+sections 2.14.7, 3.2–3.5 and 4.3, supplies the primitive, flat provoking-colour,
+fragment and readback semantics. The matching upstream quad template splits
+`(a,b,d), (b,c,d)`. Replace the unbounded experimental XP quad path with two
+checked packets reserved together; use the last original vertex's colour for
+both flat-shaded triangles. Leave the separate original debug experiment
+unchanged. No hand-written point/line/texture software rasterizer is added.
+
+The [VIA VT8601A rev.1.82 manual](https://device.report/m/d3fa37cfc12b4eea6a4ad0b70eec9e76c7680b123496f8cabcf911099bc34730),
+p.110, explicitly limits setup-engine triangle extents and interpolated
+attribute deltas. The i1 encoder must reject a triangle beyond either bound
+before producing output; the caller uses Mesa's original raster fallback.
+This adds no XP or other Blade register inference. The original manual's
+Bitsavers PDF endpoint returns HTTP 403 here; its existing readable mirror
+was inspected. No PDF or proprietary manual text is vendored.
+
+The CPU access contract is explicit: a bound owner's `begin` callback flushes
+pending copied commands, proves bounded idle and pins the authenticated
+mapping/clip records; `end` releases that pin. Missing hooks, revoke/timeout,
+invalid pitches, formats, attachment identities, extents or clips deny access
+and retain a sticky context error. The callback contract does not itself
+implement a display owner, kernel verifier, lease or idle proof. There is no
+host-default success and no hardware registration. Checked views use separate
+front/back origins and clip sets, byte offsets, pixel pitches, Y inversion,
+RGB565/ARGB8888 and Z16/Z24-in-32 storage. Z24 CPU writes retain the unused
+upper byte. General hardware depth layout remains unqualified.
+
+Use those callbacks for Mesa's clear/read/draw/copy/bitmap/accum paths and a
+bounded CPU swap, replacing the original infinite hardware busy loop. Keep
+normal DRI allocations and destructor ownership. Restore NDC requirements
+when returning from swsetup to the hardware pipeline; the upstream fallback
+switch unconditionally disabled them. Replace Mesa's null-pointer-member
+`SWOffset` idiom with `offsetof`, retaining the actual attribute map and all
+sanitizer instrumentation.
+
+RSKT `wrkc24_3.htm:202–212` was read in the owner's read-only extraction.
+Its shared DIB fallback model is consistent with retaining a complete shared
+software implementation while adapter acceleration is incomplete. It is not
+used to infer chip registers or claim native Windows driver compatibility.
+
+Historical research was revisited: [Utah's own FAQ](https://utah-glx.sourceforge.net/faq.html)
+and [project page](https://utah-glx.sourceforge.net/) identify the matching
+Mesa versions and old/new CVS modules. A new [maintainer release announcement](https://sourceforge.net/p/utah-glx/mailman/message/6961868/)
+identifies tag `release_0_10_pre1` and self-contained source archives (metadata
+MD5 `e4dddbedc8dfeba6e0a9112684e5054f` for `.tar.bz2`,
+`72f2a699e667627ac079e253bc0b47bd` for `.tar.gz`). No payload has been acquired
+or verified. Debian's old payload and i740 manual shell probes fail DNS;
+the [i740 manual endpoint](https://bugs.freedesktop.org/attachment.cgi?id=143001)
+returns web HTTP 403. The [DRI Intel](https://dri.freedesktop.org/wiki/Intel/)
+and [SiS](https://dri.freedesktop.org/wiki/SiS/) status pages still distinguish
+missing exact-chip clients from i810/SiS300 support. These are retrieval
+limits, not proof that all historical archives contain no client.
+
+The lane remains partial: these are private host ports and fallback additions.
+Full family D5 verification, historical DRI/DDX integration, runtime owner
+binding, other Blade engines, i740/315/330 renderers, recovered NV03 bytes and
+native/PE/WGL packaging remain required. No new hardware capability is set.
+
+The fallback GL gate also reaches the old signed `DIV255` blend arithmetic.
+Replacing its negative left shift with multiplication by 256 preserves the
+same bounded integer expression and rounding. The complete original Mesa
+pipeline supplies the previously omitted fog-coordinate and point-attenuation
+stages; it is installed through the same checked constructor. The pipeline
+selector conservatively routes unsupported raster state to that pipeline and
+ignores the dormant two-sided-stencil capability bit only when stencil itself
+is disabled. CPU readback must complete any pending copied hardware triangle
+through the owner hook before accessing framebuffer bytes. The host model
+checks that ordering without granting runtime hardware admission.

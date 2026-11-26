@@ -942,6 +942,31 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
     /* The loop-local permuted arrays have expired; these later fault draws
      * must point at the function-lifetime source instead. */
     glVertexPointer(3, GL_FLOAT, 0, source);
+    /* Ordinary application quads reach the checked splitter. The original
+     * experimental quad never runs, and flat colour is the last quad vertex
+     * for both triangles. Capacity refusal cannot leave half a quad. */
+    glShadeModel(GL_FLAT);
+    sink.count = 0;
+    glBegin(GL_QUADS);
+    glColor3ub(255, 0, 0); glVertex3f(-.75, -.75, -1);
+    glColor3ub(0, 255, 0); glVertex3f(.75, -.75, -1);
+    glColor3ub(0, 0, 255); glVertex3f(.75, .75, -1);
+    glColor3ub(127, 63, 31); glVertex3f(-.75, .75, -1);
+    glEnd(); glFlush();
+    unsigned words = chip == 0x8500 ? 15 : 23;
+    assert(glGetError() == GL_NO_ERROR && !sink.error && sink.count == 2 * words);
+    for (unsigned tri = 0; tri < 2; ++tri) for (unsigned i = 0; i < 3; ++i) {
+        unsigned colour = tri * words + (chip == 0x8500 ? 6 + i * 3 : 14 + i * 4);
+        assert(pairs[colour].value == 0xff7f3f1fu);
+    }
+    sink.count = 0; sink.capacity = 2 * words - 1;
+    glBegin(GL_QUADS);
+    glVertex3f(-.75, -.75, -1); glVertex3f(.75, -.75, -1);
+    glVertex3f(.75, .75, -1); glVertex3f(-.75, .75, -1);
+    glEnd(); glFlush();
+    assert(glGetError() == GL_INVALID_OPERATION && sink.error == -ENOSPC && !sink.count);
+    sink.error = 0; sink.capacity = 46;
+    glShadeModel(GL_SMOOTH);
     sink.count = 0; sink.capacity = chip == 0x8500 ? 14 : 22;
     glDrawArrays(GL_TRIANGLES, 0, 3);
     assert(glGetError() == GL_INVALID_OPERATION);
@@ -953,14 +978,15 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
     glEnable(GL_DEPTH_TEST);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     assert(glGetError() == GL_INVALID_OPERATION);
-    assert(sink.error == -EOPNOTSUPP && !sink.count);
+    assert(driver->gpuhist_cpu.error == -ENODEV && !sink.count);
+    driver->gpuhist_cpu.error = 0;
     glDisable(GL_DEPTH_TEST);
     glDisableClientState(GL_VERTEX_ARRAY);
     glVertexPointer(3, GL_FLOAT, 0, NULL);
     *s = saved;
     record->deviceID = saved_device;
     driver->driScreen->fbSize = saved_bytes;
-    printf("Actual Trident %04x glDrawArrays: six permutations, application colours/viewport, atomic capacity and unsupported-state refusal PASS (host copied sink)\n", chip);
+    printf("Actual Trident %04x GL: six triangle permutations, flat quads, atomic capacity, application colours/viewport and unbound CPU refusal PASS (host copied sink)\n", chip);
 }
 static void gl_triangle_test(tridentContextPtr driver)
 {
@@ -1204,6 +1230,9 @@ static void shared_close_order_test(const struct __DriverAPIRec *api,
     puts("Shared nonresident default group: parent-first and child-first close preserve survivor references, final close releases every allocation PASS");
 }
 
+#ifdef GPUHIST_TRIDENT
+#include "gpuhist_trident_fallback_test.h"
+#endif
 int main(int argc, char **argv)
 {
     assert(argc == 1 || (argc == 2 && !strcmp(argv[1], "--direct")));
@@ -1297,6 +1326,9 @@ int main(int argc, char **argv)
     const unsigned screen_live = live;
     buffer_test(api, &screen, &visual, screen_live);
     current_test(api, &screen, &visual, screen_live);
+#ifdef GPUHIST_TRIDENT
+    trident_fallback_tests(api, &screen, &visual);
+#endif
     if (inject_helpers) dispatch_oom_test(api, &screen, &visual, screen_live);
     shared_close_order_test(api, &screen, &visual, screen_live);
     constructor_oom_test(api, &screen, &visual, screen_live);
