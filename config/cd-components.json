@@ -28,6 +28,7 @@
                 "third_party/xf86-video-sis-0.12.0/",
                 "third_party/xf86-video-vmware-13.4.0/",
                 "third_party/xf86-video-tdfx-1.5.0/", "third_party/xf86-video-vesa-2.3.0/", "third_party/xorg-server-headers/",
+                "third_party/xf86-video-cirrus-1.5.3/", "third_party/xf86-video-mga-2.0.1/", "third_party/xf86-video-nv-2.1.17/", "third_party/xf86-video-openchrome-0.6.0/", "third_party/xf86-video-r128-6.12.1/", "third_party/xf86-video-trident-1.4.0/", "third_party/newlib-xddx-math/",
                 "third_party/yamaha/"],
     "imports": "fx-relbeta (2026-11-25): every vendored import compiled into a shipped binary is listed above; config/release-sources.json classifies every third_party/ directory and build/downloads/ entry and the release dry-run checks it",
     "excluded": {
@@ -36,6 +37,7 @@
       "third_party/DOSNavigator/, third_party/ctmouse/, third_party/jemm/, third_party/audio/ (except gsm/), third_party/doomgeneric/, third_party/wolf4sdl/, third_party/freedos/": "0.8-line or optional inputs not shipped in the F0 payload; the FreeDOS reference ships its own pinned packages below, the unified DOS sources are UNIDOS.TXZ",
       "third_party/mesa-21.3.9/, third_party/python-mako/, third_party/nsis/": "host-only Gallium oracle and host installer fixtures; no image payload links them (config/release-sources.json)",
       "third_party/firmware/, third_party/linux-firmware/, third_party/dosfsck/": "firmware data with its notices; dosfsck ships in UNIDOS.TXZ",
+      "third_party/historical-dri1-ddx/, third_party/historical-dri1-drm/, third_party/mesa-6.5.3-historical/, third_party/xf86-video-intel-2.21.15/, third_party/xf86-video-i740-1.3.6/": "host research and unadmitted DDX candidates; no shipped binary (config/release-sources.json)",
       "tests/, docs/ (except docs/licenses/), dev_diary/, legacy/": "not needed to rebuild the shipped binaries"
     }
   },
