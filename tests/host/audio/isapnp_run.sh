@@ -11,6 +11,6 @@ for unit in isapnp pnp_port pnp_card; do
  objects+=("$out/isapnp_$unit.o")
 done
 clang "${flags[@]}" -Wl,--gc-sections "$root/tests/host/audio/isapnp_test.c" "${objects[@]}" "$root/src/kernel/lib/fmt.c" -o "$out/isapnp_test"
-for fixture in ok zero-checksum bad-resource bad-serial swallow; do
+for fixture in ok zero-checksum bad-resource bad-serial swallow net-3c515 net-ne net-swallow; do
  "$out/isapnp_test" "$fixture"
 done

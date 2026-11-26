@@ -7,6 +7,7 @@ struct mii_bus {
     struct device *parent;
     char id[32];
     int irq[32];
+    u32 phy_mask;
     int (*read)(struct mii_bus *,int,int);
     int (*write)(struct mii_bus *,int,int,u16);
     struct phy_device phy;
