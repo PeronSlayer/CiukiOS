@@ -181,9 +181,33 @@ static void test_list_find(void)
     ui->now+=100000000ull; TAP(0x19);                 /* "AP": the run starts with "ap", Apple (the active item) stays */
     assert(w->active==0);
     w->own_find=1; w->active=0; ui->now+=3000000000ull; TAP(0x30); assert(w->active==0);   /* the program owns the keys */
+    /* fx-uninst32: a list without a selection has no current item, so the first item itself can match (Windows: a
+     * list box without a selection, a list view without a focused item). It used to be skipped for the next match. */
+    w->own_find=0; w->active=0; w->selection_active=0;
+    ui->now+=3000000000ull; TAP(0x1e);                /* A: Apple, the first item, not apricot */
+    assert(w->active==0 && w->selection_active);
+    ui->now+=100000000ull; TAP(0x19);                 /* "AP": Apple stays */
+    assert(w->active==0);
+    ui->now+=100000000ull; TAP(0x13);                 /* "APR": apricot */
+    assert(w->active==1);
+    w->active=0; w->selection_active=0;
+    ui->now+=3000000000ull; TAP(0x1e); assert(w->active==0);   /* A: Apple again from no selection */
+    ui->now+=200000000ull; TAP(0x1e); assert(w->active==1);    /* A again: the next item starting with A */
+    ui->now+=200000000ull; TAP(0x1e); assert(w->active==0);    /* and round */
+    w->active=0; w->selection_active=0;
+    ui->now+=3000000000ull; TAP(0x30); assert(w->active==2);   /* B from no selection: Banana, the first B */
+    w->active=2; w->selection_active=0; rows[2].selected=1;    /* a selection its owner marks is the current item */
+    ui->now+=3000000000ull; TAP(0x30); assert(w->active==3);   /* B: Blueberry, the item after Banana */
+    rows[2].selected=0; rows[3].selected=0;
+    w->active=5; w->selection_active=0;                        /* no selection: the remembered row does not count */
+    ui->now+=3000000000ull; TAP(0x30); assert(w->active==2);
+    w->count=1; w->active=0; w->selection_active=0;            /* one item */
+    ui->now+=3000000000ull; TAP(0x1e); assert(w->active==0 && w->selection_active);
+    ui->now+=200000000ull; TAP(0x1e); assert(w->active==0);
+    w->count=6;
     #undef TAP
     free(ui);
-    puts("PASS toolkit list keyboard: click focus, arrows, type-ahead (cycle, wrap, case, timeout, own_find)");
+    puts("PASS toolkit list keyboard: click focus, arrows, type-ahead (cycle, wrap, case, timeout, own_find, no selection starts at the first item)");
 }
 
 static unsigned timer_calls, idle_calls;

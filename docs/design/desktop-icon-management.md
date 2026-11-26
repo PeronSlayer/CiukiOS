@@ -43,6 +43,12 @@ owner/protocol instead of writing shell state from clients.
   current positions to the grid.
 * Type-ahead selects the next case-insensitive prefix match, wrapping once;
   Home/End focus the first/last icon. Ctrl+A remains select-all.
+  fx-uninst32: one letter (new or repeated) searches from the icon after the
+  focused one; a run of different letters typed within a second goes on from
+  the focused icon, which stays while it still matches (Wine 10.0
+  `dlls/comctl32/listview.c` `LISTVIEW_ProcessLetterKeys`); without a focused
+  icon the search starts at the first icon
+  (`docs/validation/fx-uninst32.md`).
 * Wallpaper paths are absolute and must name a readable supported image.
   Applying a wallpaper uses the existing Control Panel settings writer and
   reload message so cache publication remains owned by the desktop.

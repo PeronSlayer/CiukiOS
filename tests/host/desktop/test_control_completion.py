@@ -96,6 +96,9 @@ class ControlCompletionTests(unittest.TestCase):
                             f'-DCP_ROOT="{work / "spool"}"', *icons.defines(), *extra_flags, *baseline_flags,
                             '-I', str(ROOT / 'apps/control'), '-I', str(ROOT / 'tests/host/desktop'),
                             '-I', str(ROOT / 'src/kernel/include'),
+                            # fx-uninst32: app.c includes <w32/server.h> since fx-voodoo12 (voodoo_settings.inc),
+                            # as tests/host/test_voodoo_page.py already builds it.
+                            '-I', str(ROOT / 'sdk/win32/include'),
                             '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes(),
                             *(str(p) for p in paths), str(library), '-pthread', '-lm', '-o', str(binary)], check=True)
             frames = work / 'frames'

@@ -776,6 +776,11 @@ second form a prefix; one repeated letter cycles. `du_widget.own_find` leaves th
 Sources consulted: Windows list box keyboard behaviour as described by the Microsoft Win32 list box and the ARIA listbox
 pattern (type-ahead with a short timeout); no Microsoft text was available offline (the Resource Kit is not in this tree).
 
+fx-uninst32 (2026-11-26): a list without a selection has no current item, so the search starts at its first item and
+that item can match; `active`, 0 in a new list, counts as the current item only once the list shows it selected
+(`selection_active`, or `items[active].selected` set by the owner). Before, the first letter skipped item 0 whenever
+another item started with it (acceptance case `acc-uninstall-win32`). Sources and tests: `docs/validation/fx-uninst32.md`.
+
 ### fx-shotfix1 lead amendment 1: modal V3 cursors and retained incremental search
 
 The follow-up researched Microsoft's [WM_SETCURSOR](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-setcursor),
