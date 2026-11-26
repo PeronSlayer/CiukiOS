@@ -447,6 +447,7 @@ static void free_module_memory(uint32_t m)
     struct module *mod = &modules[m];
     record_state(mod->record, KMOD_REC_UNLOADING);
     if (ksync_order_forget) ksync_order_forget(mod->ro_va, mod->ro_va + run_bytes(mod->ro_run_pages));
+    if (xddx_forget) xddx_forget(mod->ro_va, mod->ro_va + run_bytes(mod->ro_run_pages));   /* fx-kmod K2 */
     retire(mod->ro_va, mod->ro_run_pages);
     if (mod->rw_pages) {
         __builtin_memset(kmod_plat_bytes(mod->rw_va), 0, run_bytes(mod->rw_pages));
@@ -951,6 +952,33 @@ int kmod_unload(const char *name, enum kmod_trigger trigger, struct kmod_error *
     return e;
 }
 
+/* fx-kmod K2 (KM10.2, "a policy that excludes a class or device"): every
+ * bound binding of one class ends, as for a disabled accelerator record
+ * (CIUKI_DEVICE_ACCELERATOR_ID). The first refusal stops the walk; the
+ * binding that refused stays bound and reported (KM10.8), the ones already
+ * ended stay ended, and the persisted setting applies at the next start.
+ * -ENODEV with KMOD_R_NOT_BOUND when no binding of the class is bound. */
+static int unbind_class(uint32_t cls, enum kmod_trigger trigger, struct kmod_error *err)
+{
+    if (err) __builtin_memset(err, 0, sizeof(*err));
+    kmod_plat_lock();
+    int e = 0;
+    bool any = false;
+    for (unsigned i = 0; i < KMOD_BINDINGS_MAX && !e; i++) {
+        struct binding *b = &bindings[i];
+        if (b->state != KMOD_B_BOUND || mrec(b->module)->class_id != cls) continue;
+        bool released = false;
+        any = true;
+        e = unbind_locked((struct kmod_binding){ i, b->generation }, trigger, err, &released);
+    }
+    kmod_plat_unlock();
+    if (!any) {
+        if (err) { err->reason = KMOD_R_NOT_BOUND; err->error = -ENODEV; }
+        return -ENODEV;
+    }
+    return e;
+}
+
 /* ---- Control requests (KM13) ---- */
 int kmod_request_execute(uint32_t action, const struct kmod_device *dev, const char *name, struct kmod_error *err)
 {
@@ -986,12 +1014,31 @@ int kmod_request_execute(uint32_t action, const struct kmod_device *dev, const c
         return result;
     }
     case 3: { /* CIUKI_DRIVER_UNBIND_DEVICE */
+        if (dev && dev->kind == KMOD_DEVICE_CLASS) {      /* fx-kmod K2: the accelerator record, every display binding */
+            if (dev->bus == 0 || dev->bus >= CKM_CLASSES) { err->error = -EINVAL; return -EINVAL; }
+            return unbind_class(dev->bus, KMOD_TRIGGER_POLICY, err);
+        }
         struct kmod_binding b = kmod_binding_of(dev);
         if (b.index == KMOD_BINDINGS_MAX) { err->reason = KMOD_R_NOT_BOUND; err->error = -ENODEV; return -ENODEV; }
         return kmod_unbind(b, KMOD_TRIGGER_DISABLE, err);
     }
     case 4: { /* CIUKI_DRIVER_BIND_DEVICE: a driver override applies at once */
         if (!dev) { err->error = -EINVAL; return -EINVAL; }
+        if (dev->kind == KMOD_DEVICE_OTHER) {                /* fx-kmod K2: a built-in driver, at the next start */
+            err->reason = KMOD_R_NOT_BOUND; err->error = -ENODEV;
+            return -ENODEV;
+        }
+        if (dev->kind == KMOD_DEVICE_CLASS) {                /* fx-kmod K2: Enable or a class-wide override */
+            uint32_t cls = dev->bus;
+            if (cls == 0 || cls >= CKM_CLASSES || !classes[cls] || !classes[cls]->rebind) {
+                err->reason = KMOD_R_NOT_BOUND; err->error = -ENODEV;
+                return -ENODEV;
+            }
+            int e = unbind_class(cls, KMOD_TRIGGER_OVERRIDE, err);
+            if (e && e != -ENODEV) return e;               /* a refusal: the binding stays (KM10.8) */
+            __builtin_memset(err, 0, sizeof(*err));
+            return classes[cls]->rebind(dev, err);         /* selection runs again under the new profile */
+        }
         struct kmod_binding b = kmod_binding_of(dev);
         uint32_t cls = 0;
         if (b.index != KMOD_BINDINGS_MAX) {

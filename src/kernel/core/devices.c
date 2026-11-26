@@ -81,6 +81,33 @@ int devices_buffers_reserve(void)
  * storage in the 16 MiB boot map. */
 static struct ciuki_devices_info *query_buffer;
 static struct ciuki_driver_catalog *catalog_buffer;   /* fx-kmod K1: about 21 KB, taken by the first catalogue query */
+/* fx-kmod K2 (directive "Disable/driver override for every bus as Windows 98
+ * does"): the Device Manager control request (call 106, kmod_request.c)
+ * accepts any device Device Manager lists, on any bus, as Windows 98's
+ * "Disable in this hardware profile" applies to every device listed under
+ * its hardware type (Resource Kit wrkc24_3.htm, "To enable or disable
+ * hardware in a hardware profile"; Windows 95 DDK CM_Disable_DevNode works on
+ * any devnode, whatever enumerator created it). 0 and *bus (CIUKI_BUS_*) when
+ * the id is listed now and the hardware profile governs it
+ * (profile_governed), -ENODEV when no listed device has the id, -EACCES for
+ * a listed device that stays with a boot-critical built-in driver. Task
+ * context (a system call): the snapshot is formatted in the query buffer
+ * with no wait between the fill and the search, like devices_query. */
+static bool profile_governed(const struct ciuki_device_record *entry);
+int devices_control_target(uint32_t id, unsigned *bus)
+{
+    if (!devices_storage) return -ENOMEM;
+    if (!query_buffer && !(query_buffer = kpages_alloc(sizeof(*query_buffer)))) return -ENOMEM;
+    devices_snapshot(query_buffer);
+    for (unsigned i = 0; i < query_buffer->count && i < ARRAY_SIZE(query_buffer->devices); i++) {
+        const struct ciuki_device_record *entry = &query_buffer->devices[i];
+        if (entry->id != id) continue;
+        if (!profile_governed(entry)) return -EACCES;
+        if (bus) *bus = entry->bus_type;
+        return 0;
+    }
+    return -ENODEV;
+}
 extern bool storage_readonly_info(unsigned, char *, unsigned) __attribute__((weak));
 /* f9-01: Setup mode (core/setup_mode.c); absent in standalone harnesses. */
 extern bool setup_mode(void) __attribute__((weak));
@@ -536,6 +563,17 @@ void devices_catalog(struct ciuki_driver_catalog *out, const struct ciuki_device
     }
     out->generation = (kmod_generation ? kmod_generation() : 0) + (kmod_request_completions ? kmod_request_completions() : 0);
 }
+/* The records a hardware profile governs: every listed device of every bus
+ * (PCI, ISA/legacy ports, USB, the loader's accelerator record), except the
+ * system and disk-class records and the loader's firmware display, system
+ * timer, keyboard and mouse (0x30000-0x30003), which stay with their
+ * boot-critical built-in drivers (KM1). The boot admission below and the
+ * Device Manager control request (devices_control_target) use this one rule. */
+static bool profile_governed(const struct ciuki_device_record *entry)
+{
+    return entry->class_id != CIUKI_DEVICE_SYSTEM && entry->class_id != CIUKI_DEVICE_DISK &&
+           !(entry->id >= 0x30000 && entry->id <= 0x30003);
+}
 void devices_snapshot(struct ciuki_devices_info *out)
 {
     memset(out, 0, sizeof(*out));
@@ -766,9 +804,7 @@ void devices_snapshot(struct ciuki_devices_info *out)
     usb_devices(out);
     for (unsigned i = 0; i < out->count; i++) {
         struct ciuki_device_record *entry = &out->devices[i];
-        if (entry->class_id != CIUKI_DEVICE_SYSTEM && entry->class_id != CIUKI_DEVICE_DISK &&
-            !(entry->id >= 0x30000 && entry->id <= 0x30003) &&
-            !system_admit(entry->id, entry->driver[0] ? entry->driver : NULL)) {
+        if (profile_governed(entry) && !system_admit(entry->id, entry->driver[0] ? entry->driver : NULL)) {
             entry->state = CIUKI_DEVICE_ABSENT; entry->resource_count = 0;
             string(entry->reason, sizeof(entry->reason), "Disabled or driver excluded by the hardware profile at boot.");
         }

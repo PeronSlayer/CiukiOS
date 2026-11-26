@@ -482,6 +482,38 @@ static void catalogue_cases(void)
     puts("PASS devices catalogue: built-in rows of every class, module rows with states, more than 16 drivers, truncation, size dispatch");
 }
 
+/* fx-kmod K2 (directive "Disable/driver override for every bus as Windows
+ * 98 does"): devices_control_target answers the control request from the
+ * live snapshot with the boot admission's own rule (profile_governed). */
+static void control_target_cases(void)
+{
+    unsigned bus = 99;
+    assert(!devices_control_target(0x71000, &bus) && bus == CIUKI_BUS_LEGACY);              /* LPT1 */
+    bus = 99; assert(!devices_control_target(0x72000, &bus) && bus == CIUKI_BUS_LEGACY);    /* the gameport */
+    bus = 99; assert(!devices_control_target(CIUKI_DEVICE_ACCELERATOR_ID, &bus) && bus == CIUKI_BUS_LOADER);
+    assert(devices_control_target(0x30000, &bus) == -EACCES);   /* the firmware display */
+    assert(devices_control_target(0x30002, &bus) == -EACCES);   /* the keyboard */
+    assert(devices_control_target(0x7fffe, &bus) == -ENODEV);   /* listed on no bus */
+    /* every listed record: governed exactly when the boot admission governs it */
+    devices_snapshot(&snapshot);
+    unsigned governed = 0, builtin = 0;
+    for (unsigned i = 0; i < snapshot.count; i++) {
+        const struct ciuki_device_record *d = &snapshot.devices[i];
+        bool rule = d->class_id != CIUKI_DEVICE_SYSTEM && d->class_id != CIUKI_DEVICE_DISK && !(d->id >= 0x30000 && d->id <= 0x30003);
+        int e = devices_control_target(d->id, &bus);
+        bool first = true;   /* a duplicated id answers for its first record, as the search does */
+        for (unsigned k = 0; k < i; k++) if (snapshot.devices[k].id == d->id) first = false;
+        if (!first) continue;
+        if (rule) { assert(e == 0 && bus == d->bus_type); governed++; } else { assert(e == -EACCES); builtin++; }
+    }
+    assert(governed >= 3 && builtin >= 3);
+    struct devices_buffers *keep = devices_storage;
+    devices_storage = NULL;
+    assert(devices_control_target(0x71000, &bus) == -ENOMEM);
+    devices_storage = keep;
+    printf("PASS devices control target: %u governed records (any bus), %u boot-critical built-ins refused, unknown ids -ENODEV\n",
+           governed, builtin);
+}
 int main(void)
 {
     struct devices_buffers *bootmap_backing=devices_storage;
@@ -780,6 +812,7 @@ int main(void)
     devices_snapshot(&snapshot); assert(device(0x71000)->state==CIUKI_DEVICE_QUARANTINED);
     puts("PASS devices LPT: separate extents, DMA, raw VM owner/generation, driver catalogue and quarantine");
     catalogue_cases();
+    control_target_cases();
     assert(!writes);
     puts("PASS devices: retained registry, PCI/64-bit BARs, NIC binding/readiness/quarantine/failure, quarantine, firmware leases, CPUID, zeroed marshalling and bounds");
     fflush(stdout);

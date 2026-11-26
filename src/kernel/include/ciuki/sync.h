@@ -105,14 +105,14 @@ struct kmutex {
  * task state or freeing its stack. It cancels waits and retires held locks.
  * task.c is outside f1-00's allowed files; its lead must install that hook. */
 typedef bool (*kwait_cond_fn)(void *arg);
-void kwait_init(struct kwait *q);
+CKM_EXPORT void kwait_init(struct kwait *q);
 /* UINT64_MAX waits for the predicate without a deadline timer. */
-bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline_ticks);
+CKM_EXPORT bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline_ticks);
 /* FIFO tickets stay reserved across safety timeouts. Task cancellation closes
  * the abandoned ticket and shifts later live tickets, preserving their order. */
 bool kwait_wait_ticket_until(struct kwait *q, kwait_cond_fn cond, void *arg,
                              uint64_t deadline_ticks, uint32_t *ticket);
-void kwait_wake_all(struct kwait *q);
+CKM_EXPORT void kwait_wake_all(struct kwait *q);
 /* Producer notification: wake satisfied predicates without an I/O boost. */
 void kwait_wake_ready(struct kwait *q);
 /* Completion-only wake; false predicates and already-ready tasks earn nothing. */
@@ -190,8 +190,8 @@ void ksync_task_exit(struct task *t);
 /* Deadlines are modulo 2^64, less than 2^63 ticks into the future; zero is
  * a real deadline. PIT ticks are nominal milliseconds, as in task_sleep_ms.
  * The queue's explicit state also permits expiry exactly at tick zero. */
-uint64_t deadline_after_ms(uint32_t ms);
-bool deadline_passed(uint64_t deadline_ticks);
+CKM_EXPORT uint64_t deadline_after_ms(uint32_t ms);
+CKM_EXPORT bool deadline_passed(uint64_t deadline_ticks);
 CKM_EXPORT uint64_t ktime_cycles(void);
 bool ktime_elapsed_us(uint64_t start, uint32_t us);
 /* 0..1000 us, at most 50 us with IF=0. Returns -EINVAL for an invalid

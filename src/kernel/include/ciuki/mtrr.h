@@ -21,7 +21,7 @@ bool mtrr_framebuffer_covers(uint32_t phys, uint32_t bytes);
  * [phys, phys + bytes) with the frame's aliases still mapped; refused, with
  * nothing changed, unless the new plan covers all of it. True when the range
  * is write-combined afterwards. Thread context, UP. */
-bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes);
+CKM_EXPORT bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes);
 /* fx-tlb: true when one memory type covers [base, base + size): size is a
  * power of two of at least 4 KiB, base is size-aligned, every enabled
  * variable range holds all or none of its 4 KiB granules and no fixed range
@@ -32,7 +32,7 @@ bool mtrr_range_uniform(uint32_t base, uint32_t size);
  * a PWT-only entry is WC; false keeps the power-on PAT (no WC for RAM
  * pages: callers fall back to UC-, PCD alone, as Linux without PAT). Thread
  * context, UP; interrupts are off while it programs. */
-bool mtrr_pat_write_combining(void);
+CKM_EXPORT bool mtrr_pat_write_combining(void);
 CKM_EXPORT void framebuffer_write_drain(void);
 uint64_t framebuffer_cycles(void); /* caller checks TSC support/calibration */
 #endif

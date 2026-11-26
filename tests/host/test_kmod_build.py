@@ -182,6 +182,17 @@ class ModuleLink(unittest.TestCase):
             link(objs=[obj], where="stale")
         self.assertIn("stale kmod_versions.h", str(c.exception))
 
+    def test_provider_class_and_meta_follow_the_loader(self):
+        """fx-kmod K2: loader step 11 needs ckm_provider .class == the module's
+        class and .meta == the record's index; the link refuses either."""
+        for bad, what in (("{ CKM_DISPLAY, 1, 0 }", "meta 1"), ("{ CKM_AUDIO, 0, 0 }", f"class {B.CKM_CLASS['audio']}")):
+            src = MODULE_C.replace("{ CKM_DISPLAY, 0, 0 }", bad) % {"extra": "", "tail": "", "name": "FIXTURE.CKM",
+                                                                 "ev": EV, "lv": LV}
+            obj = cc(src, "provmeta_" + what.split()[0])
+            with self.assertRaises(B.ModuleError) as c:
+                link(objs=[obj], where="provmeta")
+            self.assertIn(what, str(c.exception))
+
     def test_descriptor_name_must_equal_the_file_name(self):
         with self.assertRaises(B.ModuleError):
             link("OTHER.CKM", objs=[module_object("FIXTURE.CKM", tag="name")], where="name")
@@ -300,10 +311,11 @@ class SectionRules(unittest.TestCase):
 
 class MetaRecords(unittest.TestCase):
     def provider(self, **kw):
-        f = dict(kind=1, index=0, class_id=1, bar=0, id=b"fixture", name=b"Fixture", files=[b"", b"", b""], mask=0, reserved=[0, 0, 0])
+        # fx-kmod K2: three 36-byte leaves (CKM_ATTEMPT_FILE_BYTES), the mask is the last word.
+        f = dict(kind=1, index=0, class_id=1, bar=0, id=b"fixture", name=b"Fixture", files=[b"", b"", b""], mask=0)
         f.update(kw)
-        return struct.pack("<IIII16s48s96sI3I", f["kind"], f["index"], f["class_id"], f["bar"], f["id"], f["name"],
-                           b"".join(x.ljust(32, b"\0") for x in f["files"]), f["mask"], *f["reserved"])
+        return struct.pack("<IIII16s48s108sI", f["kind"], f["index"], f["class_id"], f["bar"], f["id"], f["name"],
+                           b"".join(x.ljust(36, b"\0") for x in f["files"]), f["mask"])
 
     def device(self, provider=0, vendor=0x1234, kind=2, fb=0, reserved8=0):
         return struct.pack("<IIHHHH8B42I", kind, provider, vendor, 1, 0xFFFF, 0xFFFF, 3, 255, 0, 0, 0, 0, fb, reserved8,
@@ -334,10 +346,12 @@ class MetaRecords(unittest.TestCase):
         self.rejected(self.provider(name=b""), d, text="empty name")
         self.rejected(self.provider(files=[b"dir/x.cfg", b"", b""]), d, text="leaf")
         self.rejected(self.provider(files=[b"x" * 40, b"", b""]), d, text="terminated")
-        self.rejected(self.provider(files=[b"x" * 32, b"", b""]), d, text="terminated")
+        self.rejected(self.provider(files=[b"x" * 36, b"", b""]), d, text="terminated")
+        # fx-kmod K2: the longest 3D owner key (33 chars) and the DM8 grammar's 35 fit
+        self.assertEqual(self.parse(self.provider(files=[b"accel-3d-vmwaresvga-15ad-%04x.cfg", b"a" * 31 + b".cfg", b""]), d)
+                         .providers[0]["attempt_files"][:2], ["accel-3d-vmwaresvga-15ad-%04x.cfg", "a" * 31 + ".cfg"])
         self.rejected(self.provider(mask=8), d, text="mask")
         self.rejected(self.provider(bar=6), d, text="bar")
-        self.rejected(self.provider(reserved=[1, 0, 0]), d, text="reserved")
         self.rejected(self.provider(), self.device(provider=3), text="does not exist")
         self.rejected(self.provider(), text="no device ID")
         self.rejected(d, text="0 providers")
@@ -387,7 +401,8 @@ class FakeBuild:
                              rw * 4096, ro, rw, ["a"], 1, meta, set())
 
 
-GOLDEN_MANIFEST_SHA256 = "31f988a9183d677ec83fd683fa92e711626521c36cc77b6737710e59fe7dc6c1"
+# fx-kmod K2: the provider record is 192 bytes (CKM_ATTEMPT_FILE_BYTES 36).
+GOLDEN_MANIFEST_SHA256 = "f40b1e9270c1be0a952e35f789dce1db86518b3dde1f22c585f9181b0f4704a6"
 
 
 class Manifest(unittest.TestCase):
@@ -405,8 +420,25 @@ class Manifest(unittest.TestCase):
         self.assertEqual(m["devices"][1][1], 1)                  # device -> manifest provider index (global)
         self.assertEqual(m["companions"][0][0], 1)
         self.assertEqual((m["exports_version"], m["layout_version"]), (EV, LV))
-        self.assertEqual(len(blob), 64 + 2 * 88 + 2 * 180 + 3 * 24 + 16)
+        self.assertEqual(len(blob), 64 + 2 * 88 + 2 * 192 + 3 * 24 + 16)
         self.assertEqual(len(blob) % 4, 0)
+
+    def test_display_stub_capacity_is_checked(self):
+        """fx-kmod K2: the build refuses a manifest the registry's stub tables cannot hold."""
+        mods = [FakeBuild.make("TWO.CKM", ids=((0x10, 1), (0x10, 2), (0x10, 3))),
+                FakeBuild.make("ONE.CKM", cls="audio", ids=((0x20, 3),), prov="one")]
+        blob = B.pack_manifest(mods, EV, LV)
+        self.assertEqual(BK["check_display_stub_capacity"](blob), (1, 3))     # the audio record does not count
+        small = OUT / "registry_small.c"
+        small.parent.mkdir(parents=True, exist_ok=True)
+        small.write_text("#define DISPLAY_STUB_MAX 4u\n#define DISPLAY_STUB_MATCH_MAX 2u\n")
+        with self.assertRaises(SystemExit) as c:
+            BK["check_display_stub_capacity"](blob, small)
+        self.assertIn("3 PCI records (max 2)", str(c.exception))
+        small.write_text("#define DISPLAY_STUB_MAX 0u\n#define DISPLAY_STUB_MATCH_MAX 8u\n")
+        with self.assertRaises(SystemExit):
+            BK["check_display_stub_capacity"](blob, small)
+        self.assertIn("check_display_stub_capacity(kmod[\"manifest\"])", (ROOT / "scripts/build_kernel.py").read_text())
 
     def test_golden_bytes_for_a_fixed_module(self):
         blob = B.pack_manifest([FakeBuild.make("GOLD.CKM")], EV, LV)
@@ -818,18 +850,57 @@ class FolderAndUpdateAgent(unittest.TestCase):
 
 class KernelBuildWiring(unittest.TestCase):
     def test_modules_are_not_linked_into_the_kernel(self):
-        self.assertEqual([m["name"] for m in BK["MODULES"]], ["CIRRUS.CKM"])
-        self.assertEqual(BK["MODULES"][0]["class"], "display")
+        # fx-kmod K2 (directive "Implementation K2", KM1): every graphics family is a module.
+        self.assertEqual([m["name"] for m in BK["MODULES"]],
+                         ["CIRRUS.CKM", "TRIDENT.CKM", "CHIPSHQV.CKM", "NEOMAGIC.CKM", "RIVA128.CKM", "S3.CKM",
+                          "SAVAGE.CKM", "MATROX.CKM", "MACH64.CKM", "RAGE128.CKM", "RADEON.CKM", "NVIDIA.CKM",
+                          "SIS.CKM", "UNICHROM.CKM", "TDFX.CKM", "INTEL.CKM", "VMSVGA.CKM"])
+        self.assertEqual({m["class"] for m in BK["MODULES"]}, {"display"})
+        for m in BK["MODULES"]:   # one descriptor per module, in its family directory
+            self.assertEqual(sum(Path(r).name == "module.c" for r in m["sources"]), 1, m["name"])
+            for rel in m["sources"]:
+                self.assertTrue((SRC / rel).is_file(), rel)
         # fx-xddxinteg round 4 (KM1): the X.Org Cirrus DDX, its port recipe and glue, inside the module.
-        self.assertEqual(set(BK["MODULE_SOURCES"]), {"drivers/video/cirrus/driver.c", "drivers/video/cirrus/ddx.c",
-                                                     "drivers/video/cirrus/module.c"})
-        self.assertEqual(set(BK["MODULE_RECIPES"]), {"drivers/video/cirrus/build.py"})
+        self.assertLessEqual({"drivers/video/cirrus/driver.c", "drivers/video/cirrus/ddx.c",
+                              "drivers/video/cirrus/module.c"}, set(BK["MODULE_SOURCES"]))
+        # Every native DDX port is in its family's module (no native port stays built in).
+        self.assertEqual(set(BK["MODULE_RECIPES"]),
+                         {"drivers/video/cirrus/build.py", "drivers/video/trident/build.py", "drivers/video/riva128/build.py",
+                          "drivers/video/s3virge/build.py", "drivers/video/s3savage/build.py", "drivers/video/matrox/build.py",
+                          "drivers/video/mach64/build.py", "drivers/video/rage128/build.py", "drivers/video/sis/build.py",
+                          "drivers/video/tdfx/build.py", "drivers/video/vmwaresvga/ddx/build.py"})
+        # The combined DRI1/Linux objects and the staged whole modules join their family's module.
+        self.assertEqual({k for m in BK["MODULES"] for k in m.get("prebuilt", ())},
+                         {"mach64_dri1", "radeon_dri1", "radeon_kms", "nouveau_drm", "nouveau61", "tdfx_linux", "i915", "vmwgfx"})
         text = (ROOT / "scripts/build_kernel.py").read_text()
+        self.assertIn("if xddx_ports:", text)                     # a native port built in fails the build
+        self.assertIn('kmod["libraries"].get("xserver", [])', text)   # the one X server, exported
         self.assertIn("if rel in MODULE_SOURCES:", text)
         self.assertIn("if recipe_path in MODULE_RECIPES:", text)
         self.assertIn('"--no-undefined"', text)
         self.assertLess(text.index("build_modules(OUT, OBJ"), text.index("run([\"nasm\", \"-f\", \"bin\", str(SRC / \"probes\" / \"payload.asm\")"))
         self.assertIn("check_vmm_manifest(elf, kmod[\"manifest\"], OUT)", text)
+
+    def test_a_weak_reference_to_a_localized_kernel_definition_fails(self):
+        """fx-kmod K2: link_server localizes what it does not keep; a weak kernel reference to such a name
+        (xddx_references in fbdev.c) must fail the build instead of resolving to 0."""
+        user = cc("extern unsigned scan(unsigned) __attribute__((weak));\n"
+                  "unsigned call(unsigned x) { return scan ? scan(x) : 0; }\n", "weak_user")
+        owner = cc("unsigned scan(unsigned x) { return x + 1; }\n", "weak_owner")
+        self.assertEqual(BK["kernel_undefined"]([user]), {"scan"})
+        hidden = OUT / "src/weak_owner_local.o"
+        sh("llvm-objcopy", "--localize-symbol=scan", owner, hidden)
+        bad, good = OUT / "src/weak_bad.o", OUT / "src/weak_good.o"
+        sh("ld.lld", "-m", "elf_i386", "-r", "-o", bad, user, hidden)
+        sh("ld.lld", "-m", "elf_i386", "-r", "-o", good, user, owner)
+        BK["check_weak_resolved"](good, [user, owner])
+        BK["check_weak_resolved"](good, [user, hidden], {"scan"})
+        with self.assertRaises(SystemExit) as c:
+            BK["check_weak_resolved"](bad, [user, hidden], {"scan"})
+        self.assertIn("scan", str(c.exception))
+        text = (ROOT / "scripts/build_kernel.py").read_text()
+        self.assertIn("(kernel_undefined(objs) - kernel_defined_symbols(objs)) & xddx_recipe[\"server_globals\"](server_objects)", text)
+        self.assertLess(text.index("server_keep = set("), text.index("kmod_build.check_weak_references(kernel_weak_undefined(objs)"))
 
     def test_private_output_directory_option(self):
         help_text = sh(sys.executable, "-B", ROOT / "scripts/build_kernel.py", "--help").stdout
@@ -838,7 +909,9 @@ class KernelBuildWiring(unittest.TestCase):
 
     def test_the_module_stage_end_to_end_on_a_fixture_descriptor(self):
         """exports + schemas + versions + compile + link + checks + manifest, into a private directory;
-        the loader's own validator (kmod_elf.c) accepts the result (see LoaderAgreement)."""
+        the loader's own validator (kmod_elf.c) accepts the result (see LoaderAgreement).
+        fx-kmod K2: the port imports the kernel's one X server (library exports) instead of
+        linking a private copy, and the descriptor compiles after the export table."""
         res = self.run_stage("stage_fixture")
         self.assertEqual([m.name for m in res["modules"]], ["CIRRUS.CKM"])
         out = OUT / "stage_fixture"
@@ -847,12 +920,16 @@ class KernelBuildWiring(unittest.TestCase):
                   "kmod-generated/kmod_manifest.c"):
             self.assertTrue((out / f).is_file(), f)
         # fx-xddxinteg round 4: the DDX module (its import set: test_kmod_exports.py RealTree).
-        self.assertEqual(len(res["modules"][0].imports), 53)
-        self.assertIn("bootinfo_get", res["modules"][0].imports)   # round 5: the accessor, not g_boot
-        self.assertNotIn("g_boot", res["modules"][0].imports)
-        # Round 5: the port links the shared server objects, collected to what
-        # Cirrus reaches (xddx/build.py link_ports): 45 RO pages (round 4: 62).
-        self.assertEqual((res["modules"][0].ro_pages, res["modules"][0].rw_pages), (45, 2))
+        imports = res["modules"][0].imports
+        self.assertIn("bootinfo_get", imports)   # round 5: the accessor, not g_boot
+        self.assertNotIn("g_boot", imports)
+        # fx-kmod K2: the server's names are imports now (xf86*, screenInfo, ...), the
+        # kernel's names stay imports, and the module shrinks to its own code.
+        self.assertIn("xf86Screens", imports)
+        self.assertIn("klog", imports)
+        self.assertIn("xserver", res["libraries"])
+        self.assertLessEqual(set(res["libraries"]["xserver"]), set(imports))
+        self.assertLess(res["modules"][0].ro_pages, 45)
         man = B.parse_manifest((out / "modules/manifest.bin").read_bytes())
         self.assertEqual([(d[3], d[12]) for d in man["devices"]], CIRRUS_DEVICES)
         self.assertEqual(B.parse_manifest((out / "modules/manifest.bin").read_bytes())["modules"][0]["name"], "CIRRUS.CKM")
@@ -861,7 +938,7 @@ class KernelBuildWiring(unittest.TestCase):
     def run_stage(where):
         out = OUT / where
         shutil.rmtree(out, ignore_errors=True)
-        fixture = OUT / "src" / "cirrus_module_fixture.c"
+        fixture = OUT / "src" / "cirrus" / "module.c"   # fx-kmod K2: module.c compiles after the export table
         fixture.parent.mkdir(parents=True, exist_ok=True)
         fixture.write_text(CIRRUS_MODULE_FIXTURE)
         rel = Path("../../") / fixture.relative_to(ROOT)
@@ -1009,11 +1086,14 @@ class RealModuleStage(unittest.TestCase):
 
     @unittest.skipUnless((SRC / "drivers/video/cirrus/module.c").is_file(), "drivers/video/cirrus/module.c not written yet")
     def test_real_descriptor(self):
+        # fx-kmod K2: the module stage on the real CIRRUS.CKM spec alone (every family's
+        # real module goes through the loader in tests/host/test_kmod_built_modules.py,
+        # on the canonical build's output).
         out = OUT / "real_stage"
         shutil.rmtree(out, ignore_errors=True)
-        r = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/build_kernel.py"), "--out", str(out), "--modules-only"],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-3000:])
+        spec = [m for m in BK["MODULES"] if m["name"] == "CIRRUS.CKM"]
+        BK["build_modules"](out, out / "obj", {"id": "t", "hex": "00000000", "version": "0.0.0", "full": "0.0.0",
+                                                "epoch": 0, "number": 0, "dirty": 1}, modules=spec)
         man = B.parse_manifest((out / "modules/manifest.bin").read_bytes())
         self.assertEqual(man["modules"][0]["name"], "CIRRUS.CKM")
         self.assertEqual(man["modules"][0]["class_id"], 1)

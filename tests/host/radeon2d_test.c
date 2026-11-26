@@ -34,6 +34,8 @@
 #undef vmm_reserve_mmio
 #include "../../src/kernel/drivers/video/radeon2d/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/radeon2d/module.c"   /* fx-kmod K2: RADEON.CKM's records */
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 
@@ -126,6 +128,19 @@ void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t 
 }
 void vmm_revoke_mmio(void *ptr, uint32_t bytes)
 { CHECK(ptr && (bytes==register_size() || bytes==RADEON_CURSOR_BYTES)); revoked++; }
+/* fx-kmod K2 (KM10.5): RADEON.CKM's exit gives the windows of this load back once. */
+static unsigned window_releases, owner3d_releases;
+void vmm_release_mmio(void *window, uint32_t bytes)
+{
+    CHECK((window==model.regs && bytes==register_size()) ||
+          (window==model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES && bytes==RADEON_CURSOR_BYTES));
+    window_releases++;
+}
+/* radeon3d_owner.c's own release (its heap window) is covered with the 3D owner. */
+void radeon3d_module_release(void) { owner3d_releases++; }
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int radeon3d_probe_join(void) { joins3d++; return 0; }
 void grants_display_yield(void)
 {
     CHECK(!locks && drawing==PRESENT_BUSY && accel_inflight);
@@ -810,9 +825,43 @@ static void power_cycle(void)
     end_draw();
     puts("radeon2d: power op idles at suspend, reprograms the 2D state and hides the cursor at resume, refuses a moved scanout PASS");
 }
+/* fx-kmod K2: RADEON.CKM. The stub is nominated from the manifest alone (no module code), the fake
+ * load commits the real provider, start works on the register model, the unload query refuses while a
+ * DOS full screen is up, stop leaves no claim or mapping, exit gives the register and cursor windows
+ * back once (and the 3D owner its own), and a reload reserves again and works. */
+static const struct kfam_meta metas[]={KFAM_META(radeon2d_driver)};
+static void module_lifecycle(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    CHECK(ckm_module.exit==radeon2d_module_exit && !ckm_module.init);
+    display_driver_unbind();
+    fixture_id=0x5159; fixture_cache=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&device);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !stub->eligible);
+    CHECK(!strcmp(stub->id,"radeon2d") && stub->match_count==radeon2d_driver.match_count);
+    setup(32);                                       /* binds: the fake load commits the real provider */
+    CHECK(display_driver_bound()==&radeon2d_driver && !claimed && !model.trace_count);
+    activate(); window_releases=owner3d_releases=0;
+    CHECK(registers && engine.cursor && reg_claim>=0);
+    kfam_fullscreen=1; CHECK(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; CHECK(!kfam_query());
+    unsigned joins_before=joins3d;
+    radeon2d_module_exit(); CHECK(!window_releases && owner3d_releases==1);     /* live: the windows stay */
+    CHECK(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    stop(); CHECK(reg_claim<0 && cursor_claim<0 && revoked>=2 && !window_releases);   /* stop leaves no claim */
+    radeon2d_module_exit();
+    CHECK(window_releases==2 && owner3d_releases==2 && !register_window && !cursor_window && !register_capacity);
+    radeon2d_module_exit(); CHECK(window_releases==2);                           /* nothing left to give back */
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    setup(32); activate();                           /* reload: bind, fresh windows, start */
+    CHECK(display_driver_bound()==&radeon2d_driver && registers && engine.cursor);
+    stop(); radeon2d_module_exit(); CHECK(window_releases==4);
+    CHECK(kfam_enters==kfam_leaves);
+    puts("radeon2d: RADEON.CKM stub nomination, bind, start, query, stop, exit, reload PASS");
+}
 int main(void)
 {
     setbuf(stdout,0);
+    kfam_load(&ckm_module,metas,1,NULL,0);
     goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle();
     setup(32);
     struct radeon_engine temporary;
@@ -835,6 +884,7 @@ int main(void)
         goldens(); cursors(); faults(); optional_goldens(); optional_faults(); subgroup_gates();
         printf("subgroup %04x: F/C/Y/P/W/cursor, goldens, DM9, refusal and quarantine checked\n",fixture_id);
     }
+    module_lifecycle();
     printf("radeon2d: register sequences, software goldens, native comparison, cursor, ownership, marker, quarantine: %u failures\n",failures);
     return failures ? 1 : 0;
 }

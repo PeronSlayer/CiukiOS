@@ -405,6 +405,9 @@ void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t 
     return (char *)window + (phys & 4095u);
 }
 void vmm_revoke_mmio(void *p, uint32_t bytes) { assert(p && bytes && mapped); revokes++; mapped--; }
+/* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit gives the port's windows back (nv2d_nv61_module_release). */
+static unsigned window_releases;
+void vmm_release_mmio(void *p, uint32_t bytes) { assert(p && bytes); window_releases++; }
 bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags)
 {
     (void)flags;
@@ -881,6 +884,10 @@ static void heap_layout(void)
 
 int main(void)
 {
+    /* fx-bootmap2 moved the registry's resource, PCI and IRQ tables into one
+     * kpages_alloc buffer (core/registry.c registry_buffers_reserve, hosted
+     * kpages_alloc = calloc); board() fills pci[] directly. */
+    assert(registry_buffers_reserve() == 0);
     heap_layout();
     bind_at_detection();
     test_backend();
@@ -890,6 +897,12 @@ int main(void)
     va_budget();
     retained_and_failed();
     lost_unbind();
+    /* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit gives the port's windows back once, only with the port down. */
+    nv2d_nv61_module_release();
+    unsigned released = window_releases;
+    nv2d_nv61_module_release(); assert(window_releases == released);   /* nothing left to give back */
+    if (!nv.port && !nv.loaded && !nv.heap && !nv.io.live)
+        assert(!nv.cookie && !nv.io.window && !nv.bar0_tail.window && !nv.ramin.window && released);
     printf("nv2d nouveau61 platform: all checks PASS\n");
     return 0;
 }

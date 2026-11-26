@@ -266,6 +266,71 @@ class Schemas(unittest.TestCase):
             analyse(deep, "deep")
 
 
+LIB_C = r'''
+int lib_code(int x) { return x + 1; }
+const int lib_table[2] = { 1, 2 };
+int lib_mutable = 3;
+int lib_unused(void) { return 0; }
+'''
+
+
+class LibraryExports(unittest.TestCase):
+    """fx-kmod K2: a shared layer the kernel links once (the X server, the Linux DRM layer)
+    exports exactly the names the modules import, versioned over its interface headers."""
+
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+        cls.dir = OUT / "library"
+        (cls.dir / "inc").mkdir(parents=True, exist_ok=True)
+        (cls.dir / "lib.c").write_text(LIB_C)
+        (cls.dir / "inc/lib.h").write_text("int lib_code(int);\n")
+        cls.obj = cls.dir / "lib.o"
+        subprocess.run(["clang", *CFLAGS, "-c", str(cls.dir / "lib.c"), "-o", str(cls.obj)], check=True)
+
+    def spec(self, name="lib"):
+        return {"name": name, "objects": [self.obj], "interface": [self.dir / "inc"], "flags": ["-DX=1"]}
+
+    def test_only_imported_names_with_kinds(self):
+        out = K.library_exports([self.spec()], {"lib_code", "lib_table", "not_defined"})
+        self.assertEqual(len(out), 1)
+        ex = out[0]["exports"]
+        self.assertEqual(sorted(ex), ["lib_code", "lib_table"])        # never an unused definition
+        self.assertEqual((ex["lib_code"]["kind"], ex["lib_table"]["kind"]), ("code", "data"))
+
+    def test_mutable_data_needs_review(self):
+        with self.assertRaises(K.ExportError) as c:
+            K.library_exports([self.spec()], {"lib_mutable"})
+        self.assertIn("lib_mutable", str(c.exception))
+        saved = dict(K.LIBRARY_REVIEWED_DATA)
+        try:
+            K.LIBRARY_REVIEWED_DATA["lib"] = {"lib_mutable"}
+            self.assertIn("lib_mutable", K.library_exports([self.spec()], {"lib_mutable"})[0]["exports"])
+        finally:
+            K.LIBRARY_REVIEWED_DATA.clear(); K.LIBRARY_REVIEWED_DATA.update(saved)
+
+    def test_first_library_wins_a_name(self):
+        out = K.library_exports([self.spec("one"), self.spec("two")], {"lib_code"})
+        self.assertEqual([sorted(lib["exports"]) for lib in out], [["lib_code"], []])
+
+    def test_interface_change_changes_every_version(self):
+        before = K.library_exports([self.spec()], {"lib_code", "lib_table"})[0]
+        header = self.dir / "inc/lib.h"
+        old = header.read_text()
+        try:
+            header.write_text(old + "int lib_more(void);\n")
+            after = K.library_exports([self.spec()], {"lib_code", "lib_table"})[0]
+        finally:
+            header.write_text(old)
+        self.assertNotEqual(before["basis"], after["basis"])
+        for n in ("lib_code", "lib_table"):
+            self.assertNotEqual(before["exports"][n]["version"], after["exports"][n]["version"], n)
+        flags = dict(self.spec(), flags=["-DX=2"])
+        self.assertNotEqual(K.interface_basis(flags), before["basis"])   # the compile flags count too
+        self.assertEqual(K.library_exports([self.spec()], {"lib_code"})[0]["exports"]["lib_code"]["version"],
+                         before["exports"]["lib_code"]["version"])       # reproducible
+
+
 class RealTree(unittest.TestCase):
     """The generator on the real kernel headers and the real marker set."""
 
@@ -281,7 +346,7 @@ class RealTree(unittest.TestCase):
         # fx-xddxinteg round 5: the boot record through the read-only accessor bootinfo_get, not g_boot.
         cirrus = """__divdi3 __stack_chk_fail __stack_chk_guard __udivdi3 bootinfo_get display_accel_disabled
         display_driver_select display_pixel_mismatch dos_video_firmware_mode dos_video_hardware_mode fbdev_accel_probe
-        fbdev_get framebuffer_write_drain g_cpu_tsc g_ticks g_tsc_per_ms klog kpreempt_point ktime_cycles ledger_move
+        fbdev_get framebuffer_write_drain cpu_tsc_available ktime_ticks ktime_tsc_per_ms klog kpreempt_point ktime_cycles ledger_move
         memcmp memcpy memmove memset native_layout_active pci_count pci_get pmm_alloc_normal_run pmm_free
         pmm_free_owned registry_activate registry_claim registry_get registry_quarantine registry_quiesce
         registry_release registry_valid strlen udelay vfs_close vfs_commit vfs_open vfs_stat vfs_table_destroy
@@ -289,6 +354,13 @@ class RealTree(unittest.TestCase):
         vmm_replace_mmio vmm_reserve_mmio vmm_revoke_mmio""".split()
         self.assertEqual(len(cirrus), 53)
         self.assertEqual([n for n in cirrus if n not in self.res["exports"]], [])
+        # fx-kmod K2: the 64-bit tick and calibration words are read through accessors (a module
+        # reading them as two loads could tear); the data itself is no longer exported.
+        for name in ("g_ticks", "g_tsc_per_ms", "g_cpu_tsc"):
+            self.assertNotIn(name, self.res["exports"])
+            self.assertNotIn(name, K.REVIEWED_DATA)
+        for name in ("ktime_ticks", "ktime_tsc_per_ms", "cpu_tsc_available"):
+            self.assertEqual(self.res["exports"][name]["kind"], "code", name)
         # KM4 prefers an accessor to a mutable data export: g_boot is not exported, bootinfo_get is a function.
         self.assertNotIn("g_boot", K.REVIEWED_DATA)
         self.assertNotIn("g_boot", self.res["exports"])
@@ -323,8 +395,11 @@ class RealTree(unittest.TestCase):
         self.assertEqual(self.res["classes"], {1: 0})
 
     def test_only_marked_symbols_resolve(self):
-        self.assertNotIn("kmalloc", self.res["exports"])      # not marked: invisible to modules (KM4)
+        # Not marked: invisible to modules (KM4). (fx-kmod K2 marked kmalloc for the family modules.)
         self.assertNotIn("kheap_in_use", self.res["exports"])
+        self.assertNotIn("pmm_init", self.res["exports"])
+        self.assertNotIn("vmm_init", self.res["exports"])
+        self.assertIn("kmalloc", self.res["exports"])
 
     def test_generated_units_compile_with_the_kernel_flags(self):
         import subprocess

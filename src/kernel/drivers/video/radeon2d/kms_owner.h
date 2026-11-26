@@ -139,4 +139,25 @@ void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *);
 /* Round 7 (D23): an earlier boot's unfinished attempt keeps 3D off for this
  * boot (radeon2d's summary then reports DISPLAY_ATTEMPT_RETAINED). */
 bool radeon_kms_backend_attempt_retained(void);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM2, KM14 step 4, section 5 K2
+ * "radeon2d's weak radeon_kms_backend* references become provider
+ * operations"): the 2D owner's side of this backend as one operation table.
+ * radeon2d's kms_host.c used to name each entry point as a weak symbol,
+ * NULL until the staged KMS object was linked; a module may not carry a
+ * weak undefined reference (every undefined symbol of a .CKM is an import
+ * the kernel must export, KM2), and RADEON.CKM always links the KMS object.
+ * kms_host.c therefore reaches the backend through this table only, an
+ * ordinary reference inside the module, as a Linux driver reaches an
+ * optional part through an ops structure the part defines rather than
+ * through weak symbols (for example struct drm_driver's hooks,
+ * include/drm/drm_drv.h v6.12). Defined by kms_owner.c. */
+struct radeon_kms_backend_operations {
+    void (*configure)(const struct radeon_kms_backend_host *);
+    bool (*selected)(void);
+    const struct render3d_backend *(*backend)(void);
+    int (*stop)(void);
+    void (*forget)(void);
+    bool (*attempt_retained)(void);
+};
+extern const struct radeon_kms_backend_operations radeon_kms_backend_operations;
 #endif

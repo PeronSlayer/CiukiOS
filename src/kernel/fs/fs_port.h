@@ -2,6 +2,7 @@
 #ifndef CIUKI_FS_PORT_H
 #define CIUKI_FS_PORT_H
 #include <stdint.h>
+#include "../include/ciuki/ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stddef.h>
 #include <stdbool.h>
 #include <ciuki/kheap_limits.h>
@@ -64,8 +65,8 @@ static inline uint64_t fs_request_deadline(const struct vfs_request *r) {
     return r->hard_deadline && end>r->hard_deadline ? r->hard_deadline : end;
 }
 struct fs_request_scope { struct fs_request_scope *next; uintptr_t task; const struct vfs_request *request; };
-void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);
-void fs_request_leave(struct fs_request_scope *);
+CKM_EXPORT void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);
+CKM_EXPORT void fs_request_leave(struct fs_request_scope *);
 const struct vfs_request *fs_request_current(void);
 /* One actual FAT link decode, including resident hits and backing-file I/O.
  * Nested reads return their work to the enclosing read at scope retirement. */

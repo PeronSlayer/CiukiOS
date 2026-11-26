@@ -54,6 +54,55 @@ static struct linuxdrm_ciuki_map_stats map_stats;
 
 void linuxdrm_ciuki_map_stats(struct linuxdrm_ciuki_map_stats *out) { *out = map_stats; }
 
+/* ---- fx-kmod K2: the adapter's retained pointers ---------------------------
+ * docs/design/kernel-modules.md KM10.7 (rule 2), KM10.7.1. Round 3 of the
+ * contract let each module link this file privately ("Moves"); the K2
+ * directive keeps the layer's CiukiOS side in the kernel once and exports it
+ * to the family modules, so the adapter's slots are retained pointers into
+ * a module and get the treatment of every other registration export
+ * (CKM_EXPORT_RETAINS(linuxdrm, linuxdrm_ciuki_unregister) on
+ * linuxdrm_ciuki_register), as Linux pairs drm_dev_register with
+ * drm_dev_unregister before a driver module's text goes
+ * (drivers/gpu/drm/drm_drv.c v6.12):
+ *   registered            the owner record (the module's storage, with the
+ *                         module's hooks);
+ *   an open client        its `owner` (freed with the client by ld_close,
+ *                         which the service's unbind runs);
+ *   a client mapping      the owner's cookie and the object space while a
+ *                         process still maps the object: such a mapping is
+ *                         an application using the module's 3D, and the
+ *                         unbind query refuses (linuxdrm_ciuki_maps_live).
+ * The route records of kernel.c and irq_kernel.c have their own scanners and
+ * clear (linuxdrm_kernel_references, linuxdrm_kernel_irq_references,
+ * linuxdrm_kernel_unbind_clear), which the display class calls beside these
+ * (drivers/fbdev.c display_ops_slots, display_slots_clear): this file stays
+ * free of references to the kernel platform (tests/host/test_linuxdrm.py
+ * links it with the layer library alone). */
+static unsigned ld_in(const void *p, uint32_t lo, uint32_t hi)
+{
+    uint32_t a = (uint32_t)(uintptr_t)p;   /* kernel addresses are 32 bit (sync.h ksync_addr_in) */
+    return p && a >= lo && a < hi;
+}
+/* The scanner of the unload scan: every slot above that points into
+ * [lo, hi). Only addresses are compared; no record of a module is read. */
+unsigned linuxdrm_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = ld_in(registered, lo, hi);
+    for (const struct linuxdrm_ciuki_map *m = maps; m; m = m->next)
+        n += ld_in(m->cookie, lo, hi) + ld_in(m->space, lo, hi) + (m->client ? ld_in(m->client->owner, lo, hi) : 0);
+    return n;
+}
+/* Client mappings a process still holds (the query's busy_3d). */
+uint32_t linuxdrm_ciuki_maps_live(void) { return map_stats.live; }
+/* KM10.4 step 5, the display binding's end. One display owner registers per
+ * boot and the service that carried its clients has been closed and freed
+ * (the owner's detach unregistered it): whatever is still recorded is a
+ * leftover of the ended binding and is forgotten, so a later owner (the
+ * module loaded again, at any address) can register. A record that cannot
+ * be forgotten (a mapping a process holds) stays and stays counted. */
+void linuxdrm_ciuki_unbind_clear(void) { registered = NULL; }
+
+
 uint32_t linuxdrm_ciuki_map_frame(const struct linuxdrm_ciuki_map *m, uint32_t index)
 {
     return m && m->frames && index < m->pages ? m->frames[index] : 0;

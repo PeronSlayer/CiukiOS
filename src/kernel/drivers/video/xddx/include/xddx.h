@@ -265,6 +265,14 @@ bool xddx_driver_vbe_ddc(void); /* port hook opt-in (struct xddx_hooks), default
 bool xddx_vbe_ddc_available(void);
 bool xddx_ddc_enabled(void); /* ddc.c: xddx_driver_ddc() || xddx_vbe_ddc_available() */
 void xddx_reset_server(void);
+/* fx-kmod K2 (xserver.c): the kernel-resident server's retained pointers
+ * into a module's port inside [lo, hi) (the unload scan), and the release of
+ * the ScrnInfo private slots that port allocated (the module release). */
+unsigned xddx_references(uint32_t lo, uint32_t hi);
+void xddx_forget(uint32_t lo, uint32_t hi);
+/* fx-kmod K2 (xserver.c): the display binding's end destroys a run whose
+ * port descriptor lies in [lo, hi); 0 or xddx_destroy's error. */
+int xddx_unbind(uint32_t lo, uint32_t hi);
 void xddx_free_all(void);
 bool xddx_driver_i2c(void);
 Bool xddx_exa_pixmap_valid(PixmapPtr);

@@ -4,6 +4,7 @@
 #ifndef CIUKI_DRM_DEVICE_H
 #define CIUKI_DRM_DEVICE_H
 #include <ciuki/abi.h>
+#include "../../../include/ciuki/ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stdint.h>
 #include <stdbool.h>
 struct render3d_service;
@@ -112,7 +113,7 @@ void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
  * another holder has it); drm_close_excluded is for a holder (render3d_close).
  * -EBUSY while a user still reads the client; a failed driver close keeps it. */
 int drm_close_service(struct render3d_service *);
-int drm_close_excluded(struct render3d_service *);
+CKM_EXPORT int drm_close_excluded(struct render3d_service *);
 /* fx-revokebusy: the client transactions (OPEN, CLOSE, the reap's close, the
  * desktop yield, drm_close_service) holding a service's lifetime exclusion
  * now, over all services; *started (optional) numbers every transaction
@@ -123,7 +124,14 @@ uint32_t drm_transactions(uint32_t *started);
  * is held: a close, an OPEN or a teardown at work). */
 bool drm_client_owned(struct render3d_service *,uint32_t);
 /* For a caller inside a request of the client only (a user already). */
-uint32_t drm_client_pid(const struct render3d_service *);
+CKM_EXPORT uint32_t drm_client_pid(const struct render3d_service *);
+/* fx-kmod K2 (KM10.4 step 1, KM10.7.1): an application's client is open
+ * (not the desktop's own), or a client transaction holds the exclusion: the
+ * display module's unbind query answers busy_3d. No side effect. */
+bool drm_client_foreign(struct render3d_service *);
+/* fx-kmod KM10.7 rule 2: the client's `driver` and `private` that lie in
+ * [lo, hi) (0-2). The caller keeps the client alive (drm.c). */
+unsigned drm_client_references(const struct render3d_service *,uint32_t lo,uint32_t hi);
 /* fx-anim3d: the client is the desktop's animation client; close it so
  * another client or a hardware context can have the device (0: none left;
  * fx-q3exit round 3: -EBUSY while another holder has the exclusion). */

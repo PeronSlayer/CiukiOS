@@ -149,6 +149,10 @@ void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
     model.ram=p; model.first=phys-0xe0000000; model.bytes=bytes; return p;
 }
 void vmm_revoke_mmio(void *p,uint32_t bytes) { assert(!locked3 && p && bytes); }
+/* fx-kmod K2 (KM10.5): MATROX.CKM's exit gives the 3D owner's heap window back (matrox3d_module_release). */
+static unsigned window_releases3;
+void vmm_release_mmio(void *p,uint32_t bytes) { assert(!locked3 && p && bytes); window_releases3++; }
+void matrox3d_module_release(void);
 int fbdev_render3d_prepare(uint32_t generation)
 { assert(!locked3 && !prepared3 && generation==42); prepared3=true; return 0; }
 void fbdev_render3d_prepared(void) { assert(!locked3 && prepared3); prepared3=false; }
@@ -267,6 +271,10 @@ int main(int argc,char **argv)
     }
     if (variant3==17) assert(!commits && !model.writes && released3==1);
     assert(variant3==7 ? page_bytes3>0 : page_bytes3==0);
+    /* fx-kmod K2 (KM10.5): the exit gives the heap window back at most once, and nothing while the
+     * owner still holds its heap claim (a quarantined owner keeps it). */
+    matrox3d_module_release(); unsigned released=window_releases3;
+    matrox3d_module_release(); assert(window_releases3==released && released<=1 && (released==0 || reserves3));
     /* Destroy the emulated device/boot, then free all retained allocations.
      * This is fixture teardown, not a production quarantine-release path. */
     for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);

@@ -771,6 +771,7 @@ int nv2d_nv61_owner_stop(void)
     nv.owner.device = NULL;
     nv2d_mesa_unlend();                /* the 2D stop proves the engines stopped */
     klog("[3d] nouveau61 stop result=%d lost=%d", e, nv.lost);
+    (void)bg_exit_request();           /* fx-kmod K2: a settled stop ends a bind worker still waiting for its frame */
     return 0;
 }
 static int owner_stop(void *ctx) { (void)ctx; return nv2d_nv61_owner_stop(); }
@@ -1209,4 +1210,28 @@ void nv2d_nv61_get_backend_stats(struct nv2d_nv61_backend_stats *out)
     out->cookie_bytes = nv.cookie_capacity;
     out->detected = nv.detected;
     out->retained = nv.retained;
+}
+/* fx-kmod K2 (KM2; nv2d.h): the port's entry points for the 2D owner, and the
+ * one name adapter.c links against. nv2d_nv61_module_release is below. */
+void nv2d_nv61_module_release(void);
+static const struct nv2d_nv61_operations nv61_operations = {
+    .backend = nv2d_nv61_backend, .detected = nv2d_nv61_detected, .desktop_presented = nv2d_nv61_desktop_presented,
+    .bind_vfs = nv2d_nv61_bind_vfs, .probe = nv2d_nv61_probe, .module_release = nv2d_nv61_module_release,
+};
+const struct nv2d_nv61_operations *const nv2d_nv61_port = &nv61_operations;
+/* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit returns the port's kernel MMIO windows (claim slots, the
+ * cookie range, the io_map window) once the port is down: no claim, mapping or heap is live. */
+void nv2d_nv61_module_release(void)
+{
+    struct claim *slots[] = {&nv.bar0_tail, &nv.ramin};
+    (void)bg_join(1000);   /* fx-kmod K2 (lane unbind): the bind worker has left and is reaped */
+    if (nv.port || nv.loaded || nv.heap || nv.io.live) return;
+    for (unsigned i = 0; i < 2; i++) if (slots[i]->handle >= 0 && slots[i]->mapping) return;
+    for (unsigned i = 0; i < 2; i++) {
+        if (slots[i]->window) vmm_release_mmio(slots[i]->window, slots[i]->capacity);
+        slots[i]->window = 0; slots[i]->capacity = 0;
+    }
+    if (nv.cookie) vmm_release_mmio(nv.cookie, nv.cookie_capacity);
+    if (nv.io.window) vmm_release_mmio(nv.io.window, NV61_IO_WINDOW);
+    nv.cookie = 0; nv.cookie_capacity = 0; nv.io.window = 0;
 }

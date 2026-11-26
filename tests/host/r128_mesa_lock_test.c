@@ -157,6 +157,8 @@ int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof) {
 }
 int registry_release(int h,gen_t gen) { assert(h==1 && gen==11);resource_model.state=RS_RELEASED;return 0; }
 void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes==32u*1024u*1024u);return vram; }
+/* fx-kmod K2 (KM10.5): the family module's exit gives the platform window back (*_mesa_module_release). */
+void vmm_release_mmio(void *window,uint32_t bytes) { (void)window;(void)bytes; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes) { (void)capacity;(void)phys;(void)bytes;return window; }
 void vmm_revoke_mmio(void *mapping,uint32_t bytes) { (void)mapping;(void)bytes; }
 int vfs_table_init(struct vfs *v,struct vfs_table *table,unsigned drive) { (void)v;(void)table;(void)drive;return 0; }

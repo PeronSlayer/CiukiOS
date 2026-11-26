@@ -44,14 +44,17 @@ CKM_CLASS = {"display": 1, "audio": 2, "net": 3}
 CKM_VERSION_NAME_BYTES = 60
 MANIFEST_MAGIC = 0x314D4D4B
 MANIFEST_VERSION = 1
-MANIFEST_HEADER, MANIFEST_MODULE, MANIFEST_PROVIDER, MANIFEST_DEVICE, MANIFEST_COMPANION = 64, 88, 180, 24, 16
+# fx-kmod K2: CKM_ATTEMPT_FILE_BYTES 36 (kmod.h); the manifest provider record is 192 bytes.
+ATTEMPT_FILE_BYTES = 36
+PROVIDER_FMT = f"<16s48s{3 * ATTEMPT_FILE_BYTES}sIIIII"
+MANIFEST_HEADER, MANIFEST_MODULE, MANIFEST_PROVIDER, MANIFEST_DEVICE, MANIFEST_COMPANION = 64, 88, 192, 24, 16
 PAGE = 4096
 BAND_PAGES = 2048                    # [16 MiB, 24 MiB)
 BAND_GUARD_PAGES = BAND_PAGES // 2   # KM6: at most half of the band
 KMOD_MODULES_MAX = 24
 NAME_RE = re.compile(r"^[A-Z0-9_]{1,8}\.CKM$")
 ID_RE = re.compile(r"^[a-z0-9_-]{1,15}$")      # the DM8 key grammar (attempt.c key_path)
-LEAF_RE = re.compile(r"^[A-Za-z0-9_.%-]{0,31}$")
+LEAF_RE = re.compile(r"^[A-Za-z0-9_.%-]{0,35}$")   # CKM_ATTEMPT_FILE_BYTES - 1 (fx-kmod K2)
 
 SHT_NULL, SHT_PROGBITS, SHT_SYMTAB, SHT_STRTAB, SHT_RELA, SHT_NOBITS, SHT_REL, SHT_GROUP = 0, 1, 2, 3, 4, 8, 9, 17
 SHF_WRITE, SHF_ALLOC, SHF_EXEC, SHF_MERGE, SHF_STRINGS, SHF_INFO_LINK, SHF_TLS = 1, 2, 4, 0x10, 0x20, 0x40, 0x400
@@ -364,10 +367,11 @@ def parse_meta(blob: bytes, class_id: int) -> Meta:
             _, index, cls, bar = struct.unpack_from("<IIII", rec, 0)
             ident = _cstring(rec[16:32], "provider id", 15)
             name = _cstring(rec[32:80], "provider name", 47)
-            files = [_cstring(rec[80 + 32 * i:112 + 32 * i], f"attempt file {i}", 31) for i in range(3)]
-            mask = struct.unpack_from("<I", rec, 176)[0]
-            if any(struct.unpack_from("<3I", rec, 180)):
-                raise ModuleError(".ckm.meta provider: reserved words must be zero")
+            # fx-kmod K2: CKM_ATTEMPT_FILE_BYTES 36 (35 chars, the DM8 keyed-leaf grammar); the mask
+            # is the record's last word (kmod.h struct ckm_meta_provider).
+            files = [_cstring(rec[80 + ATTEMPT_FILE_BYTES * i:80 + ATTEMPT_FILE_BYTES * (i + 1)], f"attempt file {i}",
+                              ATTEMPT_FILE_BYTES - 1) for i in range(3)]
+            mask = struct.unpack_from("<I", rec, 80 + 3 * ATTEMPT_FILE_BYTES)[0]
             if not ID_RE.match(ident):
                 raise ModuleError(f".ckm.meta provider id {ident!r}: not 1-15 chars of [a-z0-9_-]")
             if not name:
@@ -415,8 +419,23 @@ def parse_meta(blob: bytes, class_id: int) -> Meta:
         raise ModuleError(f".ckm.meta: {n} providers (1..{CKM_PROVIDERS_MAX})")
     if [p["index"] for p in m.providers] != list(range(n)):
         raise ModuleError(".ckm.meta: provider indexes must be 0..n-1 in record order")
-    if len({p["id"] for p in m.providers}) != n:
-        raise ModuleError(".ckm.meta: two providers with the same id")
+    # fx-kmod K2: one family may keep one driver ID for several providers of
+    # one module (INTEL.CKM: the intel2d gen2 and gen3 providers, "intel2d"
+    # before K2 too, so logs, attempt keys and driver= overrides keep their
+    # meaning). Bindings and catalogue rows are per provider index, so the
+    # loader never looks a provider up by ID. Two such providers must not
+    # claim one device ID; across modules an ID stays unique (check_cross_module).
+    ids = [p["id"] for p in m.providers]
+    for pid in {i for i in ids if ids.count(i) > 1}:
+        if class_id != CKM_CLASS["display"]:
+            raise ModuleError(".ckm.meta: two providers with the same id")
+        same = {i for i, x in enumerate(ids) if x == pid}
+        seen: dict = {}
+        for d in m.devices:
+            if d["provider"] in same:
+                key = (d["kind"], d["vendor"], d["device"], d["subvendor"], d["subdevice"])
+                if seen.setdefault(key, d["provider"]) != d["provider"]:
+                    raise ModuleError(f".ckm.meta: providers {pid!r} share device {d['vendor']:04x}:{d['device']:04x}")
     for kind_name, rows in (("device", m.devices), ("companion", m.companions)):
         for r in rows:
             if r["provider"] >= n:
@@ -483,6 +502,28 @@ def check_descriptor(elf: Elf, layout: dict, descriptor: Symbol, spec_name: str,
                           f"{exports_version:08x}/{layout_version:08x} (stale kmod_versions.h?)")
     if count != len(meta.providers):
         raise ModuleError(f"descriptor provider_count {count} differs from .ckm.meta ({len(meta.providers)})")
+    # fx-kmod K2: the provider array's scalar fields too (loader step 11,
+    # kmod_elf_validate: class equals the module's class, meta equals the
+    # record's index). The array is reached through the relocation of the
+    # descriptor's providers field (offset 48: symbol + implicit addend).
+    rel = next((r for r in elf.sections if r.type == SHT_REL and r.info == descriptor.shndx), None)
+    target = None
+    for off, rtype, symidx in (elf.relocs(rel) if rel is not None else ()):
+        if off == descriptor.value + 48 and rtype == 1 and symidx < len(elf.symbols):   # R_386_32
+            y = elf.symbols[symidx]
+            if 0 < y.shndx < len(elf.sections):
+                target = (elf.sections[y.shndx], y.value + struct.unpack_from("<I", raw, 48)[0])
+    if target is None:
+        raise ModuleError("descriptor: the providers field has no R_386_32 relocation into the module")
+    sec, at = target
+    data = elf.content(sec)
+    if at % 4 or at + 12 * count > len(data):
+        raise ModuleError(f"descriptor: the provider array at {sec.name}+{at:#x} is outside its section")
+    for i in range(count):
+        cls, idx = struct.unpack_from("<II", data, at + 12 * i)
+        if cls != class_id or idx != i:
+            raise ModuleError(f"provider {i}: class {cls} meta {idx}, the loader needs class {class_id} meta {i} "
+                              "(ckm_provider .meta is the record's index)")
 
 
 # ----------------------------------------------------------------- module link
@@ -564,7 +605,12 @@ def link_module(name: str, class_name: str, objects: list[Path], outdir: Path, e
     if {blob[o + 4:o + 64].split(b"\0", 1)[0].decode() for o in range(0, len(blob), 64)} != {y.name for y in final_imports}:
         raise ModuleError(f"{name}: .ckm.versions does not cover exactly the imports")
     check_descriptor(elf, lay, descriptor, name, CKM_CLASS[class_name], meta, exports_version, layout_version)
-    dis = run(["llvm-objdump", "-d", "--no-show-raw-insn", final]).stdout
+    # fx-kmod K2: disassemble the unstripped link (the .dbg copy): the final
+    # file's --strip-unneeded drops local function symbols, so its listing
+    # would charge a static helper's instructions to the preceding global and
+    # the kernel's per-function allowance (build_kernel.py
+    # FPU_ALLOWED_PER_FUNCTION, e.g. intel2d_clflush_range) could not apply.
+    dis = run(["llvm-objdump", "-d", "--no-show-raw-insn", dbg]).stdout
     bad = (audit or default_audit())(dis, {})
     if bad:
         raise ModuleError(f"{name}: FPU/SIMD instructions:\n" + "\n".join(bad[:20]))
@@ -602,7 +648,7 @@ def check_cross_module(modules: list[ModuleBuild]) -> None:
         cls = CKM_CLASS[m.class_name]
         for p in m.meta.providers:
             k = (cls, p["id"])
-            if k in seen_ids:
+            if k in seen_ids and seen_ids[k] != m.name:    # one module may repeat an ID (parse_meta)
                 raise ModuleError(f"provider id {p['id']!r} is declared by {seen_ids[k]} and {m.name}")
             seen_ids[k] = m.name
         for d in m.meta.devices:
@@ -638,8 +684,8 @@ def pack_manifest(modules: list[ModuleBuild], exports_version: int, layout_versi
     for mi, m in enumerate(mods):
         first = (n_prov, n_dev, n_comp)
         for p in m.meta.providers:
-            providers += struct.pack("<16s48s96sIIIII", p["id"].encode(), p["name"].encode(),
-                                     b"".join(f.encode().ljust(32, b"\0") for f in p["attempt_files"]),
+            providers += struct.pack(PROVIDER_FMT, p["id"].encode(), p["name"].encode(),
+                                     b"".join(f.encode().ljust(ATTEMPT_FILE_BYTES, b"\0") for f in p["attempt_files"]),
                                      p["class_id"], mi, p["index"], p["framebuffer_bar"], p["attempt_3d_mask"])
         for d in m.meta.devices:
             devices += struct.pack("<IIHHHH7Bx", d["kind"], first[0] + d["provider"], d["vendor"], d["device"],
@@ -689,9 +735,10 @@ def parse_manifest(blob: bytes) -> dict:
                      "first_device": f[8], "device_count": f[9], "first_companion": f[10], "companion_count": f[11]})
     provs = []
     for r in table(op, np_, MANIFEST_PROVIDER):
-        f = struct.unpack("<16s48s96sIIIII", r)
+        f = struct.unpack(PROVIDER_FMT, r)
         provs.append({"id": f[0].split(b"\0")[0].decode(), "name": f[1].split(b"\0")[0].decode(),
-                      "attempt_files": [f[2][i * 32:(i + 1) * 32].split(b"\0")[0].decode() for i in range(3)],
+                      "attempt_files": [f[2][i * ATTEMPT_FILE_BYTES:(i + 1) * ATTEMPT_FILE_BYTES].split(b"\0")[0].decode()
+                                        for i in range(3)],
                       "class_id": f[3], "module": f[4], "index": f[5], "framebuffer_bar": f[6], "attempt_3d_mask": f[7]})
     devs = [struct.unpack("<IIHHHH7Bx", r) for r in table(od, nd, MANIFEST_DEVICE)]
     comps = [struct.unpack("<IHHHHBB2x", r) for r in table(oc, nc, MANIFEST_COMPANION)]

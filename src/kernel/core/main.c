@@ -21,7 +21,9 @@
 
 struct ciuki_boot_info g_boot;
 /* The validated boot record, read-only (kernel.h; the module-facing accessor). */
+#if !__STDC_HOSTED__
 const struct ciuki_boot_info *bootinfo_get(void) { return &g_boot; }
+#endif
 
 #ifndef CIUKI_BUILD_ID
 #define CIUKI_BUILD_ID "unknown"

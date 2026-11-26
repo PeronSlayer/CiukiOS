@@ -254,15 +254,15 @@ static void mode_write(void *ctx,unsigned o,uint32_t v){(void)ctx;*(volatile uin
 static uint8_t mode_read8(void *ctx,unsigned o){(void)ctx;return mode_regs[o];}
 static void mode_write8(void *ctx,unsigned o,uint8_t v){(void)ctx;mode_regs[o]=v;}
 static uint64_t mode_now(void *ctx)
-{(void)ctx;return g_cpu_tsc && g_tsc_per_ms ? read_tsc_serialized()/(g_tsc_per_ms/1000?g_tsc_per_ms/1000:1) : g_ticks*1000;}
+{(void)ctx;return cpu_tsc_available() && ktime_tsc_per_ms() ? read_tsc_serialized()/(ktime_tsc_per_ms()/1000?ktime_tsc_per_ms()/1000:1) : ktime_ticks()*1000;}
 static void mode_drain(void *ctx){(void)ctx;framebuffer_write_drain();}
 static struct matrox_io mode_io={0,mode_read,mode_write,mode_read8,mode_write8,mode_now,mode_drain};
 static bool mode_extent(uint32_t base,uint32_t size)
 {
     uint64_t end=(uint64_t)base+size;
-    if(base<0x100000 || !size || end>UINT32_MAX || (base<g_boot.kernel_end && end>g_boot.kernel_start))return false;
-    for(unsigned i=0;i<g_boot.e820_count;i++){
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if(base<0x100000 || !size || end>UINT32_MAX || (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start))return false;
+    for(unsigned i=0;i<bootinfo_get()->e820_count;i++){
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if(e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base)return false;
     }
     return true;
@@ -276,7 +276,7 @@ static const struct pci_func *mode_adapter(void)
 static bool mode_supported(const struct fb_device *f,uint16_t number)
 {
     const struct pci_func *p=mode_adapter();const struct dos_video_mode *m=dos_video_mode(number);
-    uint32_t bytes=g_boot.display.vram_bytes;
+    uint32_t bytes=bootinfo_get()->display.vram_bytes;
     if(bytes>16u*1024*1024)bytes=16u*1024*1024;
     if(!p || !f || !f->present || !m || !dos_video_native_legacy(number) || mode_strikes>=3 || !matrox_ddx_allowed() ||
        f->phys!=(p->bar[0]&~15u) || f->size<DOS_VBE_LEGACY_BYTES || bytes<2u*1024*1024 || (bytes&4095) ||
@@ -296,7 +296,7 @@ static int mode_prepare(const struct fb_device *f,uint16_t number)
     if(!mode_supported(f,number))return -EOPNOTSUPP;
     if(current_mode || linear)return -EBUSY;
     mode_pci=mode_adapter();frame_claim=f->handle;frame_gen=f->generation;frame_phys=f->phys;
-    mode_ram=g_boot.display.vram_bytes;if(mode_ram>16u*1024*1024)mode_ram=16u*1024*1024;
+    mode_ram=bootinfo_get()->display.vram_bytes;if(mode_ram>16u*1024*1024)mode_ram=16u*1024*1024;
     if(!linear_window)linear_window=vmm_reserve_mmio(DOS_VBE_LEGACY_BYTES);
     return linear_window?0:-ENOMEM;
 }
@@ -417,3 +417,19 @@ static void mode_complete(bool recovered){if(recovered)current_mode=0;}
 const struct display_mode_provider matrox_ddx_modes={.supported=mode_supported,.prepare=mode_prepare,
     .begin=mode_begin,.write=mode_write_frame,.end=mode_end,.complete=mode_complete,.lfb=mode_lfb,.set_mode=mode_set,
     .publish=mode_publish,.indexed_dac_bits=8};
+/* fx-kmod K2 (KM10.5): MATROX.CKM's exit returns the DDX glue's kernel MMIO windows: the VGA
+ * window of the engine session and the register, cursor and DOS full-screen windows of the mode
+ * provider. Skipped while any of their aliases or claims is live (an unsettled stop is QUARANTINED
+ * and never reaches exit). frame_claim is not this module's claim: it names the display class's
+ * firmware framebuffer claim that mode_prepare borrows (f->handle) and keeps after the mode ends,
+ * so only a borrow still in progress (frame_borrowed: the claim QUIESCING for this mode) blocks. */
+void matrox_ddx_module_release(void)
+{
+    if (vga || mode_regs || mode_cursor || linear || vga_claim>=0 || mono_claim>=0 || colour_claim>=0 ||
+        mode_regs_claim>=0 || mode_cursor_claim>=0 || frame_borrowed()) return;
+    if (vga_window) vmm_release_mmio(vga_window,0x10000);
+    if (mode_regs_window) vmm_release_mmio(mode_regs_window,MATROX_MMIO_BYTES);
+    if (mode_cursor_window) vmm_release_mmio(mode_cursor_window,4096);
+    if (linear_window) vmm_release_mmio(linear_window,DOS_VBE_LEGACY_BYTES);
+    vga_window=mode_regs_window=mode_cursor_window=linear_window=0;
+}

@@ -580,6 +580,14 @@ bool deadline_passed(uint64_t d)
     return passed;
 }
 
+#if !__STDC_HOSTED__
+/* fx-kmod K2 (KM4): read-only accessors that replace the mutable data exports
+ * g_ticks, g_tsc_per_ms and g_cpu_tsc (kernel.h, timing.h). */
+uint64_t ktime_ticks(void) { return ktime_read_u64(&g_ticks); }
+uint64_t ktime_tsc_per_ms(void) { return ktime_read_u64((const volatile uint64_t *)&g_tsc_per_ms); }
+bool cpu_tsc_available(void) { return g_cpu_tsc; }
+#endif
+
 uint64_t ktime_cycles(void)
 {
     if (!g_cpu_tsc)

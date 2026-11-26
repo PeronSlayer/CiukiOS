@@ -98,6 +98,19 @@ unsigned pci_count(void) { return 2; }
 const struct pci_func *pci_get(unsigned i) { return i < 2 ? &functions[i] : NULL; }
 #define DEV_A 0x10010u   /* 00:02.0 */
 #define DEV_B 0x10018u   /* 00:03.0 */
+/* fx-kmod K2: the Device Manager list of the other buses (devices.c
+ * devices_control_target): the accelerator record, COM1, a USB device; the
+ * keyboard and an ATA controller are listed but stay built in. */
+static unsigned target_queries;
+int devices_control_target(uint32_t id, unsigned *bus)
+{
+    target_queries++;
+    if (id == 0x30010u) { *bus = CIUKI_BUS_LOADER; return 0; }
+    if (id == 0x70000u) { *bus = CIUKI_BUS_LEGACY; return 0; }
+    if (id == 0x60001u) { *bus = CIUKI_BUS_USB; return 0; }
+    if (id == 0x30002u || id == 0x40000u) return -EACCES;
+    return -ENODEV;
+}
 
 static bool admin = true;
 bool sysvc_admin(const struct security_subject *s) { (void)s; return admin; }
@@ -349,7 +362,9 @@ static void validation_and_privilege(void)
     memset(c.name, 'A', sizeof(c.name)); assert(sub(&c) == -EINVAL);       /* unterminated */
     c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0, NULL, 0, 0); assert(sub(&c) == -EINVAL);
     c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x10fff, NULL, 0, 0); assert(sub(&c) == -ENODEV);
-    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x30010, NULL, 0, 0); assert(sub(&c) == -ENODEV);   /* not a PCI function */
+    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x7ffff, NULL, 0, 0); assert(sub(&c) == -ENODEV);   /* listed on no bus */
+    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x30002, NULL, 0, 0); assert(sub(&c) == -EACCES);   /* the keyboard stays built in */
+    c = mk(CIUKI_DRIVER_BIND_DEVICE, 0x40000, "-", 0, 0); assert(sub(&c) == -EACCES);      /* an ATA controller too */
     c = mk(CIUKI_DRIVER_UNBIND_DEVICE, DEV_A, "cirrus", 0, 0); assert(sub(&c) == -EINVAL);
     c = mk(CIUKI_DRIVER_BIND_DEVICE, DEV_A, "bad id!", 0, 0); assert(sub(&c) == -EINVAL);
     assert(persists == 0 && executed == 1);                                // only the one valid request ran
@@ -442,11 +457,44 @@ static void syscall_path(void)
     assert(kmod_request_call(0x1000, sizeof(c)) == 0);
     memcpy(&out, user, sizeof(out)); assert(out.status == CIUKI_DRIVER_REQ_DONE);
 }
+/* fx-kmod K2 (directive "Disable/driver override for every bus as Windows
+ * 98 does"): a listed device of any bus is persisted first and queued; the
+ * accelerator record carries the display class, the others are OTHER. */
+static void every_bus(void)
+{
+    reset(); worker_on_sleep = true; target_queries = 0;
+    struct ciuki_driver_control c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x30010, NULL, 100, 0);
+    assert(sub(&c) == 0 && c.status == CIUKI_DRIVER_REQ_DONE && c.result == 0 && target_queries == 1);
+    assert(last_exec.action == CIUKI_DRIVER_UNBIND_DEVICE && last_exec.dev.kind == KMOD_DEVICE_CLASS &&
+           last_exec.dev.bus == CKM_DISPLAY && last_exec.dev.vendor == 0 && last_exec.dev.device == 0);
+    assert(persists == 1 && strstr(file, "0:device=30010 disabled=1 removed=0 driver=-") && parses == 1);
+    /* COM1: a built-in driver; the request completes with the executor's not_bound and the file keeps the setting */
+    exec_result = -ENODEV; exec_reason = KMOD_R_NOT_BOUND;
+    c = mk(CIUKI_DRIVER_BIND_DEVICE, 0x70000, "-", 100, 0);
+    assert(sub(&c) == 0 && c.status == CIUKI_DRIVER_REQ_DONE && c.result == -ENODEV);
+    assert(last_exec.dev.kind == KMOD_DEVICE_OTHER && last_exec.dev.bus == CIUKI_BUS_LEGACY && last_exec.name[0] == 0);
+    assert(persists == 2 && strstr(file, "0:device=70000 disabled=0 removed=0 driver=-"));
+    assert(!strcmp(logbuf[loglines - 1], "[kmod] request id=2 action=bind_device target=dev:70000 status=done result=-19 reason=other"));
+    /* a USB device: Disable persisted, OTHER */
+    exec_result = 0; exec_reason = KMOD_OK;
+    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x60001, NULL, 100, 0);
+    assert(sub(&c) == 0 && last_exec.dev.kind == KMOD_DEVICE_OTHER && last_exec.dev.bus == CIUKI_BUS_USB);
+    assert(persists == 3 && strstr(file, "0:device=60001 disabled=1 removed=0 driver=-"));
+    /* refusals persist nothing and queue nothing */
+    unsigned before = executed;
+    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x30002, NULL, 100, 0); assert(sub(&c) == -EACCES);
+    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, 0x2ffff, NULL, 100, 0); assert(sub(&c) == -ENODEV);
+    assert(persists == 3 && executed == before);
+    /* a PCI id never asks the other buses */
+    target_queries = 0;
+    c = mk(CIUKI_DRIVER_UNBIND_DEVICE, DEV_B, NULL, 100, 0);
+    assert(sub(&c) == 0 && last_exec.dev.kind == KMOD_DEVICE_PCI && last_exec.dev.device == 0x1234 && target_queries == 0);
+}
 int main(void)
 {
     wait_expires_then_query(); wait_completes(); retry_coalesces(); conflict_is_busy(); cancel_queued();
     cancel_running(); caller_exit_leaves_request(); reused_slot_expires(); full_table(); validation_and_privilege();
-    persistence(); edit_cases(); syscall_path();
+    persistence(); edit_cases(); syscall_path(); every_bus();
     puts("kmod_request_test: PASS (kmod_request_call)");
     return 0;
 }

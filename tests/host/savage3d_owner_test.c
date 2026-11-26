@@ -455,10 +455,10 @@ void klog(const char *fmt,...)
          * Variant 38 isolates the cached 50 ms bound, then exceeds the
          * phase and total budgets too, without delaying the first dump. */
         if (variant3==37 || minimum_calls3>1) {
-            struct render3d_qualification_report r;
-            render3d_qualification_report(&r);
+            struct display_3d_report r;
+            savage3d_qualification_report(&r);
             slow_dump_closed3=slow_dump_closed3 && !r.active && r.qualified && !r.error &&
-                r.marker && !strcmp(r.marker,"clear") && !prepared3 &&
+                !strcmp(r.marker,"clear") && !prepared3 &&
                 claimed3==released3 && !size_of(THREE_KEY) && engine3.render3d_qualified;
             now3+=variant3==37 || minimum_calls3==3 ? 600000 :
                 minimum_calls3==2 ? SAVAGE3D_REVALIDATE_US+1000 : SAVAGE3D_PROBE_TOTAL_US+1000;
@@ -690,6 +690,9 @@ int registry_quarantine(int h,gen_t generation)
     claims3[h].state=RS_QUARANTINED; quarantined3++; offered3[h]=0; return 0;
 }
 void *vmm_reserve_mmio(uint32_t bytes) { reserves3++; return backing_alloc3(bytes); }
+/* fx-kmod K2 (KM10.5): a growing write-combined heap window gives the smaller one back
+ * (heap_wc_map), and SAVAGE.CKM's exit the rest; the backing stays the fixture's until teardown. */
+void vmm_release_mmio(void *window,uint32_t bytes) { assert(window && bytes && !locked3); }
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
     assert(!locked3 && capacity>=bytes && (phys==0xe0000000+base3() || phys==alias3));
@@ -2092,7 +2095,7 @@ static void family88(void)
     worker_running3=true; worker3(0); worker_running3=false;
     assert(!observed3 && engine3.render3d_qualified && !minimum_started3);   /* no native probe */
     assert(!size_of(THREE_KEY) && packets3==packets && claimed3==2 && released3==2 && !prepared3 && !page_live3);
-    struct render3d_qualification_report report; render3d_qualification_report(&report);
+    struct display_3d_report report; savage3d_qualification_report(&report);
     assert(report.finished && report.qualified && !strcmp(report.reason,"upstream_dri"));
     worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42); assert(reaped3==1 && !worker3);
     struct render3d_service *client=calloc(1,sizeof(*client)); assert(client);
@@ -2183,7 +2186,7 @@ static void family89(void)
     worker_running3=true; worker3(0); worker_running3=false;
     assert(!observed3 && engine3.render3d_qualified && !minimum_started3);   /* no native probe */
     assert(packets3==packets && claimed3==2 && released3==2 && !prepared3 && !page_live3);
-    struct render3d_qualification_report report; render3d_qualification_report(&report);
+    struct display_3d_report report; savage3d_qualification_report(&report);
     assert(report.finished && report.qualified && !strcmp(report.reason,"upstream_dri"));
     worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42); assert(reaped3==1 && !worker3);
     struct render3d_service *client=calloc(1,sizeof(*client)); assert(client);
@@ -2321,14 +2324,14 @@ int main(int argc,char **argv)
         assert(mode_probe_done && !prepared3 && !locked3 && !page_live3 && !quarantined3 &&
             !size_of(THREE_KEY) && claimed3==released3 && !engine3.quarantined);
         if (variant3>=54) {
-            struct render3d_qualification_report report;
-            render3d_qualification_report(&report);
+            struct display_3d_report report;
+            savage3d_qualification_report(&report);
             assert(!observed3->refused && !observed3->lost && !engine3.render3d_qualified && probe_priority3==P_IDLE);
             assert(report.error==-EINTR && !strcmp(report.reason,"mode_change") && !report.qualified);
         }
         if (variant3==52 || variant3==54) {
-            struct render3d_qualification_report report;
-            render3d_qualification_report(&report);
+            struct display_3d_report report;
+            savage3d_qualification_report(&report);
             assert(cancelled_slices3==1 && probe_priority3==P_IDLE && !engine3.render3d_qualified);
             assert(report.error==-EINTR && !strcmp(report.reason,"mode_change") && !report.qualified);
             puts("slow CPU >22 s + real CDS: idle worker cancelled at next checkpoint, no admission, clean resources PASS");
@@ -2616,7 +2619,7 @@ int main(int argc,char **argv)
         /* fx-t26 lead decision (T23 img26 BOOT1 333-335): a genuine hang in
          * the first optional gate. No further optional gate; the marker is
          * cleared, so 3D is off for this boot only; one engine_hang record. */
-        struct render3d_qualification_report report; render3d_qualification_report(&report);
+        struct display_3d_report report; savage3d_qualification_report(&report);
         assert(fullsize_calls3==1 && !optional_calls3[0] && !optional_calls3[1]);
         assert(!size_of(THREE_KEY) && commits==2 && truncates==1 && !strcmp(report.marker,"clear"));
         assert(strstr(hang_record3,"[3d] engine_hang gate=fullsize width=640 height=480 phase=3 status=07400000") &&
@@ -2636,7 +2639,7 @@ int main(int argc,char **argv)
             worker_running3=true;
             assert(!savage3d_owner_prepare(42));
             worker_running3=false;
-            render3d_qualification_report(&report);
+            savage3d_qualification_report(&report);
             assert(engine3.render3d_qualified && observed3->qualified && fullsize_calls3==1 &&
                 !optional_calls3[0] && !optional_calls3[1] && !strcmp(report.result,"qualified") &&
                 claimed3==released3 && !quarantined3 && !size_of(THREE_KEY));
@@ -2654,7 +2657,7 @@ int main(int argc,char **argv)
     }
     else if (variant3==59 || variant3==60) {
         /* fx-t29 (T23 img29) with the lead decision on review item 6. */
-        struct render3d_qualification_report report; render3d_qualification_report(&report);
+        struct display_3d_report report; savage3d_qualification_report(&report);
         assert(fullsize_calls3==1 && !optional_calls3[0] && !optional_calls3[1]);
         assert(!size_of(THREE_KEY) && !strcmp(report.marker,"clear") && !strcmp(report.result,"requalify") &&
             !strcmp(report.reason,"engine_hang_ge") && !report.lost && report.error==-EAGAIN);
@@ -2688,7 +2691,7 @@ int main(int argc,char **argv)
         worker_running3=true; worker3(0); worker_running3=false;
         worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42);
         int prepared=savage3d_owner_prepare(42);
-        render3d_qualification_report(&report);
+        savage3d_qualification_report(&report);
         /* Given back first, under the marker, on the re-initialised engine. */
         assert(power3==0x3f00 && !regs30[0x48c40/4] && !quarantined3);
         if (variant3==59) {

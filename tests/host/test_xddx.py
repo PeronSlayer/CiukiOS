@@ -145,54 +145,63 @@ class SharedServerTests(unittest.TestCase):
         cls.folder.mkdir(parents=True, exist_ok=True)
 
     def test_kernel_bundle_and_module_port(self):
+        # fx-kmod K2 (docs/design/kernel-modules.md section 13.2): every native DDX port is in its
+        # family's module and imports the kernel's one X server; the kernel links the server alone
+        # (link_server), keeping global exactly what the ports import; only the VESA firmware-profile
+        # port stays built in, and Savage's firmware-profile port links its own server view.
         build, xddx = self.build, self.xddx
         with tempfile.TemporaryDirectory(prefix='xddx-shared-', dir=self.folder) as temp:
             out = Path(temp)
             server = build['xddx_server_objects'](out, quiet)
-            native, firmware = [], []
-            for recipe_path in KERNEL_RECIPES:
-                if recipe_path in build['MODULE_RECIPES']:
-                    continue
-                objects, exports, is_native = build['ddx_port_objects'](recipe_path, out, quiet)
-                (native if is_native else firmware).append((recipe_path, objects, exports))
+            server_names = xddx['server_globals'](server)
+            builtin = [r for r in KERNEL_RECIPES if r not in build['MODULE_RECIPES']]
+            self.assertEqual([build['xddx_family'](r) for r in builtin], ['vesa'])
+            imported, native = set(), 0
+            for recipe_path in sorted(build['MODULE_RECIPES']):
+                family = build['xddx_family'](recipe_path)
+                objects, exports, is_native = build['ddx_port_objects'](recipe_path, out / 'kmod' / family, quiet)
+                module = build['module_port_object'](recipe_path, out / 'kmod' / family, quiet, server_dir=out)
+                defined = {line.split()[-1] for line in quiet(['llvm-nm', '-g', '--defined-only', module]).stdout.splitlines()}
+                self.assertTrue(defined and all(n.startswith(exports.rstrip('*')) for n in defined), (family, sorted(defined)[:8]))
+                undefined = {line.split()[-1] for line in quiet(['llvm-nm', '-u', module]).stdout.splitlines()}
                 if is_native:
-                    # A native port compiles none of the server's sources itself.
-                    names = {o.name for o in objects}
-                    self.assertFalse(any(n.startswith(build['xddx_family'](recipe_path) + 'ddx_xserver') for n in names))
-            self.assertEqual(sorted(build['xddx_family'](r) for r, _, _ in firmware), ['s3savage', 'vesa'])
-            self.assertEqual(len(native), 9)
-            bundle = xddx['link_ports'](quiet, server, [(o, e) for _, o, e in native], out / 'xddx_ports.o')
-            exported = {line.split()[-1] for line in quiet(['llvm-nm', '-g', '--defined-only', bundle]).stdout.splitlines()}
-            prefixes = tuple(e.rstrip('*') for _, _, e in native)
-            self.assertTrue(exported and all(n.startswith(prefixes) for n in exported), sorted(exported)[:20])
-            for _, _, e in native:
-                self.assertTrue(any(n.startswith(e.rstrip('*')) for n in exported), e)
-            undefined = {line.split()[-1] for line in quiet(['llvm-nm', '-u', bundle]).stdout.splitlines()}
-            self.assertLessEqual(undefined, xddx['ALLOWED_UNDEFINED'])
-            # The server is linked once: each of its names is defined exactly once.
-            symbols = quiet(['llvm-nm', bundle]).stdout.splitlines()
-            for name in ('xddx_current', 'xddx_open', 'xf86Screens', 'vgaHWInit', '__adddf3', 'xddx_driver_i2c'):
-                self.assertEqual(sum(1 for line in symbols if line.split()[-1] == name), 1, name)
-            # Four merged sections (link_ports step 4), no FPU/SIMD.
-            sections = quiet(['llvm-readelf', '-S', bundle]).stdout
+                    native += 1
+                    # A native port compiles none of the server's sources and defines none of its names.
+                    self.assertFalse(any(o.name.startswith(family + 'ddx_xserver') for o in objects), family)
+                    self.assertFalse(defined & server_names, family)
+                    self.assertLessEqual(undefined, server_names | xddx['ALLOWED_UNDEFINED'], family)
+                    imported |= undefined & server_names
+                else:
+                    self.assertEqual(family, 's3savage')       # its own server view, nothing imported from it
+                    self.assertLessEqual(undefined, xddx['ALLOWED_UNDEFINED'], family)
+                self.assertLess(len(quiet(['llvm-readelf', '-S', module]).stdout.splitlines()), 64)
+            self.assertEqual(native, len(build['MODULE_RECIPES']) - 1)
+            # The kernel's one server: exactly the imported names stay global, each defined once.
+            linked = xddx['link_server'](quiet, server, sorted(imported), out / 'xddx_server.o')
+            exported = {line.split()[-1] for line in quiet(['llvm-nm', '-g', '--defined-only', linked]).stdout.splitlines()}
+            self.assertEqual(exported, imported)
+            for name in ('xddx_current', 'xddx_open', 'xf86Screens', '__adddf3'):
+                if name in imported:
+                    self.assertEqual(sum(1 for line in quiet(['llvm-nm', linked]).stdout.splitlines()
+                                         if line.split()[-1] == name), 1, name)
+            self.assertLessEqual({line.split()[-1] for line in quiet(['llvm-nm', '-u', linked]).stdout.splitlines()},
+                                 xddx['ALLOWED_UNDEFINED'])
+            sections = quiet(['llvm-readelf', '-S', linked]).stdout
             for name in ('.text.', '.rodata.', '.data.', '.bss.'):
                 self.assertNotIn(' ' + name, sections)
-            dis = quiet(['llvm-objdump', '-d', '--no-show-raw-insn', bundle]).stdout
+            dis = quiet(['llvm-objdump', '-d', '--no-show-raw-insn', linked]).stdout
             self.assertEqual(build['audit_disassembly'](dis, {}), [])
-            # Firmware-profile ports alone through the same link step.
-            for recipe_path, objects, exports in firmware:
-                alone = xddx['link_ports'](quiet, [], [(objects, exports)], out / (build['xddx_family'](recipe_path) + '.o'))
-                names = {line.split()[-1] for line in quiet(['llvm-nm', '-g', '--defined-only', alone]).stdout.splitlines()}
-                self.assertTrue(names and all(n.startswith(exports.rstrip('*')) for n in names), sorted(names)[:8])
-            # The module port links the same server objects privately (KM1).
-            module = build['module_port_object']('drivers/video/cirrus/build.py', out / 'kmod', quiet, server_dir=out)
-            names = {line.split()[-1] for line in quiet(['llvm-nm', '-g', '--defined-only', module]).stdout.splitlines()}
-            self.assertTrue(names and all(n.startswith('cirrus_port_') for n in names))
-            self.assertLess(len(quiet(['llvm-readelf', '-S', module]).stdout.splitlines()), 64)
+            # A name the server does not define cannot be kept.
+            with self.assertRaises(SystemExit):
+                xddx['link_server'](quiet, server, ['xddx_no_such_name'], out / 'bad_server.o')
+            # The firmware-profile VESA port alone through the same link step.
+            objects, exports, is_native = build['ddx_port_objects'](builtin[0], out, quiet)
+            self.assertFalse(is_native)
+            alone = xddx['link_ports'](quiet, [], [(objects, exports)], out / 'vesa.o')
+            names = {line.split()[-1] for line in quiet(['llvm-nm', '-g', '--defined-only', alone]).stdout.splitlines()}
+            self.assertTrue(names and all(n.startswith(exports.rstrip('*')) for n in names), sorted(names)[:8])
             size = lambda o: sum(int(x) for x in quiet(['llvm-size', o]).stdout.splitlines()[-1].split()[:3])
-            server_size = size(xddx['link_ports'](quiet, [], [(server, 'xddx_open')], out / 'server-alone.o'))
-            print(f'one server for {len(native)} ports: bundle {size(bundle)} bytes, server reached from xddx_open '
-                  f'{server_size} bytes, cirrus module port {size(module)} bytes PASS')
+            print(f'one server for {native} module ports: {len(imported)} imported names, server {size(linked)} bytes PASS')
 
     def test_port_defining_a_server_symbol_is_refused(self):
         with tempfile.TemporaryDirectory(prefix='xddx-hookdef-', dir=self.folder) as temp:
@@ -277,6 +286,24 @@ class SharedServerTests(unittest.TestCase):
             binary = out / 'test'
             quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                    ROOT / 'tests/host/xddx_hooks_test.c', *objects, '-o', binary])
+            print(quiet([binary], timeout=60).stdout.strip())
+
+    def test_unbind_references_and_private_slots(self):
+        # fx-kmod K2 (lane unbind): the kernel-resident server's scanner of a
+        # module's port (xddx_references) and the release of the ScrnInfo
+        # private slots a port allocated (xddx_forget).
+        with tempfile.TemporaryDirectory(prefix='xddx-unbind-', dir=self.folder) as temp:
+            out = Path(temp)
+            flags = ['-std=gnu99', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', *self.xddx['includes']([], False)]
+            objects = []
+            for index, source in enumerate(self.xddx['SHARED']):
+                obj = out / f'{index}.o'
+                quiet(['clang', *flags, '-Wno-everything', '-c', source, '-o', obj])
+                objects.append(obj)
+            binary = out / 'test'
+            quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                   ROOT / 'tests/host/xddx_unbind_test.c', *objects, '-o', binary])
             print(quiet([binary], timeout=60).stdout.strip())
 
 

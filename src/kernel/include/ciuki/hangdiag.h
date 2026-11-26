@@ -153,7 +153,7 @@ void hangdiag_nmi(struct trap_frame *);        /* vector 2, before anything else
 void hangdiag_soft_lockup(const struct trap_frame *, bool first); /* sched_watchdog */
 void hangdiag_touch(void);                     /* a legitimate long IF-off section */
 void hangdiag_phase(enum hd_phase, const char *detail);
-void hangdiag_event(enum hd_event, const char *source, const char *reason); /* store only */
+CKM_EXPORT void hangdiag_event(enum hd_event, const char *source, const char *reason); /* store only */
 void hangdiag_note_3d(void);                   /* a Render3D call ran */
 void hangdiag_note_dos(void);                  /* a full-screen DOS VM ran */
 void hangdiag_suspend(void);                   /* before firmware sleep */

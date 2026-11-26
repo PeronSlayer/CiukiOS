@@ -58,7 +58,10 @@ void xddx_reset_server(void)
     /* The next server generation never walks an old I2C bus list. */
     xddx_i2c_forget(-1);
     entity_private_count = 0;
-    for (unsigned i = 0; i < MAXSCREENS; i++) screens[i] = NULL;
+    /* fx-kmod K2: the screen table of the ended run goes too (it named
+     * records of the port's arena), so nothing of a destroyed run survives
+     * in the kernel-resident server (xddx_references below). */
+    for (unsigned i = 0; i < MAXSCREENS; i++) { screens[i] = NULL; screenInfo.screens[i] = NULL; }
     screenInfo.numScreens = 0;
     ConfiguredMonitor = NULL;
 }
@@ -917,9 +920,108 @@ Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
  * server process, like the static indexes drivers and vgaHW cache from it
  * (vgaHWPrivateIndex, xf86CrtcConfigPrivateIndex). Here that is the life of
  * the combined port object: a destroyed and re-probed port keeps those
- * statics, so the counter is never reset. Eight slots (xf86AllocateScreen). */
-static int scrn_private_count;
-int xf86AllocateScrnInfoPrivateIndex(void) { return scrn_private_count < 8 ? scrn_private_count++ : -1; }
+ * statics, so a slot is never reset while its allocator is loaded. Eight
+ * slots (xf86AllocateScreen). */
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 3, KM10.9): the
+ * server is now kernel resident and shared, and a port in a display module
+ * is unloaded and loaded again with fresh statics. A reloaded driver that
+ * allocates its own index (xf86-video-mga, -nv, -s3virge, -sis call
+ * xf86AllocateScrnInfoPrivateIndex in their PreInit) would take a new slot
+ * at every load and exhaust the eight after a few reloads, while the
+ * server's own modules (vgaHW's vgaHWPrivateIndex, crtc.c's
+ * xf86CrtcConfigPrivateIndex) keep theirs for the life of the kernel. Each
+ * slot therefore records who allocated it (the caller's return address:
+ * kernel text for the server's modules, module text for a port), and the
+ * module release gives back the slots allocated from the module's text
+ * (xddx_forget). A number only: it is never dereferenced. Xorg's count
+ * lives and dies with the server process (common/xf86Helper.c
+ * xf86ScrnInfoPrivateCount, xorg-server 1.7.7); a module's load is that
+ * process for its port. */
+#define XDDX_SCRN_PRIVATES 8
+static unsigned long scrn_private_site[XDDX_SCRN_PRIVATES];
+__attribute__((noinline)) int xf86AllocateScrnInfoPrivateIndex(void)
+{
+    unsigned long site = (unsigned long)__builtin_return_address(0);
+    for (int i = 0; i < XDDX_SCRN_PRIVATES; i++)
+        if (!scrn_private_site[i]) { scrn_private_site[i] = site ? site : 1; return i; }
+    return -1;
+}
+/* The module release (KM10.5 step 11): the ScrnInfo private slots a port in
+ * [lo, hi) allocated are free again. Only with no server run open. */
+void xddx_forget(uint32_t lo, uint32_t hi)
+{
+    if (xddx_current) return;
+    for (int i = 0; i < XDDX_SCRN_PRIVATES; i++)
+        if ((uint32_t)scrn_private_site[i] >= lo && (uint32_t)scrn_private_site[i] < hi) scrn_private_site[i] = 0;
+}
+/* fx-kmod K2 (KM10.7 rule 2, section 12 last bullet; directive K2: one X
+ * server in the kernel, exported to the modules' ports). What the server
+ * keeps of the port that runs it, audited over every file-scope object of
+ * the server sources:
+ *   xddx_current        the run: its record (the port's allocator gave it),
+ *                       the port's descriptor and hooks, its services table,
+ *                       its option list, the wait in progress and a latched
+ *                       fault label (a literal of the port or the server);
+ *   xf86Screens[],      ScrnInfoRec/ScreenRec of the run, holding the
+ *   screenInfo.screens  driver's entry points and private records;
+ *   ConfiguredMonitor   the run's DDC record;
+ *   the I2C bus list, the DIX privates registry (key addresses are driver
+ *   statics), the callback manager, atoms, properties, pixmaps, extensions:
+ *                       all inside the run and released by xddx_destroy
+ *                       (xddx_i2c_forget, xddx_objects_reset ->
+ *                       dixResetPrivates and InitCallbackManager,
+ *                       xddx_free_all, xddx_reset_server).
+ * After a successful xddx_destroy none of these is set, so the scanner's
+ * rule is simple: a server run that is still open and belongs to the module
+ * (any of its pointers in [lo, hi)) is retained, once per pointer, and so is
+ * a table entry left non-NULL. A port's stop that only leaves the VT
+ * (xddx_leave) keeps its run for the next start: the module's exit must
+ * destroy it (<family>_port_destroy) before the scan can pass, as an X
+ * server unloads a driver module only after its screens are closed
+ * (hw/xfree86/loader/loadmod.c UnloadModule, xorg-server 1.7.7). Only
+ * addresses are compared: no record of the module is read. */
+static unsigned xddx_in(const void *p, uint32_t lo, uint32_t hi)
+{
+    uint32_t a = (uint32_t)(unsigned long)p;   /* kernel addresses are 32 bit (sync.h ksync_addr_in) */
+    return p && a >= lo && a < hi;
+}
+unsigned xddx_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    const struct xddx *p = xddx_current;
+    if (p) {
+        n += xddx_in(p, lo, hi) + xddx_in(p->driver, lo, hi) + xddx_in(p->sv, lo, hi) + xddx_in(p->options, lo, hi);
+        n += xddx_in(p->poll, lo, hi) + xddx_in(p->fault, lo, hi) + xddx_in(p->blocks, lo, hi);
+    }
+    for (unsigned i = 0; i < MAXSCREENS; i++)
+        n += xddx_in(screens[i], lo, hi) + xddx_in(screenInfo.screens[i], lo, hi);
+    /* Exported mutable data a driver may store into (kmod_exports.py
+     * LIBRARY_REVIEWED_DATA "xserver"): the monitor record and the input
+     * pointer handle. */
+    n += xddx_in(ConfiguredMonitor, lo, hi) + xddx_in(inputInfo.pointer, lo, hi);
+    return n;
+}
+/* fx-kmod K2 (KM10.4 step 4, KM10.5 step 6): the display binding's end,
+ * with the module still loaded. Several ports keep their run open across
+ * stops (their stop is LeaveVT, xddx_leave, and the next start EnterVT), so
+ * after the hand-back the run of a port in the unbinding module would still
+ * name the module and the unload's dry-run scan would refuse it for ever:
+ * the module's exit runs only after that scan. The display class therefore
+ * destroys a run whose port descriptor lies in the module's read-only run
+ * [lo, hi), as an X server closes every screen before it unloads a driver
+ * module (hw/xfree86/loader/loadmod.c UnloadModule, xorg-server 1.7.7). The
+ * port has left the VT and the display is on its firmware mode, so the
+ * driver's CloseScreen finds vtSema clear and restores nothing (the X.Org
+ * CloseScreen convention). 0 (also with no run, or another port's run), or
+ * xddx_destroy's error with the run kept (the binding then stays
+ * QUARANTINED). The module's own pointer to the run is never used again: no
+ * start follows the binding's end, and a reload has fresh statics. */
+int xddx_unbind(uint32_t lo, uint32_t hi)
+{
+    struct xddx *p = xddx_current;
+    if (!p || !xddx_in(p->driver, lo, hi)) return 0;
+    return xddx_destroy(p);
+}
 /* Entity privates (common/xf86Bus.c): indexes are handed out in order and
  * kept across server generations of one server lifetime, as
  * xf86EntityPrivateCount is; a destroyed port is a new X server process

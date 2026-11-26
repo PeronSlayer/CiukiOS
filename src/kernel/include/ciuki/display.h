@@ -2,6 +2,7 @@
 #ifndef CIUKI_KERNEL_DISPLAY_H
 #define CIUKI_KERNEL_DISPLAY_H
 #include <ciuki/desktop.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 int32_t display_syscall(struct trap_frame *);
 int display_monitor_query(struct ciuki_monitor_info *);
 void display_detect_panel(void);
@@ -141,7 +142,7 @@ int display_check_sweep_begin(void);
 void display_check_sweep_end(bool restored);
 /* Thread context; entry commits the preceding records on hardware. Return
  * queues the watermark for the storage worker without waiting for device I/O. */
-int display_fullscreen_checkpoint(const char *step, int result);
+CKM_EXPORT int display_fullscreen_checkpoint(const char *step, int result);
 /* A step record while the full screen runs (first guest frame): queued and
  * its commit requested, never waited for. The display worker is the scanout
  * transport of a VBE full screen. Always returns 0. */
