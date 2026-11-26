@@ -3103,3 +3103,35 @@ Waits for fx-xddxinteg round 2 on the integration (22, preamble).
 | VRAM above BAR1 for the GPU | done (module test on NV40 and NV49 models, mutants) | impossible | needed: a 512 MiB GeForce 7 (7900 GS/GT/GTX 512, 7950 GT 512) running a GL program that allocates more than 256 MiB | yes (`VRAM above BAR1: ... for the GPU only`, `moved ... below BAR1`) |
 | Verifier restart | done (unit and module tests) | impossible | the same board | yes (`the submission restarts` without a following `pushbuf refused`) |
 | I2C client devices | interface only (gpu-platform-complete.md 23) | n/a | after the layer's implementation: a board with a CH7006 (TV-out) and one with an external SiI 164 (DVI) | yes (the encoders in GETRESOURCES) |
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+Round 2 correction: `NOUVEAU61_LINK` stays **False** under the owner's decision
+of 2026-11-25 (dev diary 2026-11-25-02), as clarified by the lead in
+`fx-gpugates`: NV30/NV40/G7x hardware 3D turns on only when the X.Org nouveau
+DDX supplies accelerated 2D as well. The hold is lifted when that DDX lands;
+it does not wait for board or tester confirmation. The staged module remains
+implemented, but the canonical hardware OpenGL/Direct3D provider is unlinked;
+its About row and module image notices remain absent while the switch is off.
+
+Once linked, the ordinary desktop bind and first fence authorize hardware.
+Session history and failed marker storage are diagnostic, including END
+failures and section retries; a live failed bind is still cached, and a lost
+device retains claims and its attempt record for this boot. These runtime
+changes remain in place. UMA ownership and unsupported NV68 3D remain
+incomplete. NV04–NV20 belongs to fx-nvvieux and is untouched.

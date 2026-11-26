@@ -167,3 +167,22 @@ linked together), `test_s3virge_ddx.py`, `test_savage_ddx.py`,
 `test_mesa_mach64.py`, `test_display_driver_model.py`. Model evidence only;
 E500 qualification is the lead's (log lines in
 `docs/validation/fx-gap61-mach64ddx.md`).
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+Activation counts raster mismatches without EIO. The production activation host fixture independently covers mismatched raster, command failure, idle timeout, cursor failure and restoration after idle. The DDX programming and live register checks remain unchanged.

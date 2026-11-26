@@ -149,7 +149,7 @@ def run(cmd, **kw):
 # kernel flags for the dry run of the link.
 IMPORT_DEFINERS = ('drivers/video/intel2d/driver.c', 'drivers/video/intel2d/engine.c', 'drivers/fbdev.c',
                    'drivers/video/render3d.c', 'drivers/video/linuxdrm/adapter.c', 'drivers/video/linuxdrm/kernel.c',
-                   'core/pmm.c', 'core/output.c')
+                   'core/pmm.c', 'core/output.c', 'core/task.c')
 
 
 def kernel_object():
@@ -340,7 +340,7 @@ def mesa_end_to_end(san, ubsan, common, link, module, lib, out):
     e2e = out / 'mesa_i915_kernel_test'
     objs = []
     for src in (ROOT / 'tests/host/mesa_i915_kernel_test.c', ROOT / 'src/kernel/drivers/video/intel2d/engine.c',
-                ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c',
+                ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c', ROOT / 'tests/host/i915_admission_stubs.c',
                 ROOT / 'src/kernel/drivers/video/linuxdrm/adapter.c', ROOT / 'tests/host/display_driver_stubs.c'):
         o = out / (src.stem + '.mesa.o')
         run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE', '-D__user=',

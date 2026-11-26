@@ -167,8 +167,8 @@ static struct {
      * start found this board (0: none); failed: the generation whose bind
      * failed (no retry in it); binding: a bind at work (the worker's, an
      * OPEN's or the self-test's); queued: the worker holds this generation;
-     * retained: the session marker said 3D off for this boot (an earlier
-     * boot's bind never ended, or the store failed). */
+     * retained: diagnostic attempt history or a failed store; it never
+     * changes admission (fx-gpugates). */
     uint32_t detected, failed;
     bool binding, queued, retained;
     struct vfs *marker_vfs;
@@ -795,9 +795,8 @@ static int owner_stop(void *ctx) { (void)ctx; return nv2d_nv61_owner_stop(); }
  * and its session variant): the bind runs under a durable session marker of
  * its own key, so a bind that hangs the machine (nvkm's devinit, PGRAPH and
  * PFIFO bring-up, the display's probe, the first fence) leaves the marker
- * for the next boot, which then starts without the module (software
- * OpenGL) and after a second such boot keeps it off until a user retry. A
- * fresh BEGIN authorizes the bind; END follows the bind and its fence round
+ * for the next boot's diagnostics; history never vetoes functional admission. A
+ * BEGIN records the attempt; END follows the bind and its fence round
  * trip. Bounded background VFS request, as radeon2d kms_host.c marker. */
 #define NV61_MARKER_KEY "3d-nouveau61"
 #define NV61_MARKER_US 2000000u
@@ -840,15 +839,14 @@ static int section_enter(uint32_t generation)
  * kernel channel (nv61_smoke); a failure tears down and gives the engines
  * back (or keeps everything retained when the port was lost). 0 when the
  * module is bound for generation; -EBUSY: another bind at work or no free
- * section (nothing changed, retry); -EOPNOTSUPP: 3D off for this boot
- * (session marker); another -errno: the bind failed for this generation. */
+ * section (nothing changed, retry); another -errno: live bring-up failed
+ * for this generation. Session records are diagnostic (fx-gpugates). */
 /* The answer for a caller that finds no bind to make (0: bound for
  * generation), or 1 when this caller may bind. */
 static int bind_state(uint32_t generation)
 {
     if (nv.lost) return -ENODEV;
     if (nv.loaded) return nv.qualified && nv.qualified_generation == generation ? 0 : -ENODEV;
-    if (nv.retained) return -EOPNOTSUPP;
     if (!generation || generation != nv.detected) return -ENODEV;   /* not this mode's device binding */
     if (nv.failed == generation) return -ENODEV;                      /* failed in this mode: no retry */
     return nv.probing ? -EBUSY : 1;
@@ -869,26 +867,24 @@ static int bind_board(uint32_t generation, const char *why)
     nv.pci = display_driver_owner();
     bool previous = false;
     int e = marker(false, &previous);
-    if (e || previous) {
-        nv.retained = true;
+    if (e == -ECANCELED) {
         __atomic_store_n(&nv.binding, false, __ATOMIC_RELEASE);
-        nv.r3.load_failures++;
-        nv.r3.last_error = e ? e : -EOPNOTSUPP;
-        nv.r3.reason = previous && !e ? "attempt_retained" : "marker_store";
-        klog("[3d] nouveau61 bind refused why=%s previous=%u error=%d: 3D off for this boot", why,
-             (unsigned)previous, e);
-        return -EOPNOTSUPP;
+        return e;
     }
+    nv.retained = e || previous; /* diagnostic only; no fault on this machine */
+    if (nv.retained)
+        klog("[3d] nouveau61 attempt diagnostic why=%s previous=%u error=%d admission=unchanged", why,
+             (unsigned)previous, e);
     e = section_enter(generation);
     if (e) {
         /* No section: nothing was touched; END the attempt so the retry
          * (the next OPEN, or the worker after a mode change) begins fresh. */
         int c = marker(true, NULL);
-        if (c) { nv.retained = true; nv.r3.reason = "marker_store"; }
-        else nv.r3.reason = "section_refused";
+        if (c) klog("[3d] nouveau61 attempt end error=%d admission=unchanged", c);
+        nv.r3.reason = "section_refused";
         __atomic_store_n(&nv.binding, false, __ATOMIC_RELEASE);
         klog("[3d] nouveau61 bind why=%s section refused=%d", why, e);
-        return e == -EBUSY && !c ? -EBUSY : e;
+        return e;
     }
     struct nv61_config cfg;
     struct nv61_stats st = {0};
@@ -928,7 +924,11 @@ static int bind_board(uint32_t generation, const char *why)
     }
     /* END: the bind and its first fence completed (or failed bounded, the
      * port kept); a lost port keeps the marker, so the next boot counts it. */
-    if (!nv.lost && marker(true, NULL)) nv.retained = true;
+    if (!nv.lost) {
+        int c = marker(true, NULL);
+        nv.retained = c != 0;
+        if (c) klog("[3d] nouveau61 attempt end error=%d admission=unchanged", c);
+    }
     __atomic_store_n(&nv.binding, false, __ATOMIC_RELEASE);
     klog("[3d] nouveau61 bind why=%s pci=10de:%04x result=%d bind=%d chipset=%02x ram=%u ram_user=%u gpu_only=%u "
          "bios=%02x.%02x.%02x.%02x channels=%u heap=%x+%x bars=%x/%x/%x/%x cookie=%u/%u lost=%d 2d=%s",
@@ -966,7 +966,6 @@ void nv2d_nv61_detected(uint32_t generation, uint64_t (*now)(void *), void *ctx)
     if (nv.loaded || nv.lost) return;  /* a start without the previous stop: keep the running record */
     nv.detected = generation;
     nv.probed = false;
-    if (nv.retained) return;
     nv.queued = bg_queue("nouveau61", generation, bind_worker, NULL, now, ctx);
     if (!nv.queued) klog("[3d] nouveau61 bind deferred to the first OPEN generation=%u", generation);
 }
@@ -981,7 +980,7 @@ static bool worker_pending(uint32_t generation)
 void nv2d_nv61_desktop_presented(uint32_t generation)
 {
     bg_presented(generation);
-    if (generation && generation == nv.detected && !nv.loaded && !nv.lost && !nv.retained &&
+    if (generation && generation == nv.detected && !nv.loaded && !nv.lost &&
         !worker_pending(generation) && !nv.binding && nv.failed != generation && nv.now)
         nv.queued = bg_queue("nouveau61", generation, bind_worker, NULL, nv.now, nv.now_ctx);
 }
@@ -1017,7 +1016,7 @@ int nv2d_nv61_probe(uint32_t generation)
         nv.probing = false;
     }
     klog("[3d] nouveau61 probe generation=%u result=%d bound=%d lost=%d drm=%s", generation, e, nv.loaded, nv.lost,
-         !e ? "qualified" : nv.retained ? "retained" : "fail");
+         !e ? "qualified" : "fail");
     return e;
 }
 
@@ -1123,7 +1122,7 @@ static const struct render3d_backend *backend(void);
 static int attach(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
 {
     if (!r3_qualified(generation)) {
-        klog("[3d] nouveau61 declined reason=%s", nv.lost ? "lost" : nv.retained ? "attempt_retained" :
+        klog("[3d] nouveau61 declined reason=%s", nv.lost ? "lost" :
              nv.failed == generation ? "bind_failed" : nv.detected == generation ? "bind_pending" :
              "not_detected");
         return -ENODEV;
@@ -1172,14 +1171,14 @@ static void unreserve(void *dev)
 static int prepare(uint32_t generation)
 {
     if (r3_qualified(generation)) return 0;
-    if (nv.lost || nv.retained || nv.detected != generation || nv.failed == generation) return -ENODEV;
+    if (nv.lost || nv.detected != generation || nv.failed == generation) return -ENODEV;
     return bind_board(generation, "open");
 }
 /* fx-glqual: a QUERY of this mode answers "pending" while its bind is
  * queued or at work and nothing refused it (read-only). */
 static bool admission_pending(uint32_t generation)
 {
-    return !nv.lost && !nv.retained && !nv.loaded && generation && nv.detected == generation &&
+    return !nv.lost && !nv.loaded && generation && nv.detected == generation &&
            nv.failed != generation && (worker_pending(generation) || nv.binding);
 }
 
