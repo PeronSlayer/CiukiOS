@@ -179,6 +179,20 @@ static void failure_and_async(void)
     async_save=0; open_page(CP_MOUSE); assert(app.cfg.mouse_swap==1); cp_detach(&app);
     puts("PASS failed Apply/OK retains edits; asynchronous failure/retry, navigation and close ordering");
 }
+static void mouse_ballistics_preferences(void)
+{
+    defaults(); open_page(CP_MOUSE);
+    assert(app.cfg.mouse_threshold1==6 && app.cfg.mouse_threshold2==10 && app.cfg.mouse_acceleration==1);
+    assert(du_get(&ui,1527) && du_get(&ui,1527)->kind==DU_COMBO);
+    emit(DU_EV_CHANGE,1527,2); emit(DU_EV_CHANGE,23,10); /* C_SPEED */
+    assert(app.cfg.mouse_acceleration==2 && app.cfg.mouse_spi_speed==11 && !writes);
+    assert(cp_close(&app)); cp_detach(&app);
+    open_page(CP_MOUSE); assert(app.cfg.mouse_acceleration==1 && app.cfg.mouse_spi_speed==10);
+    emit(DU_EV_CHANGE,1527,0); emit(DU_EV_ACTIVATE,CP_APPLY,0); cp_detach(&app);
+    open_page(CP_MOUSE); assert(app.cfg.mouse_acceleration==0 && app.cfg.mouse_threshold1==6 && app.cfg.mouse_threshold2==10);
+    cp_detach(&app);
+    puts("PASS fx-mouseaccel Control Panel: staged acceleration/speed, Cancel, Apply and reopen");
+}
 static void concurrent_merge(void)
 {
     defaults(); open_page(CP_MOUSE); emit(DU_EV_CHANGE,1503,1);
@@ -579,6 +593,6 @@ int main(void)
         return 0;
     }
     review_power_merge(); review_display_merge(); review_commands(0); review_commands(1);
-    regional_merge_guard(); choice_lists(); settings_broadcast(); ordinary_pages(); failure_and_async(); concurrent_merge(); sound_and_power(); existing_sheets(); network_and_multimedia(); audio_acknowledgements(); taskbar_clear_completion(); missing_preferences_file();
+    regional_merge_guard(); choice_lists(); settings_broadcast(); ordinary_pages(); failure_and_async(); mouse_ballistics_preferences(); concurrent_merge(); sound_and_power(); existing_sheets(); network_and_multimedia(); audio_acknowledgements(); taskbar_clear_completion(); missing_preferences_file();
     puts("PASS fx-cpfunc preferences"); return 0;
 }

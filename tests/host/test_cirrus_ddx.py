@@ -7,15 +7,37 @@ import re
 import runpy
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
 VIDEO=ROOT/'src/kernel/drivers/video'
 DDX=ROOT/'third_party/xf86-video-cirrus-1.5.3'
 RECIPE=runpy.run_path(str(VIDEO/'cirrus/build.py'))
+XDDX=RECIPE['XDDX']
 SAN=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer']
 def run(args,**kw):
     return subprocess.run(list(map(str,args)),check=True,**kw)
+def model_objects(out,bits):
+    """Compile the driver and the one default-configured server separately,
+    using the same source/configuration boundary as the kernel build."""
+    objects=[]
+    for server,sources in ((False,XDDX['driver_sources'](RECIPE['sources']())),
+                           (True,XDDX['server_sources']())):
+        for i,source in enumerate(sources):
+            obj=out/f'model{bits}-{"server" if server else "driver"}-{i}.o'
+            includes=XDDX['server_includes'](bits==32) if server else RECIPE['includes'](bits==32)
+            defines=list(XDDX['SERVER_DEFINES']) if server else []
+            owned=not ({'upstream','gen','xorg-server-headers'} & set(source.parts))
+            flags=['-std=gnu99','-g','-DHAVE_CONFIG_H','-DHAVE_XORG_CONFIG_H',*includes,*defines]
+            if bits==64:
+                flags+=['-O1',*(['-Wall','-Wextra','-Werror','-Wno-unused-parameter',*SAN]
+                               if owned and source.name!='monitor.c' else ['-w','-fsanitize=address'])]
+            else:
+                flags+=['-m32','-march=pentiumpro','-ffreestanding','-fno-builtin','-mno-80387','-mno-sse',
+                        '-mno-sse2','-mno-mmx','-fno-strict-aliasing','-O2','-w']
+            run(['clang',*flags,'-c',source,'-o',obj]);objects.append(obj)
+    return objects
 class CirrusDdx(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -46,48 +68,50 @@ class CirrusDdx(unittest.TestCase):
         self.assertFalse(any('cirrusfb' in name.lower() for name in payloads))
     def test_release_archive(self):
         record=json.loads((DDX/'UPSTREAM.json').read_text())
-        if not record['archive_verified']:
-            self.skipTest('official release archive unavailable; source admission remains open')
+        self.assertTrue(record['archive_verified'],'exact official release archive is required')
         archive=DDX/'xf86-video-cirrus-1.5.3.tar.bz2'
         self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),record['archive_sha256'])
+        files={}
+        with tarfile.open(archive) as tar:
+            for member in tar:
+                if not member.isfile():continue
+                prefix='xf86-video-cirrus-1.5.3/'
+                self.assertTrue(member.name.startswith(prefix),member.name)
+                name='upstream/'+member.name[len(prefix):]
+                self.assertNotIn(name,files)
+                data=tar.extractfile(member).read()
+                self.assertEqual((DDX/name).read_bytes(),data,name)
+                files[name]=hashlib.sha256(data).hexdigest()
+        self.assertEqual(files,record['files'])
+        self.assertEqual(set(files),{p.relative_to(DDX).as_posix() for p in (DDX/'upstream').rglob('*') if p.is_file()})
     def model(self,bits):
-        objects=[]
-        for i,source in enumerate(RECIPE['sources']()):
-            obj=self.out/f'model{bits}-{i}.o'
-            owned=not ({'upstream','gen','xorg-server-headers'} & set(source.parts))
-            if bits==64:
-                flags=['-std=gnu99','-O1','-g',*RECIPE['includes'](False),'-DHAVE_CONFIG_H','-DHAVE_XORG_CONFIG_H']
-                flags += (['-Wall','-Wextra','-Werror','-Wno-unused-parameter',*SAN]
-                          if owned and source.name!='monitor.c' else ['-w','-fsanitize=address'])
-            else:
-                flags=['-m32','-march=pentiumpro','-ffreestanding','-fno-builtin','-mno-80387','-mno-sse',
-                       '-mno-sse2','-mno-mmx','-fno-strict-aliasing','-std=gnu99','-O2','-g','-w',
-                       *RECIPE['includes'](),'-DHAVE_CONFIG_H','-DHAVE_XORG_CONFIG_H']
-            run(['clang',*flags,'-c',source,'-o',obj]);objects.append(obj)
+        objects=model_objects(self.out,bits)
         binary=self.out/f'model{bits}'
         run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',*(SAN if bits==64 else ['-m32']),
-             *RECIPE['includes'](False),ROOT/'tests/host/cirrus_ddx_test.c',*objects,'-o',binary])
+             *XDDX['SERVER_DEFINES'],*RECIPE['includes'](False),ROOT/'tests/host/cirrus_ddx_test.c',*objects,'-o',binary])
         result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=90)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn('Cirrus DDX model: PASS',result.stderr)
         digests=[line for line in result.stderr.splitlines() if line.startswith('GD5446 ')]
         self.assertEqual('\n'.join(digests)+'\n',(ROOT/'tests/host/cirrus_ddx_golden.txt').read_text())
-        print(f'{bits}-bit: 13 chip lifecycle paths, GD5446 PIO/MMIO pixels and six golden sequences, EDID PASS')
+        print(f'{bits}-bit unified server: 13 chip lifecycle paths, GD5446 PIO/MMIO pixels and six golden sequences, EDID PASS')
     def test_model(self):self.model(64)
     @unittest.skipIf(os.environ.get('CIUKI_SKIP_I386')=='1','sandbox seccomp: lead runs i386 model outside')
     def test_model_i386(self):self.model(32)
     def test_target(self):
         build=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))
-        objects=[]
-        for i,source in enumerate(RECIPE['sources']()):
-            obj=self.out/f'target-{i}.o'
-            run(['clang',*build['CFLAGS'],*RECIPE['flags'](build['KERNEL_FRAME_LIMIT']),*RECIPE['includes'](),
-                 '-c',source,'-o',obj]);objects.append(obj)
-        port=RECIPE['combine'](run,objects,self.out/'cirrus.o')
+        objects,exports,native=build['ddx_port_objects']('drivers/video/cirrus/build.py',self.out,run)
+        self.assertTrue(native)
+        self.assertEqual(len(objects),len(RECIPE['UPSTREAM'])+2)
+        server=build['xddx_server_objects'](self.out,run)
+        port=XDDX['link_ports'](run,server,[(objects,exports)],self.out/'cirrus.o')
         names={l.split()[-1] for l in run(['llvm-nm','--defined-only','--extern-only',port],capture_output=True,text=True).stdout.splitlines()}
         self.assertTrue(names and all(n.startswith('cirrus_port_') for n in names))
         undefined={l.split()[-1] for l in run(['llvm-nm','-u',port],capture_output=True,text=True).stdout.splitlines()}
         self.assertLessEqual(undefined,RECIPE['ALLOWED_UNDEFINED'])
+        listing=run(['llvm-nm',port],capture_output=True,text=True).stdout.splitlines()
+        for name in ('xddx_current','xddx_open','xf86Screens','vgaHWInit','__adddf3'):
+            self.assertEqual(sum(line.split()[-1]==name for line in listing),1,name)
         dis=run(['llvm-objdump','-d','--no-show-raw-insn',port],capture_output=True,text=True).stdout
         self.assertEqual(build['audit_disassembly'](dis,{}),[])
         glue=[]
@@ -96,7 +120,14 @@ class CirrusDdx(unittest.TestCase):
             run(['clang',*build['CFLAGS'],'-I',ROOT/'src/kernel/include','-c',
                  VIDEO/f'cirrus/{name}.c','-o',obj]);glue.append(obj)
         run(['ld.lld','-m','elf_i386','-r',port,*glue,'-o',self.out/'cirrus-all.o'])
-        print(f'Cirrus: {len(objects)} target translation units, {len(names)} isolated exports, no FPU/SIMD')
+        driver=self.out/'cirrus-driver-only.o'
+        run(['ld.lld','-m','elf_i386','-r',*objects,'-o',driver])
+        print(f'Cirrus: {len(objects)} driver units + {len(server)} shared server units, {len(names)} isolated exports, no FPU/SIMD')
+        for label,obj in (('driver only (before GC)',driver),('kernel glue',glue[0]),
+                          ('DDX glue',glue[1]),('port + common server (after GC)',port),
+                          ('port + common server + kernel glue',self.out/'cirrus-all.o')):
+            values=run(['llvm-size',obj],capture_output=True,text=True).stdout.splitlines()[-1].split()
+            print(f'Cirrus size {label}: text={values[0]} data={values[1]} bss={values[2]} total={values[3]} bytes')
     def test_single_arithmetic(self):
         binary=self.out/'single'
         run(['clang','-std=c17','-O2','-ffp-contract=off',*SAN,ROOT/'tests/host/xddx_single_test.c',

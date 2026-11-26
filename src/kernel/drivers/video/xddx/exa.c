@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx.h"
 #include "exa.h"
+#include <limits.h>
 
 static struct xddx_screen *screen(ScreenPtr p)
 {
@@ -46,7 +47,53 @@ void exaDriverFini(ScreenPtr pScreen)
     if (!usable(s)) return;
     exaWaitSync(pScreen);
     if (!usable(s) || s->exa->needsSync) return;
+    while (s->exa->offScreenAreas) {
+        ExaOffscreenArea *area = s->exa->offScreenAreas;
+        if (area->save) area->save(pScreen, area);
+        exaOffscreenFree(pScreen, area);
+    }
     s->exa = NULL; /* the DDX owns and frees ExaDriverRec */
+}
+/* exa_offscreen.c's byte/alignment and save/free contracts for native,
+ * resident driver storage. No migration/eviction of X pixmaps is exposed. */
+ExaOffscreenArea *exaOffscreenAlloc(ScreenPtr pScreen, int size, int align,
+                                   Bool locked, ExaOffscreenSaveProc save, pointer privData)
+{
+    struct xddx_screen *s = screen(pScreen);
+    if (!s || !s->exa || !locked || size <= 0 || align < 0 ||
+        s->exa->memorySize > INT_MAX || s->exa->offScreenBase > s->exa->memorySize) return NULL;
+    if (!align) align = 1;
+    int offset = (int)s->exa->offScreenBase;
+    ExaOffscreenArea *prev = NULL, *next = s->exa->offScreenAreas;
+    for (;;) {
+        int rem = offset % align, pad = rem ? align - rem : 0;
+        if (offset > INT_MAX - pad) return NULL;
+        offset += pad;
+        int end = next ? next->base_offset : (int)s->exa->memorySize;
+        if (offset <= end && size <= end - offset) break;
+        if (!next) return NULL;
+        offset = next->base_offset + next->size;
+        prev = next; next = next->next;
+    }
+    ExaOffscreenArea *area = xcalloc(1, sizeof(*area));
+    if (!area) return NULL;
+    *area = (ExaOffscreenArea){.base_offset=offset, .offset=offset, .size=size,
+        .align=align, .state=ExaOffscreenLocked, .save=save, .privData=privData,
+        .prev=prev, .next=next};
+    if (prev) prev->next = area; else s->exa->offScreenAreas = area;
+    if (next) next->prev = area;
+    return area;
+}
+ExaOffscreenArea *exaOffscreenFree(ScreenPtr pScreen, ExaOffscreenArea *area)
+{
+    struct xddx_screen *s = screen(pScreen);
+    if (!s || !s->exa || !area) return NULL;
+    for (ExaOffscreenArea *n=s->exa->offScreenAreas; n; n=n->next) if (n==area) {
+        if (n->prev) n->prev->next=n->next; else s->exa->offScreenAreas=n->next;
+        if (n->next) n->next->prev=n->prev;
+        xfree(n); return NULL; /* upstream: callers must not rely on the return */
+    }
+    return NULL;
 }
 Bool xddx_exa_pixmap_valid(PixmapPtr pixmap)
 {

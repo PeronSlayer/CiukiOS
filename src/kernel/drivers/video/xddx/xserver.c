@@ -10,6 +10,7 @@
 #include "xddx.h"
 #include <string.h>
 #include "xddx_objects.h"
+#include "xddx_fb.h"
 #include "xf86i2c.h"
 #include "xf86DDC.h"
 #include "vbe.h"
@@ -343,9 +344,9 @@ void xf86PrintChipsets(const char *drvname, const char *drvmsg, SymTabPtr chips)
 static void absent_gc(void) { if (P && !P->fault) P->fault = "x_gc_dispatch_absent"; }
 void miPolyArc(DrawablePtr d, GCPtr gc, int n, xArc *a) { (void)d; (void)gc; (void)n; (void)a; absent_gc(); }
 void miZeroPolyArc(DrawablePtr d, GCPtr gc, int n, xArc *a) { miPolyArc(d, gc, n, a); }
-void miPolyPoint(DrawablePtr d, GCPtr gc, int mode, int n, xPoint *a)
+void miPolyPoint(DrawablePtr d, GCPtr gc, int mode, int n, DDXPointPtr a)
 { (void)d; (void)gc; (void)mode; (void)n; (void)a; absent_gc(); }
-GCOps *XAAGetFallbackOps(void) { static GCOps ops = {miPolyArc, miPolyPoint}; return &ops; }
+GCOps *XAAGetFallbackOps(void) { static GCOps ops = {.PolyArc = miPolyArc, .PolyPoint = miPolyPoint}; return &ops; }
 void xf86PrintDepthBpp(ScrnInfoPtr scrp) {}
 void xf86PrintModes(ScrnInfoPtr scrp) {}
 char *XNFprintf(const char *format, ...)
@@ -409,6 +410,8 @@ __attribute__((weak)) int xddx_resume_2d(ScrnInfoPtr scrn)
 { int (*h)(ScrnInfoPtr) = XDDX_HOOK(resume_2d); return h ? h(scrn) : -95; }
 __attribute__((weak)) int xddx_idle_2d(ScrnInfoPtr scrn)
 { int (*h)(ScrnInfoPtr) = XDDX_HOOK(idle_2d); return h ? h(scrn) : -95; }
+__attribute__((weak)) bool xddx_driver_offscreen(void)
+{ bool (*h)(void) = XDDX_HOOK(driver_offscreen); return h ? h() : false; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
  * waits may spin a million reads. A run of reads of one listed register with
  * no other access in between is one wait. Past its time budget the wait is
@@ -960,7 +963,7 @@ pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
      * (xddx_driver_vbe_ddc, fx-ddxintel); the firmware profile owns every
      * other VBE operation. */
     if (!xf86NameCmp(name, "ddc") && xddx_driver_ddc()) return (pointer)1;
-    static const char *const present[] = {"vgahw", "fb", "xaa", "ramdac", "shadowfb", "i2c"};
+    static const char *const present[] = {"vgahw", "fb", "xaa", "exa", "ramdac", "shadowfb", "i2c"};
     for (unsigned i = 0; i < sizeof(present) / sizeof(*present); i++)
         if (!xf86NameCmp(name, present[i])) return (pointer)1;
     if (xddx_vbe_ddc_available() && (!xf86NameCmp(name, "vbe") || !xf86NameCmp(name, "int10") || !xf86NameCmp(name, "ddc")))
@@ -1268,8 +1271,10 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
                       int pitchInc, int minHeight, int maxHeight, int virtualX, int virtualY,
                       int apertureSize, LookupModeFlags strategy)
 {
-    if (!scrp || !availModes || !clockRanges || pitchInc <= 0 ||
-        (!linePitches && pitchInc % scrp->bitsPerPixel)) return -1;
+    /* xf86Mode.c: pitchInc is in bits, not a count of whole pixels. The
+     * i740 passes 8 at every framebuffer depth. Validate the resulting
+     * pitch below rather than rejecting a subpixel increment. */
+    if (!scrp || !availModes || !clockRanges || pitchInc <= 0 || scrp->bitsPerPixel <= 0) return -1;
     int pitch = virtualX > minPitch ? virtualX : minPitch;
     if (virtualX <= 0 || (maxPitch > 0 && pitch > maxPitch)) return -1;
     /* xf86ValidateModes accepts a driver-supplied discrete pitch list
@@ -1435,6 +1440,7 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     /* Pinned mi/miscrinit.c and fb/fbpixmap.c routines (fx-ddxintel). */
     pScreen->ModifyPixmapHeader = miModifyPixmapHeader;
     pScreen->CreatePixmap = fbCreatePixmap;
+    pScreen->BitmapToRegion = fbPixmapToRegion;
     pScreen->DestroyPixmap = fbDestroyPixmap;
     pScreen->totalPixmapSize = sizeof(PixmapRec);
     pScreen->pixmap.drawable = (DrawableRec){.type = DRAWABLE_PIXMAP,
@@ -1575,14 +1581,8 @@ Bool xf86InitFBManager(ScreenPtr pScreen, BoxPtr FullBox)
     s->offscreen = *FullBox;
     return TRUE;
 }
-/* No offscreen pixmap manager: nothing in CiukiOS allocates X pixmaps. */
-FBAreaPtr xf86AllocateOffscreenArea(ScreenPtr pScreen, int w, int h, int granularity,
-                                    MoveAreaCallbackProcPtr moveCB, RemoveAreaCallbackProcPtr removeCB, pointer privData)
-{ return NULL; }
-void xf86FreeOffscreenArea(FBAreaPtr area) {}
-Bool xf86ResizeOffscreenArea(FBAreaPtr resize, int w, int h) { return FALSE; }
-Bool xf86QueryLargestOffscreenArea(ScreenPtr pScreen, int *width, int *height, int granularity, int preferences, int priority)
-{ if (width) *width = 0; if (height) *height = 0; return FALSE; }
+/* Qualified pinned offscreen areas: fbman.c. Existing ports keep their
+ * previous refusal until their descriptor opts in. */
 Bool xf86PurgeUnlockedOffscreenAreas(ScreenPtr pScreen) { return TRUE; }
 /* xf86fbman.c xf86InitFBManagerArea: the same single region as
  * xf86InitFBManager, PixelArea pixels from the top-left at the screen pitch. */
@@ -1736,10 +1736,8 @@ Bool xf86XVScreenInit(ScreenPtr pScreen, XF86VideoAdaptorPtr *Adaptors, int num)
 int xf86XVRegisterGenericAdaptorDriver(xf86XVInitGenericAdaptorPtr InitFunc) { return 1; }
 Bool xf86XVRegisterOffscreenImages(ScreenPtr pScreen, XF86OffscreenImagePtr images, int num) { return TRUE; }
 XF86VideoAdaptorPtr xf86XVAllocateVideoAdaptorRec(ScrnInfoPtr pScrn) { return xcalloc(1, sizeof(XF86VideoAdaptorRec)); }
-/* The X video extension has no CiukiOS client: PutImage is never dispatched. */
-void xf86XVFillKeyHelper(ScreenPtr pScreen, CARD32 key, RegionPtr clipboxes) {}
-/* Same undispatched XVideo window helper; no CiukiOS overlay client. */
-void xf86XVFillKeyHelperDrawable(DrawablePtr drawable, CARD32 key, RegionPtr clipboxes) {}
+/* Color-key painting on native pixmaps: shared fb.c. XVideo clients and
+ * window GC dispatch remain outside this native interface. */
 void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, int h, int w)
 {
     const unsigned char *s = src; unsigned char *d = dst;

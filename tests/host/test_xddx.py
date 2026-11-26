@@ -7,6 +7,7 @@ import hashlib
 import json
 import runpy
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -30,6 +31,12 @@ class XddxTests(unittest.TestCase):
         self.assertEqual(len(originals), len(set(originals)))
         for name, digest in listed.items():
             self.assertEqual(hashlib.sha256((SERVER / name).read_bytes()).hexdigest(), digest, name)
+        archive = SERVER / 'xorg-server-1.7.7.tar.bz2'
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), record['archive_sha256'])
+        with tarfile.open(archive) as tar:
+            for name, original in record['original_paths'].items():
+                self.assertEqual((SERVER / name).read_bytes(),
+                                 tar.extractfile('xorg-server-1.7.7/' + original).read(), name)
         self.assertFalse((ROOT / 'third_party/xorg-server-1.7.7-vbe').exists())
         self.assertFalse((SERVER / 'upstream').exists())
 

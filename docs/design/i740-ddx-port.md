@@ -1,6 +1,7 @@
 # Intel i740 whole-DDX port contract (fx-ddxi740)
 
-Status: preparatory contract; the whole DDX is **not implemented or admitted**.
+Status: all seven upstream C units and an isolated xddx adapter are implemented
+and exercised by the host model; production replacement is **not admitted**.
 The requested upstream pin is **xf86-video-i740 1.3.6**. The current owner
 remains the donor-based implementation described in
 [intel-legacy-2d.md](intel-legacy-2d.md). This document records the boundary
@@ -39,6 +40,82 @@ implementation's evidence or claim new device support.
 
 ## Import and compilation requirements
 
+### Continuation on the unified server
+
+The signed release tag is now readable through the
+[X11Libre mirror](https://github.com/X11Libre/xf86-video-i740/tree/xf86-video-i740-1.3.6):
+annotated tag `472be8976bffbb5a9c796f7a0462b1821f73ec72`, commit
+`4ec050e2c080c5b8f24b4a11912489aa515c3b27`. GitHub reports the tag signature
+valid. Authenticate every retained file against its Git blob ID and retain
+the tag record, complete tree, notices and measured SHA-256 inventory.
+This permits source-faithful implementation; the exact release archive and
+comparison with these files remain an admission gate, explicitly unfulfilled.
+Do not label a locally reconstructed tarball as the X.Org release archive.
+
+The read-only `third_party/xf86-video-i740-1.3.6/ciuki/compare_release.py`
+compares a supplied bzip2 release with the retained signed-tag inventory.
+It measures the original archive, checks every distributed tag file against
+both recorded hashes, and inventories all regular release members, including
+generated build files. Only `.gitignore` and the maintainer bootstrap
+`autogen.sh` may be absent from the distribution. Reject missing required
+files, mismatches, duplicate or noncanonical paths, links, special files and
+oversized inputs without extracting anything or changing the tree. Its
+JSON is a comparison result, not release authentication: a synthetic archive
+can contain matching tag files too. Original X.Org bytes and independent
+provenance remain required before importing the complete distribution or
+registering the candidate. Tests use synthetic archives only as parser and
+comparison fixtures, never as evidence for the unavailable release digest.
+The implementation uses the documented
+[tarfile member/`extractfile` interface](https://docs.python.org/3/library/tarfile.html)
+without filesystem extraction and
+[`BZ2Decompressor.decompress(max_length=...)`](https://docs.python.org/3/library/bz2.html)
+to bound the entire expanded tar before parsing extended metadata. Reject
+trailing compressed streams and hidden payloads after the tar terminator so
+the resulting inventory cannot silently omit concatenated content.
+
+The actual `src/Makefile.am` names seven C units: acceleration, cursor,
+DGA, driver, I2C, IO and video. Compile all seven. The signed source uses
+XAA and the libpciaccess interface selected by the shared server ABI 6;
+configure that interface against the shared 1.7.7 headers. Chip register reads and
+writes in generated views dispatch through the existing xddx services,
+preserving upstream offsets, values and order. Keep upstream files pristine.
+
+Follow the unified server contract in [xddx.md](xddx.md): a port recipe
+names only its driver/glue files plus the common recipe's services; the
+canonical kernel compiles those services once. Register per-port behavior
+through `struct xddx_hooks`, never by defining shared server symbols.
+Opt in to I2C/DDC only after the real upstream callbacks and waits are tested.
+Firmware-mode preservation, state restoration and failed-start guards must
+be qualified before replacing the current owner. Build and test an isolated
+port first; do not register a partial replacement in the production registry.
+
+The [original author's i740 documentation](https://www.xfree86.org/current/i740.pdf)
+describes accelerated 8/15/16/24-bit drawing, a hardware cursor, programmable
+clocks and text-mode restoration. It explicitly excludes acceleration at
+32 bits per pixel and interlaced modes. The pinned source is authoritative:
+test those refusals rather than advertising unqualified hardware support.
+
+Measure canonical target driver/glue text, data and BSS separately from the
+single shared server, and record the result and exact command in the report.
+
+The source audit identifies two additional shared prerequisites: the i740
+cursor allocates a rectangular `xf86fbman` offscreen area, and its XAA mono
+pattern callback takes framebuffer coordinates rather than programmed bits.
+Supply these services once in xddx. A per-port `driver_offscreen` capability
+defaults false, preserving existing ports until their new paths are qualified.
+The i740 fixture opts in. Store reservations in the screen's existing
+allocation arena, bound them by the mapped framebuffer and the driver's
+offscreen box, exclude visible rows, reject overlap and allocation failure,
+and release them with the generation. No moving X pixmaps exist here; pinned
+reservations do not move or evict one another. Refuse unsupported requests.
+
+For non-programmed mono patterns, follow the pinned server's
+`hw/xfree86/xaa/xaaPCache.c:XAAWriteMono8x8PatternToCache`: upload the eight
+mono bytes to reserved framebuffer storage and pass its pixel coordinates
+to the driver's callbacks. Screen-origin patterns need no rotation. Sync
+before rewriting storage, prove its mapped byte extent, and retain its
+reservation until the generation ends. A rejected request submits nothing.
+
 Import the exact release archive, its notices and complete source inventory
 under `third_party/xf86-video-i740-1.3.6/`. Retain the original archive,
 compute its SHA-256 from actual bytes, record its URL/version/license in
@@ -62,6 +139,103 @@ and tests are complete. The obsolete native implementation and its tests
 must then be migrated together, so two i740 hardware owners cannot coexist.
 
 ## Platform and lifecycle requirements
+
+### Round 7: delegated scanout publication
+
+The existing `display_mode_provider.publish` contract requires temporary
+aliases and all mode claims to end before fbdev claims the application
+layout. Preserve the original desktop snapshot across that transaction.
+This is a transfer within one display owner, not a VT switch: calling
+LeaveVT here would restore the desktop instead of publishing the application.
+The [X.Org lifecycle design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and pinned `I740Save`/`I740LeaveVT` establish why the saved state must survive
+until the actual end of the application lease.
+
+Use the existing upstream idle predicates and HideCursor callback, verify
+the cursor-enable bit is clear, then suspend the port's entry points before
+withdrawing mappings and claims. A distinct transport handoff API requires
+that suspended-port proof; ordinary release still requires restoration.
+Keep the same single shared-server instance, X allocations and saved state.
+Remap only into the retained virtual windows. Resume drawing only after the
+new framebuffer's exact geometry, physical extent, PCI identity and live
+resource generation have been checked. Do not call EnterVT or ScreenInit
+on this return: either would replace the original desktop snapshot.
+Attempting resume consumes the previous idle proof. If its new idle probe
+fails, retain live mappings and require a fresh stop proof before withdrawal;
+do not label that live, faulted engine suspended.
+
+The published accelerator's stop repeats idle/hide and withdraws authority
+without changing scanout. Provider end reacquires against the presenter's
+current quiescing framebuffer, resumes only for checked destruction and
+restores the original desktop before final release. Failure of idle/hide
+retains mappings; a failed release retains its handles and snapshot for
+retry. A stale lease, mismatching layout or failed reacquisition admits no
+drawing. If no accelerator starts after publication, end still restores.
+Complete clears the transaction only after successful restoration/release.
+Publish only the existing qualified RGB565 native modes; indexed leases
+continue through firmware until their separate palette contract is met.
+Test successful/repeated handoffs, no-start return, stale generations,
+partial claim/map/release cuts, unsafe stop retry and final snapshot recovery.
+
+Keep the borrowed framebuffer resource's exact byte extent when checking
+generations and claiming the offscreen remainder. After all claims succeed,
+round its mapping prefix up to a page, using the presenter's cache attributes
+for the entire shared boundary page. Map the remaining offscreen pages UC.
+The boundary-page tail is already exclusively claimed; this neither expands
+the borrowed resource nor creates a mixed-cache alias. The 800x600 RGB565
+mode has a 960,000-byte resource and a 962,560-byte mapping prefix. Host
+fixtures check both UC and existing WC prefixes and page-aligned mapping
+requests; physical cache/firmware qualification remains with the lead.
+
+### Round 6: restoration before production admission
+
+Recheck the pinned `I740Save`, `I740Restore`, `I740EnterVT` and cursor callbacks
+against the [X.Org VT contract](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The upstream mode snapshot omits the seven cursor registers, extended cursor
+palette and framebuffer bytes overwritten by cursor uploads. Preserve those
+with the existing indexed/DAC accessors and mapped framebuffer, retaining the
+upstream register definitions and programming sequences. Save cursor backing
+before its first upload in each VT interval; restore it before restoring the
+original cursor enable bit. Preserve the DAC mask as well. Read back restored
+cursor registers, palette and backing before relinquishing the device. A
+fault or mismatch retains the snapshot and resource authority for an explicit
+stop retry. No primitive is replayed.
+
+The shared fbman mono cache similarly saves its eight original bytes on first
+upload, and supplies a checked restore operation. Only the qualified i740 port
+calls it before LeaveVT/CloseScreen. Other ports keep their existing lifecycle.
+An EnterVT after an away interval takes a fresh mode/font/cursor snapshot:
+firmware and DOS may have changed it while CiukiOS had no drawing authority.
+Mark VT ownership before the first mode-programming write so even a failed
+ScreenInit has an explicit restoration obligation. A complete restoration
+clears that obligation; partial restoration must not release mappings.
+
+Enabled firmware cursors remain refused during boot attachment until the
+production presenter can transfer visible cursor ownership without duplicate
+sprites. Test their preservation during explicit modes independently. These
+checks are prerequisites for replacing the donor owner, not runtime admission
+of the isolated port. Exact release archive authentication remains required.
+
+The kernel transport is a separate, host-tested private unit. It borrows the
+presenter's exact framebuffer lease and claims only the remainder of VRAM,
+the measured PCI MMIO BAR, both VGA port intervals and the legacy font
+aperture. It verifies BAR sizes, firmware/E820 exclusion and disjoint ranges
+before any claim. Every register/port/map request checks all live generations;
+the framebuffer and font mappings are bounded. Withdraw mappings only after
+the port has been destroyed or an explicit successful idle/LeaveVT proof.
+Failed quiesce/release retains its handle instead of forgetting authority.
+Addresses are reserved once and remapped in place on reacquisition. The
+caller must not install this transport as a second display owner: canonical
+registration and retirement of the donor remain one admission transaction.
+
+`owner.c` is the candidate replacement display driver, compiled only by host
+and target-object tests until admission. It uses the existing marker,
+software pixel comparison, quarantine and display-provider records. Native
+DOS modes use the existing four legacy VBE tuples; delegated RGB565
+publication follows the retained-snapshot transaction above. An unsafe
+stop or provider end retains the rejecting accelerator and mapped resource
+authority. A healthy stop restores upstream state, withdraws aliases, then
+permits software/firmware fallback. No image contains both i740 owners.
 
 Chip programming stays in upstream code. CiukiOS glue owns resource leases,
 bounded mappings, allocations, clocks, monitor policy, activation markers,

@@ -14,9 +14,10 @@ Primary inputs researched before implementation:
 * [X.Org release archive](https://www.x.org/releases/individual/driver/xf86-video-cirrus-1.5.3.tar.bz2),
   expected SHA-256 `edc87b20a55259126b5239b5c1ef913419eab7ded0ed12ae9ae989460d7351ab`.
   The [release index](https://xorg.freedesktop.org/archive/individual/driver/)
-  identifies this exact release. Source inspection initially uses the
+  identifies this exact release. Source inspection initially used the
   [upstream release tag mirror](https://github.com/X11Libre/xf86-video-cirrus/tree/xf86-video-cirrus-1.5.3);
-  admission requires byte comparison with the release archive.
+  the complete distribution is now imported from the hash-verified archive,
+  with all driver C/header bytes compared against that tag before import.
 * `cir_driver.c`, `alp_driver.c`, `lg_driver.c`, `alp_xaa.c`, `alp_xaam.c`,
   `lg_xaa.c`, the hardware cursor and I2C files: register programming,
   memory detection, panel probing, mode clocks, DPMS and saved-state VT
@@ -98,7 +99,7 @@ C source. This is independent of the release-archive admission gate.
 
 The Cirrus port enables the shared upstream 1.7.7 I2C, DDC transport, EDID
 parser and EDID mode conversion (including DMT, CVT/GTF and monitor quirks)
-through the link-time hooks `xddx_driver_i2c`/`xddx_driver_ddc`
+through its registered `struct xddx_hooks` callbacks `driver_i2c`/`driver_ddc`
 (fx-xddxinteg; the lane first used a build flag `XDDX_NATIVE_DDC` and a
 Cirrus-only `xddx/monitor.c`, now the single shared modules). Other recipes keep their current profile.
 The shared server sets monitor properties and validates EDID sync/clock
@@ -108,6 +109,30 @@ file parser. Imported files and every compilation-view transformation are
 listed in the common xorg-server PATCHES.md. The native service has no X
 signals or X property clients; bus registrations are discarded before a
 screen's allocation owner is freed.
+
+## Verification after server unification
+
+The host register replay and production-owner fixture compile the Cirrus
+sources with the port's configuration and the single server source set
+with `xddx/build.py:SERVER_DEFINES`/`server_includes`. No Cirrus configuration
+header reaches the server. The fixture uses the server's configuration
+when inspecting server records; original driver configuration remains
+unchanged. This tests the same RENDER/PANORAMIX layouts as integration.
+
+The target gate uses `scripts/build_kernel.py:ddx_port_objects` and
+`xddx_server_objects`, then the shared `link_ports` operation. It checks
+each server symbol has one definition, driver and server external symbols
+do not overlap, only `cirrus_port_*` escapes, all other unresolved symbols
+are on the shared platform allowlist, and the result has no FPU/SIMD.
+It prints text/data/bss sizes for the driver alone, its kernel glue and
+the port linked with the common server. These are object measurements,
+not an estimate of canonical-image boot-map headroom.
+
+Release provenance is a required host assertion, with no missing-archive
+skip: the original tarball must match its pinned SHA-256, its complete
+regular-file inventory must match `UPSTREAM.json`/`SHA256SUMS`, and each
+imported file must equal the archive bytes. Generated views remain outside
+that pristine inventory and are checked separately.
 
 ## Kernel reservation and display transactions
 
@@ -120,9 +145,9 @@ Alpine register space is 4 KiB, Laguna 16 KiB; the VGA legacy window is
 
 Before opening the DDX the adapter reserves 2 MiB of NORMAL pages. The
 fragmentation-tested allocator returns them after its final allocation is
-freed, including refused initialization. Host measurements are 211,760
-bytes for a 640x480 generation, 214,480 for the 1024x768x24 boot frame and
-1,135,648 while cycling six cached layouts plus eviction. The reservation
+freed, including refused initialization. Unified-server host measurements
+are 216,880 bytes for a 640x480 generation, 219,600 for the 1024x768x24 boot
+frame and 1,140,240 while cycling six cached layouts plus eviction. The reservation
 includes allocator metadata and margin beyond that observed peak; it is
 not a change to a system memory limit. Reservation refusal returns before
 hardware access. Available/reserved RAM on physical target profiles remains
@@ -159,10 +184,8 @@ the combined port object of `build.py`; none of them is in `VMM.ELF`.
   LeaveVT is settled (`-EIO`, `-ETIMEDOUT`), which the display hand-back
   treats as the point of no return.
 
-The official release archive was unavailable during sandbox implementation.
-All 28 imported release-tag files match their recorded Git blob ids, and
-the shared server additions match the cached official 1.7.7 archive.
-`archive_verified: false` and the skipped release-archive host gate keep
-Cirrus admission open. The lead must import the exact release using
-`ciuki/generate.py --import-archive PATH`, then rerun the provenance and
-host gates before integrating it.
+The official release archive is imported and verified. All 42 distribution
+files are byte-exact to that archive; every driver C/header also matches
+the earlier release-tag inventory. The source admission gate is mandatory
+and runs alongside the unified-server host models. Lead-side LSan/i386,
+canonical-image, guest and board qualification remain separate evidence.

@@ -23,6 +23,10 @@ if [[ ${1:-} == --deskaccel ]]; then
     nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
     exit 0
 fi
+if [[ ${1:-} == --mouseaccel ]]; then
+    nice -n 19 python3 -B "$root/tests/host/test_mouseaccel.py"
+    exit 0
+fi
 if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
@@ -192,6 +196,9 @@ python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
+# fx-ddxi740: all seven release units on the unified server, source inventory,
+# checked register/pixel/lifecycle model and target symbol/size audit.
+nice -n 19 python3 -B "$root/tests/host/test_i740_ddx.py"
 # fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
 nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
@@ -339,8 +346,9 @@ python3 -B "$root/tests/host/test_netlog_recv.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_sshd.py
 # fx-t31-ui: the motion-time hardware pointer's tracker core.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    "$root/tests/host/pointer_track_core_test.c" -o "$out/pointer_track_core_test"
+    -I "$root/src/kernel/include" "$root/tests/host/pointer_track_core_test.c" -o "$out/pointer_track_core_test"
 "$out/pointer_track_core_test"
+nice -n 19 python3 -B "$root/tests/host/test_mouseaccel.py"
 # G13 (ER-2): the fatal-error screen text and its restart choice.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fatal_test.c" \
@@ -364,6 +372,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
     -I "$root/src/kernel/include" "$root/tests/host/cpuid_cache_test.c" -o "$out/cpuid_cache_test"
 "$out/cpuid_cache_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
+# fx-reportdest: the manual upload destination and bilingual collector frames.
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_reportdest.py
 "$out/devices_test"
 # fx-gpuplat round 5: BAR sizes measured once at enumeration (registry.c pci_size_bars).
 clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -1349,6 +1359,7 @@ python3 "$root/scripts/test/cd_media_tests.py"
 
 # f9-03: production Setup pages, keyboard flow, strict INF and fake transaction.
 python3 "$root/tests/host/setup/run.py"
+nice -n 19 python3 "$root/tests/host/setup/run.py" --reportdest
 
 # F2 app controller: sanitized records/captures plus an exact 8 KiB guarded
 # stack regression, and negative controls for the stack and compiler guards.

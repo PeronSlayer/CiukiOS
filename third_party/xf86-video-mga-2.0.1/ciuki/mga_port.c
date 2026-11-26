@@ -52,10 +52,11 @@ static void generation_end(ScrnInfoPtr s,bool failed)
     if(!t) return;
     if(failed) {
         if(t->AccelInfoRec) XAADestroyInfoRec(t->AccelInfoRec);
+        if(t->ExaDriver) { exaDriverFini(&screen->screen); xddx_free(t->ExaDriver); }
         xddx_free(t->ShadowPtr);xddx_free(t->DGAModes);xddx_free(t->adaptor);
         xddx_free(t->portPrivate);xddx_free(t->ScratchBuffer);
     } else screen->cursor=NULL; /* MGACloseScreen already destroyed it */
-    t->AccelInfoRec=NULL;t->CursorInfoRec=NULL;t->ShadowPtr=NULL;t->DGAModes=NULL;
+    t->AccelInfoRec=NULL;t->ExaDriver=NULL;t->CursorInfoRec=NULL;t->ShadowPtr=NULL;t->DGAModes=NULL;
     t->adaptor=NULL;t->portPrivate=NULL;t->ScratchBuffer=NULL;
 }
 /* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
@@ -74,8 +75,19 @@ int mga_port_open(const struct xddx_pci *pci, const struct xddx_services *sv,
     if(!pci->bar_bytes[0] || pci->bar_bytes[0]>32u*1024*1024 || pci->bar_bytes[1]!=0x4000)return -22;
     return xddx_open(&driver,pci,sv,opt,count,out);
 }
-void mga_port_destroy(struct xddx *p) { xddx_destroy(p); }
-int mga_port_enter(struct xddx *p,const struct xddx_layout *l,const struct xddx_mode *m) { return xddx_enter(p,l,m); }
+int mga_port_destroy(struct xddx *p) { return xddx_destroy(p); }
+static int palette_flush(struct xddx *p)
+{
+    /* Xorg's block handler runs the G400+ deferred palette load. Native
+     * colormap/mode requests finish that same callback synchronously. */
+    if(p && p==xddx_current && p->current && p->state==XDDX_ACTIVE && !p->fault){
+        ScrnInfoPtr s=p->current->scrn;MGAPtr t=MGAPTR(s);
+        if(t->PaletteLoadCallback)t->PaletteLoadCallback(s);
+    }
+    return p && p->fault ? -5 : 0;
+}
+int mga_port_enter(struct xddx *p,const struct xddx_layout *l,const struct xddx_mode *m)
+{ int e=xddx_enter(p,l,m);return e ? e : palette_flush(p); }
 int mga_port_leave(struct xddx *p) { return xddx_leave(p); }
 int mga_port_close(struct xddx *p) { return xddx_close(p); }
 int mga_port_rebind(struct xddx *p,void *registers,void *framebuffer,void *vga)
@@ -94,6 +106,7 @@ int mga_port_rebind(struct xddx *p,void *registers,void *framebuffer,void *vga)
         vgaHWPtr h=VGAHWPTR(s->scrn);
         h->Base=vga;vgaHWSetMmioFuncs(h,registers,PORT_OFFSET);
         s->screen.pixmap.devPrivate.ptr=t->FbStart;
+        if(t->ExaDriver)t->ExaDriver->memoryBase=t->FbStart;
     }
     return 0;
 }
@@ -122,17 +135,34 @@ void mga_port_info(const struct xddx *p,struct mga_info *i)
     i->width=p->mode.width;i->height=p->mode.height;i->bpp=s->bitsPerPixel;i->depth=s->depth;
     i->pitch_bytes=s->displayWidth*(s->bitsPerPixel/8);i->vram_kb=s->videoRam;
     i->cursor_offset=t->FbCursorOffset;i->fb_offset=t->YDstOrg*(s->bitsPerPixel/8);
-    i->maccess=t->MAccess;i->accel=p->current->xaa!=NULL;i->hw_cursor=p->current->cursor!=NULL;
+    i->maccess=t->MAccess;i->accel=p->current->xaa!=NULL || p->current->exa!=NULL;i->hw_cursor=p->current->cursor!=NULL;
     i->edid=s->monitor && s->monitor->DDC!=NULL;
 }
 int mga_port_fill(struct xddx *p,int x,int y,int w,int h,uint32_t c) { return xddx_fill(p,x,y,w,h,c); }
 int mga_port_copy(struct xddx *p,int sx,int sy,int dx,int dy,int w,int h) { return xddx_copy(p,sx,sy,dx,dy,w,h); }
 int mga_port_pattern(struct xddx *p,int x,int y,int w,int h,const uint8_t bits[8],uint32_t fg,uint32_t bg) { return xddx_pattern(p,x,y,w,h,bits,fg,bg); }
 int mga_port_expand(struct xddx *p,int x,int y,int w,int h,const uint8_t *bits,unsigned stride,uint32_t fg,uint32_t bg) { return xddx_expand(p,x,y,w,h,bits,stride,fg,bg); }
+int mga_port_image(struct xddx *p,int x,int y,int w,int h,const void *rows,unsigned stride,int rop) { return xddx_image(p,x,y,w,h,rows,stride,rop); }
 int mga_port_cursor_image(struct xddx *p,const uint8_t src[512],const uint8_t mask[512]) { return xddx_cursor_image(p,src,mask); }
 int mga_port_cursor_colors(struct xddx *p,uint32_t bg,uint32_t fg) { return xddx_cursor_colors(p,bg,fg); }
 int mga_port_cursor_move(struct xddx *p,int x,int y) { return xddx_cursor_move(p,x,y); }
 int mga_port_cursor_show(struct xddx *p,bool v) { return xddx_cursor_show(p,v); }
 int mga_port_dpms(struct xddx *p,int v) { return xddx_dpms(p,v); }
 int mga_port_blank(struct xddx *p,bool v) { return xddx_blank(p,v); }
-int mga_port_palette(struct xddx *p,unsigned first,unsigned count,const uint8_t *rgb) { return xddx_palette(p,first,count,rgb); }
+int mga_port_palette(struct xddx *p,unsigned first,unsigned count,const uint8_t *rgb)
+{
+    if(!p || p!=xddx_current || p->fault)return -5;
+    int e=xddx_palette(p,first,count,rgb);
+    return e ? e : palette_flush(p);
+}
+int mga_port_palette_mapped(struct xddx *p,void *registers,unsigned first,unsigned count,const uint8_t *rgb)
+{
+    ScrnInfoPtr s=active(p);
+    if(!s || !registers || s->bitsPerPixel!=8 || p->fault)return -22;
+    MGAPtr t=MGAPTR(s);
+    void *was_map=p->reg_map;unsigned char *was_io=t->IOBase;
+    p->reg_map=registers;t->IOBase=registers;
+    int e=mga_port_palette(p,first,count,rgb);
+    t->IOBase=was_io;p->reg_map=was_map;
+    return e;
+}

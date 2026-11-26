@@ -14,6 +14,9 @@ static unsigned char framebuffer[640*480*4];
 static unsigned sequence[16], count, live;
 static Bool prepare_ok=TRUE;
 static int alloc_fail;
+static unsigned saved;
+static void save_area(ScreenPtr screen,ExaOffscreenArea *area)
+{ assert(screen==&s->screen && area->privData==(void *)73);saved++; }
 static void event(unsigned v) { assert(count<16); sequence[count++]=v; }
 static void *allocate(void *c,size_t n) { (void)c; if(alloc_fail)return NULL; live++; return malloc(n); }
 static void release(void *c,void *p,size_t n) { (void)c;(void)n; assert(live); live--; free(p); }
@@ -120,6 +123,122 @@ static void ownership(ExaDriverPtr exa)
 }
 
 static void ordered(void) { assert(count==5);for(unsigned i=0;i<5;i++)assert(sequence[i]==i+1);count=0; }
+static char upload_source[44];
+static bool upload_fault;
+static Bool upload(PixmapPtr pix,int x,int y,int w,int h,char *src,int pitch)
+{
+    assert(pix==&s->screen.pixmap && x==2 && y==3 && w==5 && h==2);
+    assert(src==upload_source && pitch==24);event(1);
+    if(upload_fault)port.fault="mmio_write_failed";
+    return prepare_ok;
+}
+static void upload_dispatch(void)
+{
+    ExaDriverPtr exa=s->exa;
+    s->layout=(struct xddx_layout){32,24,640};
+    assert(xddx_image(&port,2,3,5,2,upload_source,24,GXcopy)==-95 && !count);
+    exa->UploadToScreen=upload;
+    assert(xddx_image(&port,2,3,5,2,upload_source,24,GXcopy)==0);
+    assert(count==3 && sequence[0]==1 && sequence[1]==4 && sequence[2]==5);count=0;
+    prepare_ok=FALSE;
+    assert(xddx_image(&port,2,3,5,2,upload_source,24,GXcopy)==-95 && count==1);count=0;
+    for(unsigned ok=0;ok<2;ok++){
+        prepare_ok=ok;upload_fault=true;
+        assert(xddx_image(&port,2,3,5,2,upload_source,24,GXcopy)==-5 && count==1);
+        count=0;port.fault=NULL;
+    }
+    prepare_ok=TRUE;upload_fault=false;
+    assert(xddx_image(&port,2,3,5,2,upload_source,24,GXxor)==-95 && !count);
+    assert(xddx_image(&port,2,3,5,2,upload_source,19,GXcopy)==-22 && !count);
+    assert(xddx_image(&port,2,3,5,2,upload_source,(unsigned)INT_MAX+1,GXcopy)==-22 && !count);
+    assert(xddx_image(&port,2,3,5,2,NULL,24,GXcopy)==-22 && !count);
+    assert(xddx_image(&port,2,3,5,2,(void *)(UINTPTR_MAX-10),24,GXcopy)==-22 && !count);
+    assert(xddx_image(&port,639,3,5,2,upload_source,24,GXcopy)==-22 && !count);
+    port.state=XDDX_AWAY;
+    assert(xddx_image(&port,2,3,5,2,upload_source,24,GXcopy)==-22 && !count);port.state=XDDX_ACTIVE;
+    port.fault="engine_timeout";
+    assert(xddx_image(&port,2,3,5,2,upload_source,24,GXcopy)==-110 && !count);port.fault=NULL;
+}
+static uint8_t image_source[33],image_ram[3][8],image_device[16];
+static unsigned char *image_buffers[2];
+static unsigned image_stage,image_rows,image_syncs,image_writes,image_fault;
+static bool image_mmio,image_null;
+static void image_setup(ScrnInfoPtr scr,int rop,unsigned mask,int trans,int bpp,int depth)
+{
+    assert(scr==&scrn && rop==GXxor && mask==~0u && trans==-1 && bpp==8 && depth==8);
+    assert(!image_stage);image_stage=1;if(image_fault==1)port.fault="engine_timeout";
+}
+static void image_rect(ScrnInfoPtr scr,int x,int y,int w,int h,int skip)
+{
+    assert(scr==&scrn && x==2 && y==3 && w==5 && h==5 && !skip && image_stage==1);
+    image_stage=2;if(image_fault==2)port.fault="engine_timeout";
+}
+static void image_row(ScrnInfoPtr scr,int buffer)
+{
+    assert(scr==&scrn && image_stage==2 && buffer==(int)(image_rows%2));
+    uint8_t *bytes=image_buffers[buffer];
+    assert(!memcmp(bytes,image_source+image_rows*7,5));
+    assert(!bytes[5] && !bytes[6] && !bytes[7]);
+    if(!image_mmio && image_rows==0)image_buffers[0]=image_ram[2]; /* reread after rotation */
+    if(image_null)image_buffers[1]=NULL;
+    image_rows++;if(image_fault==3)port.fault="engine_timeout";
+}
+static void image_sync(ScrnInfoPtr scr)
+{ assert(scr==&scrn && image_rows==5 && image_stage==2);image_syncs++; }
+static void image_write(void *ctx,uint32_t offset,unsigned width,uint32_t value)
+{
+    (void)ctx;assert(width==32 && offset<=sizeof(image_device)-4 && !(offset&3));
+    memcpy(image_device+offset,&value,4);image_writes++;
+}
+static int image_physical_write(void *ctx,uint64_t address,unsigned width,uint32_t value)
+{
+    assert(address>=0x1000 && address<0x1010);
+    if(image_fault==4 && image_writes==1){image_writes++;return -5;}
+    image_write(ctx,(uint32_t)(address-0x1000),width,value);return 0;
+}
+static void image_dispatch(void)
+{
+    ExaDriverPtr exa=s->exa;s->exa=NULL;
+    XAAInfoRec xaa={.SetupForScanlineImageWrite=image_setup,.SubsequentScanlineImageWriteRect=image_rect,
+        .SubsequentImageWriteScanline=image_row,.NumScanlineImageWriteBuffers=2,
+        .ScanlineImageWriteBuffers=image_buffers,.Sync=image_sync};
+    struct xddx_services sv=services;sv.reg_write=image_write;port.sv=&sv;
+    s->xaa=&xaa;s->layout=(struct xddx_layout){8,8,640};scrn.depth=8;
+    for(unsigned i=0;i<sizeof(image_source);i++)image_source[i]=(uint8_t)(i*73+19);
+    for(unsigned profile=0;profile<3;profile++)for(image_fault=0;image_fault<5;image_fault++){
+        if(image_fault==4 && profile!=2)continue;
+        image_mmio=profile!=0;image_null=false;
+        memset(image_ram,0xcc,sizeof(image_ram));memset(image_device,0xcc,sizeof(image_device));
+        image_buffers[0]=image_mmio?image_device:image_ram[0];
+        image_buffers[1]=image_mmio?image_device+8:image_ram[1];
+        port.reg_map=profile==1?image_device:NULL;port.reg_bytes=sizeof(image_device);
+        port.maps[0].address=profile==2?image_device:NULL;port.maps[0].physical=0x1000;
+        port.maps[0].bytes=sizeof(image_device);port.maps[0].kind=XDDX_MAP_REGISTERS;
+        sv.physical_write=profile==2?image_physical_write:NULL;
+        image_stage=image_rows=image_syncs=image_writes=0;port.fault=NULL;
+        int e=xddx_image(&port,2,3,5,5,image_source,7,GXxor);
+        if(image_fault){
+            assert(e==(image_fault==4?-5:-110) && !image_syncs);
+            assert(image_rows==(image_fault==3?1u:0u));
+            if(image_fault==1 || image_fault==2)assert(!image_writes && image_ram[0][0]==0xcc);
+            if(image_fault==4)assert(image_writes==2);
+        }else assert(!e && image_rows==5 && image_syncs==1 && image_writes==(image_mmio?10u:0u));
+    }
+    port.fault=NULL;port.reg_map=NULL;port.maps[0].address=NULL;sv.physical_write=NULL;
+    image_mmio=false;image_fault=0;image_null=true;image_stage=image_rows=image_syncs=0;
+    image_buffers[0]=image_ram[0];image_buffers[1]=image_ram[1];
+    assert(xddx_image(&port,2,3,5,5,image_source,7,GXxor)==-5 && image_rows==1 && !image_syncs);
+    image_null=false;image_stage=0;image_buffers[0]=NULL;
+    assert(xddx_image(&port,2,3,5,5,image_source,7,GXxor)==-95 && !image_stage);
+    image_buffers[0]=image_ram[0];image_buffers[1]=image_ram[1];
+    xaa.ScanlineImageWriteFlags=GXCOPY_ONLY;
+    assert(xddx_image(&port,2,3,5,5,image_source,7,GXxor)==-95 && !image_stage);
+    xaa.ScanlineImageWriteFlags=NO_GXCOPY;
+    assert(xddx_image(&port,2,3,5,5,image_source,7,GXcopy)==-95 && !image_stage);
+    xaa.ScanlineImageWriteFlags=0;xaa.SubsequentImageWriteScanline=NULL;
+    assert(xddx_image(&port,2,3,5,5,image_source,7,GXxor)==-95 && !image_stage);
+    s->xaa=NULL;s->exa=exa;scrn.depth=24;port.sv=&services;
+}
 int main(void)
 {
     xddx_current=&port;port.sv=&services;port.driver=&driver;
@@ -164,6 +283,8 @@ int main(void)
     exaMarkSync(&s->screen);exaWaitSync(&s->screen);assert(count==2 && sequence[0]==4 && sequence[1]==5);count=0;
     exaWaitSync(&s->screen);assert(count==0);
     ownership(exa);
+    upload_dispatch();
+    image_dispatch();
     assert(!xf86AllocateOffscreenLinear(&s->screen,10,1,NULL,NULL,NULL));
     assert(!xf86InitFBManagerLinear(&s->screen,INT_MAX,1));
     assert(!xf86InitFBManagerLinear(&s->screen,0,INT_MAX));
@@ -183,7 +304,35 @@ int main(void)
     alloc_fail=1;assert(!xf86AllocateOffscreenLinear(&s->screen,10,1,NULL,NULL,NULL));alloc_fail=0;
     a=xf86AllocateOffscreenLinear(&s->screen,4096,1,NULL,NULL,NULL);assert(a && a->offset==128);
     xddx_fbman_fini(s);assert(!s->linears && !s->linear_end);
-    exaDriverFini(&s->screen);assert(!s->exa);xfree(exa);assert(live==0);
-    puts("xddx EXA: registration, root pixmap, dispatch ordering, overlap, sync, checked EXA handoff/handback, failed-marker retention, fallback and bounded BO storage PASS");
+    /* Byte allocations retain non-power-of-two alignment and never cross
+     * the driver's offscreen interval. Explicit free does not call save. */
+    exa->offScreenBase=128;exa->memorySize=4224;
+    exa->offScreenBase=4225;assert(!exaOffscreenAlloc(&s->screen,1,1,TRUE,NULL,NULL));exa->offScreenBase=128;
+    assert(!exaOffscreenAlloc(&s->screen,16,1,FALSE,NULL,NULL));
+    assert(!exaOffscreenAlloc(&s->screen,-1,1,TRUE,NULL,NULL));
+    assert(!exaOffscreenAlloc(&s->screen,1,-1,TRUE,NULL,NULL));
+    ExaOffscreenArea *ea=exaOffscreenAlloc(&s->screen,100,192,TRUE,save_area,(void *)73);
+    ExaOffscreenArea *eb=exaOffscreenAlloc(&s->screen,100,64,TRUE,NULL,NULL);
+    assert(ea && eb && ea->offset==192 && eb->offset==320 && ea->next==eb && eb->prev==ea);
+    assert(!exaOffscreenAlloc(&s->screen,4097,1,TRUE,NULL,NULL));
+    assert(!exaOffscreenAlloc(&s->screen,1,INT_MAX,TRUE,NULL,NULL));
+    ExaOffscreenArea foreign={0};exaOffscreenFree(&s->screen,&foreign);
+    exaOffscreenFree(&s->screen,ea);assert(!saved && exa->offScreenAreas==eb && !eb->prev);
+    ea=exaOffscreenAlloc(&s->screen,192,0,TRUE,save_area,(void *)73);
+    assert(ea && ea->offset==128 && ea->next==eb);
+    exaOffscreenFree(&s->screen,eb);assert(ea->next==NULL);
+    alloc_fail=1;assert(!exaOffscreenAlloc(&s->screen,1,1,TRUE,NULL,NULL));alloc_fail=0;
+    /* A failed final wait must retain the areas and their save callback,
+     * even after the transport fault is cleared. */
+    exaMarkSync(&s->screen);expect(1,(unsigned[]){4});
+    wait_fault=1;unsigned retained=live;
+    exaDriverFini(&s->screen);expect(1,(unsigned[]){5});
+    assert(s->exa==exa && exa->offScreenAreas==ea && !saved && live==retained);
+    assert(s->exa_sync_failed && exa->needsSync && port.fault);
+    port.fault=NULL;exaDriverFini(&s->screen);
+    assert(port.fault && s->exa==exa && exa->offScreenAreas==ea && !saved && !count && live==retained);
+    model_reset(exa); /* isolated stopped fixture, never production recovery */
+    exaDriverFini(&s->screen);assert(!s->exa && saved==1 && !exa->offScreenAreas);xfree(exa);assert(live==0);
+    puts("xddx EXA/XAA: pixmap, overlap, sync, checked handoff/handback, failed-marker and BO retention, EXA uploads, rotating scanline images, checked device staging and faults PASS");
     return 0;
 }

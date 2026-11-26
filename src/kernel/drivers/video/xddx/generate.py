@@ -18,6 +18,7 @@ arguments, verify the server, VESA and ViRGE trees. --check never writes.
 """
 from pathlib import Path
 import hashlib
+import json
 import re
 import sys
 
@@ -370,8 +371,11 @@ MODELINE = re.compile(r'^[a-zA-Z]+[ \t]+[^ \t]+[ \t0-9.]+')
 
 def files(tree):
     """Imported files: everything except the port's own records and code."""
+    # The retained source archive is checked separately by verify(); it is
+    # not itself a file extracted from that archive (original_paths).
+    archive = tree / 'xorg-server-1.7.7.tar.bz2' if tree.resolve() == HEADERS.resolve() else None
     return sorted(str(p.relative_to(tree)) for p in tree.rglob('*')
-                  if p.is_file() and p.name not in SKIP and 'ciuki' not in p.relative_to(tree).parts)
+                  if p.is_file() and p != archive and p.name not in SKIP and 'ciuki' not in p.relative_to(tree).parts)
 
 
 def digest(path):
@@ -379,6 +383,11 @@ def digest(path):
 
 
 def verify(tree, rewrite=False):
+    if tree.resolve() == HEADERS.resolve():
+        archive = tree / 'xorg-server-1.7.7.tar.bz2'
+        record = json.loads((tree / 'UPSTREAM.json').read_text())
+        if not archive.is_file() or digest(archive) != record['archive_sha256']:
+            raise SystemExit('xorg-server-headers: retained archive missing or changed')
     sums = tree / 'SHA256SUMS'
     if rewrite:
         sums.write_text(''.join('%s  %s\n' % (digest(tree / n), n) for n in files(tree)))

@@ -400,6 +400,12 @@ def desktop_license_payloads(nouveau61_link=None):
                          ("libtxc_dxtn-NOTICE.txt", "libtxc_dxtn/NOTICE.txt"),
                          ("vsbhda-DBOPL-GPL-2.txt", "vsbhda/LICENSE")):
         sources[f"/system/licenses/{name}"] = ROOT / "third_party" / source
+    sources["/system/licenses/libdrm-intel-NOTICE.txt"] = ROOT / "third_party/libdrm-intel/NOTICE.txt"
+    for name, source in (("I915-NOTICE.txt", "NOTICE.txt"),
+                         ("I915-COPYING.txt", "COPYING"),
+                         ("I915-GPL-2.txt", "LICENSES/preferred/GPL-2.0"),
+                         ("I915-MIT.txt", "LICENSES/preferred/MIT")):
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party/linux-i915-6.1.100" / source
     sources["/system/licenses/Mesa-MGA-NOTICE.txt"] = ROOT / "third_party/mesa-7.11.2/MGA-NOTICE.txt"
     sources["/system/licenses/Mesa-MGA-UPSTREAM.json"] = ROOT / "third_party/mesa-7.11.2/MGA-UPSTREAM.json"
     sources["/system/licenses/MGA-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mga/NOTICE.txt"
