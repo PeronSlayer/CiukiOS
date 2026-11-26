@@ -11,6 +11,9 @@
 #pragma weak play_runtime_exit
 #pragma weak play_runtime_shims
 #pragma weak w32_image_cache_source_identity /* fx-dllcache2: fixtures without imagecache.c */
+#pragma weak w32_image_cache_source_attributes /* fx-peimage round 2, as above */
+#pragma weak w32_compat_attributes
+#pragma weak w32_changed_wake /* wait.c; fixtures without it model the wait */
 struct w32_stub_record {struct w32_stub_record *next;char name[212];};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
@@ -359,10 +362,88 @@ void native_fault_report(struct proc_thread *t,const struct trap_frame *tf,uint3
     diag_enqueue(p,&f);
 }
 static bool diag_crash_closed(void *arg){struct process *p=arg;return p->state!=PROC_LIVE||!proc_find(supervisor_desktop_pid());}
+/* ---- fx-peimage round 2: the "insert the disk" prompt -------------------
+ * A page of a running program's image must be read again from a removable
+ * disk that was removed or replaced. Windows 95/98 volume tracking stops and
+ * asks for the disk ("Please insert disk with serial number <n> in drive
+ * <x>", Microsoft KB Q129973; KB 150582: "prompting users to either insert
+ * the original disk or cancel"), as Windows 3.x's INT 24h box did ("Cannot
+ * read from drive A: (Cancel) (Retry)", KB Q69027); Windows NT raises the
+ * {No Disk} / {Wrong Volume} hard error (MS-ERREF 0xC0000013 / 0xC0000012;
+ * IoRaiseHardError, IoIsErrorUserInduced), and its file system resubmits the
+ * request after Retry (Microsoft fastfat FatPopUpFileCorrupt/FatRaiseStatus:
+ * "The Irp will be completed by Io or resubmitted"). SetErrorMode's
+ * SEM_FAILCRITICALERRORS: "the system does not display the
+ * critical-error-handler message box. Instead, the system sends the error
+ * to the calling process" (Microsoft SetErrorMode). Wine has no such prompt
+ * (Wine 10.0 NtRaiseHardError is a stub, dlls/ntdll/unix/system.c).
+ * The prompt goes to the desktop through the crash mailbox (kind
+ * W32_REPORT_HARD_ERROR); the faulting thread waits for W32_REPORT_ANSWER,
+ * the end of its process or of the desktop (Cancel). Prompts are
+ * serialized system-wide, as NT's default hard-error mode serializes them
+ * (Microsoft "hard error popup mode", mode 0). */
+#define W32_HARD_ERRORS 8u
+static struct { uint32_t id, pid, response; } w32_hard_errors[W32_HARD_ERRORS];
+static uint32_t w32_hard_error_ids;
+static void hard_error_unqueue(uint32_t id){
+    uint32_t f=irq_save();
+    unsigned kept=0,n=w32_fault_count;
+    for (unsigned i=0;i<n;i++) {
+        unsigned from=(w32_fault_head+i)%16;
+        if (w32_fault_queue[from].kind==W32_REPORT_HARD_ERROR&&w32_fault_queue[from].eip==id) continue;
+        unsigned to=(w32_fault_head+kept)%16;
+        if (to!=from) { w32_fault_queue[to]=w32_fault_queue[from]; w32_fault_session[to]=w32_fault_session[from]; }
+        kept++;
+    }
+    w32_fault_count=kept;irq_restore(f);
+}
+struct hard_error_wait {unsigned slot;struct process *p;};
+static bool hard_error_done(void *arg){
+    const struct hard_error_wait *w=arg;
+    return w32_hard_errors[w->slot].response||w->p->state!=PROC_LIVE||!proc_find(supervisor_desktop_pid());
+}
+uint32_t w32_hard_error(struct proc_thread *t,uint32_t status,unsigned drive,uint32_t serial,bool serial_known,const char *label){
+    struct process *p=t->process;
+    if(!p->w32||(p->w32->error_mode&1u)||!supervisor_desktop_pid()||!proc_find(supervisor_desktop_pid())){
+        klog("[win32] hard-error pid=%u tid=%u status=%08x drive=%c response=cancel reason=%s",p->pid,t->tid,status,
+             'A'+(drive%26),p->w32&&(p->w32->error_mode&1u)?"sem-failcriticalerrors":"no-desktop");
+        return W32_HARD_ERROR_CANCEL;
+    }
+    unsigned slot=W32_HARD_ERRORS;
+    for(unsigned i=0;i<W32_HARD_ERRORS&&slot==W32_HARD_ERRORS;i++)if(!w32_hard_errors[i].id)slot=i;
+    if(slot==W32_HARD_ERRORS)return W32_HARD_ERROR_CANCEL;
+    uint32_t id=++w32_hard_error_ids;if(!id)id=++w32_hard_error_ids;
+    w32_hard_errors[slot].id=id;w32_hard_errors[slot].pid=p->pid;w32_hard_errors[slot].response=0;
+    struct ciuki_w32_fault f={.kind=W32_REPORT_HARD_ERROR,.pid=p->pid,.tid=t->tid,.code=status,.eip=id,.offset=drive,.valid=serial};
+    f.registers[0]=serial_known;
+    diag_name(f.exe,sizeof(f.exe),p->name);diag_name(f.module,sizeof(f.module),label?label:"");
+    if(!diag_enqueue(p,&f)){w32_hard_errors[slot].id=0;return W32_HARD_ERROR_CANCEL;}
+    klog("[win32] hard-error pid=%u tid=%u status=%08x drive=%c serial=%04x-%04x id=%u",p->pid,t->tid,status,
+         'A'+(drive%26),serial>>16,serial&0xffffu,id);
+    if(display_present_holder_fault)display_present_holder_fault(p->pid);
+    struct hard_error_wait w={slot,p};
+    while(!hard_error_done(&w))kwait_wait_until(&w32_changed,hard_error_done,&w,deadline_after_ms(1000));
+    uint32_t response=w32_hard_errors[slot].response==W32_HARD_ERROR_RETRY?W32_HARD_ERROR_RETRY:W32_HARD_ERROR_CANCEL;
+    w32_hard_errors[slot].id=0;w32_hard_errors[slot].response=0;
+    hard_error_unqueue(id); /* never shown: the desktop went away */
+    klog("[win32] hard-error pid=%u id=%u response=%s",p->pid,id,response==W32_HARD_ERROR_RETRY?"retry":"cancel");
+    return response;
+}
+static uint32_t hard_error_answer(struct process *desktop,struct ciuki_w32_report_args *a){
+    for(unsigned i=0;i<W32_HARD_ERRORS;i++){
+        if(w32_hard_errors[i].id!=a->code||w32_hard_errors[i].response)continue;
+        struct process *victim=proc_find(w32_hard_errors[i].pid);
+        if(!victim||!security_same(desktop,victim))return W32_STATUS_ACCESS_DENIED;
+        w32_hard_errors[i].response=a->base;a->result=1;if(w32_changed_wake)w32_changed_wake();
+        return 0;
+    }
+    return 0; /* answered already, or the program ended: nothing waits */
+}
 uint32_t w32_report_call(struct proc_thread *t,struct ciuki_w32_report_args *a){
     struct process *p=t->process;
-    if(a->action==W32_REPORT_NEXT||a->action==W32_REPORT_CLOSE){
+    if(a->action==W32_REPORT_NEXT||a->action==W32_REPORT_CLOSE||a->action==W32_REPORT_ANSWER){
         if(!p->w32||p->w32->service!=W32_SERVICE_DESKTOP||p->pid!=supervisor_desktop_pid())return W32_STATUS_ACCESS_DENIED;
+        if(a->action==W32_REPORT_ANSWER)return hard_error_answer(p,a);
         if(a->action==W32_REPORT_CLOSE){
             struct process *victim=proc_find(a->code);
             if(victim&&security_same(p,victim)&&victim->w32&&victim->w32->diagnostics&&victim->w32->diagnostics->crashed)proc_stop(victim,victim->raw_exit,0);
@@ -430,8 +511,38 @@ void w32_fpu_context_note(struct proc_thread *t,unsigned op,uint32_t zero_fcw,ui
         zero_fcw==(W32_CONTEXT_FP_ZERO_FLOAT|W32_CONTEXT_FP_ZERO_EXTENDED)?"float+extended":
         zero_fcw&W32_CONTEXT_FP_ZERO_FLOAT?"float":"extended",eip);
 }
+/* fx-peimage round 2: W32_COMPAT action 3 over action 1's user-memory
+ * sources (a file snapshot: RVAs through its section table). */
+struct compat_user {struct uaddr *memory;uint32_t base;};
+static int compat_user_read(void *cookie,uint32_t offset,void *dst,uint32_t bytes){
+    const struct compat_user *u=cookie;return ua_read(u->memory,dst,u->base+offset,bytes)?-EIO:0;
+}
+static uint32_t compat_attributes_call(struct process *p,struct ciuki_w32_compat_args *a){
+    if(!w32_compat_attributes)return W32_STATUS_NOT_IMPLEMENTED;
+    struct ciuki_w32_compat_attributes *out=w32_alloc(sizeof(*out));if(!out)return W32_STATUS_NO_MEMORY;
+    int e=-ENOENT;
+    /* The retained spawn entry (a paged image: its header and resource
+     * pages come in from the file), else the snapshot bytes action 1 reads. */
+    if(!a->source&&!p->w32_source&&w32_image_cache_source_attributes)e=w32_image_cache_source_attributes(p,out);
+    if(e==-ENOENT){
+        uint32_t source=a->source?a->source:p->w32_source,bytes=a->source?a->source_bytes:p->w32_source_bytes;
+        struct compat_user u={p->memory,source};
+        e=!source||bytes<84||bytes>512u*1024*1024||!ua_range(p->memory,source,bytes,PROT_READ)?-ENOEXEC:
+            w32_compat_attributes(compat_user_read,&u,bytes,false,bytes,out);
+    }
+    uint32_t status=e==-EIO||e==-ENXIO?0xC0000006u /* STATUS_IN_PAGE_ERROR */:e?W32_STATUS_INVALID_IMAGE_FORMAT:0;
+    struct w32_diagnostic_state *s=status?0:diag_state(p);
+    if(!status&&!s)status=W32_STATUS_NO_MEMORY;
+    if(!status&&copy_to_user(a->settings,out,sizeof(*out)))status=W32_STATUS_ACCESS_VIOLATION;
+    if(!status){
+        s->timestamp=out->link_date;s->image_size=out->image_size;
+        a->timestamp=out->link_date;a->image_size=out->image_size;a->file_size=out->file_size;
+    }
+    w32_free(out,sizeof(*out));return status;
+}
 uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     struct process *p=t->process;
+    if(a->action==W32_COMPAT_ATTRIBUTES)return compat_attributes_call(p,a);
     if(a->action==1){
         /* fx-dllcache2: the spawn's EXE retained as an image cache entry:
          * its digest is the SHA-256 of exactly the bytes the spawn read (the

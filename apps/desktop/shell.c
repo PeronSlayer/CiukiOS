@@ -8,6 +8,7 @@
  * (shell.h). Integer-only. */
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "desktop.h"
+#include <ciuki/mouse_motion.h>
 #include "numeric_alt.h"
 #include "utf8_match.h"
 #include "../libdeskui/internal.h"
@@ -6288,6 +6289,7 @@ void desk_internal_closed(struct desktop *d, int index)
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->v3_dialog_kind) {
         if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);
+        desk_hard_error_answer(d,0);   /* fx-peimage round 2: closing the prompt is Cancel */
         d->v3_dialog_kind=0; d->v3_dialog_pid=0;
     }
     if (d->clients[index].internal == DESK_INTERNAL_AUTOPLAY) d->sh.autoplay.open=0;
@@ -6505,6 +6507,7 @@ static struct desk_box message_button_box(const struct desktop *d, struct desk_b
 {
     /* fx-testerlogs: a program fault has Close, Details and Collect logs; a failed shut down OK and Collect logs. */
     int count=d->v3_dialog_kind==1 ? 3 : d->v3_dialog_kind==2||d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY||
+              d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR||
               d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
     if (!d->v3_dialog_kind && d->sh.confirm!=SH_CONFIRM_CLEANUP) return button_box(content,index,count);
     return (struct desk_box){content.x+content.w-12-(count-index)*140-(count-index-1)*8,
@@ -6782,11 +6785,13 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
             break;
         }
         push_button(&c, message_button_box(d,content,0),
-                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") : d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY ? _("Retry") : _("OK"),1);
+                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") :
+                    d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY || d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR ? _("Retry") : _("OK"),1);
         if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,1),_("Details"),0);
         if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,2),_("Collect &logs..."),0);
         if (d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED) push_button(&c,message_button_box(d,content,1),_("Collect &logs..."),0);
         if (d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) push_button(&c,message_button_box(d,content,1),_("Close"),0);
+        if (d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);   /* fx-peimage round 2 */
         if (d->v3_dialog_kind==2) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);
         break;
     }
@@ -6929,7 +6934,9 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
             d->v3_details_open=!d->v3_details_open;
             uint32_t w,h;internal_size(d,DESK_INTERNAL_MESSAGE,&w,&h);
             cl->frame=desk_frame(w,h,cl->frame.x,cl->frame.y);damage_all(d);
-        } else if ((d->v3_dialog_kind==2 || d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) && desk_contains(message_button_box(d,content,1),x,y)) {
+        } else if ((d->v3_dialog_kind==2 || d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY || d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR) &&
+                   desk_contains(message_button_box(d,content,1),x,y)) {
+            desk_hard_error_answer(d,0);   /* fx-peimage round 2: Cancel (no-op for the other kinds) */
             d->v3_dialog_kind=0; desk_request_close(d,index);
         } else if ((d->v3_dialog_kind==1 && desk_contains(message_button_box(d,content,2),x,y)) ||
                    (d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED && desk_contains(message_button_box(d,content,1),x,y))) {
@@ -7646,10 +7653,11 @@ void desk_shell_tick(struct desktop *d)
 void desk_shell_scale_motion(struct desktop *d, int32_t *dx, int32_t *dy)
 {
     int num = d->shell ? cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8;
-    if (num == 8) return;
-    int32_t ax = *dx * num + d->sh.motion_rx, ay = *dy * num + d->sh.motion_ry;
-    *dx = ax / 8; *dy = ay / 8;
-    d->sh.motion_rx = ax - *dx * 8; d->sh.motion_ry = ay - *dy * 8;
+    unsigned t1=d->shell ? (unsigned)d->sh.cfg.mouse_threshold1 : 6u;
+    unsigned t2=d->shell ? (unsigned)d->sh.cfg.mouse_threshold2 : 10u;
+    unsigned accel=d->shell ? (unsigned)d->sh.cfg.mouse_acceleration : 1u;
+    *dx=ciuki_mouse_motion(*dx,t1,t2,accel,(unsigned)num,&d->sh.motion_rx);
+    *dy=ciuki_mouse_motion(*dy,t1,t2,accel,(unsigned)num,&d->sh.motion_ry);
 }
 void desk_shell_clock_damage(struct desktop *d, uint64_t previous)
 {
@@ -8048,7 +8056,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         if (code==DU_KEY_ENTER || code==DU_KEY_SPACE) {
             if (d->v3_dialog_kind) (void)desk_v3_dialog_accept(d);
             desk_request_close(d,index);
-        } else if (code==DU_KEY_ESC) { if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);d->v3_dialog_kind=0; desk_request_close(d,index); }
+        } else if (code==DU_KEY_ESC) { if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);desk_hard_error_answer(d,0);d->v3_dialog_kind=0; desk_request_close(d,index); }
         return 1;
     }
 }
@@ -8791,6 +8799,7 @@ void desk_shell_reset(struct desktop *d)
     d->sh.text_editor=NULL;d->sh.text_editor_mode=0;
     free(d->sh.shutdown_ui);d->sh.shutdown_ui=NULL;d->sh.shutdown_ui_window=0;
     cfg_defaults(&d->sh.cfg);
+    d->input_volatile_mask=0;
     pp_defaults(&d->sh.power_cfg);
     d->sh.power_disk_sent = CIUKI_POWER_UNKNOWN;
     d->sh.custom_drag=d->sh.custom_item=-1;
@@ -8818,7 +8827,6 @@ void desk_shell_apply(struct desktop *d)
     d->sh.wall_valid = 0;
     if (d->sh.levels) desk_menu_close(d);
     d->shell_caret_next=0;d->shell_caret_hidden=0;
-    d->input_volatile_mask=0;
     d->pointer_trail_count=0;
     d->input_change_flags=2;d->input_change_key=0;
     desk_preferences_changed(d);d->input_change_flags=0;

@@ -14,4 +14,18 @@ int ciuki_firmware_inventory(struct ciuki_firmware_page *page);
 /* Version 3, exact sizeof(*info); read-only SMBIOS/map/CPUID identity and
  * a bounded boot-log snapshot. No firmware evaluation or device activation. */
 int ciuki_hardware_inventory(struct ciuki_hardware_info *info);
+/* fx-kmod K1 (docs/design/kernel-modules.md KM13). Version 1, exact
+ * sizeof(*catalog); same call 76: one row per built-in driver and per
+ * provider of every loadable module, more than the sixteen rows of
+ * ciuki_devices. Set version=CIUKI_DRIVER_CATALOG_VERSION and
+ * size=sizeof(*catalog) first. Returns 0, or -1 with errno. */
+int ciuki_driver_catalog(struct ciuki_driver_catalog *catalog);
+/* Call 106: a driver control request (administrators and SYSTEM). Set
+ * version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
+ * when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the
+ * record is valid also when errno is EINPROGRESS (the wait ended first: the
+ * request continues, ask again with CIUKI_DRIVER_QUERY_REQUEST), EBUSY (a
+ * conflicting request runs: its id is in request_id) or EALREADY (cancel came
+ * too late). */
+int ciuki_driver_control(struct ciuki_driver_control *control);
 #endif

@@ -6,6 +6,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/arch.h>
 #include <ciuki/mm.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/dosvm.h>
 #include <ciuki/task.h>
 #include <ciuki/probe.h>
@@ -19,6 +20,8 @@
 #pragma weak ciuki_hid_platform_reserve
 
 struct ciuki_boot_info g_boot;
+/* The validated boot record, read-only (kernel.h; the module-facing accessor). */
+const struct ciuki_boot_info *bootinfo_get(void) { return &g_boot; }
 
 #ifndef CIUKI_BUILD_ID
 #define CIUKI_BUILD_ID "unknown"
@@ -71,10 +74,50 @@ void kmain(uint32_t magic, uint32_t bi_phys)
     pmm_init();
     vmm_init();
     kheap_init();
-    /* fx-phantomclick: the HID parser pool is taken before any fragmentation. */
+    /* Preserve the existing large-run reservations before smaller residents. */
     if (ciuki_hid_platform_reserve) ciuki_hid_platform_reserve();
     if (dosvm_init())
         klog("[dosvm] NORMAL slot storage unavailable; DOS creation disabled");
+    /* Final map/heap are live; no scheduling or interrupts until all pointers
+     * are zeroed and published. Active backing precedes diagnostic workspaces;
+     * failed subsystems keep their unavailable state. */
+    static const struct {int (*reserve)(void);const char *name;} residents[] = {
+        {bootlog_reserve, "bootlog"},
+        {blackbox_reserve, "blackbox"},
+        {serial_reserve, "serial"},
+        {console_history_reserve, "console_history"},
+        {registry_buffers_reserve, "registry_buffers"},
+        {audiomore_pnp_reserve, "audiomore_pnp"},
+        {lease_input_reserve, "lease_input"},
+        {ata_buffers_reserve, "ata_buffers"},
+        {storage_reserve, "storage"},
+        {owner_system_reserve, "owner_system"},
+        {audio_vm_reserve, "audio_vm"},
+        {cdaudio_reserve, "cdaudio"},
+        {pagefile_reserve, "pagefile"},
+        {image_cache_reserve, "image_cache"},
+        {program_buffers_reserve, "program_buffers"},
+        {midi_queue_reserve, "midi_queue"},
+        {display_bands_reserve, "display_bands"},
+        {joystick_settings_reserve, "joystick_settings"},
+        {negative_cache_reserve, "negative_cache"},
+        {netlog_reserve, "netlog"},
+        {win32_activity_reserve, "win32_activity"},
+        {devices_buffers_reserve, "devices_buffers"},
+        {registry_fixture_buffers_reserve, "registry_fixture_buffers"},
+        {hardware_storage_reserve, "hardware_storage"},
+        {selftest_buffers_reserve, "selftest_buffers"},
+        {play_buffers_reserve, "play_buffers"},
+        {file_probe_buffers_reserve, "file_probe_buffers"},
+        {title_probe_buffers_reserve, "title_probe_buffers"},
+        {desktop_probe_buffers_reserve, "desktop_probe_buffers"},
+        {installer_title_buffers_reserve, "installer_title_buffers"},
+        {fat_probe_buffers_reserve, "fat_probe_buffers"},
+    };
+    for (unsigned i=0;i<ARRAY_SIZE(residents);i++) {
+        int error=residents[i].reserve();
+        if (error) klog("[bootmap] %s unavailable error=%d",residents[i].name,error);
+    }
     df_tss_init(vmm_kernel_pd());
     /* A normal boot keeps the screen quiet (docs/boot.md); the decision is
      * logged so the serial capture shows which console behaviour applies. */

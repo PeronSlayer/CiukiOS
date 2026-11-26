@@ -1,3 +1,6 @@
+#include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 /* fx-ota netlog core: bounded record queue, RFC 5424 formatting, settings,
  * Ethernet/IPv4/UDP framing and the panic path. No lwIP types; the TCP/IP
  * glue is net/lwip/netlog_udp.c. Producers never allocate, wait or log.
@@ -28,8 +31,10 @@ static uint32_t now_ms(void) { return (uint32_t)g_ticks; }
  * [head, wrap) + [0, tail). A full queue drops its oldest entry. */
 #define HDR 12u
 struct ring { uint8_t *buf; uint32_t cap, head, tail, wrap, count, bytes; bool wrapped; };
-static uint8_t early[NETLOG_EARLY_BYTES] __attribute__((aligned(4)));
-static struct ring q = { early, NETLOG_EARLY_BYTES, 0, 0, NETLOG_EARLY_BYTES, 0, 0, false };
+static uint8_t early_static[4096] __attribute__((aligned(4)));
+static uint8_t *early=early_static;
+static unsigned early_capacity=sizeof(early_static);
+static struct ring q = { early_static, sizeof(early_static), 0, 0, sizeof(early_static), 0, 0, false };
 enum { UNDECIDED, ENABLED, DISABLED };
 static volatile uint8_t state;
 static volatile bool in_lock; /* the panic path must not walk a half-updated ring */
@@ -287,6 +292,24 @@ int netlog_parse_boot_option(const char *s, size_t n, struct netlog_config *out)
     if (found) *out = c;
     return found;
 }
+int netlog_reserve(void)
+{
+    if (early!=early_static) return 0;
+    uint8_t *storage=kpages_alloc(NETLOG_EARLY_BYTES);
+    if (!storage) return -ENOMEM;
+    if (q.buf==early_static) {
+        uint32_t at=0,from=q.head;
+        for (unsigned i=0;i<q.count;i++) {
+            uint32_t n=entry_at(&q,from);
+            copy(storage+at,q.buf+from,n);at+=n;from+=n;
+            if (q.wrapped && from==q.wrap) from=0;
+        }
+        q.buf=storage;q.cap=NETLOG_EARLY_BYTES;q.head=0;q.tail=at;
+        q.wrap=q.cap;q.wrapped=false;
+    }
+    early=storage;early_capacity=NETLOG_EARLY_BYTES;
+    return 0;
+}
 int netlog_configure(const struct netlog_config *c, void *memory, size_t bytes)
 {
     int refused = !c || c->mode == NETLOG_OFF ? NETLOG_ACCEPTED :
@@ -296,7 +319,7 @@ int netlog_configure(const struct netlog_config *c, void *memory, size_t bytes)
     in_lock = true;
     if (refused || !c || c->mode == NETLOG_OFF || !c->port) {
         state = DISABLED; config = (struct netlog_config){0};
-        q.buf = early; q.cap = NETLOG_EARLY_BYTES; ring_empty(&q);
+        q.buf = early; q.cap = early_capacity; ring_empty(&q);
     } else {
         config = *c; state = ENABLED;
         if (memory && bytes >= q.cap && bytes <= 0x7fffffffu && !((uintptr_t)memory & 3)) {
@@ -539,6 +562,6 @@ void netlog_reset(void)
     state = UNDECIDED; in_lock = false; config = (struct netlog_config){0};
     stats = (struct netlog_stats){0}; next_seq = 1; route = (struct netlog_route){0};
     boot_id[0] = identity[0] = base[0] = 0; boots = 0; panic_count = 0;
-    q.buf = early; q.cap = NETLOG_EARLY_BYTES; ring_empty(&q);
+    q.buf = early; q.cap = early_capacity; ring_empty(&q);
     unlock(f);
 }

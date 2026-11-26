@@ -110,11 +110,18 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     if (size != bytes) return -EINVAL;
     switch (h->operation) {
     case W32_COMPAT:{const struct ciuki_w32_compat_args *a=record;
+        /* fx-peimage round 2: action 3 (W32_COMPAT_ATTRIBUTES) takes action 1's sources. */
         return !a->settings||a->timestamp||a->image_size||a->file_size||
-            (a->action!=1&&a->action!=2)||a->bytes!=(a->action==1?65u:sizeof(struct ciuki_w32_compat))||
+            (a->action!=1&&a->action!=2&&a->action!=W32_COMPAT_ATTRIBUTES)||
+            a->bytes!=(a->action==1?65u:a->action==2?sizeof(struct ciuki_w32_compat):sizeof(struct ciuki_w32_compat_attributes))||
             (a->action==2&&(a->source||a->source_bytes))?-EINVAL:0;}
     case W32_REPORT:{const struct ciuki_w32_report_args *a=record;
-        if(a->result||a->action<1||a->action>W32_REPORT_WIN16_FAULT||a->action==W32_REPORT_NATIVE_FAULT)return -EINVAL;
+        if(a->result||a->action<1||a->action>W32_REPORT_ANSWER||a->action==W32_REPORT_NATIVE_FAULT||
+           a->action==W32_REPORT_HARD_ERROR)return -EINVAL;
+        /* fx-peimage round 2: the desktop's answer to an "insert the disk" prompt. */
+        if(a->action==W32_REPORT_ANSWER)
+            return !a->code||(a->base!=W32_HARD_ERROR_RETRY&&a->base!=W32_HARD_ERROR_CANCEL)||
+                a->context||a->module||a->buffer||a->bytes?-EINVAL:0;
         if(a->action==W32_REPORT_WIN16_FAULT)return !a->buffer||a->bytes!=sizeof(struct ciuki_w32_win16_fault)||!a->context||a->module?-EINVAL:0;
         if(a->action==W32_REPORT_NEXT)return a->code||a->context||a->module||a->base||!a->buffer||a->bytes!=sizeof(struct ciuki_w32_fault)?-EINVAL:0;
         if(a->action==W32_REPORT_CLOSE||a->action==W32_REPORT_REASON)return a->context||a->module||a->base||a->buffer||a->bytes?-EINVAL:0;
@@ -207,6 +214,8 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
             return a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_EXIT_THREADS)
             return a->handle||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_ERROR_MODE) /* fx-peimage round 2; unknown mode bits: error 87 */
+            return a->handle||a->low>1||(!a->low&&a->value)||a->high||a->extra||a->result||a->error?-EINVAL:0;
         /* fx-areafix2: the time-zone record (low = struct ciuki_time_zone *,
          * extra = its size; GetTimeZoneInformation, SetTimeZoneInformation,
          * GetLocalTime) and GetSystemPowerStatus (outputs only) were refused

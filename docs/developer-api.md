@@ -1588,6 +1588,15 @@ of the Win32 file service over the VFS watch registry (vfs.h).
 
 ```c
 CIUKI_SYS_MAILSLOT = 105,
+```
+
+fx-kmod K1 (docs/design/kernel-modules.md KM13): the driver control
+request. ebx = struct ciuki_driver_control *, ecx = its size. The call
+number was free on `main` (ends at 101) and on every local branch
+(the integration head ends at 105) when K1 landed.
+
+```c
+CIUKI_SYS_DRIVER_CONTROL = 106,
 };
 ```
 
@@ -2397,6 +2406,244 @@ struct ciuki_devices_info {
     uint32_t cpu_cache_l2_kb;
     uint32_t cpu_cache_l3_kb;
     uint32_t build_number;
+};
+```
+
+fx-kmod K1 (KM13): the driver catalogue, a size-dispatched query of call
+76 beside ciuki_devices_info (which stays at version 3, offsets
+unchanged). The caller sets version and size in the header of a
+sizeof(struct ciuki_driver_catalog) buffer; the kernel fills it whole.
+One row per built-in driver and one per provider of every module in the
+kernel's manifest, in that order; more than CIUKI_DRIVER_CATALOG_MAX rows
+set CIUKI_DRIVER_CATALOG_TRUNCATED. generation advances on every module
+load, unload, refusal and control request completion. A later version
+appends fields only.
+
+```c
+#define CIUKI_DRIVER_CATALOG_VERSION 1u
+#define CIUKI_DRIVER_CATALOG_MAX 96u
+#define CIUKI_DRIVER_KIND_BUILTIN 0u
+#define CIUKI_DRIVER_KIND_MODULE 1u
+#define CIUKI_DRIVER_LIVE 0u
+```
+
+built in, or a module loaded and bound
+
+```c
+#define CIUKI_DRIVER_AVAILABLE 1u
+```
+
+a module in the manifest, not loaded
+
+```c
+#define CIUKI_DRIVER_LOADED 2u
+```
+
+a module loaded with no binding (transient)
+
+```c
+#define CIUKI_DRIVER_FAILED 3u
+```
+
+the last load or unload was refused: see reason
+
+```c
+#define CIUKI_DRIVER_SKIPPED 4u
+```
+
+its device-keyed ASD record holds it off
+
+```c
+#define CIUKI_DRIVER_DEFUNCT 5u
+```
+
+KM10.8: memory kept until restart
+
+```c
+#define CIUKI_DRIVER_CATALOG_TRUNCATED 1u
+struct ciuki_driver_entry {
+    char name[32];
+```
+
+provider ID or built-in name
+
+```c
+char build[32];
+```
+
+kernel build ID; a module adds "+" and its SHA-256 prefix
+
+```c
+char policy[64];
+    char file[16];
+```
+
+"SAVAGE.CKM"; empty for a built-in driver
+
+```c
+char reason[48];
+```
+
+last refusal, e.g. "hash" or "busy_stream"
+
+```c
+uint32_t kind;
+```
+
+CIUKI_DRIVER_KIND_*
+
+```c
+uint32_t class_id;
+```
+
+CIUKI_DEVICE_*
+
+```c
+uint32_t state;
+```
+
+CIUKI_DRIVER_*
+
+```c
+uint32_t bound_devices;
+    uint32_t loads;
+```
+
+this boot
+
+```c
+uint32_t unloads;
+```
+
+this boot
+
+```c
+uint32_t ro_bytes;
+    uint32_t rw_bytes;
+};
+struct ciuki_driver_catalog {
+    uint32_t version;
+    uint32_t size;
+    uint32_t count;
+    uint32_t flags;
+```
+
+CIUKI_DRIVER_CATALOG_TRUNCATED
+
+```c
+uint32_t generation;
+    uint32_t reserved[3];
+    struct ciuki_driver_entry entries[96];
+};
+```
+
+fx-kmod K1 (KM13): the privileged driver control request, system call 106.
+Administrators and SYSTEM only (as call 99 SETTING). The kernel owns a
+request from submission to completion: it keeps no pointer into the
+caller, a caller that exits leaves it to run, and the call returns
+-EINPROGRESS (status QUEUED or RUNNING, request_id set) when wait_ms ends
+first. Return values: 0 with status DONE (result, step and reason final),
+or CANCELLED / EXPIRED for the QUERY and CANCEL actions; -EINPROGRESS;
+-EBUSY (a conflicting request on the same target; request_id is the
+running one); -EAGAIN (all eight request slots busy, nothing persisted);
+-EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
+found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+on every return that carries a request. UNBIND_DEVICE persists
+`disabled=1` for device_id before it queues, BIND_DEVICE persists
+`disabled=0` and, when name holds a provider ID ("-" for none), the driver
+override (KM10.2, "persist first").
+
+```c
+#define CIUKI_DRIVER_CONTROL_VERSION 1u
+#define CIUKI_DRIVER_UNLOAD_MODULE   1u
+#define CIUKI_DRIVER_LOAD_MODULE     2u
+#define CIUKI_DRIVER_UNBIND_DEVICE   3u
+#define CIUKI_DRIVER_BIND_DEVICE     4u
+#define CIUKI_DRIVER_QUERY_REQUEST   5u
+```
+
+read a request by request_id
+
+```c
+#define CIUKI_DRIVER_CANCEL_REQUEST  6u
+```
+
+only while QUEUED
+
+```c
+#define CIUKI_DRIVER_REQ_QUEUED      1u
+#define CIUKI_DRIVER_REQ_RUNNING     2u
+#define CIUKI_DRIVER_REQ_DONE        3u
+```
+
+result, step and reason are final
+
+```c
+#define CIUKI_DRIVER_REQ_CANCELLED   4u
+#define CIUKI_DRIVER_REQ_EXPIRED     5u
+```
+
+the id is no longer held
+
+```c
+#define CIUKI_DRIVER_WAIT_MAX_MS 10000u
+struct ciuki_driver_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+```
+
+CIUKI_DRIVER_*_MODULE .. CIUKI_DRIVER_CANCEL_REQUEST
+
+```c
+uint32_t device_id;
+```
+
+the Device Manager id, for the device actions
+
+```c
+char name[16];
+```
+
+NAME.CKM for the module actions; provider ID for BIND_DEVICE
+
+```c
+uint32_t wait_ms;
+```
+
+in: 0..CIUKI_DRIVER_WAIT_MAX_MS
+
+```c
+uint32_t request_id;
+```
+
+in: QUERY and CANCEL; out: the request's id
+
+```c
+uint32_t status;
+```
+
+out: CIUKI_DRIVER_REQ_*
+
+```c
+int32_t result;
+```
+
+out: final when status is DONE
+
+```c
+uint32_t step;
+```
+
+out: the KM10 step reached
+
+```c
+char reason[48];
+```
+
+out: the KM10.8 reason
+
+```c
 };
 ```
 
@@ -9224,18 +9471,20 @@ fx-t31-ui review: 0x490a is INPUT_FORCE_CONTROL (above); 0x490b is free
 #define CIUKI_POINTER_TRACK_CLIP 2u
 ```
 
-fx-gamecursor2: the record's map fields are valid (size 92 only). With
+fx-gamecursor2: the record's map fields are valid (size 92 or later). With
 MAP the position, clip and absolute (tablet) scaling are in the desktop's
 coordinate space space_width x space_height (CLIP required), and the
 pointer's screen point on the leased mode is
 map_x + ((x - origin_x) / divisor) * scale (C integer division), likewise
 for y; its top-left is that point minus hot. A scaled or centred lease
 then moves at motion time too. Size 60 is the record before these fields
-(no map), still accepted.
+(no map), still accepted. Size 104 adds threshold1/2 and acceleration;
+sizes 60/92 retain linear cursor motion.
 
 ```c
 #define CIUKI_POINTER_TRACK_MAP 4u
 #define CIUKI_POINTER_TRACK_V1_SIZE 60u
+#define CIUKI_POINTER_TRACK_V2_SIZE 92u
 struct ciuki_pointer_track {
     uint32_t size;
     uint32_t generation;
@@ -9265,6 +9514,19 @@ int32_t map_y;
     uint32_t scale;
     uint32_t space_width;
     uint32_t space_height;
+    uint32_t threshold1;
+```
+
+fx-mouseaccel: original relative counts, strict >
+
+```c
+uint32_t threshold2;
+    uint32_t acceleration;
+```
+
+0, 1 (double), 2 (up to quadruple)
+
+```c
 };
 ```
 
@@ -9308,6 +9570,13 @@ capture never takes a captured route's records.
 #define CIUKI_INPUT_LEASE_CLIP 4u
 #define CIUKI_INPUT_LEASE_SWAP 8u
 #define CIUKI_INPUT_LEASE_COVER 16u
+#define CIUKI_INPUT_LEASE_V1_SIZE 84u
+```
+
+Size 96 adds threshold1/2 and acceleration for cursor positions only.
+Size 84 retains linear motion; raw code 1 events bypass ballistics.
+
+```c
 struct ciuki_input_lease {
     uint32_t size;
     uint32_t flags;
@@ -9330,6 +9599,9 @@ struct ciuki_input_lease {
     uint32_t delivered;
     uint32_t lost;
     uint32_t window;
+    uint32_t threshold1;
+    uint32_t threshold2;
+    uint32_t acceleration;
 };
 ```
 
@@ -10830,7 +11102,22 @@ struct ciuki_drm_ages {
     uint32_t count;
     uint32_t age[CIUKI_DRM_AGES_MAX];
 };
+```
 
+fx-voodoo12 round 2: the client of a 3D-only add-in board (3dfx Voodoo
+Graphics 121a:0001, Voodoo2 121a:0002; docs/design/f7-family-3dfx-
+voodoo.md "fx-voodoo12"). The board is not the display: the desktop stays
+on the primary adapter (Windows 98 Resource Kit, secondary displays) and
+the board shows its frames through the VGA pass-through relay. Its token
+is CIUKI_DRM_VOODOO_TOKEN, independent of any display lease or drawable
+(generation ignored); only kind CIUKI_DRM_CONTROL is accepted, resource is
+the board's private request and address/bytes name the request record,
+which the kernel copies in once and copies back after the request (also
+after an error). One session per board, owned by the opening process;
+ENODEV without a board, EBUSY while another process owns it.
+
+```c
+#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u
@@ -12179,11 +12466,18 @@ use request 0. Appended after main's existing clipboard and limits opcodes (80â€
 #define DESK_INPUT_SETTINGS 83u
 #define DESK_INPUT_STATE 84u
 #define DESK_INPUT_LEGACY_VALUES 21u
-#define DESK_INPUT_VALUES 34u
+#define DESK_INPUT_VALUES 37u
+#define DESK_INPUT_V2_VALUES 34u
 #define DESK_INPUT_ACCESS 8u
 ```
 
 query opt-in to accessibility values 22..34
+
+```c
+#define DESK_INPUT_MOUSE 64u
+```
+
+query opt-in to mouse ballistics values 35..37
 
 ```c
 #define DESK_INPUT_APPEARANCE 4u
@@ -12226,7 +12520,8 @@ Extended SET carries additional contiguous values after the 12-byte prefix.
 DESK_INPUT_STICKY, DESK_INPUT_FILTER, DESK_INPUT_FILTER_WAIT, DESK_INPUT_FILTER_DELAY,
     DESK_INPUT_FILTER_REPEAT, DESK_INPUT_FILTER_BOUNCE, DESK_INPUT_ACCESS_TOGGLE,
     DESK_INPUT_MOUSE_KEYS, DESK_INPUT_MOUSE_MAX, DESK_INPUT_MOUSE_TIME, DESK_INPUT_MOUSE_CTRL,
-    DESK_INPUT_TIMEOUT, DESK_INPUT_TIMEOUT_MS };
+    DESK_INPUT_TIMEOUT, DESK_INPUT_TIMEOUT_MS,
+    DESK_INPUT_MOUSE_THRESHOLD1, DESK_INPUT_MOUSE_THRESHOLD2, DESK_INPUT_MOUSE_ACCELERATION };
 ```
 
 Active Accessibility broker (v3 connection scope, no descriptors).
@@ -13632,6 +13927,28 @@ a bounded boot-log snapshot. No firmware evaluation or device activation.
 
 ```c
 int ciuki_hardware_inventory(struct ciuki_hardware_info *info);
+```
+
+fx-kmod K1 (docs/design/kernel-modules.md KM13). Version 1, exact
+sizeof(*catalog); same call 76: one row per built-in driver and per
+provider of every loadable module, more than the sixteen rows of
+ciuki_devices. Set version=CIUKI_DRIVER_CATALOG_VERSION and
+size=sizeof(*catalog) first. Returns 0, or -1 with errno.
+
+```c
+int ciuki_driver_catalog(struct ciuki_driver_catalog *catalog);
+```
+
+Call 106: a driver control request (administrators and SYSTEM). Set
+version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
+when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the
+record is valid also when errno is EINPROGRESS (the wait ended first: the
+request continues, ask again with CIUKI_DRIVER_QUERY_REQUEST), EBUSY (a
+conflicting request runs: its id is in request_id) or EALREADY (cancel came
+too late).
+
+```c
+int ciuki_driver_control(struct ciuki_driver_control *control);
 #endif
 ```
 
@@ -15787,6 +16104,35 @@ struct ciuki_w32_compat_args {
 };
 ```
 
+fx-peimage round 2: W32_COMPAT action 3 (W32_COMPAT_ATTRIBUTES) fills a
+struct ciuki_w32_compat_attributes at `settings` (bytes = its size) with
+the attributes Windows' application compatibility matching identifies a
+program by (apphelp SdbGetFileAttributes: SIZE, LINK_DATE, PE_CHECKSUM and
+the version resource fields), read from the PE headers and the version
+resource only, never the whole file. Its source is action 1's: the
+retained spawn entry, the spawn snapshot, or `source`/`source_bytes`.
+version: the first version_bytes bytes (at most W32_COMPAT_VERSION_BYTES)
+of the RT_VERSION resource data (VS_VERSIONINFO) the image's resource
+directory names (ID 1, else the first name; language neutral, else
+English (US), else the first). Action 1's SHA-256 is empty for a
+demand-paged image (its view is never read whole).
+
+```c
+#define W32_COMPAT_ATTRIBUTES 3u
+#define W32_COMPAT_VERSION_BYTES 2048u
+#define W32_COMPAT_HAS_VERSION 1u
+#define W32_COMPAT_VERSION_TRUNCATED 2u
+struct ciuki_w32_compat_attributes {
+    uint32_t flags;
+    uint32_t file_size;
+    uint32_t link_date;
+    uint32_t image_size;
+    uint32_t pe_checksum;
+    uint32_t version_bytes;
+    uint8_t version[W32_COMPAT_VERSION_BYTES];
+};
+```
+
 W32_REPORT_NATIVE_FAULT (G13) is only ever the `kind` of a W32_REPORT_NEXT
 record, never an action: a native (ELF) program was shut down by a
 processor fault.
@@ -15794,7 +16140,32 @@ processor fault.
 ```c
 enum w32_report_action { W32_REPORT_CRASH=1, W32_REPORT_REFUSE,
     W32_REPORT_NEXT, W32_REPORT_CLOSE, W32_REPORT_REASON, W32_REPORT_NATIVE_FAULT,
-    W32_REPORT_WIN16_FAULT };
+    W32_REPORT_WIN16_FAULT, W32_REPORT_HARD_ERROR, W32_REPORT_ANSWER };
+```
+
+fx-peimage round 2: W32_REPORT_HARD_ERROR (8) is only the `kind` of a
+W32_REPORT_NEXT record, never an action: the system's "insert the disk"
+prompt (Windows 9x volume tracking, Windows NT's {No Disk} / {Wrong
+Volume} hard errors), raised when a page of a running program's image must
+be read again from a removable medium that was removed or changed. code =
+the NTSTATUS (W32_HARD_ERROR_NO_DISK 0xC0000013 STATUS_NO_MEDIA_IN_DEVICE:
+the drive is empty; W32_HARD_ERROR_WRONG_VOLUME 0xC0000012
+STATUS_WRONG_VOLUME: another disk is in it), eip = the prompt's id,
+offset = the drive (0 = A:), valid = the volume serial number of the disk
+wanted, registers[0] = 1 when that serial is known, exe = the program,
+module = the disk's volume label (may be empty). The faulting thread waits
+for the desktop's W32_REPORT_ANSWER (desktop only: code = the prompt's id,
+base = W32_HARD_ERROR_RETRY or W32_HARD_ERROR_CANCEL): Retry reads the
+page from the reinserted disk (the prompt returns while it is still the
+wrong one), Cancel raises STATUS_IN_PAGE_ERROR in the program. No prompt
+while the process's error mode has SEM_FAILCRITICALERRORS
+(w32_core.h W32_S_ERROR_MODE) or without a desktop: Cancel.
+
+```c
+#define W32_HARD_ERROR_NO_DISK 0xC0000013u
+#define W32_HARD_ERROR_WRONG_VOLUME 0xC0000012u
+#define W32_HARD_ERROR_RETRY 1u
+#define W32_HARD_ERROR_CANCEL 2u
 ```
 
 W32_REPORT_WIN16_FAULT (f5-19b P6/f5-16) is both an action and a kind.
@@ -15837,6 +16208,7 @@ struct ciuki_w32_fault {
     uint32_t registers[9], stack[8];
     char exe[64], module[64];
 };
+
 
 
 

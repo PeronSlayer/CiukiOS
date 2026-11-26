@@ -23,8 +23,24 @@ if [[ ${1:-} == --deskaccel ]]; then
     nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
     exit 0
 fi
+if [[ ${1:-} == --mouseaccel ]]; then
+    nice -n 19 python3 -B "$root/tests/host/test_mouseaccel.py"
+    exit 0
+fi
 if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
+    exit 0
+fi
+# fx-kmod K1: loadable kernel modules (loader, shared services, CKA1, build,
+# Device Manager, display class and CIRRUS.CKM); docs/design/kernel-modules.md section 6.
+if [[ ${1:-} == --kmod ]]; then
+    bash "$root/scripts/test/host_kmod_tests.sh"
+    exit $?
+fi
+if [[ ${1:-} == --bootmap2 ]]; then
+    host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
+    host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
+    host_summary bootmap2
     exit 0
 fi
 group_native_layout() {
@@ -128,6 +144,7 @@ if [[ ${1:-} == --dosvm-exceptions ]]; then
     set -- --dosvm
 fi
 if [[ ${1:-} != --dosvm ]]; then
+host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
 host_run_group native-layout group_native_layout
 python3 -B "$root/tests/host/test_play_observer.py"
 python3 -B "$root/tests/host/test_kheap_limits.py"
@@ -177,6 +194,15 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
+nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
+nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
+# fx-ddxi740: all seven release units on the unified server, source inventory,
+# checked register/pixel/lifecycle model and target symbol/size audit.
+nice -n 19 python3 -B "$root/tests/host/test_i740_ddx.py"
+# fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
+nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
+# fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
+nice -n 19 python3 -B "$root/tests/host/test_intel_ddx.py"
 nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
 python3 -B "$root/tests/host/test_display_driver_model.py"
 python3 -B "$root/tests/host/test_accellost.py"
@@ -184,23 +210,47 @@ python3 -B "$root/tests/host/test_radeon2d.py"
 python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"
 python3 -B "$root/tests/host/test_riva128.py"
+nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
 python3 -B "$root/tests/host/test_intel2d.py"
-python3 -B "$root/tests/host/test_intel3d.py"
+# fx-i915 round 2: the port plus Mesa 7.11.2 i830 end to end through the
+# intel2d DRM driver (tests/host/mesa_i915_kernel_test.c).
+python3 -B "$root/tests/host/test_i915_port.py" --mesa
 python3 -B "$root/tests/host/test_unichrome.py"
 python3 -B "$root/tests/host/test_unichrome3d.py"
 # Whole SiS DDX includes the production owner/resource gate.
 nice -n 19 python3 -B "$root/tests/host/test_sis_ddx.py"
 python3 -B "$root/tests/host/test_matrox.py"
+nice -n 19 python3 -B "$root/tests/host/test_mga_ddx.py"
 python3 -B "$root/tests/host/test_vmwaresvga.py"
 python3 -B "$root/tests/host/test_trident_blade.py"
+python3 -B "$root/tests/host/test_trident_ddx.py"
 python3 -B "$root/tests/host/test_mach64.py"
 python3 -B "$root/tests/host/test_rage128.py"
+nice -n 19 python3 -B "$root/tests/host/test_r128_ddx.py"
 python3 -B "$root/tests/host/test_rage3d.py"
+python3 -B "$root/tests/host/test_cirrus_ddx.py"
 python3 -B "$root/tests/host/test_cirrus.py"
 python3 -B "$root/tests/host/test_tdfx.py"
 python3 -B "$root/tests/host/test_tdfx3d.py"
+# fx-voodoo12: kernel owner of the Voodoo Graphics / Voodoo2 add-in boards (chip model).
+python3 -B "$root/tests/host/test_voodoo.py"
+# fx-voodoo12 round 2: Glide3x sst1/cvg client builds (store seam, glue) in real sessions on the chip model;
+# round 4: the Glide game DLLs' window copy.
+python3 -B "$root/tests/host/test_voodoo_glide.py"
+# fx-voodoo12 round 2: the boards' GL provider and opengl32's selection; round 3: the Mesa 6.2.1 core with fxMesa.
+python3 -B "$root/tests/host/test_voodoo_mesa.py"
+# fx-voodoo12 round 3: the 3D add-in board's Display Properties tab and its 3dfx registry values.
+python3 -B "$root/tests/host/test_voodoo_page.py"
+# fx-voodoo12 round 3: the board as Direct3D's secondary adapter (opengl32 per adapter, DirectDraw, WineD3D patch).
+python3 -B "$root/tests/host/test_voodoo_d3d.py"
+# fx-voodoo12 round 4: the image payload (two GL modules, six Glide DLLs in C:\WINDOWS\SYSTEM, Mesa 6.2.1 notices).
+python3 -B "$root/tests/host/test_voodoo_image.py"
 python3 -B "$root/tests/host/test_s3legacy.py"
 python3 -B "$root/tests/host/test_s3virge_ddx.py"
+# fx-gpuhist: original sources, whole matching clients/core, shared DRI lifetime,
+# complete-constructor OOM, CPU extent guards, record oracles and ViRGE GL model draws;
+# Trident's ordinary callback stays empty.
+python3 -B "$root/tests/host/test_gpuhist.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"
 python3 -B "$root/tests/host/test_neomagic.py"
 python3 -B "$root/tests/host/test_chipshiqv.py"
@@ -313,8 +363,9 @@ python3 -B "$root/tests/host/test_netlog_recv.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_sshd.py
 # fx-t31-ui: the motion-time hardware pointer's tracker core.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    "$root/tests/host/pointer_track_core_test.c" -o "$out/pointer_track_core_test"
+    -I "$root/src/kernel/include" "$root/tests/host/pointer_track_core_test.c" -o "$out/pointer_track_core_test"
 "$out/pointer_track_core_test"
+nice -n 19 python3 -B "$root/tests/host/test_mouseaccel.py"
 # G13 (ER-2): the fatal-error screen text and its restart choice.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fatal_test.c" \
@@ -338,6 +389,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
     -I "$root/src/kernel/include" "$root/tests/host/cpuid_cache_test.c" -o "$out/cpuid_cache_test"
 "$out/cpuid_cache_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
+# fx-reportdest: the manual upload destination and bilingual collector frames.
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_reportdest.py
 "$out/devices_test"
 # fx-gpuplat round 5: BAR sizes measured once at enumeration (registry.c pci_size_bars).
 clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -475,6 +528,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions; do
     "$out/ata_test" "$family"
 done
+
+# fx-sata: real register/packet engines, native ownership and pinned donor tables.
+bash "$root/tests/host/sata_run.sh"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/sha256_test.c" \
@@ -1155,6 +1211,12 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/proc/ua_device_test.c" \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_device_test"
 "$out/ua_device_test"
+# fx-i915 round 9: long-lived pins of user memory (USERPTR, pin_user_pages)
+# and the memory-change notifier (mmu notifiers) of the production uaddr.c.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/ua_user_pin_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_user_pin_test"
+"$out/ua_user_pin_test"
 
 # f2-39: production launch markers and ELF batches, fake monotonic clock/I/O.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -1317,6 +1379,7 @@ python3 "$root/scripts/test/cd_media_tests.py"
 
 # f9-03: production Setup pages, keyboard flow, strict INF and fake transaction.
 python3 "$root/tests/host/setup/run.py"
+nice -n 19 python3 "$root/tests/host/setup/run.py" --reportdest
 
 # F2 app controller: sanitized records/captures plus an exact 8 KiB guarded
 # stack regression, and negative controls for the stack and compiler guards.
@@ -1426,5 +1489,7 @@ bash "$root/tests/host/dos/run_dos_extenders.sh"
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
+# fx-kmod K1 (also alone with --kmod).
+bash "$root/scripts/test/host_kmod_tests.sh"
 
 exit "$dosvm_status"

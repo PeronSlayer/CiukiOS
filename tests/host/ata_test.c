@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production ATA/partition views with scripted task-file, IRQ and clock.
  * The real sync/registry services execute against a fake scheduler/PIC.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -5,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 #include <ciuki/ata.h>
 #include <ciuki/blkpart.h>
 #include <ciuki/registry.h>
@@ -1188,6 +1190,18 @@ static void discovery_fresh(struct fake *f, unsigned topology, bool dma)
     }
 }
 
+static void test_sata_pata_handoff(void)
+{
+    struct fake f;discovery_fresh(&f,1,false);f.kind[1]=ABSENT;
+    struct pci_func controller={.vendor=0x8086,.device=0x24d1,.class_code=1,.subclass=1,.prog_if=0x85};
+    f.channel.pci=&controller;f.channel.sata=(struct sata_native_port *)(uintptr_t)1;f.channel.sata_sff=true;
+    CHECK(ata_sata_pata_discover(&f.channel)==1 && !f.channel.stopped);
+    CHECK(f.channel.devices[0].identified && f.channel.devices[0].atapi && !f.channel.devices[0].dma_enabled);
+    CHECK(f.identify_atapi[0]==1 && !f.identify_ata[0] && !f.premature_commands);
+    CHECK(f.channel.devices[0].block.queue==&f.channel.requests);
+    puts("PASS SATA combined PATA optical handoff: real F1 reset/signature/IDENTIFY PACKET and queue binding, PIO qualification");
+}
+
 static void test_t23_discovery(void)
 {
     capture_logs = true;
@@ -1508,13 +1522,18 @@ static void test_profile_optical_binding(void)
 }
 int main(int argc, char **argv)
 {
+    struct ata_buffers *bootmap_backing=ata_storage;
+    ata_storage=NULL;
+    CHECK(ata_init()==-ENOMEM && !ata_device_get(0,0) && !ata_command_count());
+    CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
+    ata_storage=bootmap_backing;
     if (argc == 2) {
         if(!strcmp(argv[1],"power-device"))test_standby_timer();
         else if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);
         else test_ata_chipset(argv[1]);
         return failures ? 1 : 0;
     }
-    test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
+    test_sata_pata_handoff(); test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
     test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_atapi_dma();
     test_dma(); test_f192(); test_constant_pic_masks(); test_emergency_recorder(); test_standby_timer(); test_profile_optical_binding();
     printf("ata/blkpart host tests: %s (waits=%u wakes=%u yields=%u)\n",

@@ -53,7 +53,7 @@ UPSTREAM_UNITS = ("r100.c", "r200.c", "r300.c", "r420.c", "radeon_asic.c", "rade
                   # round 2: memory manager and GEM front end, KMS core, BIOS tables (D4), AGP stubs
                   "radeon_object.c", "radeon_ttm.c", "radeon_gem.c", "radeon_prime.c", "radeon_kms.c",
                   "radeon_bios.c", "radeon_combios.c", "radeon_atombios.c", "atom.c", "radeon_clocks.c",
-                  "radeon_agp.c")
+                  "radeon_agp.c", "radeon_mn.c")
 # Round 4 compiled drivers/gpu/drm/drm_gem_ttm_helper.c (drm_ttm_helper-y
 # of drivers/gpu/drm/Makefile) here; since the gpuplat round-6 merge the
 # shared layer compiles it once for every TTM module (its TTM_HELPER_UNITS).
@@ -122,8 +122,6 @@ drm_edid_is_valid drm_mode_set_crtcinfo drm_fb_helper_lastclose
 drm_aperture_remove_conflicting_pci_framebuffers drm_mode_config_cleanup drm_crtc_vblank_get drm_crtc_vblank_put
 drm_crtc_send_vblank_event drm_crtc_vblank_count drm_crtc_handle_vblank drm_handle_vblank
 pci_register_driver pci_unregister_driver
-find_vma get_user_pages sg_alloc_table_from_pages sg_free_table dma_map_sgtable dma_unmap_sgtable
-__sg_page_iter_start __sg_page_iter_next sg_page_iter_page set_page_dirty mark_page_accessed put_page release_pages
 set_memory_uc set_memory_wb
 """.split())
 # Round 3: the shared services are the layer's (classify's `shared`).
@@ -159,12 +157,30 @@ def trap_symbols(undefined, shared=()):
     return {s: TRAPS[c] for s, c in classify(undefined, shared).items() if c in TRAPS}
 
 
+def patched(source):
+    """Listed USERPTR error/ownership fix, leaving pinned source bytes intact."""
+    import hashlib
+    import shutil
+    patch = HERE / "patches/0001-userptr-pin-error.patch"
+    rel = Path(source).relative_to(LINUX)
+    dest = ROOT / "build/external/linux-radeon-6.1.100-ciuki" / rel
+    digest = hashlib.sha256(Path(source).read_bytes() + patch.read_bytes()).hexdigest()
+    stamp = dest.with_suffix('.stamp')
+    if not dest.exists() or not stamp.exists() or stamp.read_text() != digest:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch)],
+                       cwd=ROOT / "build/external/linux-radeon-6.1.100-ciuki", check=True, capture_output=True)
+        stamp.write_text(digest)
+    return dest
+
+
 def upstream_sources():
     files = [RADEON / n for n in UPSTREAM_UNITS] + [DRM / n for n in HELPER_UNITS]
     missing = [str(f) for f in files if not f.is_file()]
     if missing:
         raise SystemExit(f"radeon KMS port: missing {missing}")
-    return files
+    return [patched(f) if f.name == "radeon_ttm.c" else f for f in files]
 
 
 def glue_sources():
@@ -217,7 +233,7 @@ def base_flags():
     """What the shared layer builds every Linux-side unit with (linuxdrm
     build.py flags(): Linux's gnu11, __KERNEL__, -fno-strict-overflow and
     -fno-delete-null-pointer-checks), for the upstream units and the glue."""
-    return ["-std=gnu11", "-D__KERNEL__", "-fno-strict-overflow", "-fno-delete-null-pointer-checks"]
+    return ["-std=gnu11", "-D__KERNEL__", "-DCONFIG_MMU_NOTIFIER=1", "-fno-strict-overflow", "-fno-delete-null-pointer-checks"]
 
 
 def flags():

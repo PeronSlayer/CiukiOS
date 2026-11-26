@@ -237,6 +237,45 @@ int ua_munmap(struct uaddr *u, uint32_t base, uint32_t bytes)
     return 0;
 }
 void kfree(void *p) { if (p) { heap_live--; free(p); } }
+/* ---- fx-i915 round 9: user memory (proc/uaddr.c long-lived pins) and the
+ * layer's notifications, faked ---- */
+struct ua_user_pin { uint32_t pages; struct uaddr *u; };
+static struct ua_user_pin upin;
+static unsigned upins, uunpins, uplain_calls, invalidations, releases;
+static int upin_error;
+static uint32_t watched, inv_pid, inv_base, inv_end;
+static ua_user_notifier notifier;
+struct process *proc_find(uint32_t pid)
+{
+    if (proc_a.pid && pid == proc_a.pid) return &proc_a;
+    if (proc_b.pid && pid == proc_b.pid) return &proc_b;
+    return NULL;
+}
+int ua_user_pin(struct uaddr *u, uint32_t base, uint32_t pages, bool write, uint32_t *phys, struct ua_user_pin **out)
+{
+    CHECK(u == space_a && base == 0x60000000u && write && pages == 2);
+    if (upin_error) return upin_error;
+    for (uint32_t i = 0; i < pages; i++) phys[i] = POOL_BASE + (8 + i) * 4096u;
+    upin = (struct ua_user_pin){ pages, u };
+    upins++;
+    *out = &upin;
+    return 0;
+}
+void ua_user_unpin(struct ua_user_pin *pin) { CHECK(pin == &upin && upin.pages == 2); uunpins++; }
+int ua_user_plain(struct uaddr *u, uint32_t base, uint32_t bytes)
+{
+    uplain_calls++;
+    return u == space_a && base == 0x60000000u && bytes == 8192u;
+}
+void ua_set_user_notifier(ua_user_notifier fn) { notifier = fn; }
+uint32_t linuxdrm_user_watched(void) { return watched; }
+int linuxdrm_user_invalidate(uint32_t pid, linuxdrm_u64 start, linuxdrm_u64 end)
+{
+    CHECK(locked);
+    invalidations++; inv_pid = pid; inv_base = (uint32_t)start; inv_end = (uint32_t)end;
+    return 0;
+}
+int linuxdrm_user_release(uint32_t pid) { CHECK(locked); releases++; inv_pid = pid; return 0; }
 static char last_log[200];
 void klog(const char *fmt, ...)
 {
@@ -551,6 +590,51 @@ int main(void)
     CHECK(!o.unmap_client(NULL, cookie) && area_unmaps == 1 && !map_released);
     area.release(area.object);
     CHECK(map_released == 1 && heap_live == heap0 && !locked);
+    /* fx-i915 round 9: user memory and PAT. user_pin names a live process
+     * (its space, P2V of every frame, the record as the token); a process
+     * that is not live, an address past 4 GiB or the memory core's refusal
+     * answer -EFAULT/the error; user_plain asks the core. The memory core's
+     * notifier (installed at init) reaches the layer under the reservation
+     * only while some process has interval notifiers; the destroy is the
+     * release. pat_enabled is the kernel's PAT state. */
+    CHECK(notifier && p->user_pin && p->user_unpin && p->user_plain && p->pat_enabled);
+    proc_a.pid = 41; proc_b.pid = 42; proc_a.state = PROC_LIVE; proc_b.state = PROC_STOPPING;
+    {
+        uint32_t ubus[2] = { 0 };
+        void *uvirt[2] = { 0 }, *token = NULL;
+        CHECK(!p->user_pin(p->ctx, 41, 0x60000000u, 2, 1, ubus, uvirt, &token) && upins == 1 && token == &upin);
+        CHECK(ubus[0] == POOL_BASE + 8 * 4096u && uvirt[1] == pool + 9 * 4096u);
+        p->user_unpin(p->ctx, token);
+        CHECK(uunpins == 1);
+        CHECK(p->user_pin(p->ctx, 42, 0x60000000u, 2, 1, ubus, uvirt, &token) == -EFAULT);    /* not live */
+        CHECK(p->user_pin(p->ctx, 43, 0x60000000u, 2, 1, ubus, uvirt, &token) == -EFAULT);    /* no process */
+        CHECK(p->user_pin(p->ctx, 41, 0x100000000ull, 2, 1, ubus, uvirt, &token) == -EFAULT);
+        upin_error = -ENOMEM;
+        CHECK(p->user_pin(p->ctx, 41, 0x60000000u, 2, 1, ubus, uvirt, &token) == -ENOMEM && upins == 1);
+        upin_error = 0;
+        CHECK(p->user_plain(p->ctx, 41, 0x60000000u, 8192u) == 1 && !p->user_plain(p->ctx, 41, 0x60000000u, 4096u));
+        CHECK(!p->user_plain(p->ctx, 42, 0x60000000u, 8192u) && uplain_calls == 2);
+        struct linuxdrm_kernel_stats ust;
+        notifier(&proc_a, 0x60000000u, 0x60002000u, false);                   /* nobody watches */
+        CHECK(!invalidations && !locked);
+        watched = 1;
+        notifier(&proc_a, 0x60000000u, 0x60002000u, false);
+        CHECK(invalidations == 1 && inv_pid == 41 && inv_base == 0x60000000u && inv_end == 0x60002000u && !locked);
+        notifier(&proc_a, 0x10000u, 0xbfff0000u, true);
+        CHECK(releases == 1 && invalidations == 1 && !locked);
+        notifier(NULL, 0x60000000u, 0x60002000u, false);
+        linuxdrm_kernel_get_stats(&ust);
+        CHECK(ust.user_notifications == 2);
+        watched = 0;
+        cpu_pat = true;
+        CHECK(p->pat_enabled(p->ctx) == 1);
+        cpu_pat = false;
+        CHECK(p->pat_enabled(p->ctx) == 0);
+        cpu_pat = true;
+    }
+    printf("linuxdrm kernel platform (fx-i915 round 9): user_pin/user_unpin/user_plain on the live process's long-lived "
+           "pins (not live, no process, past 4 GiB, the core's error), the memory core's notifier forwarded under the "
+           "reservation only while watched (invalidate, release at destroy), pat_enabled from the kernel's PAT PASS\n");
     printf("linuxdrm kernel platform (fx-r300 round 8, D24): ioremap/iounmap through the kernel's freeable "
            "device-memory mappings (WC/UC, applied type, cached and 64-bit refused) PASS\n");
     printf("linuxdrm kernel platform (round 5): memory types, vmap with the pages' own type, non-WB runs retained, "

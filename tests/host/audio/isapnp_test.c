@@ -1,19 +1,22 @@
+#include "../boot_buffers_fixture.h"
 /* ISA PnP bus fixture: serial isolation, checksummed resource streams and
  * configuration registers, independent of the upstream parser and tables. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../../../src/kernel/drivers/audiomore/pnp.h"
+#include <ciuki/isapnp_inventory.h>
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"ISA PnP FAIL %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 static struct {
  struct {u8 serial[9],stream[160],cfg[2][256];unsigned size,csn;} cards[2];
  unsigned address,selected,candidate,ldn,rdp,serial_bit,half,pos,keys,assignments,activations,accesses;
  uint64_t tick;
- bool bad_resource,bad_serial,swallow,zero_checksum;
+ bool bad_resource,bad_serial,swallow,zero_checksum,network515,network_ne,network_swallow;
 } f;
 #ifndef CIUKI_AWE_INTEGRATED
 static struct { enum res_type type;u32 start,end;const char *owner;gen_t generation;enum res_state state;bool shareable;} resources[64];
 static unsigned nresources;
+unsigned registry_count(void) {return nresources;}
 void audiomore_log(const char *fmt,...){(void)fmt;}
 void klog(const char *fmt,...){(void)fmt;}
 void audiomore_error(const char *fmt,...){(void)fmt;}
@@ -65,7 +68,14 @@ static void setup(void)
  add(0,0x23);add(0,0x20);add(0,0);add(0,1);
  add(0,0x2a);add(0,2);add(0,0);add(0,0x2a);add(0,0x20);add(0,2);
  logical(0,"CTL",0x0021);fixed_io(0,0x620,4);fixed_io(0,0xa20,4);fixed_io(0,0xe20,4);finish(0);
- logical(1,"PNP",0x0501);fixed_io(1,0x3f8,8);finish(1);
+ logical(1,"PNP",0x0501);fixed_io(1,0x3f8,8);
+#ifndef CIUKI_AWE_INTEGRATED
+ logical(1,f.network_ne ? "PNP" : "TCM",f.network_ne ? 0x80d6 : f.network515 ? 0x5051 : 0x5090);
+ fixed_io(1,0x300,f.network515 || f.network_ne ? 32 : 16);
+ add(1,0x23);add(1,0);add(1,8);add(1,1);
+ if(f.network515) {add(1,0x2a);add(1,0x40);add(1,2);} /* IRQ 11 high-edge */
+#endif
+ finish(1);
  for(unsigned c=0;c<2;c++)for(unsigned l=0;l<2;l++)f.cards[c].cfg[l][0x74]=f.cards[c].cfg[l][0x75]=4;
  f.cards[1].cfg[0][0x30]=1;f.cards[1].cfg[0][0x60]=3;f.cards[1].cfg[0][0x61]=0xf8;
  if(f.bad_resource)f.cards[0].stream[f.cards[0].size-1]^=1;
@@ -117,6 +127,7 @@ static void io_write(void *cookie,u16 port,u32 value,unsigned width)
  CHECK(f.selected<2 && f.ldn<2);
  if(f.address==0x30 && v)f.activations++;
  if(f.swallow && f.address==0x60 && v==2)return;
+ if(f.network_swallow && f.selected==1 && f.ldn==1 && f.address==0x70 && v==11)return;
  f.cards[f.selected].cfg[f.ldn][f.address]=v;
 }
 static uint64_t now(void *c){(void)c;return f.tick;}
@@ -126,7 +137,7 @@ static void lease(struct audio_dma_device *d,unsigned slot,enum res_type t,unsig
 #ifndef CIUKI_AWE_INTEGRATED
 int main(int argc,char **argv)
 {
- CHECK(argc==2);f.zero_checksum=!strcmp(argv[1],"zero-checksum");f.bad_resource=!strcmp(argv[1],"bad-resource");f.bad_serial=!strcmp(argv[1],"bad-serial");f.swallow=!strcmp(argv[1],"swallow");setup();
+ CHECK(argc==2);f.zero_checksum=!strcmp(argv[1],"zero-checksum");f.bad_resource=!strcmp(argv[1],"bad-resource");f.bad_serial=!strcmp(argv[1],"bad-serial");f.swallow=!strcmp(argv[1],"swallow");f.network515=!strcmp(argv[1],"net-3c515");f.network_ne=!strcmp(argv[1],"net-ne");f.network_swallow=!strcmp(argv[1],"net-swallow");setup();
  struct ac97_io io={0,io_read,io_write,now,sleep_ms};
  int scan=audiomore_pnp_scan(&io);
  CHECK(f.cards[1].cfg[0][0x30]==1 && f.cards[1].cfg[0][0x60]==3 && f.cards[1].cfg[0][0x61]==0xf8);
@@ -151,6 +162,27 @@ int main(int argc,char **argv)
  }
  CHECK(!audiomore_pnp_restore() && !memcmp(before,f.cards[0].cfg[0],sizeof(before)));
  CHECK(f.cards[1].cfg[0][0x30]==1 && f.cards[1].cfg[0][0x60]==3 && f.cards[1].cfg[0][0x61]==0xf8);
+ if(!f.swallow) {
+  struct ciuki_isapnp_device a;
+  unsigned span=f.network515 || f.network_ne ? 32 : 16;
+  CHECK(!audiomore_pnp_inventory_select(3,span,&a));CHECK(a.base==0x300 && a.irq==11);
+  CHECK(!strcmp(a.ids[0],f.network515 ? "TCM5051" : f.network_ne ? "PNP80d6" : "TCM5090"));
+  CHECK(a.dma==(f.network515 ? 6u : 0));
+  CHECK(audiomore_pnp_inventory_activate(&a,-1,0,-1,0,-1,0)==-EBUSY);
+  int ph=registry_claim(RES_PORT,a.base,a.base+span,"net-isa",false),ih=registry_claim(RES_IRQ,a.irq,a.irq+1,"net-isa",false);
+  CHECK(ph>=0 && ih>=0);gen_t pg=registry_get(ph)->generation,ig=registry_get(ih)->generation;
+  CHECK(!registry_activate(ph,pg) && !registry_activate(ih,ig));
+  int dh=-1;gen_t dg=0;
+  if(a.dma) {dh=registry_claim(RES_DMA,a.dma,a.dma+1,"net-isa",false);CHECK(dh>=0);dg=registry_get(dh)->generation;CHECK(!registry_activate(dh,dg));}
+  u8 saved[256];memcpy(saved,f.cards[1].cfg[1],256);
+  struct ciuki_isapnp_device bad=a;bad.base++;CHECK(audiomore_pnp_inventory_activate(&bad,ph,pg,ih,ig,dh,dg)==-EBUSY);
+  int activated=audiomore_pnp_inventory_activate(&a,ph,pg,ih,ig,dh,dg);
+  CHECK(f.network_swallow ? activated==-EIO : activated==0);
+  if(!f.network_swallow)CHECK(f.cards[1].cfg[1][0x30]==1 && f.cards[1].cfg[1][0x70]==11 && f.cards[1].cfg[1][0x74]==(a.dma ? a.dma : 4));
+  CHECK(audiomore_pnp_inventory_activate(&a,ph,pg,ih,ig,dh,dg)==-EBUSY);
+  CHECK(!audiomore_pnp_inventory_restore(a.index));CHECK(!memcmp(saved,f.cards[1].cfg[1],256));
+  CHECK(f.cards[1].cfg[0][0x30]==1 && f.cards[1].cfg[0][0x61]==0xf8);
+ }
  puts(f.swallow ? "ISA PnP configuration readback failure/rollback PASS" : "ISA PnP isolation, AWE card/logical IDs, claimed configuration, unrelated card preservation and rollback PASS");return 0;
 }
 

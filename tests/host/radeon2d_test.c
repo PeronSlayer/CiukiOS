@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production MMIO driver, registry and presenter, with the QEMU RV100 subset
  * plus Linux/X.Org R200/R300/R4xx cache, brush and host-data register models.
  * No hardware/guest execution.
@@ -31,7 +32,20 @@
 #undef vmm_map_framebuffer
 #undef vmm_revoke_mmio
 #undef vmm_reserve_mmio
+#include <ciuki/cpu.h>
+/* Firmware hand-back config-space model, independent of engine admission. */
+static void fw_outl(uint16_t, uint32_t);
+static uint32_t fw_inl(uint16_t);
+#define outl fw_outl
+#define inl fw_inl
+#undef irq_save
+#define irq_save() 0u
+#define irq_restore(f) ((void)(f))
 #include "../../src/kernel/drivers/video/radeon2d/driver.c"
+#undef irq_save
+#undef irq_restore
+#undef outl
+#undef inl
 #include "../../src/kernel/drivers/video/registry.c"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
@@ -118,6 +132,7 @@ void *vmm_reserve_mmio(uint32_t bytes)
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
     CHECK(capacity==bytes);
+    if (map_failure) return 0;
     if (register_sized(bytes)) { CHECK(window==model.regs && phys==0xe0000000u && bytes==register_size()); return window; }
     CHECK(window==model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES);
     CHECK(phys==device.phys+sizeof(model.vram)-RADEON_CURSOR_BYTES && bytes==RADEON_CURSOR_BYTES);
@@ -814,10 +829,37 @@ static void power_cycle(void)
     end_draw();
     puts("radeon2d: power op idles at suspend, reprograms the 2D state and hides the cursor at resume, refuses a moved scanout PASS");
 }
+static uint32_t fw_address, fw_id, fw_command, fw_bar;
+static void fw_outl(uint16_t port, uint32_t value) { CHECK(port==0xcf8);fw_address=value; }
+static uint32_t fw_inl(uint16_t port)
+{ CHECK(port==0xcfc);return (fw_address&255)==0?fw_id:(fw_address&255)==4?fw_command:fw_bar; }
+static void firmware_lease(void)
+{
+    setup(32); activate();
+    fw_id=(uint32_t)pci.device<<16|pci.vendor;fw_command=2;fw_bar=pci.bar[2];
+    unsigned scratch[8];for(unsigned i=0;i<8;i++) scratch[i]=0xb1050000u|i;
+    engine.active=false;engine.quarantined=true;registers=NULL;
+    CHECK(!radeon_kms_display_restore_scratch(NULL,scratch) && registers==(void *)model.regs);
+    for(unsigned i=0;i<8;i++) CHECK(model.regs[(0x10+4*i)/4]==scratch[i]);
+    for(unsigned i=0;i<8;i++) model.regs[(0x10+4*i)/4]=0;
+    resources[reg_claim].generation++;
+    CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);resources[reg_claim].generation--;
+    resources[reg_claim].state=RS_RELEASED;
+    CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);resources[reg_claim].state=RS_ACTIVE;
+    fw_id^=0x10000;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_id^=0x10000;
+    fw_bar+=0x10000;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_bar-=0x10000;
+    fw_command=0;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_command=2;
+    for(unsigned i=0;i<8;i++) CHECK(!model.regs[(0x10+4*i)/4]);
+    map_failure=true;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-EIO && !registers);
+    CHECK(engine.quarantined && !engine.active);
+    map_failure=false;registers=register_window;engine.quarantined=false;engine.active=true;stop();
+    puts("firmware lease after LOST: fresh mapping, all eight words, stale registry/PCI/BAR/decode/map refusal PASS");
+}
+
 int main(void)
 {
     setbuf(stdout,0);
-    goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle();
+    goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle(); firmware_lease();
     setup(32);
     struct radeon_engine temporary;
     struct fb_device large=device; large.height=1024; large.size=large.height*large.pitch;

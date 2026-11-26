@@ -120,8 +120,10 @@ When something goes wrong, collect the logs before you restart if you can.
    part and what could not be collected.
 
 Before saving, CiukiOS removes user, computer and network names, user folders
-and file names, IP and MAC addresses, e-mail addresses, web addresses and
-anything typed. Nothing is sent automatically. Reading the system logs needs
+and personal document names, IP and MAC addresses, e-mail addresses, web
+addresses and anything typed. Program, module, symbol and shortcut names stay
+in diagnostic records, including portable programs; personal accounts and
+directories in their paths are removed. Nothing is sent automatically. Reading the system logs needs
 an administrator account.
 
 ### When CiukiOS does not start
@@ -137,8 +139,10 @@ an administrator account.
 
 ## Send the logs
 
-Send **CIUKILOG.ZIP** to **[REPORT-DESTINATION: the CiukiOS team fills this in]**
-with a short description:
+Open [ciukios.com][report-destination]; the report page is linked from there.
+Upload **CIUKILOG.ZIP** by hand through the form, with a description of the
+problem. You can use another computer with Internet access. CiukiOS never
+sends the file automatically. Include:
 
 - which download you used (the file name) and how you installed it;
 - the computer: make and model or motherboard, processor, memory, video card,
@@ -155,3 +159,15 @@ the hardware list and `CIUKILOG.ZIP` is useful evidence too.
 CiukiOS is free software. Every download group includes the complete
 corresponding source (`-sources.zip`, also in `\SOURCES` on the Setup CD) and
 the licence notices (`-notices.zip`, also in `\LICENSES` on the Setup CD).
+
+## Corresponding sources
+
+The `sources.zip` supplied with each download group and the Setup CD's
+`SOURCES` folder contain the corresponding sources. `CIUKIOS.TXZ` (CiukiOS
+and vendored code) and `UNIDOS.TXZ` (unified CiukiDOS and its build inputs) are
+tar.xz archives, compressed with XZ preset 9 extreme. Extract them with 7-Zip
+on Windows, or `tar -xJf CIUKIOS.TXZ` / `tar -xJf UNIDOS.TXZ` on Linux/macOS.
+Other source archives retain their original upstream formats and bytes.
+
+<!-- Generated from apps/hwreport/report_destination.h; scripts/report_destination.py --update -->
+[report-destination]: https://ciukios.com/

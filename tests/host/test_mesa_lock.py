@@ -89,14 +89,56 @@ class Mach64(Family, unittest.TestCase):
     name = 'mach64'
     test = 'mach64_mesa_lock_test.c'
     units = ('mach64/mesa_owner.c', 'drm/drm.c')
-    scenarios = ('concurrent', 'refused', 'fault')
+    scenarios = ('concurrent', 'refused', 'fault', 'busmaster')
 
 
 class Nouveau(Family, unittest.TestCase):
     name = 'nv2d'
     test = 'nv2d_mesa_lock_test.c'
-    units = ('nv2d/mesa_owner.c', 'drm/drm.c')
-    scenarios = ('concurrent', 'refused', 'probe')
+    # fx-nv30 round 6: the real render3d.c serves the owner stop's service close
+    units = ('nv2d/mesa_owner.c', 'drm/drm.c', 'render3d.c')
+    scenarios = ('concurrent', 'refused', 'probe', 'handoff', 'handoff_refused', 'handoff_lost')
+    # fx-nv30 round 6 (the DOS hand-off, design f7-family-nvidia-nv30.md
+    # 18.1): one safeguard of mesa_platform.c taken out of a scratch copy;
+    # the named scenario must fail.
+    mutants = (
+        ('close in the stop re-enters the presenter',
+         '    if (platform.stopping) return 0;\n    return fbdev_render3d_enter', '    return fbdev_render3d_enter',
+         'handoff_refused'),
+        ('end takes the 2D owner back inside the stop',
+         'if (clean && !platform.stopping) e = nv2d_mesa_restart();', 'if (clean) e = nv2d_mesa_restart();',
+         'handoff_refused'),
+        ('lent without the owner stop (the round-5 refusal)',
+         'e = nv2d_mesa_lend(owner_stop, NULL);', 'e = nv2d_mesa_lend(refuse_stop, NULL);', 'handoff'),
+        ('a lost port is closed like a live one', '    if (platform.lost) {\n        if (s) {',
+         '    if (0) {\n        if (s) {', 'handoff_lost'),
+        ('the heap claim kept after a clean unload', '    if (clean) release_heap();', '', 'probe'),
+        ('the qualification survives the stop', '    platform.qualified = false;        /*',
+         '    /*', 'handoff_refused'),
+    )
+
+    def test_mutants(self):
+        source = VIDEO / 'nv2d/mesa_platform.c'
+        text = source.read_text()
+        for n, (what, old, new, scenario) in enumerate(self.mutants):
+            with self.subTest(mutant=what):
+                self.assertEqual(text.count(old), 1, what)
+                changed = text.replace(old, new)
+                if 'refuse_stop' in new:
+                    changed = changed.replace('static int owner_stop(void *ctx)',
+                                              'static int refuse_stop(void *ctx) { (void)ctx; return -EBUSY; }\n'
+                                              'static int owner_stop(void *ctx)')
+                folder = Path(self.temp.name) / f'mutant{n}'
+                folder.mkdir(exist_ok=True)
+                (folder / 'mesa_platform.c').write_text(changed)
+                binary = folder / 'test'
+                subprocess.run(['nice', '-n', '19', *COMMON, '-Wno-unused-function',
+                                f'-DNV2D_MESA_PLATFORM_SOURCE="{folder / "mesa_platform.c"}"',
+                                '-I', str(VIDEO / 'nv2d'), str(ROOT / 'tests/host' / self.test),
+                                *[str(VIDEO / u) for u in self.units], '-o', str(binary)], check=True)
+                done = subprocess.run([str(binary), scenario], capture_output=True, text=True, timeout=300, env=ENV)
+                self.assertNotEqual(done.returncode, 0, f'mutant "{what}" survived {scenario}')
+                self.assertNotIn(f'{self.name} mesa lock {scenario}: PASS', done.stderr)
 
 
 if __name__ == '__main__':

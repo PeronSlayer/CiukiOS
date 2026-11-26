@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* POSIX names over F1's drive namespace. Node changes share the short
  * namespace lock; filesystem work uses VFS_IO and drive reservations.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -93,7 +95,13 @@ struct px_negative_row {
     char name[PX_NEGATIVE_NAME];
 };
 struct px_negative_fence { uint64_t generation; uint32_t cache_epoch; };
-static struct px_negative_row px_negative[PX_NEGATIVE_ROWS];
+static struct px_negative_row *px_negative;
+int negative_cache_reserve(void)
+{
+    if (px_negative) return 0;
+    px_negative=kpages_alloc(PX_NEGATIVE_ROWS*sizeof(*px_negative));
+    return px_negative ? 0 : -ENOMEM;
+}
 static unsigned px_negative_next;
 struct px_negative_stats { uint64_t hits, stores; };
 static struct px_negative_stats px_negative_stats;
@@ -114,6 +122,7 @@ static bool negative_fence(struct px_node *p, struct px_negative_fence *f)
 }
 static bool negative_hit(struct px_namespace *s, struct px_node *p, const char *name)
 {
+    if (!px_negative) return false;
     struct px_negative_fence f;
     size_t n = strlen(name);
     if (n >= PX_NEGATIVE_NAME) return false;
@@ -135,6 +144,7 @@ static bool negative_hit(struct px_namespace *s, struct px_node *p, const char *
 static void negative_store(struct px_namespace *s, struct px_node *p, const char *name,
                            const struct px_negative_fence *f)
 {
+    if (!px_negative) return;
     size_t n = strlen(name);
     if (n >= PX_NEGATIVE_NAME) return;
     struct px_negative_row *r = &px_negative[px_negative_next++ % PX_NEGATIVE_ROWS];
@@ -146,6 +156,7 @@ static void negative_store(struct px_namespace *s, struct px_node *p, const char
 }
 static void negative_forget(struct px_namespace *s, struct px_node *n)
 {
+    if (!px_negative) return;
     for (unsigned i = 0; i < PX_NEGATIVE_ROWS; i++)
         if (px_negative[i].space == s && (!n || px_negative[i].parent == n))
             px_negative[i] = (struct px_negative_row){0};

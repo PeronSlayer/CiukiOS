@@ -1576,3 +1576,100 @@ the mapping is invalid; its module MMIO writes are then deliberately
 blocked, including scratch restoration. Full firmware hand-back in that
 case needs a fresh, validated native-owner register lease. Bypassing the
 lost-mapping guard is not admitted; this edge remains open for integration.
+
+
+## 18. Round 10 contract (2026-11-26)
+
+Research: Linux 6.1 generic IRQ documentation
+(https://docs.kernel.org/6.1/core-api/genericirq.html), DRM node permissions
+(https://docs.kernel.org/6.1/gpu/drm-uapi.html), the pinned Linux
+radeon_mn.c / radeon_ttm.c and ATI 6.14.6 radeon_dri2.c are the authorities.
+Round 10 withdraws the earlier no-CPU-wait instruction: keep the DDX's
+previous-front radeon_bo_wait throttle, including its full-region condition.
+
+D9: LOST never re-enables the module's revoked MMIO access. Keep a separate
+copy of the eight firmware scratch words in the handover owner. After CP
+stop or verified bus-master disable, restore them only through the native
+owner's explicit firmware callback, which validates the current PCI owner,
+BAR, registry claim/generation and a fresh register mapping. Failed lease
+validation blocks firmware hand-back; no write through a stale mapping.
+
+D10: Radeon uses a threaded IRQ action; the hard half only schedules it.
+The kernel worker acquires the existing render3d reservation, so its
+thread function cannot overlap a client operation or another delivery.
+The shared level line remains masked until all threaded members complete;
+free, LOST, queued repeats and peers must retain generation/lifetime safety.
+Polled delivery remains available when there is no proven route.
+
+D-G4: compile the exact stable radeon_mn.c, using the shared i915 interval
+notifier and user-memory hooks. GUP/SG adapters must represent the pinned
+process pages, preserve anonymous-memory checks, release every pin on
+invalidation/destruction and reject invalid ranges. Module operations and
+memory invalidation use the same reservation. Record any upstream defect
+requiring a listed change instead of silently weakening its checks.
+
+D-G5: all Gallium units, including its glue, read the integration's one
+libdrm 2.4.110 tree. D-G7/G8 require the complete ATI DDX copy provider;
+render clients retain Linux render-node permissions. Flink imports must
+use the authenticated primary on the server side, or real PRIME handles;
+GEM_OPEN is never granted to a render client as a shortcut. The current
+merge has no ATI DDX source/provider; record that dependency rather than
+inventing a GPU copy encoder or claiming its CPU fallback is the DDX path.
+
+
+### 18.1 USERPTR error paths and shared service additions
+
+The original stable radeon_mn.c is byte-identical to the pinned Linux 6.1
+base archive and is untouched by the verified 6.1.100 patch. Its SHA-256 is
+`edfa78d1539050858fc249089b7e351e00200352b86cf7aca2ca7c437b8430be`.
+`CONFIG_MMU_NOTIFIER` is enabled for the family. The shared process-mm
+record gains a temporary reference before Radeon stores usermm; its actual
+BO notifier then keeps the identity alive. GUP uses the i915 platform's
+resident process frames and unpins them on put_page/release_pages. A VMA
+query checks the entire registered interval through user_plain (ordinary
+private RAM); it picks the largest valid containing interval, so overlapping
+BO notifiers do not spuriously truncate the anonymous range. SG conversion
+is the page-DMA-address walk of Linux drm_prime.c, independent of PRIME FD
+sharing, now one shared service rather than the former family refusal.
+The existing shared reservation excludes memory invalidation from module
+operations, including GUP (the concurrency gap mentioned by radeon_mn.c's
+upstream FIXME cannot occur across two CiukiOS layer operations).
+
+Host negative cases exposed two pinned upstream defects in radeon_ttm.c:
+backend_bind ignored pin_userptr's error, and release_sg freed the table
+object while leaving its entries allocated (the table object belongs to
+populate/unpopulate). Listed build patch
+`radeon_kms/patches/0001-userptr-pin-error.patch` propagates that error and
+frees the SG entries instead. It is applied with --fuzz=0 to a generated
+copy under build/external; vendored bytes remain pinned. No extra hardware
+programming or permission relaxation is introduced. AGP USERPTR continues
+to follow upstream's rejection (the AGP backend is not radeon_ttm_tt).
+
+Threaded delivery uses the kernel device-work thread under the existing
+DRM reservation. Each IRQ-chain member has a separate completion token;
+the last completed token rearms a healthy shared line, after EOI and any
+chain continuation. A removed member's token cannot complete a new lifetime.
+A client waiting for a GPU fence drains queued IRQ work inside its wait
+step under the same reservation, so a worker waiting for that reservation
+cannot deadlock fence progress. Queue overflow retains the line hold until
+safe teardown; it never launches a second concurrent handler.
+
+### 18.2 DDX dependency in this merge
+
+The pinned original ATI 6.14.6 archive was inspected locally
+(`radeon_dri2.c:438-499`, SHA-256 of archive
+`aa5286b3e4f0187d7df14785c06dd800255d9405205dbf061da5d77df86bec36`).
+Its full-region FrontLeft copy waits on the previous front BO before GC
+CopyArea. That throttle is binding. This merge contains no
+third_party/xf86-video-ati-6.14.6 or ATI xddx copy provider; therefore this
+lane cannot invoke its CopyArea/EXA path or authenticate a server primary
+on its behalf. The existing render minor correctly refuses GEM_OPEN.
+D-G7/G8 remain an explicit integration dependency on fx-ddxradeon, including
+the VRAM back buffer, server primary/flink import, reservation-fenced GPU
+copy and CPU/2D exclusion. Existing synchronous/CPU presentation remains
+unchanged pending that provider; it is not evidence for the requested path.
+
+The USERPTR patch also rejects page zero, an address above 32 bits or a
+range crossing 4 GiB before the 64-bit ioctl address reaches unsigned-long
+GUP/notifier arguments. These cannot be CiukiOS process pages; the check
+prevents truncation into an unrelated valid range on the i686 target.

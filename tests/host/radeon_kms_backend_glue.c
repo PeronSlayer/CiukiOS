@@ -211,6 +211,12 @@ static uint32_t io_read(void *ctx, uint32_t reg) { (void)ctx; return env->read(e
 static void io_write(void *ctx, uint32_t reg, uint32_t value) { (void)ctx; env->write(env->ctx, reg, value); }
 static uint64_t io_now(void *ctx) { (void)ctx; return env->now_us ? env->now_us(env->ctx) : 0; }
 
+static int firmware_restore(void *ctx, const unsigned int scratch[8])
+{
+    (void)ctx;
+    for (unsigned i = 0; i < 8; i++) env->write(env->ctx, 0x10u + 4u * i, scratch[i]);
+    return 0;
+}
 void rkb_configure(const struct rkb_env *e)
 {
     env = e;
@@ -222,6 +228,7 @@ void rkb_configure(const struct rkb_env *e)
     engine.active = true;
     engine.cpu_safe = true;
     const struct radeon_kms_backend_host host = {
+        .firmware_restore = firmware_restore,
         .ctx = e->ctx, .engine = &engine, .generation = e->generation, .vendor = 0x1002, .device = e->device,
         .irq = e->irq, .aperture_base = e->aperture_base, .aperture_bytes = e->aperture_bytes,
         .register_base = e->register_base, .aperture_window = e->aperture_window,

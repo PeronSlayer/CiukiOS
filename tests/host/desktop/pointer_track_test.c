@@ -66,7 +66,8 @@ static int track(struct desktop *dd,const struct ciuki_pointer_track *t)
     assert(t->generation==55 && t->x>=0 && t->x<W && t->y>=0 && t->y<H && t->speed>=1 && t->speed<=64);
     assert(t->rx>-8 && t->rx<8 && t->ry>-8 && t->ry<8 && t->hot_x>=0 && t->hot_y>=0);
     struct ptrack_publish p={.armed=true,.clip=(t->flags&CIUKI_POINTER_TRACK_CLIP)!=0,.generation=t->generation,
-        .sequence=t->sequence,.num=t->speed,.x=t->x,.y=t->y,.rx=t->rx,.ry=t->ry,.hot_x=t->hot_x,.hot_y=t->hot_y,
+        .sequence=t->sequence,.num=t->speed,
+        .threshold1=t->threshold1,.threshold2=t->threshold2,.acceleration=t->acceleration,.x=t->x,.y=t->y,.rx=t->rx,.ry=t->ry,.hot_x=t->hot_x,.hot_y=t->hot_y,
         .width=W,.height=H,.clip_x=t->clip_x,.clip_y=t->clip_y,.clip_w=t->clip_w,.clip_h=t->clip_h};
     ptrack_set(&kernel,&p);
     /* the kernel's mover then puts the hardware cursor there */
@@ -135,6 +136,18 @@ int main(void)
         d.sh.cfg.mouse_spi_speed=speed; d.cursor_dirty=1; frame();
         for (unsigned round=0;round<6;round++) stall_then_read(40+round*13,(unsigned)speed*31+round);
     }
+    /* A live tuple change reaches the interrupt-time tracker before the
+     * next motion, including nondefault thresholds and every level. */
+    d.sh.cfg.mouse_spi_speed=10;
+    for(int level=0;level<=2;level++) {
+        d.sh.cfg.mouse_threshold1=4; d.sh.cfg.mouse_threshold2=12;
+        d.sh.cfg.mouse_acceleration=level; d.cursor_dirty=1; frame();
+        assert(kernel.threshold1==4 && kernel.threshold2==12 && kernel.acceleration==(unsigned)level);
+        stall_then_read(70,(unsigned)level+121);
+    }
+    d.sh.cfg.mouse_threshold1=6; d.sh.cfg.mouse_threshold2=10; d.sh.cfg.mouse_acceleration=1;
+    d.cursor_dirty=1; frame();
+    puts("PASS fx-mouseaccel live tracker settings: custom thresholds and all acceleration levels agree with desktop through stalls");
     /* screen edges */
     d.sh.cfg.mouse_spi_speed=10;
     for (unsigned k=0;k<30;k++) motion(0,-200);

@@ -6,6 +6,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/task.h>
+#include <ciuki/kmod.h>
 
 extern char __text_start[], __rodata_end[];
 
@@ -88,6 +89,33 @@ static void kunmap(uint32_t va)
 
 uint32_t vmm_kernel_pd(void) { return kpd_phys; }
 
+/* fx-kmod KM6. Kernel PDEs 768-1022 point at page tables shared by every
+ * address space and the kernel is uniprocessor: one PTE store plus one
+ * INVLPG per page reaches every context (no shootdown). */
+void vmm_kernel_protect(void *va, uint32_t pages, bool writable)
+{
+    uint32_t base = (uint32_t)(uintptr_t)va;
+    if ((base & 0xFFFu) || !pages || pages > (KMOD_BAND_END - KMOD_BAND_START) / PAGE_SIZE)
+        panic("vmm_kernel_protect: bad run %08x+%u", base, pages);
+    for (uint32_t i = 0; i < pages; i++) {
+        uint32_t v = base + i * PAGE_SIZE;
+        if (v < KERNEL_VBASE || !kmod_band_contains(V2P(v)))
+            panic("vmm_kernel_protect: %08x outside the module band", v);
+        uint32_t *pte = kpte_ptr(v);
+        if (!pte || !(*pte & PTE_P) || (*pte & ~0xFFFu) != V2P(v))
+            panic("vmm_kernel_protect: %08x has no 4 KiB direct-map leaf", v);
+        *pte = writable ? *pte | PTE_W : *pte & ~PTE_W;
+        invlpg(v);
+    }
+}
+
+bool vmm_kernel_page_readonly(uint32_t phys)
+{
+    if (!kpd || phys >= DIRECT_LIMIT) return false;
+    uint32_t pte = vmm_kernel_pte(KERNEL_VBASE + phys);
+    return (pte & PTE_P) && !(pte & PTE_W);
+}
+
 /* A 4 MiB page reads as the 4 KiB entry that would map the same byte, so
  * frame checks (ATA DMA, SMBIOS, NDIS residency) see one rule. */
 uint32_t vmm_kernel_pte(uint32_t va)
@@ -116,6 +144,10 @@ static bool direct_large(uint32_t b, uint64_t fb_start, uint64_t fb_end, uint32_
     /* DMA RAM needs mutable 4-KiB cache types (440MX erratum workaround).
      * Never split a shared kernel PDE after address spaces have cloned it. */
     if (!g_cpu_pse || b < 0x1000000u || e > DIRECT_LIMIT || (fb_end > fb_start && fb_start < e && fb_end > b))
+        return false;
+    /* fx-kmod KM6: module text in the band [16, 24 MiB) needs read-only
+     * 4 KiB leaves; a 4 MiB page would keep a writable alias of it. */
+    if (b < KMOD_BAND_END && e > KMOD_BAND_START)
         return false;
     *flags = PTE_W;
     if (KERNEL_RO_START < KERNEL_RO_END && b < ro_end && e > ro) {
@@ -330,13 +362,48 @@ void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes)
     return vmm_map_mmio(phys, bytes, !wc);
 }
 
+/* fx-xddxinteg round 4 (docs/design/kernel-modules.md KM10.5, "unloading
+ * returns memory"): windows a loadable module gave back. A later reservation
+ * of the same span takes one again, so a driver that reserves its windows
+ * once per load (CIRRUS.CKM) does not grow the region on every reload. The
+ * window that ends at the bump pointer returns to it instead. A full table
+ * keeps the window reserved, as every reservation was before. */
+#define MMIO_RELEASED_MAX 32u
+static struct { uint32_t va, span; } mmio_released[MMIO_RELEASED_MAX];
+static unsigned mmio_released_count;
+
 void *vmm_reserve_mmio(uint32_t capacity)
 {
     uint64_t span = ((uint64_t)capacity + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
-    if (!capacity || mmio_next >= MMIO_END || span + PAGE_SIZE > MMIO_END - mmio_next) return 0;
+    if (!capacity) return 0;
+    for (unsigned i = 0; i < mmio_released_count; i++)
+        if (mmio_released[i].span == span) {
+            uint32_t va = mmio_released[i].va;
+            mmio_released[i] = mmio_released[--mmio_released_count];
+            return (void *)(uintptr_t)va;
+        }
+    if (mmio_next >= MMIO_END || span + PAGE_SIZE > MMIO_END - mmio_next) return 0;
     uint32_t va = mmio_next;
     mmio_next += (uint32_t)span + PAGE_SIZE;
     return (void *)(uintptr_t)va;
+}
+
+void vmm_release_mmio(void *window, uint32_t capacity)
+{
+    uint32_t va = (uint32_t)(uintptr_t)window;
+    uint64_t span = ((uint64_t)capacity + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    if (!window || !capacity || va < MMIO_REGION || (va & (PAGE_SIZE - 1)) ||
+        (uint64_t)va + span + PAGE_SIZE > mmio_next) return;
+    for (unsigned i = 0; i < mmio_released_count; i++)
+        if (va < mmio_released[i].va + mmio_released[i].span + PAGE_SIZE &&
+            mmio_released[i].va < va + span + PAGE_SIZE) return;   /* released twice: keep the first */
+    vmm_revoke_mmio(window, (uint32_t)span);
+    if ((uint64_t)va + span + PAGE_SIZE == mmio_next) { mmio_next = va; return; }
+    if (mmio_released_count < MMIO_RELEASED_MAX) {
+        mmio_released[mmio_released_count].va = va;
+        mmio_released[mmio_released_count].span = (uint32_t)span;
+        mmio_released_count++;
+    }
 }
 
 void vmm_revoke_mmio(void *mapped, uint32_t bytes)

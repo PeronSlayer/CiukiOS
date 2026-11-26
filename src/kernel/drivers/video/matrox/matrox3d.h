@@ -74,6 +74,13 @@ struct matrox3d_memory {
     void (*write)(void *, uint32_t, uint32_t, unsigned);
     int (*enter)(void *, uint32_t);
     void (*leave)(void *);
+    /* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2), optional,
+     * both or neither: the Mesa client's retained claim (the Savage and
+     * DRI1 model, L.8.1). park leaves the section with the drawing claim
+     * kept (fbdev_render3d_park, nothing the client queued writes the
+     * scanout); resume takes the presenter back (fbdev_render3d_resume). */
+    void (*park)(void *);
+    int (*resume)(void *, uint32_t);
 };
 struct matrox3d_device {
     struct render3d_qualification *qualification;
@@ -108,6 +115,9 @@ struct matrox3d_device {
      * and claims kept); contained: the last loss or refusal was contained. */
     uint32_t dirty;
     bool refused, contained;
+    /* fx-legacydrm round 6 (L.12.2): the Mesa client's claim is parked
+     * between its requests while its primary DMA runs. */
+    bool ring_parked;
 };
 #define MATROX3D_DIRTY_STATE 1u
 /* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
@@ -135,4 +145,15 @@ int matrox3d_mesa_submit(struct matrox3d_device *,const struct mga_mesa_config *
 int matrox3d_mesa_transfer(struct matrox3d_device *,const struct mga_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
 int matrox3d_mesa_present(struct matrox3d_device *,const struct mga_mesa_config *,const struct fb_device *);
 int matrox3d_mesa_guards(struct matrox3d_device *,const struct mga_mesa_config *,bool,bool);
+/* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2): the retained
+ * primary DMA's section (a parked claim resumed, else entered; *resumed
+ * says which), its end (parked while the ring runs, else left), the ring's
+ * begin (matrox3d_mesa_submit's preamble once: the engine idle, the 2D
+ * owner's 3D baseline, the client's WARP setup, PRIMPTR off, then the DMA
+ * owned) and its end (the caller proved the ring drained: the primary DMA
+ * idle proof, the 2D owner's state restored as after a submission). */
+int matrox3d_mesa_section(struct matrox3d_device *,bool *resumed);
+void matrox3d_mesa_unsection(struct matrox3d_device *,bool park);
+int matrox3d_mesa_ring_begin(struct matrox3d_device *,const struct mga_mesa_config *,struct mga_mesa_drm *);
+int matrox3d_mesa_ring_end(struct matrox3d_device *,const struct mga_mesa_config *);
 #endif

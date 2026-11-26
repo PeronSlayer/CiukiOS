@@ -61,7 +61,6 @@ EXACT={
         'extern const struct display_driver radeon2d_driver; /* declarative registration */',
         'extern const struct display_driver sis300_driver; /* declarative registration */',
         'extern const struct display_driver sis315_driver; /* declarative registration */',
-        'extern const struct display_driver cirrus_driver; /* declarative registration */',
         'extern const struct display_driver trident_blade_driver; /* declarative registration */',
         'extern const struct display_driver chipshiqv_driver; /* declarative registration */',
         'extern const struct display_driver matrox_driver; /* declarative registration */',
@@ -78,32 +77,32 @@ EXACT={
         'extern const struct display_driver i810_driver; /* declarative registration */',
         'extern const struct display_driver intel2d_gen2_driver; /* declarative registration */',
         'extern const struct display_driver intel2d_gen3_driver; /* declarative registration */',
-        '&mach64_driver,',
-        '&rage128_driver,',
-        '&radeon2d_driver,',
-        '&sis300_driver,',
-        '&sis315_driver,',
-        '&cirrus_driver,',
-        '&trident_blade_driver,',
-        '&chipshiqv_driver,',
-        '&matrox_driver,',
-        '&nv2d_driver,',
-        '&riva128_driver,',
-        '&neomagic_driver,',
-        '&unichrome_driver,',
-        '&tdfx_driver,',
-        '&vmwaresvga_driver,',
-        '&s3savage_driver,',
-        '&s3trio64_driver,',
-        '&s3virge_driver,',
-        '&i740_driver,',
-        '&i810_driver,',
-        '&intel2d_gen2_driver,',
-        '&intel2d_gen3_driver,',
+        '{.builtin=&mach64_driver},',
+        '{.builtin=&rage128_driver},',
+        '{.builtin=&radeon2d_driver},',
+        '{.builtin=&sis300_driver},',
+        '{.builtin=&sis315_driver},',
+        '{.stub_id="cirrus"},',
+        '{.builtin=&trident_blade_driver},',
+        '{.builtin=&chipshiqv_driver},',
+        '{.builtin=&matrox_driver},',
+        '{.builtin=&nv2d_driver},',
+        '{.builtin=&riva128_driver},',
+        '{.builtin=&neomagic_driver},',
+        '{.builtin=&unichrome_driver},',
+        '{.builtin=&tdfx_driver},',
+        '{.builtin=&vmwaresvga_driver},',
+        '{.builtin=&s3savage_driver},',
+        '{.builtin=&s3trio64_driver},',
+        '{.builtin=&s3virge_driver},',
+        '{.builtin=&i740_driver},',
+        '{.builtin=&i810_driver},',
+        '{.builtin=&intel2d_gen2_driver},',
+        '{.builtin=&intel2d_gen3_driver},',
     },
     'src/kernel/core/devices.c': {
         # audio driver description
-        '{"ac97", "Intel ICH, SiS 7012 and nForce AC97; safe mode disables activation"},',
+        '{"ac97", "Intel ICH, SiS 7012 and nForce AC97; safe mode disables activation", CIUKI_DEVICE_SOUND},',
         # audio and storage owners represented by their own records
         '!strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "audiomore") || equal(r->owner, "isapnp") || equal(r->owner, "solo1") || equal(r->owner, "vortex") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;',
         # ATA chipset family names in the disk record
@@ -120,9 +119,10 @@ EXACT={
         '"[savage-ddx]","[mach64]","[s3virge]","[tdfx]",',
     },
     'apps/hwreport/scrub.c': {
-        # Privacy filter: the display drivers' own record tags and 3D probe
-        # task names in its one table of CiukiOS components (log identity)
-        '{"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"vmwaresvga",D},{"voodoo",D},',
+        # Privacy filter: the display drivers' 3D probe task names in its
+        # table of the kernel's own tasks (log identity). fx-testerlogs
+        # round 4: the record tags moved to the generated schema
+        # (log_schema.inc, hashes only, scripts/gen_log_schema.py).
         '"savage-3d-probe","unichrome-3d-probe",',
     },
     'apps/control/setting_search.h': {
@@ -171,6 +171,9 @@ class NamesTests(unittest.TestCase):
 
         self.assertTrue(violations('example.c','radeon2d_driver.start(fb,0);'))
         self.assertTrue(violations('example.c','cirrus_start(fb);'))
+        self.assertFalse(violations('src/kernel/drivers/video/radeon_kms/owner.c','void radeon_kms_start(void);'))
+        self.assertFalse(violations('sdk/gallium/r300.c','struct radeon_winsys *rw;'))
+        self.assertTrue(violations('sdk/gallium/other.c','struct radeon_winsys *rw;'))
 
     def test_non_display_scope(self):
         # Lead decision 2026-10-23: only the listed non-display files are exempt

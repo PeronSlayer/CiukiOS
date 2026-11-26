@@ -216,6 +216,11 @@ msgstr "CiukiOS non è installato. Sul disco non è stato scritto nulla.\n\nUsci
 
 #: apps/setup/app.c
 #, c-format
+msgid "Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."
+msgstr "Salvataggio di CIUKILOG.ZIP sull'unità USB: %u%%. Esc annulla."
+
+#: apps/setup/app.c
+#, c-format
 msgid "Collecting logs: %u%%, part %u of %u. Esc cancels."
 msgstr "Raccolta dei registri: %u%%, parte %u di %u. Esc annulla."
 
@@ -239,6 +244,11 @@ msgstr "Raccogli"
 #: apps/setup/app.c apps/setup/rescue.c
 msgid "Collection cancelled: nothing was saved on the USB drive."
 msgstr "Raccolta annullata: sull'unità USB non è stato salvato nulla."
+
+#: apps/setup/app.c
+#, c-format
+msgid "\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."
+msgstr "\n\nAprire %s e seguire il link alla pagina delle segnalazioni. Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema. Si può usare un altro computer con accesso a Internet. Nulla viene inviato automaticamente."
 
 #: apps/setup/app.c
 msgid "Cancel installation"
@@ -1177,8 +1187,9 @@ msgid "Remove the CD and restart. The first boot finishes the hardware setup."
 msgstr "Rimuovere il CD e riavviare. Il primo avvio completa la configurazione dell'hardware."
 
 #: apps/setup/pages.c
-msgid "The rescue console reads the disks without writing to them. Collect logs to USB shows the expected size, then saves CIUKILOG.ZIP, the logs of the installed system with names, addresses and typed text removed, to the first USB drive (Cancel or Esc stops it, saving nothing): send it to the CiukiOS team."
-msgstr "La console di ripristino legge i dischi senza scriverli. Raccogli registri su USB mostra la dimensione prevista, poi salva CIUKILOG.ZIP, i registri del sistema installato senza nomi, indirizzi e testo digitato, sulla prima unità USB (Annulla o Esc la interrompe senza salvare nulla): invialo al gruppo di CiukiOS."
+#, c-format
+msgid "The rescue console reads the disks without writing to them. Collect logs to USB shows the size, then saves CIUKILOG.ZIP on the first USB drive. Names, addresses and typed text are removed. Cancel or Esc stops it, saving nothing. Open %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. Nothing is sent automatically."
+msgstr "La console di ripristino legge i dischi senza scriverli. Raccogli registri su USB mostra la dimensione, poi salva CIUKILOG.ZIP sulla prima unità USB. Nomi, indirizzi e testo digitato vengono rimossi. Annulla o Esc interrompe senza salvare nulla. Aprire %s e seguire il link alla pagina delle segnalazioni. Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema. Nulla viene inviato automaticamente."
 
 #: apps/setup/pages.c
 msgid "Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page."
@@ -1852,8 +1863,8 @@ msgstr "Registri raccolti in %s (%u KB); non è stato possibile leggere %u parti
 
 #: apps/setup/rescue.c
 #, c-format
-msgid "Logs collected in %s (%u KB). Send this file to the CiukiOS team."
-msgstr "Registri raccolti in %s (%u KB). Inviare questo file al gruppo di CiukiOS."
+msgid "Logs collected in %s (%u KB)."
+msgstr "Registri raccolti in %s (%u KB)."
 
 #: apps/setup/rescue.c
 #, c-format

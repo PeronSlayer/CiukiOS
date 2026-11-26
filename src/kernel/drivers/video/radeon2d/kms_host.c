@@ -38,6 +38,7 @@ extern int radeon_kms_owner_stop(void) __attribute__((weak));
  * round 8: mtrr.c's PAT state (fx-gpuplat round 4). */
 extern bool mtrr_framebuffer_extend(uint32_t, uint32_t) __attribute__((weak));
 extern bool mtrr_pat_write_combining(void) __attribute__((weak));
+int radeon_kms_display_restore_scratch(void *ctx, const unsigned int scratch[8]);
 int radeon_mesa_display_write_byte(unsigned reg, uint8_t value);   /* driver.c */
 
 #define PCI_COMMAND_MASTER 4u
@@ -347,6 +348,7 @@ void radeon_kms_host_start(struct radeon_engine *engine, const struct fb_device 
     k.cpp = fb->bpp / 8u;
     k.reason = "configured";
     const struct radeon_kms_backend_host host = {
+        .firmware_restore = radeon_kms_display_restore_scratch,
         .ctx = NULL, .engine = engine, .generation = fb->generation, .vendor = pci->vendor, .device = pci->device,
         .irq = pci->irq_line, .aperture_base = bar0, .register_base = pci->bar[2] & ~15u,
         .register_window = registers, .register_bytes = register_bytes, .config = config, .rom = rom,

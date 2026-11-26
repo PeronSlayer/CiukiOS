@@ -59,6 +59,7 @@ static struct {
     unsigned int family, flags;
     unsigned int saved[SAVED];
     unsigned int saved_mc;
+    unsigned int firmware_scratch[8];
     int bound;
     int depth;        /* nested enter of one 3D session (the CS section inside radeon2d's) */
     int section;      /* radeon2d's presenter section is held */
@@ -319,6 +320,7 @@ static int load_section(void)
     int e = o.host.idle(o.host.ctx);
     if (e) return e; /* nothing touched: the 2D engine stays radeon2d's */
     save_2d();
+    for (unsigned i = 0; i < 8; i++) o.firmware_scratch[i] = o.host.read(o.host.ctx, 0x10u + 4u * i);
     struct radeon_kms_platform p = {
         .ctx = 0, .services = o.host.services, .read = p_read, .write = p_write, .read8 = p_read8,
         .write8 = p_write8, .config = o.host.config, .copy_from_user = o.host.copy_from_user,
@@ -490,6 +492,17 @@ static int lost_teardown(void)
     }
     /* Bus mastering off: nothing the CP queued can complete any more. */
     if (mastered_off) radeon_kms_fences_complete();
+    /* A fresh firmware-only native-owner lease, never reachable() and
+     * never an exception to the module's LOST guard. */
+    if (o.host.firmware_restore) {
+        if (!mastered_off && !bus_master_cleared()) { o.teardown = 0; return -5; }
+        int e = o.host.firmware_restore(o.host.ctx, o.firmware_scratch);
+        if (e) { o.teardown = 0; o.reason = "firmware_lease_refused"; return e; }
+    } else if (!o.host.valid(o.host.ctx)) {
+        o.teardown = 0;
+        o.reason = "firmware_lease_absent";
+        return -5;
+    }
     int e = radeon_kms_unload();
     o.teardown = 0;
     if (e) {

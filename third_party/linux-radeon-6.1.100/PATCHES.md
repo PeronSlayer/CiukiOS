@@ -248,3 +248,42 @@ An unavailable marker store chooses PCI GART. The boot setting now accepts
 agp=auto|0|1 (auto -> agpmode 0 for this family); legacy families retain
 their previous automatic policy. Successful/bounded bring-up ends the
 AGP attempt; LOST retains it. No change to the upstream AGP retry logic.
+
+
+## Round 10 (fx-r300, 2026-11-26)
+
+Added byte-exact stable radeon_mn.c (SHA-256 edfa78d1539050858fc249089b7e351e00200352b86cf7aca2ca7c437b8430be).
+Its original MIT/AMD notice is retained. The verified stable patch does not
+touch this base-archive file. CONFIG_MMU_NOTIFIER is enabled for every family
+unit; radeon_mn_register/unregister and invalidation are upstream's bodies.
+The GUP, VMA and SG adapters in port.c use the shared actual process pins,
+private-RAM checks and page/DMA services, replacing not-admitted traps.
+The former drm_prime_sg_to_dma_addr_array refusal is replaced by the shared
+layer's SG DMA page walk (no dma-buf FD-sharing claim).
+
+**Listed source patch:** radeon_kms/patches/0001-userptr-pin-error.patch
+(SHA-256 a5986e47657919d9cf9c6b3309d703a6aee5ca58d711af35588ea81c25dd3a4c), applied with
+--fuzz=0 to a generated radeon_ttm.c under build/external. The vendored file
+stays unchanged. It propagates radeon_ttm_tt_pin_userptr failure from
+backend_bind and changes release_sg to sg_free_table(ttm->sg), preserving
+the table object owned by populate/unpopulate. Regression evidence:
+non-anonymous ranges and pin failure previously returned a usable handle;
+now they fail without a pin/notifier leak. Both changes are required for a
+safe USERPTR path; they change no register programming or valid submission.
+
+**Build-level IRQ adaptation:** the family overlay maps request_irq to
+request_threaded_irq(NULL, original_handler, flags | IRQF_ONESHOT). The
+unchanged Radeon handler runs in thread context, serialized by the shared
+DRM reservation; the platform queues a real device worker and holds the
+shared level line until all queued members complete. Polled mode retains
+actual handler progress in thread context. No upstream IRQ byte changes.
+
+**Owner glue:** a separate eight-word snapshot and native-owner firmware
+callback restore BIOS scratch after LOST through a freshly validated
+register lease, after verified CP/bus-master stop. Failure retains resources
+and blocks firmware hand-back. It never re-admits the lost module's MMIO.
+
+The USERPTR patch also rejects page zero, an address above 32 bits or a
+range crossing 4 GiB before the 64-bit ioctl address reaches unsigned-long
+GUP/notifier arguments. These cannot be CiukiOS process pages; the check
+prevents truncation into an unrelated valid range on the i686 target.

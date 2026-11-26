@@ -479,10 +479,34 @@ static BOOL authored_device(void *object) {
 /* Wine's object for D's creation call, its four interfaces in WINE (one
  * reference each). Runs without the DirectDraw lock. 0, or 1 when Wine's
  * DirectDraw refused the GL provider and handed the call back here. */
-static DDRESULT wine_create(DWORD ex, uintptr_t driver, void **wine) {
+static DDRESULT wine_create(DWORD ex, uintptr_t driver, BOOL pending, void **wine) {
   void *object = 0;
   DDRESULT r;
-  if (ex) {
+  if (ex == 2) {
+    /* COM activation must preserve the uninitialized state during handover. */
+    static const DDGUID clsid = {0x3c305196, 0x50db, 0x11d3,
+        {0x9c, 0xfe, 0, 0xc0, 0x4f, 0xd9, 0x30, 0xc5}};
+    static const DDGUID factory_iid = {1, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+    DDRESULT(API *get)(const DDGUID *, const DDGUID *, void **) =
+        dd_wine_proc("DllGetClassObject");
+    void *factory = 0;
+    r = get ? get(&clsid, &factory_iid, &factory) : DD_E_NOINTERFACE;
+    if (r >= 0 && !factory)
+      r = DD_E_NOINTERFACE;
+    if (r >= 0) {
+      r = ((DDRESULT(API *)(void *, void *, const DDGUID *, void **))WINE_SLOT(factory, 3))(
+          factory, 0, &dd_iids[3], &object);
+      wine_release(factory);
+    }
+    if (r >= 0 && object && !pending) {
+      r = ((DDRESULT(API *)(void *, const DDGUID *))WINE_SLOT(object, 18))(
+          object, (const DDGUID *)driver);
+      if (r < 0) {
+        wine_release(object);
+        object = 0;
+      }
+    }
+  } else if (ex) {
     DDRESULT(API * create)(const DDGUID *, void **, const DDGUID *, void *) =
         dd_wine_proc("DirectDrawCreateEx");
     r = create ? create((const DDGUID *)driver, &object, &dd_iids[3], 0) : DD_E_NOINTERFACE;
@@ -538,7 +562,9 @@ DDRESULT dd_direct3d_query(DD *c, unsigned index, const DDGUID *id, void **out) 
   *out = 0;
   if (dd_direct3d_no_hal)
     return no_hal_answer(d, index, out);
-  if (explicit_entry())
+  /* An explicit shim redirects imports, but registry COM activation still
+   * reaches the authored DLL. Its COM objects use this normal QI handover. */
+  if (explicit_entry() && d->created_ex != 2)
     return DD_E_NOINTERFACE;
   record_once(&requested, "direct3d:requested");
   if (d->handover || !dd_handover_ready(d))
@@ -547,9 +573,10 @@ DDRESULT dd_direct3d_query(DD *c, unsigned index, const DDGUID *id, void **out) 
   d->base.refs++; /* this call's own reference while unlocked */
   const DWORD ex = d->created_ex;
   const uintptr_t driver = d->driver;
+  const BOOL pending = d->com_pending;
   void *wine[4] = {0, 0, 0, 0}, *d3d = 0;
   DWORD depth = dd_suspend();
-  DDRESULT r = wine_create(ex, driver, wine);
+  DDRESULT r = wine_create(ex, driver, pending, wine);
   dd_resume(depth);
   if (r) {
     d->handover = 0;

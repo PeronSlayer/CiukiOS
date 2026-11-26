@@ -1,0 +1,225 @@
+# OpenChrome 0.6.0 compilation adaptations
+
+No upstream file is modified. `upstream/` is the complete release extraction;
+`xf86-video-openchrome-0.6.0.tar.bz2` is the exact release archive.
+`SHA256SUMS` and `UPSTREAM.json` cover both. `ciuki/generate.py --check`
+verifies that inventory and every generated C/header compilation view.
+
+1. `ciuki/config.h`: freestanding native xddx profile, libpciaccess, package
+   version 0.6.0. The standard C allocators name the shared X allocation heap,
+   as other DDX ports do. The X server DRI extension is currently absent:
+   HAVE_DRI and HAVE_UDEV remain undefined. Consequently the Makefile's
+   conditional via_dri.c and via_xvmc.c are retained in the
+   archive/extraction but not compiled. The common part of via_kms.c is
+   compiled as described in item 10. This does **not** implement the
+   required Mesa/VIA DRM handback or qualify the whole port.
+2. Generated `via_driver.h`: `iga1_crtc_funcs` and `iga2_crtc_funcs` gain
+   `extern`. The definitions remain in via_display.c. These declarations
+   otherwise produce duplicate definitions under Clang's kernel profile.
+3. Generated `via_vt1632.h` and `via_sii164.h`: the same `extern` correction
+   for via_vt1632_funcs and via_sii164_funcs, whose definitions remain in
+   their respective C files. No initializer or callback changes.
+4. Generated `via_memcpy.c`: the i386 benchmark branch additionally requires
+   `!CIUKI_NO_FPU`. Kernel and host builds of this port define that macro and
+   select upstream's existing generic libc_YUV42X implementation. The Linux
+   /proc/cpuinfo benchmark and MMX/SSE copy routines cannot run in the kernel
+   profile, which preserves users' FPU state. No new copy algorithm is added.
+5. Every C/header view without a listed patch is byte-for-byte the release.
+   Views reside together so quoted includes find the three corrected headers.
+   The pristine source inventory is never searched through a private server
+   shim: all X server vocabulary comes from the shared xddx tree and the
+   single xorg-server 1.7.7 import.
+6. Build recipe: all 23 non-DRI C units from src/Makefile.am plus the common
+   via_kms.c view, one shared xddx server source selection,
+   release NDEBUG (no new panic/abort service), implicit function declarations
+   are errors. GL constants use the already imported Mesa 7.11.2 header.
+   No register sequence, mode table, panel code, DPMS or acceleration hook is
+   replaced. `combine()` refuses missing server services and a missing port
+   boundary. The normal kernel undefined-symbol allowlist is unchanged.
+
+The shared service implementation and outstanding runtime obligations are
+documented in `docs/design/openchrome-ddx-port.md` and the lane report.
+7. Generated `via_regs.h`: VIASETREG/VIAGETREG retain their 32-bit width,
+   offset and value but use shared MMIO_OUT32/MMIO_IN32. This is necessary
+   for platform bounds and shared wait supervision; direct dereferences
+   would bypass both and the host register model. VGA/CRTC programming
+   continues through the original upstream vgaHW callbacks.
+8. Generated `via_exa_h2.c` and `via_exa_h6.c`: construct modeMask with an
+   unsigned 64-bit one and narrow to CARD32. The release's signed `1 << 32`
+   at 32 bpp is undefined (and signed `1 << 31` would be undefined as well).
+   The widened expression produces the intended 8-, 16- and 32-bit masks
+   without changing a command or register. Host UBSan checks all depths.
+9. Generated `via_rop.h`: cast the copy/pattern ROP byte to CARD32 before
+   shifting it into bits 31:24. UBSan rejected the release's signed shift
+   for GXcopy (0xCC/0xF0). The unsigned expression preserves those exact
+   register bits. The model checks literal register values for both ROPs.
+10. Generated `via_kms.c`: guard the libdrm include and modesetting functions
+    with HAVE_DRI. Keep the release's common window-to-CRTC selection compiled
+    without DRI, correcting its reversed `area = largest` to `largest = area`.
+    The no-DRI profile explicitly returns FALSE from KMSCrtcInit, because
+    this server has no KMS provider. This fixes the release Makefile's UMS
+    unresolved references; it does not implement the excluded KMS path.
+11. Generated `via_ums.c`: refuse a missing host/memory-controller catalogue
+    function before UMA detection uses it. In particular, the KM400/P4M800
+    branch otherwise dereferences a NULL bridge. Required functions match the
+    original chipset switch. UMA bit decoding, aperture clamp and register
+    sequences are unchanged; failed config reads are rejected by the shared
+    checked transport before mapping/programming hardware. The source model
+    covers twelve chipset cases, the P4M800 exception and mapping rollback.
+12. Generated `via_memmgr.c`: reject unknown formats, zero dimensions/size,
+    invalid alignment and overflowing pitch/size; check the returned surface
+    BO before reading pitch. Keep format byte counts and pitch rounding.
+    The native linear allocation converts byte alignment into pixel
+    granularity (at least the release's 32 pixels), checks bpp/length, and
+    widens the offset multiplication. Its private declaration in generated
+    `via_driver.h` carries the added alignment argument. Refuse DRI allocations
+    and manager/map requests when compiled without DRI; never return an empty
+    successful object or claim an initialized absent DRI provider. Map
+    checks NULL, zero size, absent VRAM and aperture bounds; repeat maps reuse
+    an existing mapping, unmap is idempotent, and free unmaps before release.
+13. Generated `via_ums.c`: in the native non-DRI profile, initialize the shared
+    linear manager over the measured free interval so the driver's subsequent
+    front/VQ/sync/cursor BOs can be allocated. Reject inconsistent bpp, pitch
+    and intervals before arithmetic. The original DRI heap split is intact.
+    Remove the duplicate sync BO allocation which overwrote/leaked the first
+    handle. Null failed-init BOs and marker metadata; check the fallible clock
+    range allocation before access. Generated `via_exa.c` clears VQ/sync BOs
+    and marker metadata after release, permitting repeated cleanup/restart.
+    EXA initialization checks its record before allocating the command buffer,
+    frees the record if command-buffer allocation fails, and tears down the
+    command buffer when shared EXA registration refuses the driver.
+14. Generated `via_driver.c`: release VIARec if BIOS-record allocation fails;
+    replace the unchecked cursor BO/registration block with private
+    `ciuki/via_cursor.c` lifetime glue, declared in `ciuki/via_cursor.h`.
+    This helper preserves the 64x64 ARGB flags and uses the original IGA
+    callbacks. Any BO/map/registration failure unwinds all cursor BOs before
+    software fallback. CLE266/KM400 hardware cursor setup explicitly refuses:
+    the release supplies ARGB-only loaders for their 256-byte mono allocation;
+    supplying their upstream mono path remains required for completion.
+    CloseScreen calls the cursor cleanup helper and nulls the released front
+    BO. No register programming is added. The helper adds one driver unit to
+    the recipe; the 24 upstream UMS/common units are still compiled in full.
+15. Generated `via_display.c`: both IGA ARGB uploads require a non-NULL image,
+    private record, sufficiently large BO and successful mapping. Copy the
+    fixed 64x64 CARD32 image rather than page-rounded BO padding; keep original
+    BO clearing, IGA initialization and start-address register writes.
+16. Generated `via_fp.c`: check both panel and temporary option allocations;
+    free both on absent panel strap and allocation failure, and release the
+    option table once its values have been read. The registered output owns
+    the panel record through the original destroy callback. No panel mode,
+    detection bit, timing or register sequence changes.
+17. `ciuki/via_screen.{c,h}` and generated `via_driver.{c,h}`: native UMS
+    resize stages the replacement BO, validates the root header, drains the
+    original engine, and uses the shared CRTC service to call the release's
+    mode callbacks. On failure restore dimensions/pitch/header and old modes.
+    Restrict resize to active 2D and recheck the release's chipset-specific
+    idle predicate after its void sync returns (MAXLOOP exhaustion alone is
+    not an idle proof); a still busy engine latches timeout before publication.
+    If any restore/access fails, retain the replacement in the private
+    `resize_retained_bo` field and latch a fault; resize/CloseScreen refuse
+    further release. This is retention, not an implemented owner recovery
+    provider. The original DRI/KMS resize stays behind HAVE_DRI and unadmitted.
+18. Generated `via_memmgr.c`: RGB888 pitch is aligned to complete pixels and
+    the requested power-of-two byte alignment (a multiple of three times
+    that alignment), with overflow checks before rounding. A 16-byte row
+    alignment therefore gives a 48-byte pitch multiple. Generated ScreenInit
+    derives displayWidth/Bpl from the actual front BO pitch. Other surface
+    formats keep their original pitch calculation.
+19. Generated `via_driver.c`: refuse native Shadow/Damage screens before any
+    allocation; the shared server has no update provider. Reinstall the
+    CreateScreenResources wrapper after a failed chained callback, validate
+    root/front/shadow pointers, and restore the old root header on a refused
+    header update or shadow registration. No synthetic successful shadow
+    service, mode, panel, cursor or register sequence is added.
+20. Generated `via_xv_overlay.c`: reject invalid FOURCC/dimensions, absent
+    native XvMC/DRI and overflowing SW/HQV buffer sizes before allocation.
+    Replace the planar floating `* 1.5` with the exact integer Y/Cr/Cb byte
+    count for even dimensions. Check SW/HQV maps, unwind both unpublished BOs
+    and restore surface metadata on setup failure. Reject an implicit live
+    surface replacement; reuse requires matching format and dimensions.
+    `ViaYUVFillBlack` counts bytes rather than writing a word for each byte;
+    callers fill their complete BO, covering all 1/2/3 HQV buffers. Original
+    32-byte pitches, plane offsets, black word, HQV registers and buffer counts
+    are preserved. Clear freed BO pointers/plane metadata and VIDEO_SWOV_ON
+    for idempotent destruction. If HQV address publication faults, keep both
+    BOs and mark the private `xv_surface_quarantined` field; native screen
+    resources/resize/close and surface destruction refuse release. Owner
+    recovery, Xv dispatch, overlay wait/PIO transport and XvMC remain unadmitted.
+21. Generated `via_xv_overlay.c` includes private `ciuki/via_overlay.h` in
+    place of the release's direct volatile-pointer waits and register-buffer
+    helpers. The original predicates, secondary HQV offset, W1C/retry bits,
+    ordered register list and 100-word flush threshold are retained. Shared
+    checked 32-bit MMIO replaces direct loads/stores. Private wait glue in
+    `via_screen.c` checks every access/fault, bounds attempts and elapsed time
+    even across retry writes, and refuses missing transport/clock/delay,
+    away VTs and 3D borrows. Exhaustion latches timeout; a synthetic supervisor
+    answer cannot authorize success. Unbounded HQV-idle/VBI loops become
+    fallible waits, and all callers propagate failure. Register-buffer
+    allocation is fallible, cursor indexing is validated and a failed flush
+    stops immediately. Live SW/HQV BOs remain quarantined after faults.
+22. Generated `via_xv.c` converts each video register struct assignment/read
+    to shared 32-bit MMIO using the original struct offset, and saves the
+    complete 256-byte register image through checked reads. A private
+    `video_regs_valid` flag refuses missing/partial saves. Original restore
+    order, including its repeated CSC2 writes and VT3314 V3-only branch,
+    stays intact. Flip waits fail closed and PutImage propagates flip/update
+    failures; native input bounds/formats and required copy callbacks are
+    checked before BO or pixel access. A geometry/format replacement stops
+    the old surface first. Reuse compares original allocation dimensions,
+    which the release keeps separately from mutable clipped source extents.
+    Allocation sets SURFACE_CREATED; ON is set only by the update path.
+    A live surface cannot be freed without a successful hide.
+23. Generated `via_driver.h` owns the native adaptor pointers per VIARec,
+    rather than process-global arrays. The sole upstream adaptor/port count
+    is compile-checked. Missing attribute atoms refuse setup. Port records, DevUnions and combined adaptor list
+    allocations are fallible with balanced unpublished cleanup. Private
+    `ciuki/via_xv_lifetime.h` uninitializes regions and clears freed pointers;
+    repeated init/exit does not overwrite or reuse stale records. Exit/stop
+    drain command-fire and require the original HQV idle/flip-clear
+    predicates before releasing native surfaces, and retain all live
+    records after a failed stop. The CPU register buffer is released on
+    successful exit. These are native transport/lifetime adaptations; the
+    shared Xv server still has no client dispatch, and no DRI/XvMC/DMA or
+    production owner-stop provider is manufactured or qualified.
+24. Generated `via_exa.c` includes private `ciuki/via_accel.h` for checked
+    engine completion and PCI batch transport. Engine sync preserves the
+    release's chipset-specific queue-then-busy read order and busy masks;
+    a shared 500 ms deadline and one-million-read bound stop polling even
+    with a stalled clock or an unlisted wait. Every MMIO result checks the
+    shared fault before accepting completion. Marker waits retain the
+    unsigned `1 << 24` rollover predicate, validate mapped sync-BO storage,
+    reload through a volatile word and bound both time and iterations.
+    Completion is not a generation-checked DRM/DMA stop proof. AGP/DRI and
+    EXA 3D handoff remain unadmitted. No register sequence is invented.
+25. The same private helper validates complete header-1/header-2 PCI batches
+    before publishing any write, preserving the release's vertex-data header
+    exception and valid register/selector/payload order. Truncated packets,
+    out-of-range CPU cursors and unknown headers fail closed. Original
+    pre-command wait positions use checked idle without the 3D busy bits.
+    A failed write/wait stops immediately and discards the CPU batch while
+    retaining its allocation and GPU BOs. This is not a DRM verifier.
+26. Generated `via_driver.h` adds private `accel_quarantined`; engine/marker/
+    packet/access failures latch it. Generated `via_exa.c` refuses failed
+    teardown and repeated/live EXA init; generated `via_ums.c` refuses
+    replacing live VQ/sync BOs or reinitializing a quarantined generation.
+    `via_screen.c` respects this quarantine in screen/video operations and
+    latches it after a failed resize idle postcondition. Clearing the shared
+    fault cannot release/reuse the retained resources. No production
+    stop/restore recovery provider is supplied or claimed.
+27. Generated native `via_driver.c` CloseScreen rechecks the shared fault and
+    private quarantine after video exit, acceleration exit and VT restore.
+    Failed void callbacks cannot fall through to releasing front/cursor BOs
+    and mappings. `viaNativeScreenReady` also refuses foreign VT/3D state
+    before screen-resource or CloseScreen access. These local failure guards
+    preserve the release's successful teardown order and do not implement
+    the missing production owner stop/restore provider.
+
+28. Round 8 `via_exa.c` drains/detaches the shared EXA record after the
+    checked engine idle and before releasing command/VQ/sync BO storage.
+    Failed pending WaitMarker retains the record and all engine backing and
+    latches private quarantine. The native server adds a pending wait to
+    exaDriverFini (a no-op upstream); the release's sync-BO-first order is
+    unsafe with that addition. No marker/register sequence changes.
+    Private `viaNativeHandoffIdle` exposes the same checked full-engine idle
+    predicate for future `idle_2d` boundary wiring. It refuses a foreign
+    screen/state and does not register supported_3d or admit the port.

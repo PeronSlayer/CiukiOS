@@ -192,6 +192,8 @@ def gpu(t2d, b2d, tgl, bgl, td3d, bd3d):
 
 D3D_SHARED = "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
 D3D_NONE = "no hardware GL provider: Direct3D runs only on the software renderer"
+INTEL_GEN3_GL = "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+INTEL_GEN3_IDS = "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
 
 def F(fid, cls, name, driver, functions, source=None, select=None, ids=None, groups=None, vendor=None, upstream="",
       notes="", bus="pci"):
@@ -332,11 +334,24 @@ FAMILIES = [
           "absent", D3D_NONE),
       source=NV2D, vendor="10de", select=["0300-034f", "0040-004f", "00c0-00cf", "0140-014f", "0160-016f", "0210-024f"],
       upstream="MG21 drivers/nouveau/nv30 (proposed)"),
-    F("display.nvidia.pcx-bridged", "display", "NVIDIA PCI Express bridged boards (00f1-00ff, architecture read from BAR0+1800)", "nv2d",
+    # fx-nv30 round 5 (owner decision 2026-11-25: every graphics-card family): GeForce 7 and the
+    # nForce IGPs of xf86-video-nv's NVKnownChipsets join nv2d (f7-family-nvidia-nv30.md 17.5)
+    F("display.nvidia.g7x", "display", "NVIDIA GeForce 7 (G70, G71, G72, G73; desktop, Go and Quadro)", "nv2d",
+      gpu("partial", "native nv2d engine with the donor's GeForce 7 NVLoadStateExt branches (fx-nv30 round 5)",
+          "absent", "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau host-tested on NV4B/NV46 models (fx-nv30 round 5); kernel link pending",
+          "absent", D3D_NONE),
+      source=NV2D, vendor="10de", select=["0090-009f", "01d0-01df", "0290-029f", "0390-039f"],
+      upstream="MG21 drivers/nouveau/nv30 (proposed)"),
+    F("display.nvidia.nforce-igp-nv4x", "display", "NVIDIA nForce IGP C61, MCP67/68 (GeForce 6100/6150SE, 7025/7050/7150M)", "nv2d",
+      gpu("absent", "declined: uma_ownership_unproved (nv2d_uma; Linux nouveau has no ownership proof to port, f7-family-nvidia-nv30.md 17.5)",
+          "absent", "no 2D owner; Mesa 21.3.9 gives NV68 no 3D class",
+          "absent", D3D_NONE),
+      source=NV2D, vendor="10de", select=["03d0-03df", "0530-053f"]),
+    F("display.nvidia.pcx-bridged", "display", "NVIDIA PCI Express/AGP bridged boards (00f1-00ff, 02e0-02e4; architecture read from BAR0+1800)", "nv2d",
       gpu("partial", "native nv2d engine after the runtime architecture probe (nv2d/matches.h comment)",
           "runtime", "architecture is resolved at run time from BAR0+1800; never inferred from a PCX PCI ID",
           "runtime", "follows the detected architecture; no architecture in manifest means unresolved"),
-      source=NV2D, vendor="10de", select=["00f0-00ff"]),
+      source=NV2D, vendor="10de", select=["00f0-00ff", "02e0-02ef"]),
     # ---------------- display: 3dfx
     F("display.3dfx.banshee", "display", "3dfx Voodoo Banshee / Velocity", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX (docs/validation/fx-gap61-tdfxddx.md)",
@@ -349,15 +364,25 @@ FAMILIES = [
       notes="Retail Velocity 100/200 boards also report 121a:0005 with subsystems 121a:004b/004c (pci.ids): Voodoo3 "
             "silicon, both TMUs used as by Glide/Mesa on Linux (the Windows driver turned the second off)."),
     # fx-tdfxold: the 3D-only pass-through add-in boards (no VGA/2D engine).
-    F("display.3dfx.voodoo-graphics", "display", "3dfx Voodoo Graphics / Voodoo2 (3D-only pass-through add-in boards)", "",
+    F("display.3dfx.voodoo-graphics", "display", "3dfx Voodoo Graphics / Voodoo2 (3D-only pass-through add-in boards)", "voodoo",
       gpu("not-applicable", "3D-only add-in board, no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on "
           "the primary adapter (directive fx-tdfxold)",
-          "absent", "upstream pair recorded (Mesa 7.7.1 drivers/glide + Glide3x sst1/cvg + Device3Dfx /dev/3dfx or Linux sstfb); "
-          "its integration needs owner decisions (docs/design/f7-family-3dfx-voodoo.md, fx-tdfxold)",
-          "absent", D3D_NONE),
-      source=UP("linux-6.1/drivers/video/fbdev/sstfb.c", "sstfb_id_tbl", LINUX61),
+          "partial", "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory "
+          "from Glide's detection at the first query, bring-up with Glide's clocks, delays and monitor sense at the first session, "
+          "MTRR write combining without PAT) behind CIUKI_DRM_VOODOO_TOKEN; round 3: ciukigl-voodoo1/2.dll = complete Mesa 6.2.1 "
+          "fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); round 4: exact "
+          "colours on the host model, the Display page's settings for OpenGL too, the two modules and glide2x/glide3x.dll (with a "
+          "window copy without the relay) in C:\\WINDOWS\\SYSTEM of the image; round 5: the board shut down into pass-through "
+          "after each program as Glide and the 3dfx Windows 9x driver do (nothing at APM standby), the Voodoo Graphics page "
+          "through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline on the host model; no board evidence",
+          "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
+          "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "
+          "legacy texture environment, backbuffer offscreen, full screen only; round 4: the 3dfx kits' DirectDraw driver GUIDs and "
+          "strings (\"3dfx DirectX Driver\"/mm3dfx, \"Voodoo2 DirectX 7 Driver\"/3dfxV2); round 5: DirectDraw honours the GUID a "
+          "program passes (NULL/primary, the present board's kit GUID, any other refused); WineD3D-on-board runtime evidence pending"),
+      source=T(V + "voodoo/driver.c", "matches"),
       ids=[I("121a", "0001", "Voodoo Graphics"), I("121a", "0002", "Voodoo2")],
-      upstream="Mesa 7.7.1 src/mesa/drivers/glide, Glide3x sst1/cvg (proposed)"),
+      upstream="Mesa 6.2.1 src/mesa/drivers/glide, Glide3x/Glide2x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"),
     F("display.3dfx.voodoo3", "display", "3dfx Voodoo3", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX",
           "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)",
@@ -399,15 +424,31 @@ FAMILIES = [
       upstream="M7 i810/, Linux v6.1.100 drivers/gpu/drm/i810"),
     F("display.intel.gen2", "display", "Intel i830M / i845G / i855GM / i865G", "intel2d",
       gpu("partial", "native intel2d with BIOS GTT/publication prerequisites; 3577/2572 publication refusals documented",
-          "partial", "pre-upstream gen2 backend, texturing in software; the mandated Mesa 7.11.2 i915 + Linux i915 stack is absent (lane fx-intel-i915-complete)",
+          "partial", "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)",
           "partial", D3D_SHARED),
       source=T(V + "intel2d/driver.c", "gen2_matches"),
       ids=[I("8086", "3577", "i830M"), I("8086", "2562", "i845G"), I("8086", "3582", "i852GM/i855GM"), I("8086", "2572", "i865G")]),
-    F("display.intel.i915g", "display", "Intel i915G (gen3)", "intel2d",
+    F("display.intel.i915g", "display", "Intel i915G / E7221 (gen3)", "intel2d",
       gpu("partial", "native intel2d 2D",
-          "absent", "gen3_family R3D_NOT_IMPLEMENTED; needs Mesa i915 + Linux i915 (lane fx-intel-i915-complete)",
-          "absent", D3D_NONE),
-      source=T(V + "intel2d/driver.c", "gen3_matches"), ids=[I("8086", "2582", "i915G")]),
+          "partial", "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)",
+          "partial", D3D_SHARED),
+      source=T(V + "intel2d/driver.c", "gen3_matches"),
+      ids=[I("8086", "2582", "i915G"), I("8086", "258a", "E7221")], upstream=INTEL_GEN3_IDS),
+    F("display.intel.i915gm", "display", "Intel i915GM (gen3)", "intel2d",
+      gpu("partial", "native intel2d 2D",
+          "partial", INTEL_GEN3_GL, "partial", D3D_SHARED),
+      source=T(V + "intel2d/driver.c", "gen3_matches"),
+      ids=[I("8086", "2592", "i915GM")], upstream=INTEL_GEN3_IDS),
+    F("display.intel.i945g", "display", "Intel i945G (gen3)", "intel2d",
+      gpu("partial", "native intel2d 2D",
+          "partial", INTEL_GEN3_GL, "partial", D3D_SHARED),
+      source=T(V + "intel2d/driver.c", "gen3_matches"),
+      ids=[I("8086", "2772", "i945G")], upstream=INTEL_GEN3_IDS),
+    F("display.intel.i945gm", "display", "Intel i945GM / i945GME (gen3)", "intel2d",
+      gpu("partial", "native intel2d 2D",
+          "partial", INTEL_GEN3_GL, "partial", D3D_SHARED),
+      source=T(V + "intel2d/driver.c", "gen3_matches"),
+      ids=[I("8086", "27a2", "i945GM"), I("8086", "27ae", "i945GME")], upstream=INTEL_GEN3_IDS),
     # ---------------- display: SiS, VIA, Cirrus, Trident, VMware, others
     F("display.sis.300", "display", "SiS 300 / 305 / 540 / 630 / 730", "sis300",
       gpu("partial", "native 2D from SiS/fbdev/X.Org algorithms; whole SiS DDX absent",
@@ -432,19 +473,36 @@ FAMILIES = [
       ids=[I("1106", "3122", "UniChrome (CLE266)"), I("1106", "7205", "UniChrome (KM400/KN400)"),
            I("1106", "3108", "UniChrome Pro (K8M800)"), I("1106", "3118", "UniChrome Pro (CN400/PM800)")],
       upstream="M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via"),
-    F("display.cirrus.gd54xx", "display", "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446", "cirrus",
-      gpu("partial", "native blitter/cursor on an eligible VBE mode; whole Cirrus DDX absent",
+    F("display.cirrus.gd54xx", "display", "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446 / GD5480 (Alpine)", "cirrus",
+      gpu("implemented", "whole xf86-video-cirrus 1.5.3 Alpine DDX on shared xddx (docs/design/cirrus-ddx-port.md)",
           "not-applicable", "no 3D engine (lead decision 2026-11-25)", "not-applicable", "no 3D engine"),
       source=T(V + "cirrus/driver.c", "matches"),
-      ids=[I("1013", "00a0", "GD5430/5440"), I("1013", "00a4", "GD5434"), I("1013", "00ac", "GD5436"), I("1013", "00b8", "GD5446")]),
+      ids=[I("1013", "00a0", "CLGD5430"), I("1013", "00a4", "CLGD5434-4"), I("1013", "00a8", "CLGD5434-8"),
+           I("1013", "00ac", "CLGD5436"), I("1013", "00b8", "CLGD5446"), I("1013", "00bc", "CLGD5480")],
+      upstream="xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"),
+    F("display.cirrus.gd75xx", "display", "Cirrus Logic GD7548 / GD7555 / GD7556 (mobile Alpine)", "cirrus",
+      gpu("implemented", "whole xf86-video-cirrus 1.5.3 Alpine DDX on shared xddx (docs/design/cirrus-ddx-port.md)",
+          "not-applicable", "no 3D engine", "not-applicable", "no 3D engine"),
+      source=T(V + "cirrus/driver.c", "matches"),
+      ids=[I("1013", "0038", "CL-GD7548"), I("1013", "0040", "CL-GD7555"), I("1013", "004c", "CL-GD7556")],
+      upstream="xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"),
+    F("display.cirrus.laguna", "display", "Cirrus Logic GD5462 / GD5464 / GD5464BD / GD5465 (Laguna)", "cirrus",
+      gpu("implemented", "whole xf86-video-cirrus 1.5.3 Laguna DDX on shared xddx (docs/design/cirrus-ddx-port.md)",
+          "absent", "no merged Laguna hardware GL renderer", "absent", D3D_NONE),
+      source=T(V + "cirrus/driver.c", "matches"),
+      ids=[I("1013", "00d0", "CL-GD5462"), I("1013", "00d4", "CL-GD5464"),
+           I("1013", "00d5", "CL-GD5464BD"), I("1013", "00d6", "CL-GD5465")],
+      upstream="xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"),
     F("display.trident.blade", "display", "Trident Blade3D / CyberBlade", "trident_blade",
-      gpu("partial", "native 2D; no complete Trident DDX",
-          "absent", "R3D_NOT_IMPLEMENTED; Mesa 6.5.3 trident only historical; source-archaeology lane",
+      gpu("implemented", "whole xf86-video-trident 1.4.0 DDX on shared xddx (docs/design/trident-ddx-port.md)",
+          "absent", "R3D_NOT_IMPLEMENTED; recovered Mesa 6.5.3 CyberBladeXP client/DRM are private host probes, no runtime backend; other Blade chips unproved (docs/design/gpu-historical-ports.md)",
           "absent", D3D_NONE),
       source=T(V + "trident/driver.c", "matches"),
-      ids=[I("1023", "9880", "Blade3D"), I("1023", "8400", "CyberBlade/i7"), I("1023", "8420", "CyberBlade/DSTN/i7"),
-           I("1023", "8500", "CyberBlade/i1"), I("1023", "8520", "CyberBlade/i1"), I("1023", "8600", "CyberBlade/Ai1"),
-           I("1023", "8620", "CyberBlade/i1 (Ai1 DSTN)"), I("1023", "8820", "CyberBlade XPAi1")]),
+      ids=[I("1023", "9880", "Blade3D"), I("1023", "9540", "CyberBlade/e4"), I("1023", "8400", "CyberBlade/i7"),
+           I("1023", "8420", "CyberBlade/i7D"), I("1023", "8500", "CyberBlade/i1"), I("1023", "8520", "CyberBlade/i1D"),
+           I("1023", "8600", "CyberBlade/Ai1"), I("1023", "8620", "CyberBlade/Ai1D"), I("1023", "9910", "BladeXP"),
+           I("1023", "8820", "CyberBladeXPAi1"), I("1023", "2100", "CyberBladeXP4"), I("1023", "2200", "XP5")],
+      upstream="xf86-video-trident 1.4.0 src/trident_driver.c TRIDENTChipsets/TRIDENTPciChipsets"),
     F("display.vmware.svga", "display", "VMware SVGA II", "vmwaresvga",
       gpu("partial", "whole xf86-video-vmware 13.4.0 DDX on the shared xddx layer: hardware cursor, CPU drawing presented by the device (docs/design/f7-family-vmware-svga3d.md S14.7)",
           "partial", "whole Linux 6.1.100 vmwgfx on the shared linuxdrm layer + Mesa 21.3.9 Gallium svga, host-tested on an SVGA II model; needs an SVGA3D host (VirtualBox VMSVGA, VMware), stock QEMU refuses (no_pitchlock); no hypervisor evidence yet (S15)",
@@ -626,7 +684,7 @@ FAMILIES = [
       source=M(DR + "net_e1000.c", "e1_match"), vendor="8086", select=["0000-ffff"]),
     F("net.realtek.8139", "network", "Realtek RTL8139 / 8139C / 8139D", "rtl8139",
       {"network": fn("implemented", "native ring driver (Linux v6.12 8139too.c)")},
-      source=M(DR + "net_rtl8139.c", "rtl_match"), ids=[I("10ec", "8139", "RTL8139")]),
+      source=M(DR + "net_rtl8139.c", "rtl_match"), ids=[I("10ec", "8139", "RTL8139 C-mode", rev="00-1f")]),
     F("net.realtek.8169", "network", "Realtek RTL8169 / 8110 PCI and first RTL8168 PCIe MAC", "r8169",
       {"network": fn("implemented", "Linux v6.12 MAC 02-06/11 plus historical MAC 01/TBI PHY/start/DMA path; exact XID and applicable PHY/TBI required")},
       source=M(DR + "net_r8169.c", "r69_match"),
@@ -706,7 +764,68 @@ FAMILIES = [
     F("net.amd.pcnet", "network", "AMD PCnet-PCI / PCnet-FAST (79C97x)", "pcnet",
       {"network": fn("implemented", "native PCnet (Linux v6.12 pcnet32.c)")},
       source=M(DR + "net_pcnet.c", "pc_match"), ids=[I("1022", "2000", "79C970/79C97x")]),
+    # fx-netport2: compiled units and remaining source-only families. Host
+    # models establish code behaviour, never physical qualification.
+    F("net.realtek.8139cp", "network", "Realtek RTL8139C+", "8139cp",
+      {"network": fn("implemented", "complete Linux v6.12 unit; EEPROM/PHY/rings/IRQ/unload chip model")},
+      source=M(DR + "netlinux/8139cp.c", "nlc_cp_match"), ids=[I("10ec", "8139", "RTL8139C+", rev="20-ff")],
+      notes="C-mode owns revisions 00-1f. TTTech MC322 is not admitted.", upstream="Linux v6.12 realtek/8139cp.c"),
+    F("net.natsemi.dp83815", "network", "National Semiconductor DP83815/DP83816", "natsemi",
+      {"network": fn("implemented", "complete Linux v6.12 unit; EEPROM/integrated PHY/rings/read-clear IRQ/unload chip model")},
+      source=M(DR + "netlinux/natsemi.c", "nlc_ns_match"), ids=[I("100b", "0020", "DP83815/DP83816")],
+      notes="External-PHY Aculab subsystem remains without chip-model evidence.", upstream="Linux v6.12 natsemi/natsemi.c"),
+    F("net.smsc.epic100", "network", "SMSC EPIC/100 and EPIC/C", "epic100",
+      {"network": fn("implemented", "complete Linux v6.12 unit; MAC/MDIO/rings/W1C IRQ/unload chip model")},
+      source=M(DR + "netlinux/epic100.c", "nlc_epic_match"), ids=[I("10b8", "0005", "83c170"),I("10b8", "0006", "83c175")],
+      notes="Host model exercises 83c170 with MII; 83c175 and no-MII subsystem need separate evidence.", upstream="Linux v6.12 smsc/epic100.c"),
+    F("net.via.velocity", "network", "VIA Velocity VT6122", "via-velocity",
+      {"network": fn("implemented", "complete Linux v6.12 unit; MDIO/rings/set-clear registers/W1C IRQ/unload chip model")},
+      source=M(DR + "netlinux/via_velocity.c", "nlc_velocity_match"), ids=[I("1106", "3119", "VT6122")],
+      notes="PCI native owner handles stop/reprobe; Linux platform/Device Tree and Linux PM callbacks are not exposed.", upstream="Linux v6.12 via/via-velocity.c"),
+    F("net.broadcom.b44", "network", "Broadcom BCM4401", "b44",
+      {"network": fn("implemented", "complete Linux v6.12 unit; PCI SSB/SPROM/PHY/rings/IRQ/unload and native power chip models")},
+      source=M(DR + "netlinux/b44.c", "nlc_b44_match"),
+      ids=[I("14e4", "4401"),I("14e4", "4402"),I("14e4", "170c")],
+      notes="PCI BCM4401 only; SPROM revisions 1/2 with valid CRC/MAC; four RX and three TX pending. BCM47xx SoC and switch pseudo-PHY are not exposed.",
+      upstream="Linux v6.12 broadcom/b44.c; private PCI SSB services"),
+    F("net.marvell.skge", "network", "Marvell Yukon / SysKonnect skge", "skge",
+      {"network": fn("implemented", "complete Linux v6.12 unit; independent dual-port DMA/PHY/IRQ/filter/power/unload chip models")},
+      source=UP("third_party/linux-netport2-6.12/marvell/skge.c", "skge_id_table", "Linux v6.12 donor via netlinux/skge.c; 1186:4302 removed by upstream d01103fdcb87"),
+      ids=[I("1148", "4320"),I("11ab", "4320"),I("10b7", "1700"),I("10b7", "80eb"),
+           I("1186", "4b01"),I("1186", "4c00"),I("11ab", "5005"),I("1371", "434e"),
+           I("1737", "1064"),I("1737", "1032",sv="ffff",sd="0015")],
+      notes="Yukon, Yukon-Lite and Yukon-LP; CONFIG_SKGE_GENESIS disabled. Two ports share one seven-page arena and IRQ; ordinary NETIF_MAX applies.",
+      upstream="Linux v6.12 marvell/skge.c and skge.h"),
+    F("net.marvell.sky2", "network", "Marvell Yukon-2 sky2", "sky2",
+      {"network": fn("implemented", "complete Linux v6.12 unit; dual-port list/status rings, PHY/IRQ/filter/power/unload chip models")},
+      source=UP("third_party/linux-netport2-6.12/marvell/sky2.c", "sky2_id_table", "Linux v6.12 donor via netlinux/sky2.c"),
+      ids=[I("11ab", "4362"),I("11ab", "4361")],
+      notes="Host models cover Yukon-XL, EC and EX. Other donor chip variants lack separate model evidence. Native faults retain shared DMA instead of the independent donor restart.",
+      upstream="Linux v6.12 marvell/sky2.c and sky2.h"),
+    F("net.3com.3c509", "network", "ISA 3Com EtherLink III", "3c509",
+      {"network": fn("implemented", "complete Linux v6.12 unit; shared ISA PnP leases, PIO FIFO/IRQ/link/filter/power/unload models")},
+      source=UP("third_party/linux-netport2-6.12/3com/3c509.c", "el3_pnp_ids", "Linux v6.12 complete donor through netlinux ISA wrapper"),
+      ids=[L("3c509", "TCM5090/5091/5094/5095/5098 and PNP80f7/80f8")],bus="legacy", notes="PnP logical IDs only; no unleased ISA contention scan or EISA probe. Link modeled on 10baseT."),
+    F("net.3com.3c515", "network", "ISA 3Com Fast EtherLink 3c515", "3c515",
+      {"network": fn("implemented", "complete Linux v6.12 unit; ISA PnP/cascade, PIO/fragment/ring DMA, IRQ/power/fault chip models")},
+      source=UP("third_party/linux-netport2-6.12/3com/3c515.c", "corkscrew_isapnp_adapters", "Linux v6.12 complete donor through netlinux ISA wrapper"),
+      ids=[L("3c515", "TCM5051")],bus="legacy", notes="TCM5051, ISA cascade channels 5-7. RX/TX rings 8/4; checked 24-bit mappings, PIO fallback when the low DMA arena is unavailable. Descriptor and fragment modes have host evidence, not physical qualification."),
+    F("net.ne2000.isapnp", "network", "ISA PnP NE2000 clones", "ne-isapnp",
+      {"network": fn("implemented", "complete Linux v6.12 ne/lib8390 units; shared ISA PnP, PIO remote DMA, ring/IRQ/filter/power/unload models")},
+      source=UP("third_party/linux-netport2-6.12/8390/ne.c", "isapnp_clone_list", "Linux v6.12 complete donor through netlinux ISA wrapper"),
+      ids=[L("ne-isapnp", "AXE2011, EDI0216 and PNP80d6")],bus="legacy", notes="16-bit NE2000 remote-DMA/ring model. Link is reported unknown; no universal link sensor exists. No broad ISA probe."),
     # ---------------- ATA
+    F("storage.sata.libata", "storage", "SATA controllers (2002-2004): SiI, VIA, NVIDIA, SiS, ULi, K2, Promise and Intel IDE/AHCI", "sata-libata",
+      {"ata_modes": fn("implemented", "Linux v6.12 controller register/packet adaptations; native ATA disk PIO/DMA, shared block queue/cache and RAID screening (fx-sata)")},
+      source=T(DR + "sata_controller.c", "sata_ids"),
+      ids=[I(v,d) for v,ds in (
+          ("1095",("3112","3512","3114")), ("1106",("3149","3249")),
+          ("10de",("008e","00e3","00ee","0054","0055","0036","003e")),
+          ("1039",("0180","0181")), ("10b9",("5287","5289")), ("1166",("0240",)),
+          ("105a",("3371","3373","3375","3376","3570","3571","3574","3577","3d73","3d75")),
+          ("8086",("24d1","24df","25a3","25b0","2651","2652","2653","27c1","27c5"))) for d in ds],
+      upstream="Linux v6.12 drivers/ata, SHA-256 pins in third_party/linux-sata/UPSTREAM.json",
+      notes="PCI class/personality gates in sata_match. ATA fixed disks, 512-byte logical sectors, no NCQ/PMP/ATAPI or suspend replay. Combined ICH/SiS and optional VIA/Promise PATA channels use donor timings/cable limits. Host register models do not establish hardware qualification."),
     F("storage.intel.piix", "storage", "Intel PIIX / PIIX3 / PIIX4 / ICH0-ICH6 IDE", "ata (chipset: piix)",
       {"ata_modes": fn("implemented", "PIO, bus-master DMA and chipset timings; PIIX3 no UDMA, 450NX erratum refused (ata_piix.c)")},
       source=M(DR + "ata_piix.c", "ata_piix_detect", ops=("case",), vendor_lhs=None), vendor="8086", select=["0000-ffff"],
@@ -740,12 +859,12 @@ FAMILIES = [
            I("105a", "4d69", "Ultra133 TX2 (PDC20269)"), I("105a", "6269", "Ultra133 TX2 (PDC20271)"),
            I("105a", "1275", "PDC20275"), I("105a", "5275", "PDC20276"), I("105a", "7275", "PDC20277")]),
     F("storage.highpoint", "storage", "HighPoint HPT36x / HPT37x", "ata (add-in: highpoint)",
-      {"ata_modes": fn("implemented", "HPT36x/37x timings and PLL rules by revision (ata_addin.c, ata_highpoint.c)")},
+      {"ata_modes": fn("implemented", "HPT36x/37x timings/PLL rules and Linux SATA bridge mode/cable filters (ata_addin.c, ata_highpoint.c)")},
       source=Source("match", DR + "ata_addin.c", ("ata_addin_match", "pdc_new_id"), lhs=r"(?:p->device|\bid)", ops=("eq",), vendor_lhs="p->vendor"),
-      ids=[I("1103", "0004", "HPT366/368", rev="00-02"), I("1103", "0004", "HPT370", rev="03-04"),
-           I("1103", "0004", "HPT370A", rev="05-05"), I("1103", "0004", "HPT372N", rev="06-06"),
+      ids=[I("1103", "0004", "HPT366/368", rev="00-02"), I("1103", "0004", "HPT370/370A", rev="03-04"),
+           I("1103", "0004", "HPT372", rev="05-05"), I("1103", "0004", "HPT372N", rev="06-06"),
            I("1103", "0005", "HPT372A/372N"), I("1103", "0008", "HPT374"), I("1103", "0009", "HPT372N")],
-      notes="0004 above revision 6 is refused (-EOPNOTSUPP, ata_addin.c:61); revisions per ata_addin.c:111-113."),
+      notes="0004 above revision 6 is refused. HPT372/374/372N apply the Linux v6.12 Marvell bridge filter; HPT370/370A retain their own drive filters."),
     F("storage.ata.generic", "storage", "Any compatibility-mode IDE controller (PIO)", "ata-pio",
       {"ata_modes": fn("fallback", "legacy 1F0h/170h task files, PIO only (docs/design/hardware-baseline.md)")},
       ids=[C("0101", "IDE controller")]),
@@ -815,8 +934,15 @@ def beyond_baseline(entry):
         if n in (0x0144, 0x0146, 0x0148, 0x0149, 0x0160, 0x0163, 0x0164, 0x0165,
                  0x0166, 0x0167, 0x0168, 0x0169) or 0x0220 <= n <= 0x024f:
             return "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
+        if (0x0090 <= n <= 0x009f or 0x01d0 <= n <= 0x01df or 0x0290 <= n <= 0x029f or 0x0390 <= n <= 0x039f
+                or 0x02e0 <= n <= 0x02ef or n == 0x016a):
+            return "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+        if 0x03d0 <= n <= 0x03df or 0x0530 <= n <= 0x053f:
+            return "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
     if vendor == "8086" and device in ("27df", "269e", "2850"):
         return "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
+    if vendor == "8086" and device in ("2772", "27a2", "27ae"):
+        return "945G/945GM/945GME, after 2004; retained gen3 driver match (docs/design/f7-family-intel-gen2-gen3.md)"
     return None
 
 def build_families(root=ROOT, upstream_root=None):
@@ -880,7 +1006,7 @@ def build_families(root=ROOT, upstream_root=None):
             for name in ("opengl", "direct3d"):
                 fam["functions"][name] = dict(fam["functions"][name], runtime_families={
                     "NV04-NV05": "display.nvidia.nv04", "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
-                    "NV3x-NV4x": "display.nvidia.nv3x-nv4x"})
+                    "NV3x-NV4x": "display.nvidia.nv3x-nv4x", "G7x": "display.nvidia.g7x"})
         for entry in ids:
             basis = beyond_baseline(entry)
             if basis:

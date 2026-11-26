@@ -131,6 +131,41 @@ struct linuxdrm_platform {
      * bridge's reported aperture here (cant_use_aperture=0, Linux x86). */
     void *(*ioremap)(void *ctx, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied);
     void (*iounmap)(void *ctx, void *mapping, uint32_t bytes);
+    /* ---- fx-i915 round 8 (appended, optional; listed for fx-gpuplat): the
+     * user memory of a buffer object (Linux mm/gup.c pin_user_pages_fast,
+     * as gem/i915_gem_userptr.c takes it). user_pin pins `pages` pages of
+     * process `pid` from user address `address` (write: the pages may be
+     * written, FOLL_WRITE) and gives each page's bus address and kernel
+     * address; they stay resident and are not reused until user_unpin with
+     * *token. 0 or -errno (-EFAULT: not ordinary memory of the process: a
+     * hole, a device area, an address past the user range). user_plain: 1
+     * when [address, address + bytes) is ordinary memory of process `pid`
+     * (I915_USERPTR_PROBE's VMA walk), 0 otherwise. The platform calls
+     * linuxdrm_user_invalidate before it removes or changes user memory
+     * that may be pinned (Linux's mmu notifiers: munmap, mprotect, the
+     * process's exit). NULL user_pin: no USERPTR (the interval notifier
+     * cannot be inserted: -ENODEV, Linux's answer without
+     * CONFIG_MMU_NOTIFIER). */
+    int (*user_pin)(void *ctx, uint32_t pid, linuxdrm_u64 address, uint32_t pages, int write, uint32_t *bus,
+                    void **virt, void **token);
+    void (*user_unpin)(void *ctx, void *token);
+    int (*user_plain)(void *ctx, uint32_t pid, linuxdrm_u64 address, linuxdrm_u64 bytes);
+    /* ---- fx-i915 round 9 (appended, optional; listed for fx-gpuplat) ------
+     * x86 pat_enabled() (arch/x86/mm/pat/memtype.c): 1 when the kernel
+     * programmed PAT with a write-combining entry (CiukiOS: core/mtrr.c at
+     * boot, gpu-platform-complete.md 14.6), 0 otherwise. NULL: 0. A module
+     * then makes write-combined and uncached CPU views of its RAM pages
+     * (i915: MMAP_OFFSET WC/UC, I915_MMAP_WC, pin_map WC); the layer gives
+     * such a request the type by changing the page run's (set_caching, as
+     * set_pages_array_wc/uc does for TTM's pages), so every alias keeps one
+     * type (doc 13.1); a run goes back to write-back when freed. */
+    int (*pat_enabled)(void *ctx);
+    /* Threaded IRQ wake under a shared level-line hold. Queue a real
+     * worker which enters linuxdrm_irq_thread under the DRM reservation;
+     * complete ends the hold after its action has drained. Never calls
+     * a module directly. NULL: host/polled deferred-work service. */
+    int (*irq_thread_queue)(void *ctx, uint32_t irq);
+    void (*irq_thread_complete)(void *ctx, uint32_t irq, int recognized);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
@@ -225,6 +260,14 @@ struct linuxdrm_owner {
      * fallback for owners predating this field. No layer re-entry. */
     void (*step)(void *ctx);
     void *step_ctx;
+    /* fx-nv30 listed layer change 19 (doc section 21; the D2 amendment of
+     * 2026-11-25, fx-gpuplat round 6 decision 5): the BARs whose VRAM a
+     * client may MAP (map.c vram_frame: bar[b] + vram_first .. + vram_bytes,
+     * write-combined or uncached only). Bit b set names BAR b; 0 (every
+     * owner before this field) keeps the layer's rule for every BAR. An
+     * owner whose register BARs are larger than vram_first (nouveau: BAR0,
+     * the NV40 RAMIN BAR) names its aperture only. */
+    uint32_t client_bars;
 };
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2
@@ -312,6 +355,23 @@ struct linuxdrm_module {
 /* Once, before the first bind: installs the platform and runs the core's
  * own initialisation (radix_tree_init, drm_core_init). 0 or -errno. */
 int linuxdrm_init(const struct linuxdrm_platform *);
+/* fx-i915 round 8: user memory of process `pid` in [start, end) is about
+ * to be removed or changed (munmap, mprotect, exit): every interval
+ * notifier of that range runs its invalidate (mm/mmu_notifier.c
+ * mn_itree_invalidate; i915: the object's sequence advanced and its GPU
+ * work awaited, gem/i915_gem_userptr.c 60-95), as one operation of the
+ * bound device. Thread context. 0, or -EIO for a quarantined device. */
+int linuxdrm_user_invalidate(uint32_t pid, linuxdrm_u64 start, linuxdrm_u64 end);
+/* fx-i915 round 9 (listed for fx-gpuplat): the process's address space goes
+ * (Linux exit_mmap -> mmu_notifier_release -> mn_itree_release: every
+ * interval notifier of the mm invalidated, the task PF_EXITING, so a module
+ * does not wait for its GPU work: i915_gem_userptr_invalidate 75-77). */
+int linuxdrm_user_release(uint32_t pid);
+/* Nonzero while some process has interval notifiers (a lock-free hint the
+ * kernel reads before it takes the DRM reservation for a notification). */
+uint32_t linuxdrm_user_watched(void);
+/* x86 pat_enabled() for the modules: 1 or 0 (the platform's pat_enabled). */
+int linuxdrm_pat_enabled(void);
 /* Binds the module to the owner's device: the module's probe (or the
  * generic device), which must leave exactly one registered drm_device.
  * One bound device at a time (one display owner per boot). */
@@ -408,7 +468,11 @@ int linuxdrm_owner_lost(const struct linuxdrm_device *);
  * Never sleeps; a BUG in the handler quarantines the device and answers 0.
  * The thread half of a threaded handler and the irq_work it queued run
  * after it, outside the interrupt (irq work at its end, as
- * kernel/irq_work.c's self-interrupt; thread functions as work items). */
+ * kernel/irq_work.c's self-interrupt). linuxdrm_irq_thread drains a queued
+ * threaded action in process context under the DRM reservation; the
+ * kernel's real worker calls it. Wait steps can also drain the action
+ * under that same reservation. */
+int linuxdrm_irq_thread(struct linuxdrm_device *);
 int linuxdrm_irq(struct linuxdrm_device *);
 /* Round 3 (doc 4.4): the registered shrinkers (ttm_pool's) release up to
  * `pages` cached pages back to the platform; the pages freed. For the
@@ -444,7 +508,8 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *, uint32_t first, uint32_t count
 int linuxdrm_unmap(struct linuxdrm_mapping *);
 uint32_t linuxdrm_map_size(const struct linuxdrm_mapping *);   /* pages */
 /* A kernel view of the object behind a file's handle (drm_gem_object_lookup
- * and drm_gem_vmap under the object's reservation), for PRESENT; release
+ * and drm_gem_vmap, the module's callback taking the reservation as in
+ * v6.1.100: fx-nv30 amendment request 20), for PRESENT; release
  * with linuxdrm_bo_vunmap. -ENOENT for an unknown handle. */
 struct linuxdrm_bo_view {
     const void *pixels;
@@ -516,6 +581,11 @@ struct linuxdrm_stats {
     uint32_t caching_kept_wb, agp_coherence_flushes;
     /* round 6 (appended, D20): owner quarantines, client requests refused by them */
     uint32_t owner_lost, owner_lost_refusals;
+    /* fx-i915 round 8 (appended): user-memory pins (pin_user_pages_fast) */
+    uint32_t user_pins_ciuki;
+    /* fx-i915 round 9 (appended): runs a WC/UC view changed (PAT), user
+     * releases (exit) and invalidations run */
+    uint32_t caching_converted_ciuki, user_releases_ciuki, user_invalidations_ciuki;
 };
 #define LINUXDRM_IRQ_NONE      0u      /* no handler requested */
 #define LINUXDRM_IRQ_INTERRUPT 1u      /* attached to the owner's line */

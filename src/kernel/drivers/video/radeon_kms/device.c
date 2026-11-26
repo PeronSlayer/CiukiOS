@@ -458,10 +458,9 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
      * MAP/UNMAP/PRESENT of abi.h are the adapter's (fx-gpuplat round 5,
      * gpu-platform-complete.md 14.1) and never reach the module. */
     if (_IOC_TYPE(cmd) != DRM_IOCTL_BASE) return -ENOTTY;
-    /* D-G4: use upstream validation and its notifier registration. Without
-     * CONFIG_MMU_NOTIFIER, radeon_mn_register returns -ENODEV before a
-     * valid writable object can be published; the winsys probe gets Linux's
-     * -EACCES. Never claim that a user-memory object has backing it lacks. */
+    /* D-G4: upstream validation and radeon_mn registration on the shared
+     * user-memory hooks. The lazy process-mm record is retained below
+     * before Radeon captures usermm, until its notifier takes ownership. */
     /* gpu-platform-complete.md 4.3 (decision D3): a client's CPU mappings
      * of an object end with its handle. Upstream drm_gem_handle_delete keeps
      * an mmap alive (the vma holds the object); CiukiOS closes them first. */
@@ -495,7 +494,13 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
         return r;
     }
     before = (unsigned int)atomic_read(&rdev->gpu_reset_counter);
+    struct mm_struct *usermm = NULL;
+    if (cmd == DRM_IOCTL_RADEON_GEM_USERPTR) {
+        usermm = ldrm_mm_get();
+        if (IS_ERR(usermm)) return PTR_ERR(usermm);
+    }
     r = radeon_drm_ioctl(filp, cmd, arg);
+    if (usermm) ldrm_mm_put(usermm);
     reset_policy(before, r);
     return r;
 }

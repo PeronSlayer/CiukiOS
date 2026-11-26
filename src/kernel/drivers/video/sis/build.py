@@ -14,7 +14,10 @@ UPSTREAM = ('init.c', 'init301.c', 'initextx.c', 'sis300_accel.c', 'sis310_accel
 EXPORTS = 'sis_port_*'
 ALLOWED_UNDEFINED = XDDX['ALLOWED_UNDEFINED']
 def sources():
-    return XDDX['sources']([DDX / 'ciuki/gen' / n for n in UPSTREAM] + [DDX / 'ciuki/sis_port.c', HERE.parent / 'xddx/math.c', HERE.parent / 'xddx/edid.c'])
+    # pow, sin, cos: the shared newlib selection, as Trident (fx-xddxinteg
+    # round 2: one libm for every DDX; the Tiny Math Library wrapper is gone).
+    return XDDX['sources']([DDX / 'ciuki/gen' / n for n in UPSTREAM] + [DDX / 'ciuki/sis_port.c', HERE.parent / 'xddx/edid.c'] +
+                           XDDX['libm']())
 def includes(freestanding=True):
     return XDDX['includes']([DDX / 'ciuki', DDX / 'ciuki/gen', DDX / 'upstream/src'], freestanding)
 def flags(frame_limit):

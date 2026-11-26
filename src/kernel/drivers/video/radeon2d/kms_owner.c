@@ -225,6 +225,7 @@ static struct radeon_kms_owner_host owner_host(const struct radeon_kms_vram_gran
         .read = h_read, .write = h_write, .read8 = h_read8, .write8 = h_write8, .config = h->config,
         .copy_from_user = h->copy_from_user, .copy_to_user = h->copy_to_user,   /* kernel: NULL (kms_owner.h) */
         .rom = h->rom, .rom_release = h->rom_release, .valid = h_valid, .idle = h_idle,
+        .firmware_restore = h->firmware_restore,
         .quarantine = h_quarantine, .present = h_present, .params = &g.params, .enter = h_enter, .leave = h_leave,
         /* round 7: the whole VRAM aperture, mapped on demand (kms_vram.c io window) */
         .io_map = v ? v->io_map : NULL, .io_unmap = v ? v->io_unmap : NULL,

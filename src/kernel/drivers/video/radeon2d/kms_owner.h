@@ -68,6 +68,7 @@ struct radeon_kms_vram_grant {
     void (*io_unmap)(void *ctx, void *address, unsigned int bytes);
 };
 struct radeon_kms_backend_host {
+    int (*firmware_restore)(void *ctx, const unsigned int scratch[8]);
     void *ctx;
     struct radeon_engine *engine;          /* radeon2d's active engine (registers, scanout, quarantine) */
     uint32_t generation;                   /* the scanout generation the 2D owner serves */

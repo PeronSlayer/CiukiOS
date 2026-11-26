@@ -114,6 +114,9 @@ void ldrm_leave(struct ldrm_frame *);
 int ldrm_unwound(struct ldrm_frame *);
 void ldrm_set_window(const struct linuxdrm_user *, uintptr_t arg_user, void *arg_kernel, uint32_t arg_bytes);
 void ldrm_set_pid(uint32_t pid);
+/* fx-i915 round 8 (mem.c): the process record of `pid` (current->mm), or
+ * NULL: a record exists only while the process has interval notifiers. */
+struct mm_struct *ldrm_mm_of(uint32_t pid);
 /* Deferred work outside any lock: due timers, irq work, work items. */
 void ldrm_run_deferred(void);
 void ldrm_record(const char *fmt, ...) __printf(1, 2);
@@ -139,6 +142,10 @@ void ldrm_mem_stats(struct linuxdrm_stats *);
  * achieved, not what a mapping's pgprot asked); 0 for any other frame (an
  * owner BAR frame: VRAM). */
 int ldrm_pfn_caching(unsigned long pfn, int *caching);
+/* fx-i915 round 9: as ldrm_pfn_caching, after a WC/UC request changed a
+ * write-back run (PAT only; mem.c). */
+int ldrm_pfn_request_caching(unsigned long pfn, int caching, int *applied);
+uint32_t ldrm_mem_converted(void);
 void ldrm_mem_unbind_check(void);
 int ldrm_agp_aperture(u64 address, size_t bytes);
 /* irq.c, firmware.c: statistics. */

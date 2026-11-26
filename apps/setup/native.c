@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -98,11 +99,36 @@ static int write_file(void *ctx,const char *dos,const char *buf,size_t n)
 }
 /* fx-testerlogs round 2: write a temporary beside the target, then one
  * rename over it (FAT_TX_RENAME_REPLACE on the USB FAT volume). */
-static int publish_file(void *ctx,const char *dos,const char *buf,size_t n)
+/* fx-testerlogs round 4: what an interrupted publication left in `folder`:
+ * CIUKxxxx.TMP temporaries (four hex digits) and an empty CIUKILOG.ZIP,
+ * older than 15 minutes or dated more than a day ahead (a reset clock). A
+ * publication still writing its own is not touched; nothing else is. */
+static void remove_stale(const char *folder)
+{
+    DIR *d=opendir(folder[0]?folder:"/");if(!d)return;
+    struct dirent *e;time_t now=time(NULL);
+    while((e=readdir(d))){
+        const char *n=e->d_name;size_t k=strlen(n);
+        int temporary=k==12&&!strncasecmp(n,"CIUK",4)&&!strcasecmp(n+8,".TMP");
+        for(size_t i=4;temporary&&i<8;i++)if(!((n[i]>='0'&&n[i]<='9')||(n[i]>='A'&&n[i]<='F')||(n[i]>='a'&&n[i]<='f')))temporary=0;
+        int claim=!strcasecmp(n,"CIUKILOG.ZIP");
+        if(!temporary&&!claim)continue;
+        char p[600];struct stat st;
+        if(snprintf(p,sizeof(p),"%s/%s",folder,n)>=(int)sizeof(p)||stat(p,&st)||!S_ISREG(st.st_mode))continue;
+        if(claim&&st.st_size)continue;
+        long long age=(long long)(now-st.st_mtime);
+        if(age<900&&age>-86400)continue;
+        (void)unlink(p);
+    }
+    closedir(d);
+}
+#define PUBLISH_CHUNK (64u*1024u)
+static int publish_file(void *ctx,const char *dos,const char *buf,size_t n,const struct st_write_progress *progress)
 {
     (void)ctx;if(!usb(dos))return -EROFS;
     char name[512],temporary[512+16];int r=path(name,sizeof(name),dos);if(r)return r;
     const char *slash=strrchr(name,'/');size_t folder=slash?(size_t)(slash-name):0;
+    {char where[512];snprintf(where,sizeof(where),"%.*s",(int)folder,name);remove_stale(where);}
     int fd=-1;static unsigned serial;
     for(unsigned attempt=0;attempt<64&&fd<0;attempt++){
         unsigned v=((unsigned)getpid()*2654435761u^(unsigned)time(NULL)^(++serial*40503u))&0xffffu;
@@ -111,8 +137,17 @@ static int publish_file(void *ctx,const char *dos,const char *buf,size_t n)
         if(fd<0&&errno!=EEXIST)return -errno;
     }
     if(fd<0)return -EEXIST;
-    r=write_all(fd,buf,n);if(!r&&!usb(dos))r=-ENXIO;if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;
+    /* Chunks: progress after each, Cancel between them (review 3 finding 11). */
+    for(size_t at=0;!r&&at<n;){
+        size_t take=n-at<PUBLISH_CHUNK?n-at:PUBLISH_CHUNK;
+        r=write_all(fd,buf+at,take);at+=take;
+        if(!r&&!usb(dos))r=-ENXIO;
+        if(!r&&progress&&progress->step)progress->step(progress->ctx,at,n);
+        if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
+    }
+    if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;
     if(!r&&!usb(dos))r=-ENXIO;
+    if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
     if(!r&&rename(temporary,name))r=-errno;
     if(r)(void)unlink(temporary);
     return r;

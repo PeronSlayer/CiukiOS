@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_VFS_H
 #define CIUKI_VFS_H
+#include <ciuki/ckm_export.h>
 #include "fat.h"
 #include "security_policy.h"
 #include "native_namespace.h"
@@ -590,8 +591,8 @@ static inline bool vfs_letter_taken(struct vfs *v, unsigned d) { return vfs_driv
 int vfs_ro_check_locked(struct vfs *, unsigned drive);
 void vfs_ro_expire_locked(struct vfs *, unsigned drive);
 int vfs_detach(struct vfs *, unsigned drive); /* durable unmount, refuses opens */
-int vfs_table_init(struct vfs *, struct vfs_table *, unsigned default_drive);
-void vfs_table_destroy(struct vfs_table *);
+CKM_EXPORT int vfs_table_init(struct vfs *, struct vfs_table *, unsigned default_drive);
+CKM_EXPORT void vfs_table_destroy(struct vfs_table *);
 /* ---- sec-k03: legacy-table subjects (one block) ----------------------
  * A user frontend's table carries the originating retained subject; every
  * path and handle operation is authorized with it through the native
@@ -616,7 +617,7 @@ int vfs_update_barrier(struct vfs_table *, unsigned drive);
 void vfs_update_end(void);
 bool vfs_update_blocked(void);
 int vfs_update_in_use(struct vfs_table *, const char *path, char name[32]);
-int vfs_open(struct vfs_table *, const char *path, unsigned flags, enum vfs_share, uint8_t create_attr);
+CKM_EXPORT int vfs_open(struct vfs_table *, const char *path, unsigned flags, enum vfs_share, uint8_t create_attr);
 /* Same atomic namespace transaction as native open; mode 0..4 is DOS sharing,
  * 255 denotes native explicit sharing. status receives 1/2/3 only on success. */
 int vfs_open_claim(struct vfs_table *, const char *, unsigned flags, enum vfs_share,
@@ -665,18 +666,18 @@ int vfs_handle_set_times(struct vfs_table *, int, const struct fat_times *, unsi
  * locks even after cancellation; it never issues more storage on an expired
  * request. Controller buffers remain owned until DMA retirement. */
 int vfs_admit(struct vfs *, uint32_t drives, const struct vfs_request *);
-int vfs_close(struct vfs_table *, int handle);
+CKM_EXPORT int vfs_close(struct vfs_table *, int handle);
 /* dst=-1 selects first free handle. Duplicates/inherited handles share position.
  * Explicit dst replacement releases the previous reference atomically. */
 int vfs_dup(struct vfs_table *src, int handle, struct vfs_table *dst, int dst_handle);
 int vfs_read(struct vfs_table *, int, void *, size_t, size_t *done);
-int vfs_write(struct vfs_table *, int, const void *, size_t, size_t *done);
+CKM_EXPORT int vfs_write(struct vfs_table *, int, const void *, size_t, size_t *done);
 int vfs_seek(struct vfs_table *, int, int64_t offset, enum vfs_whence, uint64_t *position);
-int vfs_truncate(struct vfs_table *, int, uint64_t size);
+CKM_EXPORT int vfs_truncate(struct vfs_table *, int, uint64_t size);
 /* DOS AH=40h/CX=0: private logical-volume growth allocates without writing
  * data, as DOS does. Ordinary/native and physical-volume truncation is unchanged. */
 int vfs_dos_resize(struct vfs_table *, int, uint64_t size);
-int vfs_commit(struct vfs_table *, int);
+CKM_EXPORT int vfs_commit(struct vfs_table *, int);
 int vfs_flush_volume_until(struct vfs *, unsigned, const struct vfs_request *);
 int vfs_completion(struct vfs_table *, int, struct cache_completion *);
 /* Identity calls serialize internally and retain no data pages. A mapping must
@@ -754,7 +755,7 @@ int vfs_physical_map(struct vfs_table *, int, struct vfs_pagefile_cursor *, uint
                      uint32_t *mapped, uint32_t *cluster_bytes);
 /* One whole-disk sector of that volume, from its device (self-test proof). */
 int vfs_physical_read(struct vfs_table *, int, uint64_t lba, void *sector);
-int vfs_stat(struct vfs_table *, const char *, struct fat_entry *);
+CKM_EXPORT int vfs_stat(struct vfs_table *, const char *, struct fat_entry *);
 int vfs_attrib(struct vfs_table *, const char *, uint8_t attr);
 int vfs_times(struct vfs_table *, const char *, const struct fat_times *);
 int vfs_set_times(struct vfs_table *, const char *, const struct fat_times *, unsigned mask);

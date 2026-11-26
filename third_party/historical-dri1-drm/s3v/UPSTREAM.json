@@ -1,0 +1,137 @@
+{
+  "repository": "https://github.com/freedesktop-unofficial-mirror/mesa__drm",
+  "upstream_repository": "https://gitlab.freedesktop.org/mesa/drm",
+  "commit": "b41983cae938f50772f2aabed6a3502101505b96",
+  "commit_date": "2002-07-03T17:53:27Z",
+  "original_release_archive": null,
+  "snapshot_kind": "Selected Linux module and DRM template files recovered by Git blob; not an original release archive",
+  "files": [
+    {
+      "path": "linux/drm.h",
+      "git_blob": "6ab295c4838c4ac931ce520c62d61f081f5dbe4c",
+      "size": 15436
+    },
+    {
+      "path": "linux/drmP.h",
+      "git_blob": "ee6c3781c7c6d3d8039b05a66afb1ffa6c4425a8",
+      "size": 32059
+    },
+    {
+      "path": "linux/drm_agpsupport.h",
+      "git_blob": "fc0b29aab7ae638f6555f3df8663300b419feeaf",
+      "size": 11455
+    },
+    {
+      "path": "linux/drm_auth.h",
+      "git_blob": "8fce6dfcac4ed87b691d492041ea90102f666fb6",
+      "size": 4532
+    },
+    {
+      "path": "linux/drm_bufs.h",
+      "git_blob": "3ff3527f61720c7b3f802ce7915a3bb7f34bbe36",
+      "size": 29431
+    },
+    {
+      "path": "linux/drm_context.h",
+      "git_blob": "39267b14b60a94307b933a49c0d2b7662dfe45d0",
+      "size": 20096
+    },
+    {
+      "path": "linux/drm_dma.h",
+      "git_blob": "dce376f6cad29bd3275b7eeb53a9a7120d032a3d",
+      "size": 14966
+    },
+    {
+      "path": "linux/drm_drawable.h",
+      "git_blob": "13e46b9fd0504ca23f75a054647c8ea722c3d862",
+      "size": 1930
+    },
+    {
+      "path": "linux/drm_drv.h",
+      "git_blob": "b124c4225f67a254227af8384eda5b485d306421",
+      "size": 28235
+    },
+    {
+      "path": "linux/drm_fops.h",
+      "git_blob": "3d4bffa524c82ab43c910bf5b0e57f8616a5dc38",
+      "size": 6006
+    },
+    {
+      "path": "linux/drm_init.h",
+      "git_blob": "2d6b6a3c9fbdda9d2bc072edd135364c0ceb70c0",
+      "size": 3733
+    },
+    {
+      "path": "linux/drm_ioctl.h",
+      "git_blob": "0d8a1259a6c5a7af69ac693d5c6468340bdb0d9e",
+      "size": 6621
+    },
+    {
+      "path": "linux/drm_lists.h",
+      "git_blob": "5cd8cd47bcb11fe3c03c7a9447c914f89e4d01fd",
+      "size": 5890
+    },
+    {
+      "path": "linux/drm_lock.h",
+      "git_blob": "c10cfe2c08c7e1e3440fa341c07556d6e5e57fc4",
+      "size": 6699
+    },
+    {
+      "path": "linux/drm_memory.h",
+      "git_blob": "22aab7f49b7c29c60cf3183cd37334c572363c38",
+      "size": 12396
+    },
+    {
+      "path": "linux/drm_proc.h",
+      "git_blob": "24e8556fc520afd1966b5f062c2ff25513189ca2",
+      "size": 17839
+    },
+    {
+      "path": "linux/drm_scatter.h",
+      "git_blob": "1aedb4037d9bb6ce8547e2f0efdd698cf49b19a3",
+      "size": 5967
+    },
+    {
+      "path": "linux/drm_stub.h",
+      "git_blob": "b1e7892351fe5ecd1a0d96fe5436e739e0abe98e",
+      "size": 4632
+    },
+    {
+      "path": "linux/drm_vm.h",
+      "git_blob": "c07c9affc92ee093f02d0a52e467cdc2bdd6d1cc",
+      "size": 14042
+    },
+    {
+      "path": "linux/s3v.h",
+      "git_blob": "9d8f6e109330002372d771224577d877b61dcd22",
+      "size": 1852
+    },
+    {
+      "path": "linux/s3v_dma.c",
+      "git_blob": "81e7e14b438cde0c60b3edacf3f750bc51afd61a",
+      "size": 14243
+    },
+    {
+      "path": "linux/s3v_drm.h",
+      "git_blob": "fe1a3221126d254dd38255bab03ba560a66821fc",
+      "size": 4928
+    },
+    {
+      "path": "linux/s3v_drv.c",
+      "git_blob": "c1d4297e2ab03898ac541e6b6a492537be57337d",
+      "size": 2143
+    },
+    {
+      "path": "linux/s3v_drv.h",
+      "git_blob": "40834d3e93f0fd2837f45e128eb42a5b9322b7e6",
+      "size": 4532
+    },
+    {
+      "path": "linux/s3v_regs.h",
+      "git_blob": "3423d6143068ad1653d795d399b49e6b49d0cc4b",
+      "size": 12945
+    }
+  ],
+  "snapshot_archive": "s3v-b41983cae938f50772f2aabed6a3502101505b96.tar.gz",
+  "snapshot_sha256": "2cd1f0fc2b3820066985dd64795a112065403b8a86aa6554c4f6dc4b3be664e1"
+}

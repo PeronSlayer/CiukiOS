@@ -36,6 +36,12 @@ static void memory_write(void *ctx,uint32_t offset,uint32_t value,unsigned bytes
 static int enter(void *ctx,uint32_t generation)
 { (void)ctx; return fbdev_render3d_enter(generation); }
 static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+/* fx-legacydrm round 6 (mesa-drm-port.md L.12.2): the Mesa client's parked
+ * claim. Its queued primary DMA writes only the client's private planes
+ * (the verifier's target policy), never the scanout: the proof the desktop's
+ * CPU presents and pointer go through (fbdev_render3d_park_screen). */
+static void park(void *ctx) { (void)ctx; fbdev_render3d_park_screen(true); fbdev_render3d_park(); }
+static int resume(void *ctx,uint32_t generation) { (void)ctx; return fbdev_render3d_resume(generation); }
 static bool safe_extent(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;
@@ -298,7 +304,7 @@ static void qualification(void *arg)
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=(heap.bytes-(required-MATROX3D_TEXTURE_MIN))&~4095u,
             .g400=pci->device==0x0525 || pci->device==0x2527,
-            .memory={0,memory_read,memory_write,enter,leave},.lost_notify=lost_notify};
+            .memory={0,memory_read,memory_write,enter,leave,park,resume},.lost_notify=lost_notify};
         uint32_t bases[]={fb->phys+heap.first}, sizes[]={heap.bytes};
         for (unsigned i=0;!e && i<1;i++) {
             claims[i]=registry_claim(RES_MMIO,bases[i],bases[i]+sizes[i],"matrox-3d",false);

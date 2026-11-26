@@ -486,30 +486,59 @@ void *ldrm_kmemdup(const void *s, size_t n, gfp_t gfp)
 
 /* kmem caches: each object comes from kmalloc and is constructed on every
  * allocation, which leaves it in the constructed state Linux promises. */
-struct kmem_cache { const char *name; unsigned int size; void (*ctor)(void *); unsigned long live; };
+struct kmem_cache { const char *name; unsigned int size; void (*ctor)(void *); unsigned long live; slab_flags_t flags; };
+
+/* fx-i915 round 4: SLAB_TYPESAFE_BY_RCU (include/linux/slab.h, v6.1.100
+ * 90-131): a freed object's memory stays an object of the cache until an
+ * RCU grace period has passed, so a reader inside rcu_read_lock may still
+ * dereference an object freed under it (it then revalidates it). The i915
+ * request and execute-callback caches rely on it (i915_request.c 2266-2279:
+ * gt/intel_breadcrumbs.c signal_irq_work walks ce->signals with
+ * list_for_each_entry_rcu while a signalled request is put; dma_fence_get_rcu
+ * _safe on rq->fence). Here the memory of such an object is released by an
+ * RCU callback (the trailer after the object), i.e. at the layer's next
+ * grace point (the end of the outermost operation), never before; Linux
+ * may reuse it earlier for another object of the same cache, which the
+ * readers handle, so the deferred release is within its semantics. */
+struct ldrm_slab_rcu { struct rcu_head head; void *object; };
+
+static size_t slab_rcu_offset(const struct kmem_cache *c)
+{
+    return ((size_t)c->size + __alignof__(struct ldrm_slab_rcu) - 1) & ~(__alignof__(struct ldrm_slab_rcu) - 1);
+}
+
+static void slab_rcu_free(struct rcu_head *head)
+{
+    ldrm_kfree(container_of(head, struct ldrm_slab_rcu, head)->object);
+}
 
 struct kmem_cache *ldrm_kmem_cache_create(const char *name, unsigned int size, unsigned int align,
                                           slab_flags_t flags, void (*ctor)(void *))
 {
-    (void)align; (void)flags;
+    (void)align;
     struct kmem_cache *c = ldrm_kmalloc(sizeof(*c), GFP_KERNEL | __GFP_ZERO);
     if (!c) return NULL;
     c->name = name;
     c->size = size;
     c->ctor = ctor;
+    c->flags = flags;
     return c;
 }
 
 void ldrm_kmem_cache_destroy(struct kmem_cache *c)
 {
     if (!c) return;
+    /* mm/slab_common.c kmem_cache_destroy: rcu_barrier() first for a
+     * SLAB_TYPESAFE_BY_RCU cache, so the deferred releases complete. */
+    if ((c->flags & SLAB_TYPESAFE_BY_RCU) && !ldrm.rcu_nesting) ldrm_synchronize_rcu();
     WARN_ON(c->live);
     ldrm_kfree(c);
 }
 
 void *ldrm_kmem_cache_alloc(struct kmem_cache *c, gfp_t flags)
 {
-    void *p = ldrm_kmalloc(c->size, flags);
+    size_t bytes = c->flags & SLAB_TYPESAFE_BY_RCU ? slab_rcu_offset(c) + sizeof(struct ldrm_slab_rcu) : c->size;
+    void *p = ldrm_kmalloc(bytes, flags);
     if (!p) return NULL;
     if (c->ctor) c->ctor(p);
     c->live++;
@@ -520,6 +549,12 @@ void ldrm_kmem_cache_free(struct kmem_cache *c, void *p)
 {
     if (!p) return;
     c->live--;
+    if (c->flags & SLAB_TYPESAFE_BY_RCU) {
+        struct ldrm_slab_rcu *t = (struct ldrm_slab_rcu *)((char *)p + slab_rcu_offset(c));
+        t->object = p;
+        ldrm_call_rcu(&t->head, slab_rcu_free);
+        return;
+    }
     ldrm_kfree(p);
 }
 
@@ -811,6 +846,7 @@ void ldrm_set_pid(uint32_t pid)
 {
     struct task_struct *t = &ldrm.task;
     t->pid = t->tgid = (int)pid;
+    t->mm = ldrm_mm_of(pid);             /* fx-i915 round 8: current->mm (mem.c) */
     if (t->thread_pid && t->thread_pid->nr == (int)pid) return;
     struct pid *p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
     if (!p) return;              /* keeps the previous pid object */
@@ -1393,6 +1429,7 @@ struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long 
     s->file.f_inode = &s->inode;
     s->file.f_mapping = &s->mapping;
     s->file.f_mode = FMODE_READ | FMODE_WRITE;
+    s->file.kind_ciuki = LDRM_FILE_SHMEM;
     return &s->file;
 }
 
@@ -1403,24 +1440,77 @@ struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
 }
 
 void ldrm_pagevec_release(struct pagevec *pv) { WARN_ON(pv->nr); pv->nr = 0; }
-void ldrm_put_page(struct page *p) { WARN_ON(p); }
-
-/* fput: the only struct file objects the layer creates for modules are the
- * shmem backing files above (amendment 14); anything else is a module bug. */
-void ldrm_fput(struct file *f)
+void ldrm_put_page(struct page *p)
 {
-    struct ldrm_shmem_file *s;
-    if (!f) return;
-    s = container_of(f, struct ldrm_shmem_file, file);
-    if (WARN_ON(s->magic != LDRM_SHMEM_MAGIC)) return;
-    s->magic = 0;
-    ldrm_kfree(s);
+    if (p && !p->run_ciuki && p->private) ldrm_unpin_user_pages(&p, 1);
+    else WARN_ON(p);
 }
+
+/* fx-i915 round 8: anonymous files (fs/anon_inodes.c anon_inode_getfile,
+ * i915_gem_mman.c mmap_singleton): one allocation with its own inode and
+ * address space (Linux shares one anonymous inode; the module replaces
+ * f_mapping anyway), released at the last fput as fs/file_table.c __fput
+ * does (f_op->release, then the file). */
+#define LDRM_ANON_MAGIC 0x616e6f6eu
+struct ldrm_anon_file {
+    struct file file;
+    struct inode inode;
+    struct address_space mapping;
+    u32 magic;
+};
 
 struct file *ldrm_anon_inode_getfile(const char *name, const struct file_operations *fops, void *priv, int flags)
 {
-    (void)name; (void)fops; (void)priv; (void)flags;
-    return ERR_PTR(-EOPNOTSUPP);
+    (void)name;
+    struct ldrm_anon_file *a = ldrm_kmalloc(sizeof(*a), GFP_KERNEL | __GFP_ZERO);
+    if (!a) return ERR_PTR(-ENOMEM);
+    a->magic = LDRM_ANON_MAGIC;
+    a->mapping.host = &a->inode;
+    a->inode.i_mapping = &a->mapping;
+    a->file.f_inode = &a->inode;
+    a->file.f_mapping = &a->mapping;
+    a->file.f_op = fops;
+    a->file.private_data = priv;
+    a->file.f_flags = (unsigned int)flags;
+    /* fs/anon_inodes.c -> alloc_file_pseudo -> alloc_file: OPEN_FMODE(flags). */
+    a->file.f_mode = ((flags & 3) == O_RDWR ? FMODE_READ | FMODE_WRITE : (flags & 3) == 1 ? FMODE_WRITE : FMODE_READ);
+    atomic_long_set(&a->file.f_count, 1);
+    a->file.kind_ciuki = LDRM_FILE_ANON;
+    return &a->file;
+}
+
+/* fput (fs/file_table.c): a reference of any of the layer's files. A shmem
+ * backing file (amendment 14) has its one reference, freed here; an
+ * anonymous file is released at its last reference; a client file
+ * (linuxdrm_open) only counts the vmas that name it (its release is
+ * linuxdrm_close's). Anything else is a module bug. */
+void ldrm_fput(struct file *f)
+{
+    if (!f) return;
+    switch (f->kind_ciuki) {
+    case LDRM_FILE_SHMEM: {
+        struct ldrm_shmem_file *s = container_of(f, struct ldrm_shmem_file, file);
+        if (WARN_ON(s->magic != LDRM_SHMEM_MAGIC)) return;
+        s->magic = 0;
+        ldrm_kfree(s);
+        return;
+    }
+    case LDRM_FILE_ANON: {
+        struct ldrm_anon_file *a = container_of(f, struct ldrm_anon_file, file);
+        if (WARN_ON(a->magic != LDRM_ANON_MAGIC) || WARN_ON(atomic_long_read(&f->f_count) <= 0)) return;
+        if (__atomic_sub_fetch(&f->f_count.counter, 1, __ATOMIC_SEQ_CST)) return;
+        if (f->f_op && f->f_op->release) f->f_op->release(f->f_inode, f);
+        a->magic = 0;
+        ldrm_kfree(a);
+        return;
+    }
+    case LDRM_FILE_CLIENT:
+        WARN_ON(__atomic_sub_fetch(&f->f_count.counter, 1, __ATOMIC_SEQ_CST) < 0);
+        return;
+    default:
+        WARN_ON(1);
+        return;
+    }
 }
 
 /* ---- registration replacements (doc section 3) ---------------------------- */

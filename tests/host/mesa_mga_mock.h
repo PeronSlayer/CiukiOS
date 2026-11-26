@@ -16,6 +16,10 @@ struct mga_mock {
     struct mga_mesa_config config;
     unsigned submits,triangles,uploads,swaps,words,pipes;
     unsigned getparams,fences,softraps;   /* fx-legacydrm: GETPARAM/SET_FENCE through the kernel module */
+    /* fx-legacydrm round 6 (L.12.2): the verifier's asynchronous host. Each
+     * reservation hands out the next of four DMA buffers (bus addresses the
+     * emitters must relocate to); queue decodes against that buffer. */
+    uint32_t reserved_bus;unsigned reservations,queues;bool reserved;
     unsigned char *captured;unsigned captured_bytes;
     unsigned registers[0x1000];
 };
@@ -75,6 +79,20 @@ static int mga_decode(void *opaque,const uint32_t *p,unsigned n,const void *vert
     }
     if(bytes && !secondary) m->uploads+=bytes;
     m->submits++;m->words+=n;return 0;
+}
+__attribute__((unused)) static int mga_buffer(void *opaque,uint32_t *bus) {
+    struct mga_mock *m=opaque;
+    if(!m->reserved) { m->reserved_bus=0x1100000u+(m->reservations%4u)*0x10000u;m->reservations++;m->reserved=true; }
+    *bus=m->reserved_bus;return 0;
+}
+__attribute__((unused)) static int mga_queue(void *opaque,const uint32_t *p,unsigned n,const void *vertices,unsigned bytes) {
+    struct mga_mock *m=opaque;
+    uint32_t code_bytes=0;const void *code=mga_mesa_microcode(m->drm,&code_bytes);
+    uint32_t vertex_bus=m->config.vertex_bus;
+    if(bytes) { assert(m->reserved);m->config.vertex_bus=m->reserved_bus;m->reserved=false; }
+    int e=mga_decode(m,p,n,vertices,bytes,code,code_bytes);
+    m->config.vertex_bus=vertex_bus;m->queues++;
+    return e;
 }
 static int mga_mock_control(void *p,unsigned cmd,void *data,size_t bytes) {
     struct mga_mock *m=p;

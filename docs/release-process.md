@@ -43,7 +43,7 @@ disk: every converted disk must compare equal to its original logical sectors.
   corresponding sources and notices alongside every binary package, including
   Wine's pinned archive, patches, full build recipes and configuration records.
   Reuse the CD's hash-checked `SOURCES` and `LICENSES` contents. Check the CiukiOS
-  source ZIP against the built Git tree, and pinned/produced archives against
+  source tar.xz against the built Git tree, and pinned/produced archives against
   their configured hashes; a URL-only offer is insufficient.
 - [GitHub CLI release create](https://cli.github.com/manual/gh_release_create):
   explicitly target the source commit and upload all artifacts with a notes file;
@@ -164,7 +164,7 @@ notices installed byte for byte), the private-data scan of installed bytes
 (private keys, the owner's logs, build-host home paths, and the inventory's
 private roots such as `build/rskt` and the Win32 workloads), and the tester
 guide (install steps for every artifact, minimum hardware, Collect logs, and the
-`[REPORT-DESTINATION]` placeholder kept until the owner fills it in). Findings
+manual upload form on ciukios.com; unresolved destination placeholders are refused). Findings
 are listed together and refuse the run after the manifest is printed.
 `--with-conversions` also converts the VM disks under `build/codex` and records
 their hashes.

@@ -10,6 +10,7 @@
  * which only the "Ready to install" page reaches. */
 #include "setup.h"
 #include "l10n.h"                  /* fx-l10n: the setup text domain and the UI language switch */
+#include "../hwreport/report_destination.h"
 #include "../hwreport/textframe.h"
 #include "../hwreport/bundle.h"       /* fx-testerlogs round 3: the collection's progress and Cancel */
 #include "../accounts/adapter.h"   /* sec-user-02: struct acct_io of the repair target */
@@ -902,11 +903,28 @@ static void collect_step(void *ctx, unsigned item, unsigned items, uint64_t done
     struct st_app *a = ctx;
     unsigned percent = total ? (unsigned)(done * 100u / total) : 0;
     if (percent > 100) percent = 100;
-    snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), percent, item + 1, items);
+    /* fx-testerlogs round 4 (review 3 finding 11): item == items is the
+     * writing of the complete archive to the USB drive, also cancellable. */
+    if (item >= items) snprintf(a->status_line, sizeof(a->status_line), _("Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."), percent);
+    else snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), percent, item + 1, items);
     a->ui->dirty = 1;
     uint64_t now = now_ns(a);
     if (now - a->last_frame >= 50000000u) { a->last_frame = now; pump(a, 0); }
 }
+/* Present collection results independently of the disk worker, including
+ * a partial collection's warning and the manual upload instructions. */
+void st_rescue_result(struct st_app *a, const char *result, int error)
+{
+    char text[700];
+    snprintf(text,sizeof(text),"%s",result);
+    if (!error) {
+        size_t used = strlen(text);
+        snprintf(text + used, sizeof(text) - used, _("\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."), CIUKI_REPORT_URL);
+    }
+    snprintf(a->status_line,sizeof(a->status_line),"%s",result);
+    st_message(a, _("Collect logs to USB"), text, error ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO);
+}
+
 static void rescue_collect_ui(struct st_app *a)
 {
     snprintf(a->status_line, sizeof(a->status_line), _("Preparing the log collection..."));
@@ -941,8 +959,7 @@ static void rescue_collect_ui(struct st_app *a)
     st_rescue_free(job);
     a->collecting = 0;
     st_page_build(a);
-    snprintf(a->status_line, sizeof(a->status_line), "%s", result);
-    st_message(a, _("Collect logs to USB"), result, e ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO);
+    st_rescue_result(a, result, e);
     /* A power off confirmed during the collection runs once it stopped. */
     if (a->power_after_copy) { a->power_after_copy = 0; power_off_now(a, "button"); }
 }

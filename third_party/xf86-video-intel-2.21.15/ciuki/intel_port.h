@@ -1,0 +1,25 @@
+/* Private kernel interface. SPDX-License-Identifier: MIT */
+#ifndef CIUKI_INTEL_PORT_H
+#define CIUKI_INTEL_PORT_H
+#include "../../../src/kernel/drivers/video/xddx/include/xddx_port.h"
+int intel_ddx_open(const struct xddx_pci *, const struct xddx_services *,
+                   const struct xddx_option *, unsigned, struct xddx **);
+int intel_ddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m);
+int intel_ddx_destroy(struct xddx *p);
+const char *intel_ddx_fault(const struct xddx *p);
+int intel_ddx_leave(struct xddx *p);
+int intel_ddx_close(struct xddx *p);
+int intel_ddx_sync(struct xddx *p);
+int intel_ddx_handoff_3d(struct xddx *p);
+int intel_ddx_handback_2d(struct xddx *p);
+int intel_ddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel);
+int intel_ddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h);
+int intel_ddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg);
+int intel_ddx_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits, unsigned stride, uint32_t fg, uint32_t bg);
+int intel_ddx_cursor_image(struct xddx *p, const uint8_t source[512], const uint8_t mask[512]);
+int intel_ddx_cursor_colors(struct xddx *p, uint32_t bg, uint32_t fg);
+int intel_ddx_cursor_move(struct xddx *p, int x, int y);
+int intel_ddx_cursor_show(struct xddx *p, bool show);
+int intel_ddx_dpms(struct xddx *p, int mode);
+int intel_ddx_palette(struct xddx *p, unsigned first, unsigned count, const uint8_t *rgb);
+#endif

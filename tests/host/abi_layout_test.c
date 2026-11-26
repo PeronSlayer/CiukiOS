@@ -1127,6 +1127,8 @@ _Static_assert(W32_STAT_TIME == 7u, "fx-scrun GetFileTime");
 _Static_assert(COM_CLEAR_ERRORS == 0x434f0107u, "fx-hlutils COM error acknowledgement");
 _Static_assert(W32_S_JOYSTICK == 16, "fx-hlutils read-only joystick action");
 _Static_assert(W32_S_EXIT_THREADS == 17 && W32_EXIT_THREADS_MS == 250u, "fx-exitproc ExitProcess terminates the other threads");
+/* fx-peimage round 2: SetErrorMode/GetErrorMode, kept by the kernel. */
+_Static_assert(W32_S_ERROR_MODE == 18 && W32_ERROR_MODE_BITS == 0x8007u, "fx-peimage round 2 W32_S_ERROR_MODE");
 _Static_assert(W32_S_YIELD == 6 && W32_S_YIELD_PROCESS == 1u, "fx-scperf round 2 PeekMessage yields within its process");
 _Static_assert(sizeof(((struct ciuki_credential *)0)->groups)/sizeof(uint32_t)==8,"security groups extent");
 _Static_assert(sizeof(((struct ciuki_security_profile *)0)->path)==64,"security profile extent");
@@ -1302,10 +1304,13 @@ _Static_assert(__builtin_offsetof(struct desk_packet,appearance_serial)==((__bui
 _Static_assert(sizeof(((struct desk_packet *)0)->appearance_serial)==4u,"fx-q3resp appearance serial width");
 _Static_assert(__builtin_offsetof(struct desk_packet,appearance_part)==__builtin_offsetof(struct desk_packet,appearance_serial)+4u,"fx-q3resp appearance part offset");
 _Static_assert(sizeof(((struct desk_packet *)0)->appearance_part)==4u,"fx-q3resp appearance part width");
-_Static_assert(16u+DESK_INPUT_VALUES*4u+16u+DESK_APPEARANCE_PART_BYTES==256u && CIUKI_MESSAGE_PAYLOAD_MAX==256u,"fx-gaps-a extended snapshot (34 values) fits channel exactly");
+_Static_assert(16u+DESK_INPUT_V2_VALUES*4u+16u+DESK_APPEARANCE_PART_BYTES==256u && CIUKI_MESSAGE_PAYLOAD_MAX==256u,"fx-gaps-a extended snapshot (34 values) fits channel exactly");
 /* fx-gaps-a: literal SDK protocol constants and the appended event tuple. */
 _Static_assert(DESK_INPUT_LEGACY_VALUES==21u,"fx-gaps-a DESK_INPUT_LEGACY_VALUES");
-_Static_assert(DESK_INPUT_VALUES==34u,"fx-gaps-a DESK_INPUT_VALUES");
+_Static_assert(DESK_INPUT_MOUSE==64u,"fx-mouseaccel opt-in flag");
+_Static_assert(DESK_INPUT_V2_VALUES==34u,"fx-mouseaccel bounded appearance input values");
+_Static_assert(DESK_INPUT_MOUSE_THRESHOLD1==35u && DESK_INPUT_MOUSE_THRESHOLD2==36u && DESK_INPUT_MOUSE_ACCELERATION==37u,"fx-mouseaccel append-only input keys");
+_Static_assert(DESK_INPUT_VALUES==37u,"fx-gaps-a DESK_INPUT_VALUES");
 _Static_assert(DESK_INPUT_ACCESS==8u,"fx-gaps-a DESK_INPUT_ACCESS");
 _Static_assert(DESK_INPUT_STICKY==22u,"fx-gaps-a DESK_INPUT_STICKY");
 _Static_assert(DESK_INPUT_FILTER==23u,"fx-gaps-a DESK_INPUT_FILTER");
@@ -1366,7 +1371,7 @@ _Static_assert(sizeof(((struct du_ui *)0)->item_tip)==sizeof(void *),"list infot
 _Static_assert(sizeof(((struct du_ui *)0)->tip.row)==4,"list infotip row width");
 _Static_assert(sizeof(((struct du_ui *)0)->tip.text)==256,"object infotip text extent");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct desk_packet,access_event)==1856u,"fx-gaps-a decoded event tuple offset");
+_Static_assert(__builtin_offsetof(struct desk_packet,access_event)==1868u,"fx-gaps-a decoded event tuple offset");
 _Static_assert(sizeof(((struct du_ui *)0)->tip)==308u,"fx-gaps-a infotip state extent");
 _Static_assert(__builtin_offsetof(struct du_widget,text_limit)==1580u,"fx-gaps-a du_widget.text_limit");
 /* fx-bigfolders rounds 1-2: struct du_dialog (embedded in du_ui before item_tip) gained list_each, entry_capacity,
@@ -1874,7 +1879,7 @@ _Static_assert(DESK_INPUT_LAYOUT==1 && DESK_INPUT_DELAY==2 && DESK_INPUT_SPEED==
     DESK_INPUT_BLINK==4 && DESK_INPUT_SWAP==5 && DESK_INPUT_TRAILS==6 &&
     DESK_INPUT_WHEEL==7 && DESK_INPUT_SCHEME==8 && DESK_INPUT_MOUSE_SPEED==9 &&
     DESK_INPUT_DOUBLE_CLICK==10 && DESK_INPUT_TOGGLE==11,"G12 setting keys");
-_Static_assert(sizeof(((struct desk_packet *)0)->input_settings)==136,"fx-bc-acc1 snapshot payload");
+_Static_assert(sizeof(((struct desk_packet *)0)->input_settings)==148,"fx-bc-acc1 snapshot payload");
 _Static_assert(DESK_INPUT_INSTALLED==12 && DESK_INPUT_DEFAULT_LAYOUT==13 && DESK_INPUT_INDICATOR==14,"fx-layouts setting keys");
 _Static_assert(DESK_INPUT_SHOW_SOUNDS==15,"fx-bc-acc1 ShowSounds key");
 _Static_assert(DESK_INPUT_SENTRY==16,"fx-bc-acc1 SoundSentry flags key");
@@ -1970,7 +1975,11 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_POINTER_TRACK_CLIP", CIUKI_POINTER_TRACK_CLIP, 2u},
     {"constant.CIUKI_POINTER_TRACK_MAP", CIUKI_POINTER_TRACK_MAP, 4u},   /* fx-gamecursor2 */
     {"constant.CIUKI_POINTER_TRACK_V1_SIZE", CIUKI_POINTER_TRACK_V1_SIZE, 60u},
-    {"sizeof.ciuki_pointer_track", sizeof(struct ciuki_pointer_track), 92u},
+    {"offsetof.ciuki_pointer_track.threshold1", __builtin_offsetof(struct ciuki_pointer_track,threshold1), 92u},
+    {"offsetof.ciuki_pointer_track.threshold2", __builtin_offsetof(struct ciuki_pointer_track,threshold2), 96u},
+    {"offsetof.ciuki_pointer_track.acceleration", __builtin_offsetof(struct ciuki_pointer_track,acceleration), 100u},
+    {"constant.CIUKI_POINTER_TRACK_V2_SIZE", CIUKI_POINTER_TRACK_V2_SIZE, 92u},
+    {"sizeof.ciuki_pointer_track", sizeof(struct ciuki_pointer_track), 104u},
     {"alignof.ciuki_pointer_track", _Alignof(struct ciuki_pointer_track), 4u},
     {"offsetof.ciuki_pointer_track.size", __builtin_offsetof(struct ciuki_pointer_track,size), 0u},
     {"offsetof.ciuki_pointer_track.generation", __builtin_offsetof(struct ciuki_pointer_track,generation), 4u},
@@ -2005,7 +2014,11 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_INPUT_LEASE_CLIP", CIUKI_INPUT_LEASE_CLIP, 4u},
     {"constant.CIUKI_INPUT_LEASE_SWAP", CIUKI_INPUT_LEASE_SWAP, 8u},
     {"constant.CIUKI_INPUT_LEASE_COVER", CIUKI_INPUT_LEASE_COVER, 16u},
-    {"sizeof.ciuki_input_lease", sizeof(struct ciuki_input_lease), 84u},
+    {"offsetof.ciuki_input_lease.threshold1", __builtin_offsetof(struct ciuki_input_lease,threshold1), 84u},
+    {"offsetof.ciuki_input_lease.threshold2", __builtin_offsetof(struct ciuki_input_lease,threshold2), 88u},
+    {"offsetof.ciuki_input_lease.acceleration", __builtin_offsetof(struct ciuki_input_lease,acceleration), 92u},
+    {"constant.CIUKI_INPUT_LEASE_V1_SIZE", CIUKI_INPUT_LEASE_V1_SIZE, 84u},
+    {"sizeof.ciuki_input_lease", sizeof(struct ciuki_input_lease), 96u},
     {"alignof.ciuki_input_lease", _Alignof(struct ciuki_input_lease), 4u},
     {"offsetof.ciuki_input_lease.size", __builtin_offsetof(struct ciuki_input_lease,size), 0u},
     {"offsetof.ciuki_input_lease.flags", __builtin_offsetof(struct ciuki_input_lease,flags), 4u},
@@ -2282,6 +2295,7 @@ static const struct expectation expectations[] = {
     {"alignof.ciuki_drm_ages", (uint32_t)_Alignof(struct ciuki_drm_ages), 4u},
     {"offsetof.ciuki_drm_ages.count", (uint32_t)__builtin_offsetof(struct ciuki_drm_ages, count), 0u},
     {"offsetof.ciuki_drm_ages.age", (uint32_t)__builtin_offsetof(struct ciuki_drm_ages, age), 4u},
+    {"constant.CIUKI_DRM_VOODOO_TOKEN", CIUKI_DRM_VOODOO_TOKEN, 0x3DF00012u},
     {"constant.CIUKI_R3D_D16", CIUKI_R3D_D16, 1u},
     {"constant.CIUKI_R3D_ARGB8888", CIUKI_R3D_ARGB8888, 1u},
     {"constant.CIUKI_R3D_RGB565", CIUKI_R3D_RGB565, 4u},
@@ -5660,6 +5674,69 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_devices_info.cpu_cache_l2_kb", __builtin_offsetof(struct ciuki_devices_info, cpu_cache_l2_kb), 38560u},
     {"offsetof.ciuki_devices_info.cpu_cache_l3_kb", __builtin_offsetof(struct ciuki_devices_info, cpu_cache_l3_kb), 38564u},
     {"offsetof.ciuki_devices_info.build_number", __builtin_offsetof(struct ciuki_devices_info, build_number), 38568u},
+    /* fx-kmod K1 (KM13): the driver catalogue (call 76) and the control request (call 106). */
+    {"constant.CIUKI_SYS_DRIVER_CONTROL", (uint32_t)(CIUKI_SYS_DRIVER_CONTROL), 106u},
+    {"constant.CIUKI_DRIVER_CATALOG_VERSION", (uint32_t)(CIUKI_DRIVER_CATALOG_VERSION), 1u},
+    {"constant.CIUKI_DRIVER_CATALOG_MAX", (uint32_t)(CIUKI_DRIVER_CATALOG_MAX), 96u},
+    {"constant.CIUKI_DRIVER_KIND_BUILTIN", (uint32_t)(CIUKI_DRIVER_KIND_BUILTIN), 0u},
+    {"constant.CIUKI_DRIVER_KIND_MODULE", (uint32_t)(CIUKI_DRIVER_KIND_MODULE), 1u},
+    {"constant.CIUKI_DRIVER_LIVE", (uint32_t)(CIUKI_DRIVER_LIVE), 0u},
+    {"constant.CIUKI_DRIVER_AVAILABLE", (uint32_t)(CIUKI_DRIVER_AVAILABLE), 1u},
+    {"constant.CIUKI_DRIVER_LOADED", (uint32_t)(CIUKI_DRIVER_LOADED), 2u},
+    {"constant.CIUKI_DRIVER_FAILED", (uint32_t)(CIUKI_DRIVER_FAILED), 3u},
+    {"constant.CIUKI_DRIVER_SKIPPED", (uint32_t)(CIUKI_DRIVER_SKIPPED), 4u},
+    {"constant.CIUKI_DRIVER_DEFUNCT", (uint32_t)(CIUKI_DRIVER_DEFUNCT), 5u},
+    {"constant.CIUKI_DRIVER_CATALOG_TRUNCATED", (uint32_t)(CIUKI_DRIVER_CATALOG_TRUNCATED), 1u},
+    {"constant.CIUKI_DRIVER_CONTROL_VERSION", (uint32_t)(CIUKI_DRIVER_CONTROL_VERSION), 1u},
+    {"constant.CIUKI_DRIVER_UNLOAD_MODULE", (uint32_t)(CIUKI_DRIVER_UNLOAD_MODULE), 1u},
+    {"constant.CIUKI_DRIVER_LOAD_MODULE", (uint32_t)(CIUKI_DRIVER_LOAD_MODULE), 2u},
+    {"constant.CIUKI_DRIVER_UNBIND_DEVICE", (uint32_t)(CIUKI_DRIVER_UNBIND_DEVICE), 3u},
+    {"constant.CIUKI_DRIVER_BIND_DEVICE", (uint32_t)(CIUKI_DRIVER_BIND_DEVICE), 4u},
+    {"constant.CIUKI_DRIVER_QUERY_REQUEST", (uint32_t)(CIUKI_DRIVER_QUERY_REQUEST), 5u},
+    {"constant.CIUKI_DRIVER_CANCEL_REQUEST", (uint32_t)(CIUKI_DRIVER_CANCEL_REQUEST), 6u},
+    {"constant.CIUKI_DRIVER_REQ_QUEUED", (uint32_t)(CIUKI_DRIVER_REQ_QUEUED), 1u},
+    {"constant.CIUKI_DRIVER_REQ_RUNNING", (uint32_t)(CIUKI_DRIVER_REQ_RUNNING), 2u},
+    {"constant.CIUKI_DRIVER_REQ_DONE", (uint32_t)(CIUKI_DRIVER_REQ_DONE), 3u},
+    {"constant.CIUKI_DRIVER_REQ_CANCELLED", (uint32_t)(CIUKI_DRIVER_REQ_CANCELLED), 4u},
+    {"constant.CIUKI_DRIVER_REQ_EXPIRED", (uint32_t)(CIUKI_DRIVER_REQ_EXPIRED), 5u},
+    {"constant.CIUKI_DRIVER_WAIT_MAX_MS", (uint32_t)(CIUKI_DRIVER_WAIT_MAX_MS), 10000u},
+    {"sizeof.ciuki_driver_entry", sizeof(struct ciuki_driver_entry), 224u},
+    {"alignof.ciuki_driver_entry", _Alignof(struct ciuki_driver_entry), 4u},
+    {"offsetof.ciuki_driver_entry.name", __builtin_offsetof(struct ciuki_driver_entry, name), 0u},
+    {"offsetof.ciuki_driver_entry.build", __builtin_offsetof(struct ciuki_driver_entry, build), 32u},
+    {"offsetof.ciuki_driver_entry.policy", __builtin_offsetof(struct ciuki_driver_entry, policy), 64u},
+    {"offsetof.ciuki_driver_entry.file", __builtin_offsetof(struct ciuki_driver_entry, file), 128u},
+    {"offsetof.ciuki_driver_entry.reason", __builtin_offsetof(struct ciuki_driver_entry, reason), 144u},
+    {"offsetof.ciuki_driver_entry.kind", __builtin_offsetof(struct ciuki_driver_entry, kind), 192u},
+    {"offsetof.ciuki_driver_entry.class_id", __builtin_offsetof(struct ciuki_driver_entry, class_id), 196u},
+    {"offsetof.ciuki_driver_entry.state", __builtin_offsetof(struct ciuki_driver_entry, state), 200u},
+    {"offsetof.ciuki_driver_entry.bound_devices", __builtin_offsetof(struct ciuki_driver_entry, bound_devices), 204u},
+    {"offsetof.ciuki_driver_entry.loads", __builtin_offsetof(struct ciuki_driver_entry, loads), 208u},
+    {"offsetof.ciuki_driver_entry.unloads", __builtin_offsetof(struct ciuki_driver_entry, unloads), 212u},
+    {"offsetof.ciuki_driver_entry.ro_bytes", __builtin_offsetof(struct ciuki_driver_entry, ro_bytes), 216u},
+    {"offsetof.ciuki_driver_entry.rw_bytes", __builtin_offsetof(struct ciuki_driver_entry, rw_bytes), 220u},
+    {"sizeof.ciuki_driver_catalog", sizeof(struct ciuki_driver_catalog), 21536u},
+    {"alignof.ciuki_driver_catalog", _Alignof(struct ciuki_driver_catalog), 4u},
+    {"offsetof.ciuki_driver_catalog.version", __builtin_offsetof(struct ciuki_driver_catalog, version), 0u},
+    {"offsetof.ciuki_driver_catalog.size", __builtin_offsetof(struct ciuki_driver_catalog, size), 4u},
+    {"offsetof.ciuki_driver_catalog.count", __builtin_offsetof(struct ciuki_driver_catalog, count), 8u},
+    {"offsetof.ciuki_driver_catalog.flags", __builtin_offsetof(struct ciuki_driver_catalog, flags), 12u},
+    {"offsetof.ciuki_driver_catalog.generation", __builtin_offsetof(struct ciuki_driver_catalog, generation), 16u},
+    {"offsetof.ciuki_driver_catalog.reserved", __builtin_offsetof(struct ciuki_driver_catalog, reserved), 20u},
+    {"offsetof.ciuki_driver_catalog.entries", __builtin_offsetof(struct ciuki_driver_catalog, entries), 32u},
+    {"sizeof.ciuki_driver_control", sizeof(struct ciuki_driver_control), 100u},
+    {"alignof.ciuki_driver_control", _Alignof(struct ciuki_driver_control), 4u},
+    {"offsetof.ciuki_driver_control.version", __builtin_offsetof(struct ciuki_driver_control, version), 0u},
+    {"offsetof.ciuki_driver_control.size", __builtin_offsetof(struct ciuki_driver_control, size), 4u},
+    {"offsetof.ciuki_driver_control.action", __builtin_offsetof(struct ciuki_driver_control, action), 8u},
+    {"offsetof.ciuki_driver_control.device_id", __builtin_offsetof(struct ciuki_driver_control, device_id), 12u},
+    {"offsetof.ciuki_driver_control.name", __builtin_offsetof(struct ciuki_driver_control, name), 16u},
+    {"offsetof.ciuki_driver_control.wait_ms", __builtin_offsetof(struct ciuki_driver_control, wait_ms), 32u},
+    {"offsetof.ciuki_driver_control.request_id", __builtin_offsetof(struct ciuki_driver_control, request_id), 36u},
+    {"offsetof.ciuki_driver_control.status", __builtin_offsetof(struct ciuki_driver_control, status), 40u},
+    {"offsetof.ciuki_driver_control.result", __builtin_offsetof(struct ciuki_driver_control, result), 44u},
+    {"offsetof.ciuki_driver_control.step", __builtin_offsetof(struct ciuki_driver_control, step), 48u},
+    {"offsetof.ciuki_driver_control.reason", __builtin_offsetof(struct ciuki_driver_control, reason), 52u},
     {"constant.CIUKI_SYS_DEVCTL", (uint32_t)(CIUKI_SYS_DEVCTL), 69u},
     /* f3-02: DOS window VM record (execution-abi.md, F3-02 amendment). */
     {"constant.CIUKI_SYS_DOSVM", (uint32_t)(CIUKI_SYS_DOSVM), 72u},
@@ -7578,6 +7655,26 @@ _Static_assert(W32_W16_DOS_OPEN==1u,"next W32_W16_DOS_OPEN");
 _Static_assert(W32_W16_DOS_CALL==2u,"next W32_W16_DOS_CALL");
 _Static_assert(W32_W16_DOS_CLOSE==3u,"next W32_W16_DOS_CLOSE");
 _Static_assert(W32_REPORT_WIN16_FAULT==7u,"next W32_REPORT_WIN16_FAULT");
+/* fx-peimage round 2: the "insert the disk" prompt and W32_COMPAT action 3. */
+_Static_assert(W32_REPORT_HARD_ERROR==8u,"fx-peimage W32_REPORT_HARD_ERROR (kind only)");
+_Static_assert(W32_REPORT_ANSWER==9u,"fx-peimage W32_REPORT_ANSWER");
+_Static_assert(W32_HARD_ERROR_NO_DISK==0xC0000013u,"fx-peimage STATUS_NO_MEDIA_IN_DEVICE");
+_Static_assert(W32_HARD_ERROR_WRONG_VOLUME==0xC0000012u,"fx-peimage STATUS_WRONG_VOLUME");
+_Static_assert(W32_HARD_ERROR_RETRY==1u,"fx-peimage W32_HARD_ERROR_RETRY");
+_Static_assert(W32_HARD_ERROR_CANCEL==2u,"fx-peimage W32_HARD_ERROR_CANCEL");
+_Static_assert(W32_COMPAT_ATTRIBUTES==3u,"fx-peimage W32_COMPAT_ATTRIBUTES");
+_Static_assert(W32_COMPAT_VERSION_BYTES==2048u,"fx-peimage W32_COMPAT_VERSION_BYTES");
+_Static_assert(W32_COMPAT_HAS_VERSION==1u,"fx-peimage W32_COMPAT_HAS_VERSION");
+_Static_assert(W32_COMPAT_VERSION_TRUNCATED==2u,"fx-peimage W32_COMPAT_VERSION_TRUNCATED");
+_Static_assert(sizeof(struct ciuki_w32_compat_attributes)==2072,"fx-peimage ciuki_w32_compat_attributes size");
+_Static_assert(_Alignof(struct ciuki_w32_compat_attributes)==4,"fx-peimage ciuki_w32_compat_attributes align");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,flags)==0,"fx-peimage ciuki_w32_compat_attributes.flags");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,file_size)==4,"fx-peimage ciuki_w32_compat_attributes.file_size");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,link_date)==8,"fx-peimage ciuki_w32_compat_attributes.link_date");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,image_size)==12,"fx-peimage ciuki_w32_compat_attributes.image_size");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,pe_checksum)==16,"fx-peimage ciuki_w32_compat_attributes.pe_checksum");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,version_bytes)==20,"fx-peimage ciuki_w32_compat_attributes.version_bytes");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,version)==24,"fx-peimage ciuki_w32_compat_attributes.version");
 _Static_assert(NE_POLICY_USE32==2u,"next NE_POLICY_USE32");
 _Static_assert(W16_LDR_ALLOW_USE32==2u,"next W16_LDR_ALLOW_USE32");
 _Static_assert(W16_SELF_USE32==0x80u,"next W16_SELF_USE32");

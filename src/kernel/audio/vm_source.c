@@ -1,3 +1,5 @@
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 /* f4-05 DOS VM audio sources: each DOS VM's f3-05 SB16 PCM segments, direct
  * DAC events and OPL3 register events, rendered on the VM audio timeline
  * into the f4-01 mixer by the refill worker. Integer only; no blocking, no
@@ -130,7 +132,29 @@ struct vm_slot {
     struct vm_level level;
     struct audio_vm_stats stats;
 };
-static struct vm_slot vm_slots[DOSVM_LIMIT];
+#define VM_RATE_WINDOW (AUDIO_QUANTUM * 48000u / 44100u + 4u)
+static struct vm_buffers {
+    struct vm_slot slots[DOSVM_LIMIT];
+    int32_t pcm[AUDIO_QUANTUM*2], opl[AUDIO_QUANTUM*2], midi[AUDIO_QUANTUM*2];
+    uint8_t regs[512];
+    struct opl3_chip chip;
+    int64_t rate_samples[VM_RATE_WINDOW][2];
+    int32_t rate_cache[2][2];
+} *vm_storage;
+#define vm_slots (vm_storage->slots)
+#define pcm_buf (vm_storage->pcm)
+#define opl_buf (vm_storage->opl)
+#define midi_buf (vm_storage->midi)
+#define resync_regs (vm_storage->regs)
+#define chip_template (vm_storage->chip)
+#define vm_rate_samples (vm_storage->rate_samples)
+#define vm_rate_cache (vm_storage->rate_cache)
+int audio_vm_reserve(void)
+{
+    if (vm_storage) return 0;
+    vm_storage=kpages_alloc(sizeof(*vm_storage));
+    return vm_storage ? 0 : -ENOMEM;
+}
 /* vm-clock only copies counters here. The existing device worker owns
  * formatting/sinks; one queued mailbox per slot bounds storage and work. */
 static struct output_snapshot {
@@ -143,12 +167,8 @@ static struct audio_vm_tap ring;
 static struct vm_level ring_level;
 static uint32_t rate_epoch;
 static volatile bool kick_armed = true;
-static int32_t pcm_buf[AUDIO_QUANTUM * 2], opl_buf[AUDIO_QUANTUM * 2];
-static int32_t midi_buf[AUDIO_QUANTUM * 2];
-static uint8_t resync_regs[512];
 /* A chip after DBOPL's Setup, built once in thread context (attach) and
  * copied by the worker: a reset costs a copy, not 1,500 register writes. */
-static struct opl3_chip chip_template;
 static volatile bool template_ready;
 
 /* Ciuki guest level policy: linear n/31, including exact silence at zero.
@@ -273,6 +293,7 @@ static void proof_add(struct dosproof_energy *a, const struct dosproof_energy *b
 /* ---- control (thread context) ---- */
 int audio_vm_attach(struct dosvm_key key)
 {
+    if (!vm_storage) return -ENOMEM;
     rate_epoch++;
     if (!audio.ready || !key.id || key.id > DOSVM_LIMIT) return -ENODEV;
     if (!template_ready) { opl3_init(&chip_template); template_ready = true; }
@@ -303,6 +324,7 @@ int audio_vm_attach(struct dosvm_key key)
 }
 void audio_vm_detach(struct dosvm_key key)
 {
+    if (!vm_storage) return;
     rate_epoch++;
     if (!key.id || key.id > DOSVM_LIMIT) return;
     struct vm_slot *s = &vm_slots[key.id - 1];
@@ -320,6 +342,7 @@ void audio_vm_kick(void)
 }
 void audio_vm_quiesce(struct dosvm_key key, bool paused)
 {
+    if (!vm_storage) return;
     if (!key.id || key.id > DOSVM_LIMIT) return;
     struct vm_slot *s = &vm_slots[key.id - 1];
     uint32_t f = irq_save();
@@ -334,6 +357,7 @@ void audio_vm_quiesce(struct dosvm_key key, bool paused)
 }
 int audio_vm_set_gain(struct dosvm_key key, unsigned left, unsigned right, bool mute)
 {
+    if (!vm_storage) return -ENOMEM;
     if (!key.id || key.id > DOSVM_LIMIT || left > 100 || right > 100) return -EINVAL;
     struct vm_slot *s = &vm_slots[key.id - 1];
     int e = -EINVAL;
@@ -346,6 +370,7 @@ int audio_vm_set_gain(struct dosvm_key key, unsigned left, unsigned right, bool 
 }
 bool audio_vm_stats(struct dosvm_key key, struct audio_vm_stats *out)
 {
+    if (!vm_storage) return false;
     if (!out || !key.id || key.id > DOSVM_LIMIT) return false;
     struct vm_slot *s = &vm_slots[key.id - 1];
     uint32_t f = irq_save();
@@ -360,6 +385,7 @@ bool audio_vm_stats(struct dosvm_key key, struct audio_vm_stats *out)
 }
 void audio_vm_tap_reset(struct dosvm_key key)
 {
+    if (!vm_storage) return;
     if (!key.id || key.id > DOSVM_LIMIT) return;
     struct vm_slot *s = &vm_slots[key.id - 1];
     uint32_t f = irq_save();
@@ -1104,9 +1130,6 @@ static void vm_mix_48(int64_t (*sums)[2], unsigned frames, uint64_t output, uint
  * 44.1 kHz physical backend. Convert the accumulated VM source with a
  * persistent rational phase and two cached lookahead frames. Native streams
  * already convert directly to the effective output rate in mixer.c. */
-#define VM_RATE_WINDOW (AUDIO_QUANTUM * 48000u / 44100u + 4u)
-static int64_t vm_rate_samples[VM_RATE_WINDOW][2];
-static int32_t vm_rate_cache[2][2];
 static uint64_t vm_rate_next;
 static uint64_t vm_rate_first;
 static uint32_t vm_rate_phase;
@@ -1115,6 +1138,7 @@ static uint32_t vm_rate_epoch;
 static bool vm_rate_recover;
 void audio_vm_reanchor(void)
 {
+    if (!vm_storage) return;
     /* Same serialized refill worker as vm_mix_48. No source is consumed. */
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct vm_slot *s = &vm_slots[i];
@@ -1127,6 +1151,7 @@ void audio_vm_reanchor(void)
  * worker owns queue reads; the controller changes only this per-VM gate. */
 unsigned audio_vm_probe_jitter(struct dosvm_key key, bool enabled)
 {
+    if (!vm_storage) return 0;
     if (!key.id || key.id > DOSVM_LIMIT) return 0;
     unsigned max = 0;
     uint32_t f = irq_save();
@@ -1142,6 +1167,7 @@ unsigned audio_vm_probe_jitter(struct dosvm_key key, bool enabled)
 }
 void audio_vm_mix(int64_t (*sums)[2], unsigned frames)
 {
+    if (!vm_storage) return;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++)
         memset(vm_slots[i].pending_proof, 0, sizeof(vm_slots[i].pending_proof));
     if (frames > AUDIO_QUANTUM) frames=AUDIO_QUANTUM;
@@ -1184,6 +1210,7 @@ void audio_vm_mix(int64_t (*sums)[2], unsigned frames)
 }
 void audio_vm_tap(const struct audio_frame *out, unsigned frames)
 {
+    if (!vm_storage) return;
     bool attached = false;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) if (vm_slots[i].state != AUDIO_VM_FREE) attached = true;
     if (!attached) return;
@@ -1200,11 +1227,13 @@ void audio_vm_tap(const struct audio_frame *out, unsigned frames)
 }
 bool audio_vm_attached(void)
 {
+    if (!vm_storage) return false;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) if (vm_slots[i].state != AUDIO_VM_FREE) return true;
     return false;
 }
 void audio_vm_published(void)
 {
+    if (!vm_storage) return;
     uint32_t f = irq_save();
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct vm_slot *s = &vm_slots[i];
@@ -1223,7 +1252,7 @@ void audio_vm_diagnostic(struct dosvm_key key, struct audio_vm_diagnostic *out)
         .error=audio.error, .fifo=audio.fifo, .halts=audio.halts, .running=audio.running,
         .master={audio.master.left, audio.master.right}, .master_muted=audio.master.mute,
         .master_in_codec=audio.master_in_codec };
-    if (key.id && key.id <= DOSVM_LIMIT) {
+    if (vm_storage && key.id && key.id <= DOSVM_LIMIT) {
         const struct vm_slot *s = &vm_slots[key.id - 1];
         if (s->key.generation == key.generation && s->state != AUDIO_VM_FREE) {
             out->attached = true; out->published = s->published;
@@ -1254,6 +1283,7 @@ static bool queued_input(const struct dosvm_audio_info *info)
 /* Public diagnostics must only observe; do not revoke tokens or arm wakeups. */
 unsigned audio_vm_playing_count(void)
 {
+    if (!vm_storage) return 0;
     unsigned count = 0;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct vm_slot *s = &vm_slots[i];
@@ -1267,6 +1297,7 @@ unsigned audio_vm_playing_count(void)
 bool audio_vm_playing(void) { return audio_vm_playing_count() != 0; }
 bool audio_vm_active(void)
 {
+    if (!vm_storage) return false;
     bool any = false;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct vm_slot *s = &vm_slots[i];
@@ -1313,6 +1344,7 @@ void audio_vm_delivered(const struct audio_frame *frames, unsigned count)
 }
 bool audio_vm_output(struct dosvm_key key, struct dosproof_output *out)
 {
+    if (!vm_storage) return false;
     uint32_t f = irq_save();
     bool valid = key.id && key.id <= DOSVM_LIMIT;
     struct vm_slot *s = valid ? &vm_slots[key.id - 1] : 0;
@@ -1351,6 +1383,7 @@ static void output_log(void *arg)
 }
 void audio_vm_output_poll(void)
 {
+    if (!vm_storage) return;
     /* Do not turn an accidental IRQ/trap caller into serial I/O. The normal
      * caller is the vm-clock task, after all IRQ-off device sections. */
     uint32_t f = irq_save(); irq_restore(f);

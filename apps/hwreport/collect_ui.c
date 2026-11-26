@@ -7,6 +7,7 @@
  * mapped network drive, or Documents), sees the size estimate, saves, and
  * follows the progress. Nothing is uploaded. */
 #include "collect.h"
+#include "report_destination.h"
 #include "l10n.h"
 #include "../accessories/acc.h"
 #include "../libdeskui/textarea.h"
@@ -18,7 +19,7 @@
 #include <string.h>
 
 enum { C_DETAILS=1, C_DEST, C_SAVE, C_CLOSE, C_STATUS, C_SIZE, C_CONFIRM, C_SUMMARY=40 };
-#define SUMMARY_LINES 9
+#define SUMMARY_LINES 11
 struct collect_app {
     struct du_window window;
     struct du_ui ui;
@@ -64,8 +65,12 @@ static void summary(struct collect_app *a)
     else snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("- no boot log could be read (see the list);"));
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("- black box, crash, hang and startup records, the last self-test report."));
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Removed before saving: user, computer and network names, user folders and"));
-    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("file names, IP and MAC addresses, e-mail, IRC and Telegram names, typed text."));
-    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Nothing is sent anywhere: choose where to save the file, then send it yourself."));
+    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("personal file names, addresses, e-mail and chat names, typed text."));
+    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Program, module, symbol and shortcut names are kept, installed or portable."));
+    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Nothing is sent automatically. Save the ZIP, then upload it yourself."));
+    snprintf(a->summary[n++],sizeof(a->summary[0]),_("Open %s; the report page is linked there."),CIUKI_REPORT_URL);
+    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Upload the ZIP by hand through the form, with a description of the problem."));
+    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("You can use another computer with Internet access."));
     while (n<SUMMARY_LINES) a->summary[n++][0]=0;
     for (unsigned i=0;i<SUMMARY_LINES;i++) { du_set_text(du_get(&a->ui,C_SUMMARY+(int)i),a->summary[i]); du_invalidate_widget(&a->ui,C_SUMMARY+(int)i); }
 }
@@ -148,7 +153,7 @@ static void finished_status(struct collect_app *a)
         char size[24]; ciuki_format_size(size,sizeof(size),a->c.result.bytes);
         unsigned left=a->c.result.missing+a->c.result.failed+a->c.result.partial;
         if (left) snprintf(text,sizeof(text),_("Saved %s (%s). %u parts could not be collected: see the list."),where,size,left);
-        else snprintf(text,sizeof(text),_("Saved %s (%s). Send this file to the CiukiOS team."),where,size);
+        else snprintf(text,sizeof(text),_("Saved %s (%s)."),where,size);
     }
     status(a,text);
 }
@@ -213,15 +218,10 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
         buttons(a);
     }
 }
-int hr_collect_main(int channel)
+static void build_widgets(struct collect_app *a)
 {
-    struct collect_app *a=calloc(1,sizeof(*a)); if (!a) return 1;
-    if (du_ta_init(&a->details,16u*1024u)) { free(a); return 1; }
-    if (du_window_open(&a->window,&a->ui,channel,640,480,_("Collect logs for CiukiOS"))) { du_ta_free(&a->details); free(a); return 1; }
-    du_help_topic(&a->ui,"reportproblem");
-    a->window.user=a; a->ui.user=a; a->ui.event=event;
     for (unsigned i=0;i<SUMMARY_LINES;i++) du_add(&a->ui,DU_LABEL,C_SUMMARY+(int)i,(struct du_rect){12,8+16*(int)i,616,16},"");
-    struct du_widget *w=du_add(&a->ui,DU_TEXTAREA,C_DETAILS,(struct du_rect){12,158,616,212},"");
+    struct du_widget *w=du_add(&a->ui,DU_TEXTAREA,C_DETAILS,(struct du_rect){12,190,616,180},"");
     w->data=&a->details; a->details.readonly=1;
     du_add(&a->ui,DU_LABEL,12,(struct du_rect){12,383,90,20},_("Save on:"));
     du_add(&a->ui,DU_BUTTON,C_DEST,(struct du_rect){104,378,300,26},"")->disabled=1;
@@ -229,6 +229,15 @@ int hr_collect_main(int channel)
     du_add(&a->ui,DU_BUTTON,C_SAVE,(struct du_rect){348,414,136,26},C_("button:collect logs","&Save"))->disabled=1;
     du_add(&a->ui,DU_BUTTON,C_CLOSE,(struct du_rect){492,414,136,26},C_("button:collect logs","&Close"));
     du_add(&a->ui,DU_STATUS,C_STATUS,(struct du_rect){0,452,640,28},_("Looking for the logs and the hardware report..."));
+}
+int hr_collect_main(int channel)
+{
+    struct collect_app *a=calloc(1,sizeof(*a)); if (!a) return 1;
+    if (du_ta_init(&a->details,16u*1024u)) { free(a); return 1; }
+    if (du_window_open(&a->window,&a->ui,channel,640,480,_("Collect logs for CiukiOS"))) { du_ta_free(&a->details); free(a); return 1; }
+    du_help_topic(&a->ui,"reportproblem");
+    a->window.user=a; a->ui.user=a; a->ui.event=event;
+    build_widgets(a);
     if (du_job_start_ui(&a->job,prepare,a,&a->ui)) status(a,_("Unable to start collection worker."));
     int r=du_run(&a->window,idle,a);
     a->cancel=1; du_job_finish(&a->job);

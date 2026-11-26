@@ -18,6 +18,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/init.h>
 #include <ciuki/probe.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/task.h>
 
 static struct {
@@ -67,6 +68,7 @@ static void fixture_seed(void) { }
 #define inventory_truncated fixture_inventory_truncated
 #define idle_proven fixture_idle_proven
 #define takeover_owner fixture_takeover_owner
+#define res_owner fixture_res_owner
 #define takeover_revision fixture_takeover_revision
 #define counters fixture_counters
 #define pci fixture_pci
@@ -85,6 +87,10 @@ static void fixture_seed(void) { }
 #define chains fixture_chains
 #define same_owner fixture_same_owner
 #define chain_mask fixture_chain_mask
+#define chain_threads_pending fixture_chain_threads_pending
+#define chain_thread_rearm fixture_chain_thread_rearm
+#define irq_chain_thread_hold fixture_irq_chain_thread_hold
+#define irq_chain_thread_complete fixture_irq_chain_thread_complete
 #define chain_detach fixture_chain_detach
 #define chain_detached_report fixture_chain_detached_report
 #define chain_quarantine fixture_chain_quarantine
@@ -118,6 +124,7 @@ static void fixture_seed(void) { }
 #define irq_chain_pending fixture_irq_chain_pending
 #define irq_chain_resolve_pending fixture_irq_chain_resolve_pending
 #define irq_chain_snapshot fixture_irq_chain_snapshot
+#define irq_chain_references fixture_irq_chain_references
 #define irq_chain_spurious fixture_irq_chain_spurious
 #define outb fixture_outb
 #define outl fixture_outl
@@ -149,13 +156,17 @@ static void fixture_seed(void) { }
 #define kwork_yield fixture_yield
 #define g_boot fixture_boot
 #define stackprot_init fixture_seed
+#define registry_buffers_reserve fixture_buffers_reserve
 #include "../core/registry.c"
+#undef registry_buffers_reserve
+int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef res
 #undef nres
 #undef inventory_generation
 #undef inventory_truncated
 #undef idle_proven
 #undef takeover_owner
+#undef res_owner
 #undef takeover_revision
 #undef counters
 #undef pci
@@ -174,6 +185,10 @@ static void fixture_seed(void) { }
 #undef chains
 #undef same_owner
 #undef chain_mask
+#undef chain_threads_pending
+#undef chain_thread_rearm
+#undef irq_chain_thread_hold
+#undef irq_chain_thread_complete
 #undef chain_detach
 #undef chain_detached_report
 #undef chain_quarantine
@@ -207,6 +222,7 @@ static void fixture_seed(void) { }
 #undef irq_chain_pending
 #undef irq_chain_resolve_pending
 #undef irq_chain_snapshot
+#undef irq_chain_references
 #undef irq_chain_spurious
 #undef outb
 #undef outl
@@ -382,6 +398,7 @@ static bool shared_fixture(void)
 
 int probe_registry(void)
 {
+    if (!fixture_res) return -ENOMEM;
     rec_emit("registry", "BEGIN", 0);
     struct registry_stats before, after;
     registry_snapshot(&before);

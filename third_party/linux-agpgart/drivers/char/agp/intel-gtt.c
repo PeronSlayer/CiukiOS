@@ -176,10 +176,19 @@ static int i810_setup(void)
 	phys_addr_t reg_addr;
 	char *gtt_table;
 
+#ifdef CIUKI_AGP_PORT
+	/* CiukiOS change (fx-legacydrm round 6, docs/design/mesa-drm-port.md
+	 * L.12.5 S1): the firmware's live table stays the GTT. The desktop
+	 * scans out the VBE framebuffer through its entries (CiukiOS has no
+	 * i810 mode-setting DDX that would allocate its own front buffer here);
+	 * a new table would unmap it. The seam checks PGETBL_CTL. */
+	gtt_table = NULL;
+#else
 	/* i81x does not preallocate the gtt. It's always 64kb in size. */
 	gtt_table = alloc_gatt_pages(I810_GTT_ORDER);
 	if (gtt_table == NULL)
 		return -ENOMEM;
+#endif
 	intel_private.i81x_gtt_table = gtt_table;
 
 	reg_addr = pci_resource_start(intel_private.pcidev, I810_MMADR_BAR);
@@ -188,8 +197,13 @@ static int i810_setup(void)
 	if (!intel_private.registers)
 		return -ENOMEM;
 
+#ifdef CIUKI_AGP_PORT
+	if (!ciuki_agp_i81x_table(readl(intel_private.registers+I810_PGETBL_CTL)))
+		return -ENODEV;
+#else
 	writel(virt_to_phys(gtt_table) | I810_PGETBL_ENABLED,
 	       intel_private.registers+I810_PGETBL_CTL);
+#endif
 
 	intel_private.gtt_phys_addr = reg_addr + I810_PTE_BASE;
 
@@ -205,8 +219,12 @@ static int i810_setup(void)
 
 static void i810_cleanup(void)
 {
+#ifndef CIUKI_AGP_PORT
 	writel(0, intel_private.registers+I810_PGETBL_CTL);
 	free_gatt_pages(intel_private.i81x_gtt_table, I810_GTT_ORDER);
+#endif
+	/* CiukiOS change (L.12.5 S1): the firmware's table stays enabled and
+	 * is never freed: the desktop still scans out through it. */
 }
 
 #if IS_ENABLED(CONFIG_AGP_INTEL)
@@ -556,6 +574,14 @@ static void intel_gtt_teardown_scratch_page(void)
 			       intel_private.scratch_page_dma, PAGE_SIZE,
 			       DMA_BIDIRECTIONAL);
 	__free_page(intel_private.scratch_page);
+#ifdef CIUKI_AGP_PORT
+	/* CiukiOS change (fx-legacydrm round 6, L.12.5): an upstream double
+	 * free contained. Removing the fake AGP bridge runs intel_gtt_cleanup
+	 * (agp_backend_cleanup) and then intel_gmch_remove, which tears the
+	 * scratch page down again because this pointer stays set; on CiukiOS
+	 * a second free of a page is a panic class. */
+	intel_private.scratch_page = NULL;
+#endif
 }
 
 static void intel_gtt_cleanup(void)
@@ -902,6 +928,13 @@ static int intel_fake_agp_insert_entries(struct agp_memory *mem,
 	if (intel_private.clear_fake_agp) {
 		int start = intel_private.stolen_size / PAGE_SIZE;
 		int end = intel_private.gtt_mappable_entries;
+#ifdef CIUKI_AGP_PORT
+		/* CiukiOS change (L.12.5 S2): on the firmware's table only the
+		 * range the seam gave agpgart is cleared; the firmware's
+		 * framebuffer entries and the 2D owner's private pages stay. */
+		if (INTEL_GTT_GEN == 1)
+			ciuki_agp_i81x_owned(&start, &end);
+#endif
 		intel_gmch_gtt_clear_range(start, end - start);
 		intel_private.clear_fake_agp = false;
 	}

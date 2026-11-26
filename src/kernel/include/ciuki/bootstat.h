@@ -270,6 +270,7 @@ void bootstat_begin(enum bootstat_class);     /* writes the record */
 void bootstat_end(enum bootstat_class);       /* memory only */
 void bootstat_presented(void);                /* first full desktop frame */
 int bootstat_service(void);                   /* storage writer: persist completion */
+int bootstat_flush(void);                     /* persist pending ends now (task context; keyed BEGIN) */
 void bootstat_status(struct ciuki_recovery_status *);
 int bootstat_configure(uint8_t disabled, uint8_t request);
 int bootstat_enable(uint8_t classes);

@@ -222,6 +222,11 @@ static void accelerator_check(uint64_t until,struct hw_check_result *out)
     if (!driver) { out->status=HW_SKIP; ksnprintf(out->detail,sizeof(out->detail),"No native display driver"); return; }
     page_line(0,driver->name);
     struct storage *storage=storage_get();
+    if (!storage) {
+        out->status=HW_FAIL;
+        ksnprintf(out->detail,sizeof(out->detail),"Storage unavailable: error=%d",-ENOMEM);
+        return;
+    }
     if (!driver->selftest) {
         accelerator_compare(&storage->vfs,until,out);
         return;

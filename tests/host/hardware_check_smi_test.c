@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production timing, registry reads and H experiment. Only CPU/PCI/PM and
  * PIT boundaries are simulated; durations here are synthetic host evidence. */
 #include <assert.h>

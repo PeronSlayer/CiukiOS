@@ -52,6 +52,7 @@ static struct {
     uint32_t pages_live, pages_peak, refusals, runs_live;
     int caching_recorded, vmap_recorded;
     uint32_t kept_wb;                   /* round 6 (N7): WC requests the platform left write-back */
+    uint32_t converted;                 /* fx-i915 round 9: runs a WC/UC view changed (ldrm_request_caching) */
     /* maker: who made it (LDRM_IOMAP_*): the owner's whole-BAR mapping, the
      * owner's io_map (fx-r300 round 7; io_unmap ends it) or the platform's
      * ioremap (fx-r300 round 8, D24; iounmap ends it). */
@@ -91,6 +92,7 @@ void ldrm_mem_stats(struct linuxdrm_stats *out)
     out->vmaps_live = v;
     out->ioremaps_live = m;
     out->caching_kept_wb = mem.kept_wb;
+    out->caching_converted_ciuki = mem.converted;
 }
 
 int ldrm_mem_kept_wb(void) { return mem.kept_wb != 0; }
@@ -285,6 +287,45 @@ int ldrm_set_pages_caching(struct page **pages, int count, int caching)
     return 0;
 }
 
+/* ---- fx-i915 round 9 (listed for fx-gpuplat): PAT and WC/UC views of RAM --
+ * x86 Linux gives a write-combined CPU view of a write-back RAM page its
+ * own type (i915: vmap with pgprot_writecombine in i915_gem_object_map_page,
+ * remap_io_sg's WC client PTEs, which skip track_pfn: i915_mm.c 125-131),
+ * an alias of another type than the linear map. The layer keeps one type
+ * per page (doc 13.1), so such a request changes the run's type first,
+ * as set_pages_array_wc/uc does (the platform's set_caching: the linear
+ * map changes, CPU caches written back), and every later alias takes it;
+ * run_free gives the run back write-back, as Linux frees pages. Only with
+ * PAT (a module asks only then: pat_enabled), only write-back -> WC/UC. */
+int linuxdrm_pat_enabled(void)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    /* (p->pat_enabled): the member, not the pat_enabled() macro. */
+    return p && p->pat_enabled && (p->pat_enabled)(p->ctx) > 0;
+}
+static void ldrm_request_caching(struct ldrm_run *r, int caching)
+{
+    if (!r || caching == LINUXDRM_CACHING_CACHED || r->caching != LINUXDRM_CACHING_CACHED ||
+        !ldrm.platform->set_caching || !linuxdrm_pat_enabled()) return;
+    int e = set_stretch(r->virt, r->bus, 1u << r->order, caching);
+    if (!e) { r->caching = caching; mem.converted++; }
+}
+int ldrm_pfn_request_caching(unsigned long pfn, int caching, int *applied)
+{
+    struct ldrm_run *r, *found = NULL;
+    dma_addr_t bus = (dma_addr_t)pfn << PAGE_SHIFT;
+    unsigned long flags = ldrm_irq_save();
+    ready();
+    list_for_each_entry(r, &mem.runs, node)
+        if (bus >= r->bus && bus - r->bus < ((dma_addr_t)PAGE_SIZE << r->order)) { found = r; break; }
+    ldrm_irq_restore(flags);
+    if (!found) return 0;
+    ldrm_request_caching(found, caching);
+    *applied = ldrm.platform->set_caching ? found->caching : LINUXDRM_CACHING_CACHED;
+    return 1;
+}
+uint32_t ldrm_mem_converted(void) { return mem.converted; }
+
 static int prot_caching(pgprot_t prot)
 {
     if (pgprot_val(prot) & LDRM_PGPROT_WC) return LINUXDRM_CACHING_WC;
@@ -298,6 +339,9 @@ void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_
     const struct linuxdrm_platform *p = ldrm.platform;
     if (!count || !pages) return NULL;
     WARN_ON(flags & VM_MAP_PUT_PAGES);
+    /* fx-i915 round 9: a WC/UC view of write-back runs changes them first. */
+    for (unsigned int i = 0; i < count && prot_caching(prot) != LINUXDRM_CACHING_CACHED; i++)
+        ldrm_request_caching(pages[i]->run_ciuki, prot_caching(prot));
     bool linear = true;
     for (unsigned int i = 1; i < count && linear; i++)
         linear = pages[i]->bus_ciuki == pages[0]->bus_ciuki + ((dma_addr_t)i << PAGE_SHIFT) &&
@@ -583,9 +627,256 @@ vm_fault_t ldrm_vmf_insert_pfn_prot(struct vm_area_struct *vma, unsigned long ad
     return mem.sink->insert(mem.sink, addr, pfn, prot_caching(prot)) ? VM_FAULT_SIGBUS : VM_FAULT_NOPAGE;
 }
 
+/* fx-i915 round 8 (listed for fx-gpuplat; ciuki_linuxdrm.h "page-table
+ * entries of a client mapping"): mm/memory.c apply_to_page_range over a
+ * range of a client mapping, one entry per page, and set_pte_at reporting
+ * each entry to the request's collector (i915_mm.c remap_io_mapping and
+ * remap_io_sg). Linux's apply_to_page_range warns and fails an empty or
+ * wrapping range (-EINVAL); a refused entry fails the walk (-EFAULT). */
+static int pte_refused;
+
+int ldrm_apply_to_page_range(struct mm_struct *mm, unsigned long addr, unsigned long size, pte_fn_t fn, void *data)
+{
+    (void)mm;
+    unsigned long end = addr + size;
+    if (WARN_ON(addr >= end)) return -EINVAL;
+    if (!mem.sink) {
+        ldrm_record("[linuxdrm] apply_to_page_range outside a mapping request");
+        return -EFAULT;
+    }
+    for (unsigned long a = addr & PAGE_MASK; a < end; a += PAGE_SIZE) {
+        pte_t e = { 0, __pgprot(0) };
+        pte_refused = 0;
+        int err = fn(&e, a, data);
+        if (err) return err;
+        if (pte_refused) return pte_refused;
+    }
+    return 0;
+}
+
+void ldrm_set_pte_at(struct mm_struct *mm, unsigned long addr, pte_t *ptep, pte_t e)
+{
+    (void)mm;
+    *ptep = e;
+    if (!mem.sink || mem.sink->insert(mem.sink, addr, e.pfn, prot_caching(e.prot))) pte_refused = -EFAULT;
+}
+
+/* ---- fx-i915 round 8: user memory (listed for fx-gpuplat) ------------------
+ * ciuki_linuxdrm.h "user memory of a buffer object". */
+static LIST_HEAD(user_mms);
+static LIST_HEAD(user_pins);
+/* fx-i915 round 9: the records' count, a lock-free hint for the kernel's
+ * notifier (it takes the DRM reservation only while some exist). */
+static uint32_t user_mm_count;
+struct ldrm_user_pin {
+    struct list_head link;
+    void *token;
+    uint32_t pages, live;
+    struct page page[];
+};
+
+/* The record of `pid` if it has interval notifiers (current->mm); a record
+ * exists only while one of its notifiers does (created by the first
+ * insert, freed with the last remove), so nothing outlives the objects. */
+struct mm_struct *ldrm_mm_of(uint32_t pid)
+{
+    struct mm_struct *mm;
+    list_for_each_entry(mm, &user_mms, link_ciuki) if (mm->pid_ciuki == pid) return mm;
+    return NULL;
+}
+
+/* A real process-mm identity is needed before Radeon stores usermm in
+ * its TTM object (before it registers the notifier). i915 inserts first.
+ * A short reference spans USERPTR; the object's notifier keeps it alive. */
+struct mm_struct *ldrm_mm_get(void)
+{
+    if (!ldrm.platform || !ldrm.platform->user_pin || !ldrm.platform->user_unpin) return ERR_PTR(-ENODEV);
+    struct mm_struct *mm = ldrm_mm_of((uint32_t)ldrm.task.pid);
+    if (!mm) {
+        mm = ldrm_kmalloc(sizeof(*mm), GFP_KERNEL | __GFP_ZERO);
+        if (!mm) return ERR_PTR(-ENOMEM);
+        mm->pid_ciuki = (uint32_t)ldrm.task.pid;
+        mm->seq_ciuki = 2;
+        INIT_LIST_HEAD(&mm->notifiers_ciuki);
+        list_add(&mm->link_ciuki, &user_mms);
+        __atomic_add_fetch(&user_mm_count, 1, __ATOMIC_RELEASE);
+    }
+    mm->refs_ciuki++;
+    ldrm.task.mm = mm;
+    return mm;
+}
+
+void ldrm_mm_put(struct mm_struct *mm)
+{
+    if (mm->refs_ciuki) mm->refs_ciuki--;
+    if (mm->refs_ciuki || !list_empty(&mm->notifiers_ciuki)) return;
+    list_del(&mm->link_ciuki);
+    __atomic_sub_fetch(&user_mm_count, 1, __ATOMIC_RELEASE);
+    if (ldrm.task.mm == mm) ldrm.task.mm = NULL;
+    ldrm_kfree(mm);
+}
+
+/* mm/mmu_notifier.c mmu_interval_notifier_insert: without the platform's
+ * user memory there is no USERPTR (-ENODEV, as a kernel without
+ * CONFIG_MMU_NOTIFIER answers i915_gem_userptr_ioctl). */
+int ldrm_mmu_interval_notifier_insert(struct mmu_interval_notifier *s, struct mm_struct *mm, unsigned long start,
+                                      unsigned long length, const struct mmu_interval_notifier_ops *ops)
+{
+    if (!ldrm.platform || !ldrm.platform->user_pin || !ldrm.platform->user_unpin) return -ENODEV;
+    if (!length || start + length - 1 < start) return -EOVERFLOW;
+    if (!mm) {
+        mm = ldrm_mm_get();
+        if (IS_ERR(mm)) return PTR_ERR(mm);
+        mm->refs_ciuki--; /* the notifier takes over the identity */
+    }
+    s->mm = mm;
+    s->ops = ops;
+    s->start = start;
+    s->last = start + length - 1;
+    s->invalidate_seq = mm->seq_ciuki - 1;  /* not invalidating: one below the current (insert 1056-1060) */
+    list_add(&s->link_ciuki, &mm->notifiers_ciuki);
+    return 0;
+}
+
+void ldrm_mmu_interval_notifier_remove(struct mmu_interval_notifier *s)
+{
+    struct mm_struct *mm = s->mm;
+    if (!mm) return;
+    list_del_init(&s->link_ciuki);
+    if (!mm->refs_ciuki && list_empty(&mm->notifiers_ciuki)) ldrm_mm_put(mm);
+    s->mm = NULL;
+}
+
+struct invalidate_args { uint32_t pid; linuxdrm_u64 start, end; int exiting; };
+static int user_invalidate(void *arg)
+{
+    struct invalidate_args *a = arg;
+    struct mm_struct *mm = NULL, *it;
+    list_for_each_entry(it, &user_mms, link_ciuki) if (it->pid_ciuki == a->pid) mm = it;
+    if (!mm || list_empty(&mm->notifiers_ciuki)) return 0;
+    ldrm_set_pid(a->pid);
+    /* fx-i915 round 9: exit_mmap runs in the exiting task (do_exit sets
+     * PF_EXITING before exit_mm): a module does not wait for GPU work then. */
+    unsigned int flags = ldrm.task.flags;
+    if (a->exiting) { ldrm.task.flags |= PF_EXITING; ldrm.stats.user_releases_ciuki++; }
+    ldrm.stats.user_invalidations_ciuki++;
+    struct mmu_notifier_range range = { .mm = mm, .start = (unsigned long)a->start, .end = (unsigned long)a->end,
+                                        .flags = MMU_NOTIFIER_RANGE_BLOCKABLE };
+    /* mn_itree_inv_start_range / mn_itree_inv_end: an odd sequence while
+     * the notifiers run, even again after. */
+    mm->seq_ciuki++;
+    struct mmu_interval_notifier *s, *n;
+    list_for_each_entry_safe(s, n, &mm->notifiers_ciuki, link_ciuki)
+        if (s->start < range.end && s->last >= range.start) s->ops->invalidate(s, &range, mm->seq_ciuki);
+    mm->seq_ciuki++;
+    ldrm.task.flags = flags;
+    return 0;
+}
+uint32_t linuxdrm_user_watched(void) { return __atomic_load_n(&user_mm_count, __ATOMIC_ACQUIRE); }
+int linuxdrm_user_invalidate(uint32_t pid, linuxdrm_u64 start, linuxdrm_u64 end)
+{
+    if (end <= start || !ldrm.bound || list_empty(&user_mms)) return 0;
+    struct invalidate_args a = { pid, start, end, 0 };
+    return linuxdrm_call(user_invalidate, &a);
+}
+int linuxdrm_user_release(uint32_t pid)
+{
+    if (!ldrm.bound || list_empty(&user_mms)) return 0;
+    /* mn_itree_release: the whole address space, [0, ULONG_MAX]. */
+    struct invalidate_args a = { pid, 0, ~(linuxdrm_u64)0, 1 };
+    return linuxdrm_call(user_invalidate, &a);
+}
+
+/* mm/gup.c pin_user_pages_fast: the whole range or an error (the caller
+ * loops on partial pins; the platform pins all or nothing). */
+long ldrm_pin_user_pages_fast(unsigned long start, int nr, unsigned int gup_flags, struct page **pages)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    if (nr <= 0) return 0;
+    if (!p || !p->user_pin || !p->user_unpin || (start & ~PAGE_MASK)) return -EFAULT;
+    struct ldrm_user_pin *u = ldrm_kmalloc(sizeof(*u) + (size_t)nr * sizeof(struct page), GFP_KERNEL | __GFP_ZERO);
+    uint32_t *bus = ldrm_kmalloc((size_t)nr * sizeof(*bus), GFP_KERNEL);
+    void **virt = ldrm_kmalloc((size_t)nr * sizeof(*virt), GFP_KERNEL);
+    int e = u && bus && virt ? 0 : -ENOMEM;
+    if (!e) e = p->user_pin(p->ctx, (uint32_t)ldrm.task.pid, start, (uint32_t)nr, !!(gup_flags & FOLL_WRITE), bus,
+                            virt, &u->token);
+    if (!e) {
+        for (int i = 0; i < nr; i++) {
+            u->page[i].virtual_ciuki = virt[i];
+            u->page[i].bus_ciuki = bus[i];
+            u->page[i].private = (unsigned long)u;
+            pages[i] = &u->page[i];
+        }
+        u->pages = u->live = (uint32_t)nr;
+        list_add(&u->link, &user_pins);
+        ldrm.stats.user_pins_ciuki++;
+    }
+    ldrm_kfree(bus);
+    ldrm_kfree(virt);
+    if (e) { ldrm_kfree(u); return e; }
+    return nr;
+}
+
+void ldrm_unpin_user_pages(struct page **pages, unsigned long n)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    for (unsigned long i = 0; i < n; i++) {
+        struct ldrm_user_pin *u = pages[i] ? (struct ldrm_user_pin *)pages[i]->private : NULL;
+        if (WARN_ON(!u || !u->live)) continue;
+        if (--u->live) continue;
+        p->user_unpin(p->ctx, u->token);
+        list_del(&u->link);
+        ldrm_kfree(u);
+    }
+}
+
+struct page *ldrm_user_pfn_to_page(unsigned long pfn)
+{
+    struct ldrm_user_pin *u;
+    list_for_each_entry(u, &user_pins, link)
+        for (uint32_t i = 0; i < u->pages; i++)
+            if ((unsigned long)(u->page[i].bus_ciuki >> PAGE_SHIFT) == pfn) return &u->page[i];
+    return NULL;
+}
+
+struct vm_area_struct *ldrm_vma_find_plain(struct vma_iterator *vmi, unsigned long end)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    if (vmi->done_ciuki || end <= vmi->index) return NULL;
+    vmi->done_ciuki = true;
+    if (!p || !p->user_plain || p->user_plain(p->ctx, (uint32_t)ldrm.task.pid, vmi->index, end - vmi->index) != 1)
+        return NULL;
+    memset(&vmi->vma_ciuki, 0, sizeof(vmi->vma_ciuki));
+    vmi->vma_ciuki.vm_start = vmi->index;
+    vmi->vma_ciuki.vm_end = end;
+    vmi->vma_ciuki.vm_mm = vmi->mm;
+    return &vmi->vma_ciuki;
+}
+
 /* What the layer still holds when a device unbinds (doc 6: retained, recorded). */
 void ldrm_mem_unbind_check(void)
 {
     if (mem.pages_live)
         ldrm_record("[linuxdrm] unbind: %u pages in %u runs still allocated", mem.pages_live, mem.runs_live);
+}
+
+
+/* drivers/gpu/drm/drm_prime.c drm_prime_sg_to_dma_addr_array: expand
+ * mapped SG segments to page DMA addresses. Shared by USERPTR, independent
+ * of dma-buf descriptor sharing. The layer's SG layout has no chains;
+ * this is the sg_dma_page_iter walk over that representation. */
+int drm_prime_sg_to_dma_addr_array(struct sg_table *sgt, dma_addr_t *addrs, int max_entries)
+{
+    struct scatterlist *sg;
+    unsigned i;
+    dma_addr_t *a = addrs;
+    for_each_sgtable_dma_sg(sgt, sg, i) {
+        unsigned long pages = (offset_in_page(sg_dma_address(sg)) + sg_dma_len(sg) + PAGE_SIZE - 1) >> PAGE_SHIFT;
+        dma_addr_t base = sg_dma_address(sg) & PAGE_MASK;
+        for (unsigned long page = 0; page < pages; page++) {
+            if (WARN_ON(a - addrs >= max_entries)) return -1;
+            *a++ = base + (page << PAGE_SHIFT);
+        }
+    }
+    return 0;
 }

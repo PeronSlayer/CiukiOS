@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <ciuki/sync.h>
+#include <ciuki/ckm_export.h>
 
 #ifndef EBUSY
 #define EBUSY 16
@@ -52,9 +53,11 @@ struct vfs;
 /* Queue only after storage mount and driver activation; never touches the
  * engine synchronously. Safe mode retains software presentation. */
 void fbdev_accel_schedule(struct vfs *);
+/* fx-kmod K1: registers the display class with the module loader (idempotent). */
+void fbdev_kmod_register(void);
 /* Worker-only saved-pixel probe. Register setup runs without this exclusion;
  * the pending initialization pins the mode until publication completes. */
-int fbdev_accel_probe(const struct fb_device *, int (*probe)(void *), void *);
+CKM_EXPORT int fbdev_accel_probe(const struct fb_device *, int (*probe)(void *), void *);
 /* fx-q3cpu round 8: the display marker worker's step after the driver's
  * start, while its activation is still in progress (the ops published, no
  * drawing request or 3D pin admitted yet): presenter and drawing claim held
@@ -62,7 +65,7 @@ int fbdev_accel_probe(const struct fb_device *, int (*probe)(void *), void *);
  * driver meanwhile. No VFS and no serial record inside. -EBUSY if a drawer
  * holds the claim or the mode is changing. */
 int fbdev_accel_exclusive(const struct fb_device *, int (*step)(void *), void *);
-const struct fb_device *fbdev_get(void);
+CKM_EXPORT const struct fb_device *fbdev_get(void);
 /* f1-23 transaction: submissions stop and both presenter/console mappings
  * are revoked before firmware. commit remaps validated, claimed geometry;
  * failure leaves the device unavailable until a confirmed restore commits. */
@@ -135,7 +138,7 @@ struct fbdev_selftest {
     int last_stop_error;
     uint32_t recover_scheduled, recover_refused;
     int last_recover_error;
-    const char *last_recover_trigger, *last_recover_why;
+    char last_recover_trigger[32], last_recover_why[32];   /* copies (fx-kmod KM10.7 rule 1); empty: none */
     int cursor;
     uint32_t stop_resets, recoveries;
     int stop_reset_error;
@@ -170,6 +173,17 @@ int fbdev_present(const struct fb_surface *src, const struct fb_rect *dst);
  * job or parked between its requests); grants.c grant_present waits for its
  * running job, bounded, instead of refusing the desktop's present. */
 bool fbdev_render3d_claimed(void);
+/* fx-legacydrm round 6 (lead decision R5-6; docs/design/mesa-drm-port.md
+ * L.12.1): a DRI1 module's page flip shows one of its client's private
+ * planes. Inside the family's 3D section (presenter held), after the module
+ * queued a flip: OFFSET is that plane's byte offset from the framebuffer's
+ * start (0: row 0 again, after the module's cleanup or a release); settled:
+ * the engine has executed the flip. Screen captures (CAPTURE, the SSH
+ * snapshot) and the lease's software pointer then follow the page the CRTC
+ * shows. pointer_owed: the software pointer waits for the queued flip (the
+ * family waits for it, bounded, before it parks). */
+void fbdev_render3d_scanout(uint32_t offset, bool settled);
+bool fbdev_render3d_pointer_owed(void);
 /* Internal bounded native row upload, <=256 pixels. Generation checked
  * under the presenter lock, acceleration drained, WC writes drained. */
 int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,

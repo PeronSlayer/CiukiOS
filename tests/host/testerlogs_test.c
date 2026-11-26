@@ -80,9 +80,9 @@ static void test_zip(void)
 }
 
 /* ---- privacy filter ---- */
-static const char *const secrets[]={"Mario","mario","MARIO","Giulia","giulia","STUDIO","ROSSI","Rossi","192.168.1.37","alice","424242","famiglia","conti",
-    "93.184.216.34","8.8.8.8","10.20.30.40","00:0c:29:ab:cd:ef","52-54-00-12-34-56","pool.ntp.org","example","MARIO_USB",
-    "Lettera","lettera","ciao","FotoVacanze","fe80:","2001:db8","t.me/","mare.jpg","Giochi","hl.exe","Vacanze","04 00",
+static const char *const secrets[]={"Mario","mario","MARIO","Giulia","giulia","STUDIO","ROSSI","Rossi","192.168.1.37","424242","famiglia","conti",
+    "93.184.216.34","8.8.8.8","10.20.30.40","00:0c:29:ab:cd:ef","52-54-00-12-34-56","rossi-casa","example","MARIO_USB",
+    "Lettera","lettera","ciao","FotoVacanze","fe80:","2001:db8","t.me/","mare.jpg","Giochi","Vacanze","04 00",
     "segreto","Pa55","ACME-PC","note.txt","sunset","Ada",0};
 static void no_secret(const char *text,size_t n,const char *where)
 {
@@ -101,8 +101,12 @@ static void identity(struct hr_identity *id)
     assert(!hr_identity_add(id,HR_ID_COMPUTER,"STUDIO-MARIO") && !hr_identity_add(id,HR_ID_NETWORK,"ROSSI"));
     assert(!hr_identity_add(id,HR_ID_NETWORK,"FotoVacanze") && !hr_identity_add(id,HR_ID_COMPUTER,"ACME-PC"));
     unsigned before=id->count;
-    /* Generic, too short and duplicate names are not added. */
-    assert(!hr_identity_add(id,HR_ID_USER,"Default") && !hr_identity_add(id,HR_ID_USER,"All Users") && !hr_identity_add(id,HR_ID_USER,"a"));
+    /* Generic and duplicate names are not added. */
+    assert(!hr_identity_add(id,HR_ID_USER,"Default") && !hr_identity_add(id,HR_ID_USER,"All Users") && !hr_identity_add(id,HR_ID_USER,""));
+    /* Round 4 (review-testerlogs-3 P1-6): every name of length >= 1 is one,
+     * a single letter or digit included (account_rules.h accepts them). */
+    { static struct hr_identity one; memset(&one,0,sizeof(one));
+      assert(!hr_identity_add(&one,HR_ID_USER,"a") && !hr_identity_add(&one,HR_ID_USER,"7") && one.count==2); }
     assert(!hr_identity_add(id,HR_ID_USER,"mario") && !hr_identity_add(id,HR_ID_COMPUTER,"ciuki"));
     assert(id->count==before && hr_identity_add(id,HR_ID_USER,"bad\nname")==-EINVAL);
     /* Round 3 (review-testerlogs-2 P1-3): a numeric name is a name. */
@@ -116,7 +120,7 @@ static const char fixture[]=
     "[net] dhcp state=bound iface=en0 ip=192.168.1.37 gw=192.168.1.1 dns=8.8.8.8 server=192.168.1.1 tries=1 suppressed=0\n"
     "[net] socket pid=12 proto=tcp local=192.168.1.37:49152 peer=93.184.216.34:443 last=rx in=3\n"
     "[net] link mac=00:0c:29:ab:cd:ef state=up alias=52-54-00-12-34-56\n"
-    "[time] sntp server=pool.ntp.org offset_ms=12 result=ok error=0\n"
+    "[time] sntp server=time.rossi-casa.net offset_ms=12 result=ok error=0\n"
     "[win32] start pid=31 exe=C:\\CiukiOS\\Users\\Mario\\Documents\\Giochi\\hl.exe pe=00400000:0001 shims= tick_ms=10\n"
     "[storage] shutdown busy drive=C holder=files pid=9 process=files owner=Mario file=/CiukiOS/Users/Mario/Documents/lettera per Giulia.doc result=-16\n"
     "[usb-storage] volume drive=E part=1 fs=FAT32 mode=rw label=MARIO_USB error=0 reason=ok\n"
@@ -156,21 +160,20 @@ static void test_scrub(void)
     assert(!hr_scrub_text(&id,fixture,sizeof(fixture)-1,out,sizeof(out),&n,&c));
     out[n]=0;
     no_secret(out,n,"fixture");
+    /* Round 4 (review-testerlogs-3): the filter is an allow-list by schema.
+     * The real record formats keep their declared keys with values of their
+     * class; the lines no source writes keep only their tag (and declared
+     * keys); no control byte reaches the output. */
     static const char *const kept[]={"[ata] count=2 error=-5 status=0x51","ip=<lan-ip> gw=<lan-ip> dns=<ip> server=<host>",
-        "local=<lan-ip>:49152 peer=<ip>:443","mac=<mac> state=up alias=<mac>","sntp server=<host> offset_ms=12",
-        "exe=C:\\CiukiOS\\Users\\<user>\\Documents\\<name>\\<name>.exe pe=00400000:0001","owner=<user> file=/CiukiOS/Users/<user>/Documents/<name>.doc result=-16",
-        "label=<text> error=0","title=\"<text>\" pid=40","computer=<host> workgroup=<host> user=<user>","[mail] <text> server=<host>","[netsurf] account <email>",
-        "join :<handle> #ciukios","contact @<handle> https://<url>","url=<url> status=200","visiting <url> and <host> now",
-        "bytes=<text> interface=0","typed text=<text>","version=1.2.3.4 bytes=4096","mask=255.255.255.0 loopback=127.0.0.1 any=0.0.0.0 broadcast=255.255.255.255",
-        "address=<ipv6> prefix=64 global=<ipv6> loop=::1","[pci] 00:1f.2 8086:24ca class=01:01:8a irq=11 range=1:3f8-3ff","uptime 20:40:47 stall_ms=12",
-        "sharename=<network> path=C:\\CiukiOS\\Shared\\Documents\\<name>\\<name>.jpg","[areatest] report /Documents/SelfTest/<name>\n",
-        "name=quake3.exe vector=14","name=<program>.exe vector=14","owner <user> opened \\\\<computer>\\<share>\\<name>.xls","session for <user> started on <computer>","C:\\WINDOWS\\Profiles\\<user>\\Desktop\\<name>\n",
-        "password=<text> pwd=\"<text>\" next=1","command=0147 bridge=none [3d] token=12 user=<user> cmd=4bcc8000 desc=0x1f [ec] volume=7 input=3",
-        "shell user=<user> peer=<lan-ip> admin=1 [net] link=up title=<text> key=<text>","ip=<lan-ip> wan=<ip>","[blackbox] [power] shutdown stage=disk kind=off",
-        "wallpaper /Users/<user>/Pictures/<name>.bmp","ctl??[31mred done",0};
+        "local=<lan-ip>:49152 peer=<ip>:443","mac=<mac>","sntp server=<host> offset_ms=12","exe=<path>/hl.exe pe=00400000:0001",
+        "process=files owner=<program> file=<path> result=-16","label=<text> error=0","title=<text> pid=40","[setup] <key>=<value>",
+        "[mail] <3 fields>","fetch url=http://<url>","[netlog] <text>","mask=255.255.255.0","name=quake3.exe vector=14",
+        "name=alice_diary.exe vector=14","[login] <4 fields>","[pci] master device=00:1e.0 command=0147 bridge=none",
+        "shell user=<user> peer=<lan-ip> admin=1","[blackbox] [power] shutdown stage=disk kind=off","[areatest] report",0};
     for (unsigned i=0;kept[i];i++) if (!strstr(out,kept[i])) { fprintf(stderr,"missing '%s' in:\n%s",kept[i],out); assert(!"scrub output"); }
-    assert(c.kind[HR_SCRUB_ADDRESS]>=8 && c.kind[HR_SCRUB_MAC]==2 && c.kind[HR_SCRUB_EMAIL]==1 && c.kind[HR_SCRUB_HANDLE]==2);
-    assert(c.kind[HR_SCRUB_PATH]>=5 && c.kind[HR_SCRUB_CONTROL]==2 && c.kind[HR_SCRUB_TEXT]>=5 && c.kind[HR_SCRUB_IDENTITY]>=3);
+    for (size_t i=0;i<n;i++) assert(out[i]=='\n' || ((unsigned char)out[i]>=32 && out[i]!=127));
+    assert(c.kind[HR_SCRUB_ADDRESS]>=5 && c.kind[HR_SCRUB_MAC]>=1 && c.kind[HR_SCRUB_TEXT]>=20 && c.kind[HR_SCRUB_IDENTITY]>=1);
+    assert(c.kind[HR_SCRUB_PATH]>=1 && c.kind[HR_SCRUB_PROGRAM]>=1 && c.kind[HR_SCRUB_URL]>=1);
     /* One line too long for the output: -ENOSPC; a text cut at a line with a marker. */
     char small[16]; size_t w=0;
     assert(hr_scrub_line(&id,"[ata] count=2 error=-5",22,small,sizeof(small),&w,NULL)==-ENOSPC);
@@ -183,9 +186,10 @@ static void test_scrub(void)
     out[n]=0;
     assert(!strstr(out,"192.168.1.37") && !strstr(out,"00:0c:29") && !strstr(out,"lettera") && !strstr(out,"@example"));
     /* Tags and key names are never replaced, even when a name equals them. */
-    struct hr_identity tagname; memset(&tagname,0,sizeof(tagname)); assert(!hr_identity_add(&tagname,HR_ID_USER,"ata"));
-    assert(!hr_scrub_text(&tagname,"[ata] ata=1 by ata\n",19,out,sizeof(out),&n,NULL));
-    assert(n==22 && !memcmp(out,"[ata] ata=1 by <user>\n",22));
+    struct hr_identity tagname; memset(&tagname,0,sizeof(tagname));
+    assert(!hr_identity_add(&tagname,HR_ID_USER,"ata") && !hr_identity_add(&tagname,HR_ID_USER,"count"));
+    assert(!hr_scrub_text(&tagname,"[ata] count=2 error=-5\n",23,out,sizeof(out),&n,NULL));
+    assert(n==23 && !memcmp(out,"[ata] count=2 error=-5\n",23));
     puts("PASS privacy filter: names, profile and user-folder paths, IPv4/IPv6/MAC, e-mail, IRC, Telegram, URLs, hosts, typed text and keystrokes removed; tags, counters, PCI ids, netmasks, loopback and versions kept");
 }
 
@@ -249,9 +253,9 @@ static const char boot0_head[]=
     "[blackbox] [net] dhcp state=bound ip=192.168.1.37\n"
     "Ciuki VMM F0 build 1234\n"
     "[power] previous shutdown stopped at stage=disk kind=off stages=9 final=1 (disk fence entered)\n"
-    "[display] driver=savage mode=1024x768x16 user=Mario\n"
-    "[3d] render3d admission driver=savage result=0\n"
-    "[audio] ac97 codec=AD1881A rate=48000\n"
+    "[display] capture presenter_waits=3 ms=12 result=0 user=Mario\n"
+    "[3d] admission source=functional_cache generation=2 width=1024 height=768 probe=skipped hardware=1\n"
+    "[audio] cmipci model=55 playback=stereo48k capture=copied legacy=disabled\n"
     "[vmwaresvga] ddx start result=0 reason=ready mode=1024x768x32 user=Mario\n"
     "[net] dhcp state=bound iface=en0 ip=192.168.1.37 gw=192.168.1.1\n";
 static const char boot1_failed_next[]=
@@ -261,7 +265,7 @@ static const char boot1_head[]=
     "Ciuki VMM F0 build 1233\n"
     "[power] previous shutdown record=none replay=0\n"
     "[fault] native pid=7 tid=7 name=quake3.exe vector=14 error=4 eip=00401000 address=00000010\n"
-    "[kernel] PANIC: page fault in task render3d\n";
+    "CIUKI_TEST v=1 run=0badc0de seq=000099 probe=panic event=PANIC\n";   /* the panic record (output.c rec_emit_panicsafe) */
 static void check_privacy(const struct entry *e,unsigned n)
 {
     for (unsigned i=0;i<n;i++) no_secret(e[i].data,e[i].n,e[i].name);
@@ -270,10 +274,11 @@ static void test_bundle(const char *zip_path)
 {
     struct hr_identity id; identity(&id);
     struct fake *f=calloc(1,sizeof(*f)); assert(f);
-    char *boot0=repeat(boot0_head,"[ata] count=2 error=-5 path=/CiukiOS/Users/Mario/Documents/lettera.doc\n",300*1024);
-    char *seg_a=repeat("[bootlog] segment seq=3 ms=900000\n","[display] mode_set result=0 width=1024 height=768 owner=Mario\n",400*1024);
+    /* Round 4: real record formats (the allow-list keeps only those). */
+    char *boot0=repeat(boot0_head,"[storage] shutdown busy drive=C holder=files pid=9 process=files owner=Mario file=/CiukiOS/Users/Mario/Documents/lettera.doc result=-16\n",300*1024);
+    char *seg_a=repeat("[bootlog] segment seq=3 ms=900000\n","[display] capture presenter_waits=3 ms=12 result=0 owner=Mario\n",400*1024);
     char *seg_b=repeat("[bootlog] segment seq=2 ms=600000\n","[usb] poll result=0 mac=00:0c:29:ab:cd:ef\n",64*1024);
-    char *boot1=repeat(boot1_head,"[cpu] pages=123 user=Mario\n",40*1024);
+    char *boot1=repeat(boot1_head,"[sshd] shell user=Mario peer=192.168.1.37 admin=1\n",40*1024);
     char *boot2=repeat("Ciuki VMM F0 build 1232\n","[mem] reclaim stalls=3\n",20*1024);
     put(f,"log:BOOT.LOG",boot0,strlen(boot0));
     put(f,"log:BOOT.L01",seg_a,strlen(seg_a));
@@ -331,17 +336,17 @@ static void test_bundle(const char *zip_path)
     for (unsigned i=0;names[i];i++) if (!find(e,n,names[i])) { fprintf(stderr,"no %s\n",names[i]); assert(!"entry"); }
     assert(!find(e,n,"LOGS/SETUP.LOG") && !find(e,n,"SYSTEM/BASE.TXT"));
     const struct entry *b=find(e,n,"BOOT/BOOT.LOG");
-    assert(b->n>=290*1024 && strstr(b->data,"[ata] count=2 error=-5 path=/CiukiOS/Users/<user>/Documents/<name>.doc"));
-    assert(strstr(b->data,"[vmwaresvga] ddx start result=0 reason=ready mode=1024x768x32 user=<user>"));
-    const struct entry *sf=find(e,n,"LOGS/SFC.LOG"); assert(strstr(sf->data,"read error -5 after 30 bytes") && strstr(sf->data,"SFC check started"));
+    assert(b->n>=200*1024 && strstr(b->data,"process=files owner=<program> file=<path> result=-16"));   /* the filtered lines are shorter */
+    const struct entry *sf=find(e,n,"LOGS/SFC.LOG"); assert(strstr(sf->data,"read error -5 after 30 bytes"));
+    assert(strstr(b->data,"[vmwaresvga] ddx start result=0 reason=ready mode=1024x768x32 <key>=<value>"));
     const struct entry *st=find(e,n,"STATE/STATE.TXT"); assert(strstr(st->data,"Not collected: error -38"));
-    const struct entry *hw=find(e,n,"HARDWARE/CIUKIREP.TXT"); assert(strstr(hw->data,"Computer <computer>"));
+    const struct entry *hw=find(e,n,"HARDWARE/CIUKIREP.TXT"); assert(strstr(hw->data,"CiukiOS Hardware Report") && strstr(hw->data,"[CPU]"));
     const struct entry *rec=find(e,n,"STATE/RECORDS.TXT");
-    assert(strstr(rec->data,"[blackbox] [power] shutdown stage=disk kind=off") && strstr(rec->data,"[kernel] PANIC: page fault") &&
+    assert(strstr(rec->data,"[blackbox] [power] shutdown stage=disk kind=off") && strstr(rec->data,"probe=panic event=PANIC") &&
            strstr(rec->data,"[power] previous shutdown record=none") && strstr(rec->data,"[blackbox] [net] dhcp state=bound ip=<lan-ip>"));
     const struct entry *drv=find(e,n,"STATE/DRIVERS.TXT");
-    assert(strstr(drv->data,"[display] mode_set result=0 width=1024 height=768 owner=<user>") && strstr(drv->data,"[3d] render3d admission") &&
-           strstr(drv->data,"[audio] ac97") && strstr(drv->data,"[net] dhcp state=bound iface=en0 ip=<lan-ip>"));
+    assert(strstr(drv->data,"[display] capture presenter_waits=3 ms=12 result=0") && strstr(drv->data,"[3d] admission source=functional_cache") &&
+           strstr(drv->data,"[audio] cmipci model=55") && strstr(drv->data,"[net] dhcp state=bound iface=en0 ip=<lan-ip>"));
     const struct entry *man=find(e,n,"MANIFEST.TXT");
     assert(strstr(man->data,"mode=desktop") && strstr(man->data,"boot 2 BOOT2.LOG end=failed kept=1") && strstr(man->data,"boot 1 BOOT1.LOG end=clean kept=1"));
     assert(strstr(man->data,"partial  LOGS/SFC.LOG") && strstr(man->data,"missing  SYSTEM/BASE.TXT") && strstr(man->data,"failed   LOGS/SETUP.LOG"));
@@ -354,7 +359,7 @@ static void test_bundle(const char *zip_path)
     char *boot0b=repeat(boot1_failed_next,"[ata] count=1\n",8*1024);
     put(f,"log:BOOT.LOG",boot0b,strlen(boot0b));
     assert(!hr_bundle_plan(&io,HR_MODE_SAFE,HR_BUNDLE_FULL,p));
-    assert(p->boot_end[1]==HR_BOOT_FAILED && p->boot_kept[1] && !p->boot_kept[2] && strstr(p->boot_reason[1],"hardware watchdog reset"));
+    assert(p->boot_end[1]==HR_BOOT_FAILED && p->boot_kept[1] && !p->boot_kept[2] && strstr(p->boot_reason[1],"[hangdiag] previous boot: ") && strstr(p->boot_reason[1],"end=2"));   /* round 4: the composed description is not a declared text; end= tells it */
     memset(&s,0,sizeof(s));
     assert(!hr_bundle_write(p,&io,&id,NULL,0,&k,0,NULL,&r) && r.omitted==1);
     n=read_zip(&s,e,64); check_privacy(e,n);
@@ -382,7 +387,7 @@ static void test_bundle(const char *zip_path)
     n=read_zip(&s,e,64); check_privacy(e,n);
     const struct entry *l01=find(e,n,"BOOT/BOOT.L01"); assert(l01 && l01->n<=HR_BUNDLE_TAIL+8192);
     /* The tail starts on a whole record (the partial first line is dropped). */
-    assert(!strncmp(l01->data,"[... the first ",15) && !strncmp(strchr(l01->data,'\n')+1,"[display] mode_set result=0",27));
+    assert(!strncmp(l01->data,"[... the first ",15) && !strncmp(strchr(l01->data,'\n')+1,"[display] capture presenter_waits=3",35));
     free_entries(e,n); free(s.p);
 
     /* Rescue: the installed system's last boot classified from its own tail. */

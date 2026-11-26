@@ -17,6 +17,7 @@ Link the native desktop to production channel_pair/fcntl/proc_spawn so a
 permissive fake cannot conceal that rejection or grant inheritance.
 """
 import ctypes
+import errno
 import hashlib
 import importlib.util
 import os
@@ -237,16 +238,17 @@ void klog(const char *f,...) {(void)f;}
                 dict(event='DATA',case='interaction',stage='before',**before),
                 dict(event='DATA',case='interaction',stage='after',**after)]
 
-    def native_desktop_binary(self):
+    def native_desktop_binary(self,extra_flags=()):
         include=self.folder/'desktop-include/ciuki';include.mkdir(parents=True)
         for name in ('channel.h','surface.h','spawn.h','proc.h','audio.h','power.h','display.h','media.h','net.h','registry.h','audio_preference.h'):
             (include/name).write_bytes((ROOT/'sdk/sysroot-overlay/include/ciuki'/name).read_bytes())
         for name in ('raw.h','runtime.h'):(include/name).write_text('/* declarations supplied by harness */\n')
         binary=self.folder/'desktop-gate-test'
-        env=dict(os.environ,TMPDIR=str(self.folder),ASAN_OPTIONS='detect_leaks=0')
+        env=dict(os.environ,TMPDIR=str(self.folder),
+                 ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','detect_leaks=0'))
         bridge=self.kernel_spawn_bridge(env)
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
-            '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',*extra_flags,
             '-I',str(self.folder/'desktop-include'),'-I',str(ROOT/'apps/desktop'),
             '-I',str(ROOT/'src/kernel/include'),str(ROOT/'tests/host/desktop/desktop_gate_test.c'),
             *(str(ROOT/'apps/desktop'/n) for n in ('client.c','protocol.c','input.c','compositor.c','theme.c')),
@@ -255,6 +257,22 @@ void klog(const char *f,...) {(void)f;}
             *bridge,
             '-o',str(binary)],check=True,env=env)
         return binary,env
+
+    def test_mouse_settings_startup(self):
+        binary,env=self.native_desktop_binary(('-DCIUKI_MOUSE_SETTINGS_HOST',))
+        for mode,error in (('valid',0),('directory',errno.EISDIR),('missing',errno.ENOENT)):
+            root=self.folder/mode
+            (root/'profile').mkdir(parents=True)
+            path=root/'profile/desktop.cfg'
+            if mode=='valid':
+                path.write_text('mouse_threshold1=8\nmouse_threshold2=14\nmouse_acceleration=0\nmouse_spi_speed=5\n')
+            elif mode=='directory':
+                path.mkdir()
+            result=subprocess.run([str(binary),'--mouse-settings',str(root),str(error)],
+                                  capture_output=True,text=True,env=env,timeout=10)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS fx-mouseaccel startup settings',result.stdout)
+            print(result.stdout.strip())
 
     def test_common_shell_links(self):
         binary,env=self.native_desktop_binary()

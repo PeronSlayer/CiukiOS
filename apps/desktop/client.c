@@ -6685,14 +6685,47 @@ int desk_v3_dialog_accept(struct desktop *d)
     if (d->v3_dialog_kind==1) result=d->v3_fault_close ? d->v3_fault_close(d->v3_dialog_pid) : d->terminate ? d->terminate(d->v3_dialog_pid,SIGKILL) : -ENOSYS;
     else if (d->v3_dialog_kind==2) result=d->v3_restart ? d->v3_restart(d,d->v3_dialog_pid,d->v3_restart_flags) : -ENOSYS;
     else if (d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) result=desk_display_retry(d);
+    else if (d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR) desk_hard_error_answer(d,1);   /* fx-peimage round 2: Retry */
     d->v3_dialog_kind=0; d->v3_dialog_pid=0;
     return result;
 }
 #include <ciuki/w32_diagnostics.h>
 #include "fault_text.h"
+void desk_hard_error_answer(struct desktop *d,int retry)
+{
+    if(d->v3_dialog_kind!=DESK_DIALOG_HARD_ERROR)return;
+    int e=d->v3_hard_error ? d->v3_hard_error(d->v3_restart_flags,retry?W32_HARD_ERROR_RETRY:W32_HARD_ERROR_CANCEL) : -ENOSYS;
+    fprintf(stderr,"[desktop] hard-error id=%u response=%s error=%d\n",d->v3_restart_flags,retry?"retry":"cancel",e);
+    d->v3_dialog_kind=0; d->v3_dialog_pid=0;
+}
+/* fx-peimage round 2: the system's "insert the disk" prompt, worded as
+ * Windows words it: NT's {No Disk} / {Wrong Volume} hard errors (MS-ERREF
+ * 0xC0000013 "There is no disk in the drive. Insert a disk into drive %hs.",
+ * 0xC0000012 "The wrong volume is in the drive. Insert volume %hs into drive
+ * %hs."), the caption "<program> - No Disk", and Windows 95's volume
+ * tracking naming the disk by its serial number (KB Q129973). */
+static void hard_error_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
+{
+    char title[96],disk[128],text[320];
+    unsigned drive='A'+f->offset%26,high=f->valid>>16,low=f->valid&0xffffu;
+    int wrong=f->code==W32_HARD_ERROR_WRONG_VOLUME;
+    if(f->module[0]&&f->registers[0])snprintf(disk,sizeof(disk),_("the disk labeled %.33s (serial number %04X-%04X)"),f->module,high,low);
+    else if(f->registers[0])snprintf(disk,sizeof(disk),_("the disk with serial number %04X-%04X"),high,low);
+    else if(f->module[0])snprintf(disk,sizeof(disk),_("the disk labeled %.33s"),f->module);
+    else snprintf(disk,sizeof(disk),"%s",_("the original disk"));
+    if(wrong){
+        snprintf(title,sizeof(title),_("%.40s - Wrong Volume"),f->exe);
+        snprintf(text,sizeof(text),_("The wrong disk is in drive %c:.\nInsert %s into drive %c:, then click Retry."),drive,disk,drive);
+    }else{
+        snprintf(title,sizeof(title),_("%.40s - No Disk"),f->exe);
+        snprintf(text,sizeof(text),_("There is no disk in drive %c:.\nInsert %s into drive %c:, then click Retry."),drive,disk,drive);
+    }
+    desk_shell_notice_dialog(d,title,text,DU_DLG_ICON_WARNING,DESK_DIALOG_HARD_ERROR,f->pid,f->eip,NULL);
+}
 void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
 {
     char text[320], details[640]={0};
+    if(f->kind==W32_REPORT_HARD_ERROR){hard_error_dialog(d,f);return;}
     if(f->kind==W32_REPORT_CRASH){
         snprintf(text,sizeof(text),_("%.63s has performed an illegal operation and will be shut down."),f->exe);
         int n=snprintf(details,sizeof(details),
@@ -6803,7 +6836,14 @@ static void input_state(struct desktop *d, int i, uint32_t request)
     unsigned offset=c->version==DESK_V3_VERSION ? 16 : 4;
     struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
     int appearance=offset==16 && peer->v3_appearance;
-    unsigned values=offset==16 && peer->v3_input_access ? DESK_INPUT_VALUES : DESK_INPUT_LEGACY_VALUES;
+    unsigned values=offset==16 && peer->v3_input_mouse ? DESK_INPUT_VALUES :
+        offset==16 && peer->v3_input_access ? DESK_INPUT_V2_VALUES : DESK_INPUT_LEGACY_VALUES;
+    /* fx-mouseaccel: 37 values plus appearance exceed the 256-byte channel.
+     * Send a complete plain snapshot first, then the existing 34-value parts. */
+    if(appearance && values==DESK_INPUT_VALUES) {
+        peer->v3_appearance=0; input_state(d,i,request); peer->v3_appearance=1;
+        values=DESK_INPUT_V2_VALUES;
+    }
     desk_message(&m,DESK_INPUT_STATE,offset+values*4+8+(appearance ? 8+DESK_APPEARANCE_PART_BYTES : 0));
     if(offset==16) {
         m.data[0]=DESK_V3_VERSION;desk_put32(m.data+4,request);
@@ -7250,6 +7290,11 @@ static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
         }
     for (unsigned k=0;k<count;k++) {
         unsigned key=p->index+k;
+        if(p->flags&1) {
+            if(key==DESK_INPUT_MOUSE_SPEED) d->mouse_registry_dirty|=8u;
+            if(key>=DESK_INPUT_MOUSE_THRESHOLD1 && key<=DESK_INPUT_MOUSE_ACCELERATION)
+                d->mouse_registry_dirty|=1u<<(key-DESK_INPUT_MOUSE_THRESHOLD1);
+        }
         uint64_t bit=UINT64_C(1)<<(key-1);
         if(p->flags&1)d->input_volatile_mask&=~bit;
         else if(!(d->input_volatile_mask&bit)) {
@@ -7479,8 +7524,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(!error && !p.index) {
             anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
             anchor->v3_input_access=!!(p.flags&DESK_INPUT_ACCESS);
+            anchor->v3_input_mouse=!!(p.flags&DESK_INPUT_MOUSE);
         }
         if(!error && p.index>=DESK_INPUT_STICKY)anchor->v3_input_access=1;
+        if(!error && p.index>=DESK_INPUT_MOUSE_THRESHOLD1)anchor->v3_input_mouse=1;
         if(!error)input_state(d,peer,p.request);
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
@@ -7653,8 +7700,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(!error && !p.index) {
             anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
             anchor->v3_input_access=!!(p.flags&DESK_INPUT_ACCESS);
+            anchor->v3_input_mouse=!!(p.flags&DESK_INPUT_MOUSE);
         }
         if(!error && p.index>=DESK_INPUT_STICKY)anchor->v3_input_access=1;
+        if(!error && p.index>=DESK_INPUT_MOUSE_THRESHOLD1)anchor->v3_input_mouse=1;
         if(!error)input_state(d,i,p.request);
         break;
     case DESK_DAMAGE: case DESK_V3_PRESENT: {

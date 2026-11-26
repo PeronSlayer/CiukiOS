@@ -113,7 +113,13 @@ class DisplayDriverTests(unittest.TestCase):
                     for p in (ROOT/'src/kernel/drivers/video').rglob('*.c')
                     if 'xddx' not in p.parts}
         self.assertIn('drivers/video/s3virge/build.py', (ROOT/'scripts'/'build_kernel.py').read_text())
-        self.assertEqual(set(sources), expected)
+        # fx-kmod K1: a family with a module.c is linked as a loadable module (scripts/kmod_build.py MODULES),
+        # not into VMM.ELF: its units are accounted for as module sources.
+        module_sources = {p.relative_to(ROOT/'src/kernel').as_posix()
+                          for m in (ROOT/'src/kernel/drivers/video').rglob('module.c')
+                          for p in m.parent.glob('*.c')}
+        self.assertTrue(module_sources)
+        self.assertEqual(set(sources) | module_sources, expected)
         self.assertEqual(len(sources), len(set(sources)))
         # Recipe units are linked into their recipe's own combined object
         # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.
@@ -121,10 +127,11 @@ class DisplayDriverTests(unittest.TestCase):
         objects = [Path(p).parent.name+'_'+Path(p).stem for p in direct]
         self.assertEqual(len(objects), len(set(objects)))
         registry = (ROOT/'src/kernel/drivers/video/registry.c').read_text()
-        body = re.search(r'const drivers\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]
-        order = re.findall(r'&(\w+)', body)
+        body = re.search(r'entries\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]
+        # fx-kmod K1: built-in entries and stubs (a stub's driver symbol is <id>_driver, in its module's sources).
+        order = [a or b + '_driver' for a, b in re.findall(r'\.builtin=&(\w+)|\.stub_id="(\w+)"', body)]
         entries, owners = {}, {}
-        for path in sources:
+        for path in list(dict.fromkeys([*sources, *sorted(module_sources)])):
             source = ROOT/'src/kernel'/path
             if not re.search(r'const struct display_driver\s+\w+\s*=|S3_ADAPTER\(', source.read_text()):
                 continue
@@ -164,7 +171,11 @@ class DisplayDriverTests(unittest.TestCase):
                   'i740': ['native.c'], 'i810': ['native.c']}
         video = ROOT/'src/kernel/drivers/video'
         registry = (video/'registry.c').read_text()
-        order = re.findall(r'&(\w+)', re.search(r'const drivers\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1])
+        # fx-kmod K1: the table is built-in entries and stubs (a manifest provider named by its id;
+        # its driver symbol is <id>_driver, declared by the family's module.c as well).
+        entries = re.search(r'entries\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]
+        order = [a or b + '_driver' for a, b in re.findall(r'\.builtin=&(\w+)|\.stub_id="(\w+)"', entries)]
+        stubs = re.findall(r'\.stub_id="(\w+)"', entries)
         # fx-folderids: a declaration and every marker file a driver names is a leaf of
         # the SETTINGS folder (system_settings_path places it by its folder ID).
         literal = re.compile(r'"([A-Za-z0-9_-]*(?:%04x)?[A-Za-z0-9_-]*\.cfg)"')
@@ -219,9 +230,8 @@ class DisplayDriverTests(unittest.TestCase):
                     self.assertLess(value, 1 << len(declared[name]), name + ': mask outside declared paths')
                     for i, path in enumerate(declared[name]):
                         if value & (1 << i):
-                            # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*,
-                            # or the Intel owner's accel-intel3d-*).
-                            self.assertTrue(path.startswith(('accel-3d-', 'accel-intel3d-')),
+                            # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*).
+                            self.assertTrue(path.startswith('accel-3d-'),
                                             name + ': recovery exemption must guard only 3D')
                 folder = source.parent.name
                 key = tuple(sorted([folder, *shared.get(folder, [])]))
@@ -245,6 +255,12 @@ class DisplayDriverTests(unittest.TestCase):
             for name in names:
                 if not declared[name]:
                     self.assertIn('display_attempt_marker(', sources, f'{name}: no attempt file and no keyed marker')
+        for stub in stubs:   # the module's declarations are the driver's (KM9 step 11 compares them with the manifest)
+            module = (video/stub/'module.c').read_text()
+            leaves = re.search(r'\.attempt_files\s*=\s*\{([^}]*)\}', module)
+            self.assertEqual(re.findall(r'"([^"]*)"', leaves[1]) if leaves else [], declared[stub + '_driver'], stub)
+            mask = re.search(r'\.attempt_3d_mask\s*=\s*([^,)\s]+)', module)
+            self.assertEqual(int(mask[1], 0) if mask else 0, 0, stub)   # K1: no 3D mask yet
         print(f'Attempt files: {len(order)} registered drivers, {sum(map(len, declared.values()))} declarations PASS')
 
     def run_host(self, sources, extra=(), wrapper=False, arguments=(), functions=()):
@@ -297,7 +313,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/chipshiqv/chipshiqv.c',
             'drivers/video/chipshiqv/hiqv_engine.c',
             'drivers/video/cirrus/driver.c',
-            'drivers/video/cirrus/engine.c',
+            'drivers/video/cirrus/ddx.c',
             'drivers/video/i740/driver.c',
             'drivers/video/i810/driver.c',
             'drivers/video/i810/memory.c',
@@ -347,7 +363,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/tdfx/driver.c',
             'drivers/video/tdfx/ddx.c',
             'drivers/video/trident/driver.c',
-            'drivers/video/trident/engine.c',
+            'drivers/video/trident/ddx.c',
             'drivers/video/unichrome/driver.c',
             'drivers/video/unichrome/engine.c',
             'drivers/video/vmwaresvga/driver.c',

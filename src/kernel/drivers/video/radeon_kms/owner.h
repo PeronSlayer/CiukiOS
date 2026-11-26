@@ -113,6 +113,10 @@ struct radeon_kms_owner_host {
     /* r300_mc_program may relocate VRAM. Update the 2D owner's base before
      * restoring its pitch/offset registers and proving idle. */
     int (*mc_relocated)(void *ctx, unsigned int location);
+    /* Firmware-only register lease after LOST. Must validate independently
+     * of valid(), restore all eight BIOS scratch words and read them back.
+     * Does not grant the module MMIO access. 0 or -errno. */
+    int (*firmware_restore)(void *ctx, const unsigned int scratch[8]);
 };
 /* Round 7: a parked claim with no request for this long, or with a mode
  * change waiting, is released by radeon_kms_owner_poll (radeon2d's

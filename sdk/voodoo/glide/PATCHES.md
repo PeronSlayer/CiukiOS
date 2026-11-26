@@ -1,0 +1,115 @@
+# Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
+
+Source: sezero/glide commit `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`, vendored byte for byte in
+`third_party/glide3x` (hashes in `third_party/glide3x/SHA256SUMS`, provenance in
+`third_party/glide3x/UPSTREAM.json`). No vendored byte differs from upstream.
+
+The CiukiOS Voodoo Graphics (121a:0001) and Voodoo2 (121a:0002) GL modules link Glide3x sst1 and cvg
+as clients of the kernel owner of the board (`docs/design/f7-family-3dfx-voodoo.md`, "fx-voodoo12",
+owner decision 1 of 2026-11-25: a CiukiOS seam in Glide3x's store macros plus a kernel
+verifier/replayer). The listed changes below are unified diffs in `patches/`, applied exactly
+(`patch --fuzz=0`) by `recipe.py` (`PATCHES`, `patched()`) to copies in
+`build/external/glide3x-ciuki/`, which the builds compile instead of the vendored files (the
+convention of `sdk/gallium/build.py` and `third_party/mesa-21.3.9/PATCHES.md`).
+
+## Licence notice (GLIDE General Public License, section 3.2)
+
+Section 3.2(d) of the 3DFX GLIDE Source Code General Public License (`third_party/glide3x/LICENSE`)
+reads: "You must cause the modified files of the Derivative Work to carry prominent notices stating
+that you changed the files and the date of any change." Every patch therefore inserts, as the first
+lines of the modified file, a notice naming the change, its date (2026-11-25) and this list. The
+other conditions of 3.2 are kept: the copyright notices and the licence text stay intact
+(3.2(a)-(c)), the derivative work is under the same licence at no charge (3.2(e)), and the GLIDE
+trademark is not used for it (3.2(f)). The glue files in this directory are CiukiOS code (MIT) that
+calls Glide; they are not modified Glide files.
+
+## Changes to upstream files
+
+| Patch | File | Change | Why |
+| --- | --- | --- | --- |
+| `0001-sst1-store-seam.patch` | `glide3x/sst1/incsrc/sst.h:1042-1047` | Under `CIUKI_GLIDE_SEAM`, `GET`, `GET16`, `SET`, `SET16`, `SETF` become `CIUKI_GLIDE_GET/SET/SETF` (`ciuki_glide_seam.h`): calls into the glue with the lvalue's address and size. Without the define the upstream macros are unchanged. | Glide sst1 writes registers, LFB and texture space of the board directly through these macros (`fxglide.h` `GR_SET`/`GR_GET`, `gtexdl.c`, `glfb.c`); on CiukiOS the board belongs to the kernel, which verifies every store (`voodoo_verify.h`). |
+| `0002-cvg-store-seam.patch` | `glide3x/cvg/incsrc/fxhal.h:110-116` | The same for `GET8`, `GET16`, `GET`, `SET8`, `SET16`, `SET`, `SETF`. | Glide cvg writes its command-FIFO packets (`fxglide.h` `REG_GROUP_*`, `STORE_FIFO*`, `TRI_*`, `FIFO_LINEAR_WRITE_*`, `fifo.c` wrap jump) and reads the read pointer and status through these macros. |
+| `0003-sst1-lfb-window.patch` | `glide3x/sst1/glide3/src/glfb.c` `grLfbLock`, `grLfbUnlock` | `grLfbLock` calls `ciuki_glide_lfb_allowed` before any register write (a refusal returns `FXFALSE`) and `ciuki_glide_lfb_locked` with its result; `grLfbUnlock` calls `ciuki_glide_lfb_unlock`. | `grLfbLock` hands the application `gc->lfb_ptr`, which it reads and writes with plain loads and stores, not through the macros (Mesa's `drivers/glide/fxddspan.c` spans, `fxdd.c`). The glue keeps that pointer's memory equal to the locked buffer (read back through the kernel) and sends the stores made through it as verified LFB records. |
+| `0004-cvg-lfb-window.patch` | `glide3x/cvg/glide3/src/glfb.c` `grLfbLock`, `grLfbUnlock` | The same; the hooks also receive `fifoLfbP` (the command-FIFO path of `grLfbWriteRegion`/`grLfbReadRegion`): its write locks store packets and are ignored, its read lock reads the window. | As 0003. |
+| `0005-g2-sst1-store-seam.patch` (2026-11-26, round 3) | `glide2x/sst1/incsrc/sst.h:1043-1047` | As 0001 on the Glide2x sst1 tree. | Glide 2 API for Glide games (`glide2x.dll`): the same board access. |
+| `0006-g2-cvg-store-seam.patch` (round 3) | `glide2x/cvg/incsrc/fxhal.h:110-116` | As 0002 on the Glide2x cvg tree. | As 0005. |
+| `0007-g2-sst1-lfb-window.patch` (round 3) | `glide2x/sst1/glide/src/glfb.c` `grLfbLock`, `grLfbUnlock` | As 0003. | As 0003. |
+| `0008-g2-cvg-lfb-window.patch` (round 3) | `glide2x/cvg/glide/src/glfb.c` `grLfbLock`, `grLfbUnlock` | As 0004 (with `fifoLfbP`). | As 0003. |
+
+Patches 0005-0008 carry the dated notice of 2026-11-26 (round 3) in the changed copies; the Glide2x files are vendored from
+the same commit (`third_party/glide3x/glide2x`, hashes in `SHA256SUMS`).
+
+The first two patches are the change the fx-voodoo12 contract lists ("Seam, verifier and replayer");
+the LFB window hooks are the route for the one store path that does not use the macros (see "Store
+paths" below).
+
+## Store paths of Glide3x sst1/cvg and how each is routed
+
+| Path (upstream) | sst1 | cvg | Route |
+| --- | --- | --- | --- |
+| Register stores: `GR_SET`/`GR_SETF`/`GR_SET16` (`fxglide.h`) | `SET` to `hw->reg` | `STORE_FIFO*` packet 1/4 into the ring | sst1: RECORDS; cvg: ring → PACKETS |
+| Triangle setup (`gxdraw.c`, `gdraw.c`, `gstrip.c`, `distrip.c`; C setup, `USE_X86` unset) | `GR_SETF` to vertex registers | `TRI_*` packet 3 into the ring | as above |
+| Texture download (`gtexdl.c`, cvg `xtexdl.c`) | `GR_SET` to `tex_ptr` space | `LINEAR_WRITE_*` packet 5 (texture port) | sst1: RECORDS (texture space); cvg: PACKETS |
+| Packer-bug workaround (sst1 `fxglide.h:1243-1290` `PACKER_WORKAROUND`, address from `disst.c:124-126`) | `GR_SET` of 0 to texture space with TMU select 3, LOD 1 (no TMU decodes it) | none | RECORDS; the verifier accepts exactly this select-3 texture store (`voodoo_verify.c` `check_tex`) |
+| Swap-pending bookkeeping (cvg `gglide.c:1019-1031`) | — | a "naked" `SET(hw->swapbufferCMD)` beside the FIFO packet, so that status counts the pending swap | absorbed by the glue (it answers status with no swap pending); the swap is the packet |
+| Command-FIFO wrap (cvg `fifo.c` `_FifoMakeRoom`) | — | `SET` of the jump header at the ring end | consumed by the kernel verifier (Glide's final local jump); the next read of `cmdFifoReadPtr` answers the jump's position, then the ring start (`fifo.c:574-620` counts a lap only when the pointer moves backwards) |
+| `grLfbWriteRegion` (`glfb.c`) | `GR_SET`/`GR_SET16` through the lock pointer | packet 5 (3D LFB) with `fifoLfbP` | sst1: exact LFB records from the seam; cvg: PACKETS |
+| `grLfbLock` pointer, application stores (`fxddspan.c`, `fxdd.c`) | plain stores | plain stores | LFB window comparison → LFB RECORDS (0003/0004) |
+| `grLfbLock` pointer, loads, and `grLfbReadRegion` (`glfb.c`, raw loads; cvg's read lock under `fifoLfbP` too) | plain loads | plain loads | window filled by `CM_VOODOO_READ_BUFFER` |
+| Register loads `GR_GET`/`GET` (status, `vRetrace`, `hvRetrace`, `cmdFifoReadPtr`, `cmdFifoDepth`, `cmdFifoHoles`, statistics counters) | `GET` | `GET` | answered by the glue (`glue.c` `register_load`) |
+| Splash and shameless plug (`gsplash.c`, `gbanner.c`) | the paths above | the paths above | as above (`FX_GLIDE_NO_SPLASH` set in the host tests) |
+| Init library stores (`sst1/init`, `cvg/init`: `ISET`/`IGET`, PCI configuration) | not compiled | not compiled | the kernel owner's sequences, reached by `QUERY`/`OPEN`/`RELAY`/`GAMMA`/`IDLE`/`CLOSE` (`init_sst1.c`, `init_cvg.c`) |
+
+Every other access to the board window faults: the module reserves the 16 MiB window with only the
+cvg ring (2-4 MiB) and the LFB window (4-6 MiB) accessible (`glue.h`), and the host tests map it
+that way.
+
+## Build-time adaptations (outside the vendored bytes)
+
+- `recipe.py`: the object lists and `CDEFS` of both `Makefile.linux` (cross-checked by `check()`),
+  `-D__linux__` on every target (as the h5 recipe), `CIUKI_GLIDE_SEAM` and `CIUKI_GLIDE_<CHIP>`.
+- `generated/<chip>/fxinline.h`: the header `fxgasm -inline` prints, as offsetof/sizeof
+  expressions.
+- `platform.h`: force-included; removes `_MSC_VER` and defines `__unix__` so the PE build keeps
+  Glide's cdecl gcc paths (as `sdk/mesa/drivers/tdfx/glide_platform.h`).
+- Not compiled: `sst1/init/{init,vgdrvr}.c`, `sst1/init/initvg/*.c`, `cvg/init/*.c` except
+  `gdebug.c`, `swlibs/newpci/pcilib/*.c` (replaced by `init_sst1.c`, `init_cvg.c`).
+
+## Round 3 (2026-11-26): every LFB lock type, Glide2x, the game DLLs
+
+- **LFB locks** (`glue.c`, "write-lock baselines"): every lock Glide accepts is reproduced through the window copy path.
+  A write lock's window starts as a baseline; the units that differ from it are sent as LFB records with the lock's
+  `lfbMode`, so the board converts them as it converts the application's stores. Raw stores: the baseline is the store
+  the board turns into the pixel it holds (exact for 565, 888, 8888, the depth halves and ZA16; for 555/1555 colours a
+  pixel whose 6-bit green has unequal top and bottom bits has no such store, and the nearest one is used: an
+  application store of exactly that value is not sent and the pixel stays one green step away). Pixel-pipeline stores:
+  per-lock pseudo-random sentinels (a written unit equal to its sentinel is missed: 2^-16 per pixel for 16-bit formats,
+  2^-32 for 32-bit formats), or the chroma key when keying is on and the format can express it (exact: such a store
+  fails the chroma test). The only refusal: a second lock held at the same time on another buffer or origin (Glide
+  gives both the same pointer). The verifier (`voodoo_verify.c` `check_lfb`) refuses LFB stores that would reach the
+  aux buffer when the session has none (depth formats, alpha with alpha planes, pipeline `ZAWRMASK`) and pipeline
+  stores with an fbzMode draw buffer other than front/back.
+- **Glide2x builds** (`recipe.py` chips `g2-sst1`, `g2-cvg`): the upstream `Makefile.linux` objects and `CDEFS`
+  (USE_X86 unset), the same glue; `init_sst1.c` supplies Glide2x sst1's `cpudtect.asm` routines (`_cpu_detect_asm`,
+  `single/double_precision_asm`) in C, `init_cvg.c` the `pciLinearRangeSetPermission` that Glide2x cvg's `grHints`
+  calls, and the Glide2x `sst1InitCmdFifo` prototype.
+- **Game DLLs** (`dll.py`, `dll.c`, `front.c`, `pe_crt.c`, `platform_dll.h`): `glide3x-voodoo1.dll`,
+  `glide3x-voodoo2.dll`, `glide2x-voodoo1.dll`, `glide2x-voodoo2.dll` (FX_CALL `__stdcall`, the API exported under the
+  decorated names MSVC gives 3dfx's `Makefile.win32` builds, e.g. `_grDrawTriangle@12`), and the front DLLs
+  `glide3x.dll`/`glide2x.dll` that load the build of the board `CM_VOODOO_QUERY` names at the first call.
+- **Environment** (`glue.c` `cm_voodoo_glide_getenv`, `init_cvg.c`): cvg's `sst1InitGetenv` order (environment, then
+  `HKLM\Software\3Dfx Interactive\Voodoo2\Glide`, then `...\Voodoo2`; `parse.c:1100-1145`), the refresh
+  selection of `sst1InitFindVideoTimingStruct` with `SSTV2_SCREENREZ`, `SSTV2_SCREENREFRESH` and `SSTV2_REFRESH_<res>`
+  (`video.c:1021-1245`) before the OPEN, and `SSTV2_*GAMMA` through the same order. Voodoo Graphics' init library has
+  no registry path; its glue stays environment-only.
+- **Window copy** (round 4, 2026-11-26; `window.c`, `window.h`, `dll.c`, `dll.py`; no upstream file changed): a
+  session the kernel runs without the pass-through relay (refused at `grSstWinOpen`, revoked by the desktop, or
+  released by the program) has each frame copied into the game's window after `grBufferSwap`: the front buffer
+  through `CM_VOODOO_READ_BUFFER`, widened from RGB565 as Mesa's `xm_api.c` `FXgetImage`, stretched over the client
+  area with gdi32 `StretchDIBits`. The per-chip DLLs export `grSstWinOpen`, `grBufferSwap` and `grSstWinClose` as
+  module-definition aliases of `cg_window_*` wrappers that call Glide's own function (`dll.py` `WRAPPED`); a NULL
+  `hWnd` is the active window, as Glide defines it (`glide3x/sst1/init/init.c:416-419`, `glide3x/h5/glide3/src/
+  gsst.c:1449`). The relay is asked for again when the window is activated and the program's own last request was
+  the board's output (Windows 9x: `grSstControl(GR_CONTROL_ACTIVATE)` / `grEnable(GR_PASSTHRU)` on activation). The
+  glue's `cm_voodoo_glide_flush` now also refreshes the relay state (`CM_VOODOO_QUERY`), so the OpenGL modules see a
+  revoke too.

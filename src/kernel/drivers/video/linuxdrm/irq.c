@@ -22,8 +22,10 @@
  * runs (nouveau_vieux's polled pattern, V/nv2d/mesa/port.c).
  *
  * One action per device (one INTx line per function). A threaded
- * handler's thread_fn runs as a work item (thread context, deferred
- * points), after its primary handler answered IRQ_WAKE_THREAD. */
+ * handler's thread_fn runs in thread context after IRQ_WAKE_THREAD. The
+ * kernel queues a real worker under the DRM reservation and holds the
+ * shared level line; a client already waiting under that reservation may
+ * drain the same work at its wait step, avoiding a reservation deadlock. */
 #include "port.h"
 #include <linux/list.h>
 
@@ -38,6 +40,7 @@ struct ldrm_irq_action {
     uint32_t mode;               /* LINUXDRM_IRQ_* */
     unsigned int disabled;       /* disable_irq depth */
     int freed;                   /* free_irq ran: never dispatched again */
+    int thread_pending, thread_result;
     int detach_pending;          /* the platform refused the detach: retry */
     struct work_struct thread_work;
     uint64_t interrupts, handled, polled;
@@ -106,8 +109,15 @@ int ldrm_irq_frame(struct linuxdrm_device *dev, int (*fn)(void *), void *arg)
 static void thread_work_fn(struct work_struct *w)
 {
     struct ldrm_irq_action *a = container_of(w, struct ldrm_irq_action, thread_work);
+    if (!a->thread_pending) return;
+    a->thread_result = 0;
     if (a->used && !a->freed && !a->disabled && a->device && !a->device->quarantined &&
-        !a->device->owner_lost && a->thread_fn) a->thread_fn((int)a->irq, a->dev_id);
+        !a->device->owner_lost && a->thread_fn)
+        a->thread_result = a->thread_fn((int)a->irq, a->dev_id) != IRQ_NONE;
+    a->thread_pending = 0;
+    const struct linuxdrm_platform *p = ldrm.platform;
+    if (a->mode == LINUXDRM_IRQ_INTERRUPT && p->irq_thread_complete)
+        p->irq_thread_complete(p->ctx, a->irq, a->thread_result);
 }
 
 static int run_handler(void *arg)
@@ -115,8 +125,19 @@ static int run_handler(void *arg)
     struct ldrm_irq_action *a = arg;
     irqreturn_t r = a->handler((int)a->irq, a->dev_id);
     if (r & IRQ_WAKE_THREAD) {
-        if (a->thread_fn) ldrm_queue_work(system_wq, &a->thread_work);
-        else WARN(1, "IRQ_WAKE_THREAD without a thread function");
+        if (a->thread_fn && !a->thread_pending) {
+            a->thread_pending = 1;
+            ldrm_queue_work(system_wq, &a->thread_work);
+            const struct linuxdrm_platform *p = ldrm.platform;
+            if (a->mode == LINUXDRM_IRQ_INTERRUPT && p->irq_thread_queue &&
+                p->irq_thread_queue(p->ctx, a->irq)) {
+                /* No worker/line hold: never let a level source storm. */
+                a->disabled++;
+                ldrm_cancel_work(&a->thread_work);
+                ldrm_record("[linuxdrm] irq %u: thread wake refused", a->irq);
+            }
+        }
+        else if (!a->thread_fn) WARN(1, "IRQ_WAKE_THREAD without a thread function");
     }
     return r != IRQ_NONE;
 }
@@ -140,6 +161,30 @@ int linuxdrm_irq(struct linuxdrm_device *dev)
     int r = ldrm_irq_frame(dev, run_handler, a);
     if (r > 0) { a->handled++; return 1; }
     return 0;
+}
+
+/* Real kernel worker entry, under the same reservation as client calls.
+ * Deferred work may already have drained in a client's fence-wait step;
+ * the queued wake then does nothing. This avoids waiting for a worker
+ * blocked on the very reservation held by the fence waiter. */
+static int run_thread(void *arg)
+{
+    struct ldrm_irq_action *a = arg;
+    ldrm_cancel_work(&a->thread_work);
+    thread_work_fn(&a->thread_work);
+    return a->thread_result;
+}
+int linuxdrm_irq_thread(struct linuxdrm_device *dev)
+{
+    if (!ldrm.initialised || !dev || (dev != ldrm.bound && dev != ldrm.binding) ||
+        !action.used || action.device != dev || !action.thread_pending) return 0;
+    struct ldrm_frame f;
+    int ret = ldrm_enter(&f, dev);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ret = run_thread(&action);
+    ldrm_leave(&f);
+    return ret;
 }
 
 /* At a wait step: a polled handler runs (unless the thread already masked
@@ -222,6 +267,9 @@ const void *ldrm_free_irq(unsigned int irq, void *dev_id)
     /* From here the handler is never entered again (the module may free
      * its state as soon as free_irq returns; Linux's free_irq cannot fail). */
     a->freed = 1;
+    if (a->thread_pending && a->mode == LINUXDRM_IRQ_INTERRUPT && p->irq_thread_complete)
+        p->irq_thread_complete(p->ctx, irq, 0);
+    a->thread_pending = 0;
     ldrm_cancel_work(&a->thread_work);
     if (a->mode == LINUXDRM_IRQ_INTERRUPT && p->irq_detach && p->irq_detach(p->ctx, irq)) {
         a->detach_pending = 1;

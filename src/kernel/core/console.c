@@ -13,6 +13,8 @@
 #include <ciuki/splash.h>
 #include <ciuki/biosvm.h>
 #include <ciuki/abi.h> /* fx-sessionr3: EIO */
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 
 extern const uint8_t font_cfn_latin1[];    /* A0h-FFh, 96 widths + rows */
 extern const uint8_t font_cfn_regular[];   /* 95 widths + 95 * 16 rows (u16 LE) */
@@ -26,7 +28,8 @@ extern const uint8_t font_cfn_regular[];   /* 95 widths + 95 * 16 rows (u16 LE) 
  * preempt 6; localfault 7; syslife 2 + 12 buffers + 1 summary + 100 cycles
  * + 1 ledger = 116; fpu 5. Total 472 * ceil(240/80) = 1416 lines.
  * 1536 leaves 120 lines for boot/selector logs and margin. The history
- * uses 1536*161 = 247296 bytes; all console static storage is < 256 KiB. */
+ * uses 1536*161 = 247296 bytes in permanent NORMAL pages after the
+ * final map. The first 32 lines have static early backing. */
 #define HIST_LINES 1536
 
 enum { CON_NONE, CON_TEXT, CON_LFB };
@@ -37,8 +40,22 @@ static uint32_t pitch, bpp, width, height;
 static uint32_t fg = 0xE8E8E8, bg = 0x10243C;
 
 /* line history for paging */
-static char hist[HIST_LINES][MAX_COLS + 1];
+static char early_hist[32][MAX_COLS + 1];
+static char (*hist)[MAX_COLS + 1] = early_hist;
+static unsigned hist_capacity = 32;
 static unsigned hist_head, hist_count;
+int console_history_reserve(void)
+{
+    if (hist != early_hist) return 0;
+    char (*storage)[MAX_COLS + 1] = kpages_alloc(HIST_LINES * sizeof(*hist));
+    if (!storage) return -ENOMEM;
+    for (unsigned i = 0; i < hist_count; i++)
+        memcpy(storage[i], hist[(hist_head + hist_capacity - hist_count + i) % hist_capacity], sizeof(*hist));
+    hist = storage;
+    hist_head = hist_count;
+    hist_capacity = HIST_LINES;
+    return 0;
+}
 static char linebuf[MAX_COLS + 1];
 static unsigned linelen;
 static bool draw_enabled;
@@ -715,8 +732,8 @@ static void commit_line(void)
 {
     linebuf[linelen] = 0;
     memcpy(hist[hist_head], linebuf, linelen + 1);
-    hist_head = (hist_head + 1) % HIST_LINES;
-    if (hist_count < HIST_LINES)
+    hist_head = (hist_head + 1) % hist_capacity;
+    if (hist_count < hist_capacity)
         hist_count++;
     linelen = 0;
     committed++;
@@ -928,7 +945,7 @@ static void repaint(void)
         }
         char row[MAX_COLS + 1];
         f = irq_save();
-        if (r < n) memcpy(row, hist[(head + HIST_LINES - n + r) % HIST_LINES], sizeof(row));
+        if (r < n) memcpy(row, hist[(head + hist_capacity - n + r) % hist_capacity], sizeof(row));
         else if (r == n) memcpy(row, tail, sizeof(row));
         else row[0] = 0;
         irq_restore(f);
@@ -998,7 +1015,7 @@ void console_service(void)
             } else {
                 uint32_t f = irq_save();
                 if (paint.row < paint.count)
-                    memcpy(paint.line, hist[(paint.head + HIST_LINES - paint.count + paint.row) % HIST_LINES], sizeof(paint.line));
+                    memcpy(paint.line, hist[(paint.head + hist_capacity - paint.count + paint.row) % hist_capacity], sizeof(paint.line));
                 else if (paint.row == paint.count) memcpy(paint.line, paint.tail, sizeof(paint.line));
                 else paint.line[0] = 0;
                 irq_restore(f);
@@ -1121,7 +1138,7 @@ void console_show_page(unsigned page, const char *header)
     if (con_kind == CON_NONE)
         return;
     unsigned per = rows - 1;
-    unsigned first = (hist_head + HIST_LINES - hist_count) % HIST_LINES;
+    unsigned first = (hist_head + hist_capacity - hist_count) % hist_capacity;
     uint32_t flags = line_begin_as(true);
     unsigned c = 0;
     for (; c < cols && header[c]; c++)
@@ -1132,7 +1149,7 @@ void console_show_page(unsigned page, const char *header)
     for (unsigned r = 0; r < per; r++) {
         flags = line_begin_as(true);
         unsigned li = page * per + r;
-        const char *s = li < hist_count ? hist[(first + li) % HIST_LINES] : "";
+        const char *s = li < hist_count ? hist[(first + li) % hist_capacity] : "";
         unsigned k = 0;
         for (; k < cols && s[k]; k++)
             draw_cell(k, r + 1, s[k]);

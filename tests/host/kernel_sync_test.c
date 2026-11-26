@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* T0: production F1 services with fake scheduler and PIC boundaries.
  * Build: scripts/test/host_kernel_tests.sh (ASan/UBSan).
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -915,7 +916,7 @@ static void fake_irq(unsigned irq)
     flags = 0;
     eoi_pending = true;
     handlers[irq](&tf);
-    CHECK(masked[irq] == (chains[irq].stats.deferred || chains[irq].stats.quarantined));
+    CHECK(masked[irq] == (chains[irq].stats.deferred || chains[irq].stats.quarantined || chain_threads_pending(&chains[irq])));
     eois++;
     eoi_pending = false;
     flags = 0x200;
@@ -1379,6 +1380,38 @@ static void test_takeover(void)
     puts("PASS f3-43 registry: idle-authorized exact port/MMIO takeover only, unsafe/unoffered/foreign/stale rejected, fresh generation and live counters");
 }
 
+static bool thread_member(unsigned irq, const char *owner)
+{
+    CHECK(irq == 12 && !flags && eoi_pending);
+    uint32_t token = !strcmp(owner, "thread-a") ? 41u : 42u;
+    CHECK(irq_chain_thread_hold(irq, owner, token));
+    return false; /* recognition is deferred, not a spurious pass */
+}
+static void test_threaded_line(void)
+{
+    int a = registry_claim(RES_IRQ,12,13,"thread-a",true);
+    int b = registry_claim(RES_IRQ,12,13,"thread-b",true);
+    CHECK(a >= 0 && b >= 0);
+    CHECK(!registry_activate(a,registry_get(a)->generation) && !registry_activate(b,registry_get(b)->generation));
+    CHECK(!irq_chain_add(12,thread_member,"thread-a") && !irq_chain_add(12,thread_member,"thread-b"));
+    CHECK(!irq_chain_thread_hold(12,"thread-a",1)); /* outside callback */
+    unsigned before = unmasks;
+    fake_irq(12);
+    CHECK(masked[12] && !chains[12].stats.deferred && chains[12].stats.pending_passes);
+    CHECK(!irq_chain_thread_complete(12,"thread-a",99,true) && masked[12]);
+    CHECK(irq_chain_thread_complete(12,"thread-a",41,true) && masked[12]);
+    CHECK(irq_chain_thread_complete(12,"thread-b",42,true) && !masked[12] && unmasks==before+1);
+    CHECK(!irq_chain_thread_complete(12,"thread-b",42,true));
+    fake_irq(12);
+    CHECK(masked[12]);
+    CHECK(!irq_chain_remove(12,thread_member,"thread-a") && masked[12]);
+    release_active(a);
+    CHECK(irq_chain_thread_complete(12,"thread-b",42,false) && !masked[12]);
+    CHECK(!irq_chain_thread_complete(12,"thread-a",41,true)); /* removed lifetime */
+    CHECK(!irq_chain_remove(12,thread_member,"thread-b")); release_active(b);
+    puts("shared threaded level IRQ: hold before EOI, two peers, last completion rearms once, stale tokens and removal PASS");
+}
+
 int main(void)
 {
     memset(masked, true, sizeof(masked));
@@ -1398,6 +1431,7 @@ int main(void)
     test_irq_notification();
     test_audio_irq_wake();
     test_irq_chain();
+    test_threaded_line();
     test_three_shared_devices();
     test_async_irq();
     test_claimed_fatal_quarantine();

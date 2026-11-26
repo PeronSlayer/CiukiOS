@@ -57,6 +57,11 @@ struct radeon_mesa_owner {
      * (CRTC_OFFSET 0 and CRTC_OFFSET_CNTL as qualified, CRTC2's as read). */
     int (*flip_layout)(void *, struct radeon_mesa_config *);
     int (*scanout_home)(void *);
+    /* fx-legacydrm round 6 (lead decision R5-6; L.12.1), optional: inside
+     * the client's section after a flipping client's request, the VRAM
+     * offset of the plane its last queued flip shows and that flip's frame
+     * age (radeon_mesa_shown); offset 0 after the close's flip cleanup. */
+    void (*shown)(void *, uint32_t offset, uint32_t frame);
 };
 extern const struct drm_driver radeon_mesa_drm_driver;
 int radeon_mesa_owner_prepare(uint32_t) __attribute__((weak));

@@ -65,11 +65,11 @@ int vmware_port_mode_valid(uint16_t device, const struct xddx_layout *l, const s
     return xddx_default_mode(m, 1, 400000000, 0x7fffffff, 0x7fffffff) ? 0 : -EINVAL_;
 }
 
-/* xddx.h link-time hook: the Display subsection of an explicit mode names
+/* xddx.h port hook (display_modes): the Display subsection of an explicit mode names
  * it, so that it heads pScrn->modes and VMWAREPreInit takes its size as the
  * virtual size. An attached screen names nothing: vmwareAddDefaultMode adds
  * the driver's own default mode name. */
-char **xddx_display_modes(const struct xddx_layout *l, const struct xddx_mode *m)
+static char **display_modes(const struct xddx_layout *l, const struct xddx_mode *m)
 {
     if (keep || !m) return NULL;
     snprintf(mode_name, sizeof(mode_name), "%ux%u", m->width, m->height);
@@ -92,14 +92,14 @@ static VMWAREPtr device_record(void)
     return NULL;
 }
 static uint32_t selected = ~0u; /* the last index the driver wrote */
-bool xddx_wait_keep(unsigned long port, unsigned width, uint32_t value)
+static bool wait_keep(unsigned long port, unsigned width, uint32_t value)
 {
     VMWAREPtr v = device_record();
     if (!v || width != 32 || port != v->indexReg) return false;
     selected = value;
     return value == SVGA_REG_BUSY;
 }
-const struct xddx_wait *xddx_wait_port(unsigned long port, unsigned width)
+static const struct xddx_wait *wait_port(unsigned long port, unsigned width)
 {
     VMWAREPtr v = device_record();
     return v && width == 32 && port == v->valueReg && selected == SVGA_REG_BUSY ? &busy_wait : NULL;
@@ -139,8 +139,12 @@ static void generation_end(ScrnInfoPtr scrn, bool failed_start)
 }
 /* The rows the presenter's frame occupies. */
 static int last_row(ScrnInfoPtr scrn) { return scrn->virtualY - 1; }
+/* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
+ * one X server for every port, so they are registered, not link-time). */
+static const struct xddx_hooks hooks = {.display_modes = display_modes, .wait_keep = wait_keep,
+    .wait_port = wait_port};
 static const struct xddx_driver driver = {
-    &vmware, NULL, 0, vmware_port_mode_valid, generation_end, last_row, kept_hook
+    &vmware, NULL, 0, vmware_port_mode_valid, generation_end, last_row, kept_hook, &hooks
 };
 
 int vmware_port_open(const struct xddx_pci *pci, const struct xddx_services *sv, const struct xddx_option *options,

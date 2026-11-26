@@ -29,19 +29,28 @@ static int target(struct st_app *a, char *result, size_t cap)
 /* Saves HARDWARE.TXT (Setup's own report: disks, partitions, verdict) and,
  * when the rescue page received the f9-07 report, CIUKIREP.TXT next to it, the
  * file name the f9-07 program and its documentation use. Both are kept
- * because they answer different questions; neither replaces the other. */
+ * because they answer different questions; neither replaces the other.
+ * fx-testerlogs round 4 (lead item): both go through the same privacy
+ * filter as CIUKILOG.ZIP (volume labels, names, addresses replaced; the
+ * installed system's names and this computer's hardware strings known). */
+static int filtered_report(struct st_app *a, const char *text, size_t n, char **out, size_t *length);
 int st_save_report(struct st_app *a, char *result, size_t cap)
 {
     int i=target(a,result,cap); if(i<0)return -1;
     char path[32]; snprintf(path,sizeof(path),"%c:\\HARDWARE.TXT",a->volumes[i].letter);
-    int r=a->h.write_file(a->h.ctx,path,a->report,a->report_length);
+    char *clean=NULL; size_t clean_n=0;
+    int r=filtered_report(a,a->report,a->report_length,&clean,&clean_n);
+    if(!r) r=a->h.write_file(a->h.ctx,path,clean,clean_n);
+    free(clean); clean=NULL;
     int second=0;
     if(!r && a->link_text && a->link_length){
         snprintf(path,sizeof(path),"%c:\\CIUKIREP.TXT",a->volumes[i].letter);
-        r=a->h.write_file(a->h.ctx,path,a->link_text,a->link_length);
+        r=filtered_report(a,a->link_text,a->link_length,&clean,&clean_n);
+        if(!r) r=a->h.write_file(a->h.ctx,path,clean,clean_n);
+        free(clean);
         second=1;
     }
-    st_record(a,"[rescue] action=hardware_export result=%s files=%d",r?"failed":"ok",a->link_text&&a->link_length?2:1);
+    st_record(a,"[rescue] action=hardware_export result=%s files=%d filtered=1",r?"failed":"ok",a->link_text&&a->link_length?2:1);
     if(r) snprintf(result,cap,second?_("HARDWARE.TXT was saved but CIUKIREP.TXT could not be (error %d)."):_("Cannot save the hardware report (error %d)."),-r);
     else if(a->link_text&&a->link_length) snprintf(result,cap,_("Hardware report saved to %c:\\CIUKIREP.TXT and %c:\\HARDWARE.TXT."),a->volumes[i].letter,a->volumes[i].letter);
     else snprintf(result,cap,_("Hardware report saved to %c:\\HARDWARE.TXT."),a->volumes[i].letter);
@@ -237,6 +246,28 @@ static void rescue_sources(struct rescue_io *r)
     }
     if (r->leaves_over) { char note[40]; snprintf(note,sizeof(note),"%d more files not listed",r->leaves_over); fail(r,"LOGS/","dir:log:",0,note); } /* l10n-ignore: MANIFEST.TXT is English */
 }
+/* Round 4 (review-testerlogs-3 finding 8): the installed layout. Only an
+ * absent folder (-ENOENT) rules a layout out: a native LOGS folder that
+ * cannot be listed (-EIO) is still the native layout, its error recorded
+ * by rescue_sources and its files read by name; neither LOGS folder
+ * present: the CiukiOS system folder decides, and the manifest says so. */
+static int layout(struct rescue_io *r)
+{
+    char path[64];
+    snprintf(path,sizeof(path),"%c:\\CiukiOS\\System\\Logs",r->letter);
+    int n=list(r,path,r->names,128);
+    st_record(r->a,"[rescue] collect layout native_logs=%d",n);
+    if (n!=-ENOENT) return 1;
+    snprintf(path,sizeof(path),"%c:\\SYSTEM\\LOGS",r->letter);
+    int m=list(r,path,r->names,128);
+    st_record(r->a,"[rescue] collect layout legacy_logs=%d",m);
+    if (m>=0 || m==-EOVERFLOW) return 0;
+    if (m!=-ENOENT) { fail(r,"LOGS/","dir:layout",m,"legacy LOGS folder not listed"); return 0; } /* l10n-ignore: MANIFEST.TXT is English */
+    snprintf(path,sizeof(path),"%c:\\CiukiOS\\System",r->letter);
+    int k=list(r,path,r->names,128);
+    fail(r,"LOGS/","dir:layout",-ENOENT,k==-ENOENT ? "no LOGS folder (legacy layout)" : "no LOGS folder (native layout)"); /* l10n-ignore: MANIFEST.TXT is English */
+    return k!=-ENOENT;
+}
 static int system_part(const struct st_app *a, int *disk, int *part)
 {
     for (int d=0;d<a->disk_count;d++) if (a->disks[d].present && !a->disks[d].slot && !a->disks[d].unit)
@@ -324,6 +355,47 @@ static void rescue_identity(struct rescue_io *r, struct hr_identity *id)
     if (a->display_ok) { protect(id,a->display.oem,sizeof(a->display.oem)); protect(id,a->display.vendor,sizeof(a->display.vendor)); protect(id,a->display.product,sizeof(a->display.product)); }
     r->cached[0]=0;   /* the cache buffer was used */
 }
+/* fx-testerlogs round 4 (lead item): Setup's "Save report to USB" through the
+ * collection's filter, with the names of the installed system (its profiles
+ * and sharing settings) and this computer's hardware strings known, as
+ * st_rescue_prepare builds them. A volume label, a name or an address in
+ * the report is replaced like in CIUKILOG.ZIP. */
+static int filtered_report(struct st_app *a, const char *text, size_t n, char **out, size_t *length)
+{
+    *out=NULL; *length=0;
+    struct rescue_io *r=calloc(1,sizeof(*r));
+    struct hr_identity *id=calloc(1,sizeof(*id));
+    size_t cap=n*4u+4096u;
+    char *clean=malloc(cap);
+    int e=0;
+    if (r) { r->cache=malloc(RESCUE_FILE_MAX); r->names=calloc(128,sizeof(*r->names)); }
+    if (!r || !id || !clean || !r->cache || !r->names) e=-ENOMEM;
+    else {
+        int d=0, part=0;
+        r->a=a; r->letter=(char)system_part(a,&d,&part);
+        if (r->letter) {
+            r->native=layout(r);
+            char path[64];
+            for (int k=0;k<2;k++) {
+                snprintf(path,sizeof(path),"%c:\\%s",r->letter,profile_roots[k]);
+                int m=list(r,path,r->names,64);
+                for (int i=0;i<m && r->profile_count<RESCUE_PROFILES;i++) {
+                    r->profiles[r->profile_count].root=(uint8_t)k;
+                    snprintf(r->profiles[r->profile_count].name,64,"%s",r->names[i]);
+                    r->profile_count++;
+                }
+            }
+        }
+        rescue_identity(r,id);
+        size_t written=0;
+        int s=hr_scrub_text(id,text ? text : "",text ? n : 0,clean,cap,&written,NULL);
+        if (s && s!=-EFBIG) e=s;
+        else { *out=clean; *length=written; clean=NULL; }
+    }
+    if (r) { free(r->cache); free(r->names); }
+    free(r); free(id); free(clean);
+    return e;
+}
 /* Round 3 (P2-11): the Hardware Report the f9-07 program produces on this
  * computer (report_link.h), generated by the collection itself; shared with
  * the page's Hardware report button (app.c). 0 with a->link_text and
@@ -391,8 +463,7 @@ int st_rescue_prepare(struct st_app *a, struct st_rescue_job **out, char *result
     j->usb=a->volumes[i].letter;
     r->a=a; r->letter=(char)system_part(a,&d,&part);
     if (!r->letter) { snprintf(result,cap,_("No installed CiukiOS disk was found: nothing to collect.")); e=-ENOENT; goto fail; }
-    char path[64]; snprintf(path,sizeof(path),"%c:\\CiukiOS\\System\\Logs",r->letter);
-    r->native=list(r,path,r->names,128)>=0;
+    r->native=layout(r);
     rescue_sources(r);
     /* Round 3 (P2-11): the Hardware Report of this computer, generated now. */
     char reason[ST_LINK_REASON];
@@ -428,6 +499,12 @@ uint64_t st_rescue_estimate(const struct st_rescue_job *j, uint64_t *upper)
     return j ? j->plan->estimate : 0;
 }
 char st_rescue_drive(const struct st_rescue_job *j) { return j ? j->usb : 0; }
+struct write_ctx { const struct hr_bundle_progress *progress; unsigned items; };
+static void write_step(void *ctx, uint64_t done, uint64_t total)
+{
+    const struct write_ctx *w=ctx;
+    if (w->progress && w->progress->step) w->progress->step(w->progress->ctx,w->items,w->items,done,total);
+}
 /* Step 2: writes the archive (progress and Cancel through `progress`, which
  * may be NULL) and publishes it on the USB volume only when complete. */
 int st_rescue_run(struct st_app *a, struct st_rescue_job *j, const struct hr_bundle_progress *progress, char *result, size_t cap)
@@ -445,15 +522,21 @@ int st_rescue_run(struct st_app *a, struct st_rescue_job *j, const struct hr_bun
     int e=hr_bundle_write(j->plan,&j->io,j->id,extras,4,&zs,a->h.realtime ? a->h.realtime(a->h.ctx) : 0,progress,&res);
     /* Cancel pressed after the last entry: still nothing published. */
     if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
+    int attempted=!e;
     if (!e) {
         char to[32]; snprintf(to,sizeof(to),"%c:\\%s",j->usb,HR_BUNDLE_FILE);
-        e=a->h.publish_file(a->h.ctx,to,sink.p,sink.n);
+        /* Round 4 (review-testerlogs-3 finding 11): the USB writing reports
+         * its progress (item == items: the saving phase) and Cancel stops it. */
+        struct write_ctx w={progress,j->plan->count};
+        struct st_write_progress wp={&w,write_step,progress ? progress->cancel : NULL};
+        e=a->h.publish_file(a->h.ctx,to,sink.p,sink.n,&wp);
         unsigned left=res.missing+res.failed+res.partial;
         if (e) snprintf(result,cap,_("Cannot save %s on the USB drive (error %d)."),to,-e);
         else if (left) snprintf(result,cap,_("Logs collected in %s (%u KB); %u parts could not be read, see MANIFEST.TXT."),to,(unsigned)((sink.n+1023)/1024),left);
-        else snprintf(result,cap,_("Logs collected in %s (%u KB). Send this file to the CiukiOS team."),to,(unsigned)((sink.n+1023)/1024));
-    } else if (e==-ECANCELED) snprintf(result,cap,_("Collection cancelled: nothing was saved on the USB drive."));
-    else snprintf(result,cap,e==-EFBIG ? _("The logs are too large for the rescue console (error %d).") : _("Collecting the logs failed (error %d)."),-e);
+        else snprintf(result,cap,_("Logs collected in %s (%u KB)."),to,(unsigned)((sink.n+1023)/1024));
+    }
+    if (e==-ECANCELED) snprintf(result,cap,_("Collection cancelled: nothing was saved on the USB drive."));
+    else if (e && !attempted) snprintf(result,cap,e==-EFBIG ? _("The logs are too large for the rescue console (error %d).") : _("Collecting the logs failed (error %d)."),-e);
     free(sink.p);
     st_record(a,"[rescue] action=collect_logs result=%s error=%d",e ? (e==-ECANCELED ? "cancelled" : "failed") : "ok",e);
     return e;

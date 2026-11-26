@@ -40,9 +40,13 @@ answers.
 | CiukiOS i686 profiles (`ciuki-i686`, `pe`): one decision per meson configure probe, CiukiOS defines (`DETECT_OS_UNIX=1`), flags removed/replaced, units replaced (`src/util/os_misc.c` → `platform/os_misc.c`) or excluded (PE: `src/gallium/auxiliary/util/u_network.c`), the SSE4.1 library omitted | `sdk/gallium/profiles.py` (`PROBES`, `PROFILE_DEFINES`, `REPLACED_UNITS`, `EXCLUDED_UNITS`, `REMOVED_FLAGS`, `OMITTED_LIBRARIES`) | The upstream units compile unchanged for the i686 baseline; every difference from the host oracle's configuration is listed there with its reason (`docs/design/gpu-platform-complete.md` 13.3). |
 | Platform headers and units of the i686 profiles | `sdk/gallium/compat/ciuki/`, `sdk/gallium/compat/pe/`, `sdk/gallium/compat/cxx/`, `sdk/gallium/platform/` | The C library, POSIX and C++ library names the units call that the CiukiOS SDK sysroot or the existing `msvcrt.dll` do not provide; each file names the upstream lines it serves. |
 | `include/GLES/glplatform.h` vendored (byte-identical archive member, SHA-256 `857bf0685ecb0dddf692157ea9ef98c95e9f58b5ed0c41b26fd3fe51ed1a3624`) | `third_party/mesa-21.3.9/include/GLES/` | Only the i686 profiles read it: `src/mapi/glapi/glapi_dispatch.c:44` compiles the C dispatch (which includes it at line 94) when `USE_X86_64_ASM` is off; the host profile's x86-64 assembly dispatch never includes it, so the meson-derived `vendor` list does not name it. |
-| Lane libraries' `/usr/include/libdrm` (and the default-path `xf86drm.h`) → `third_party/libdrm-2.4.110-radeon` (`radeon`, `include/drm`, root) | `sdk/gallium/build.py` `LANE_SYSTEM_INCLUDES` (fx-r300) | The oracle host compiled `libr300`/`libradeonwinsys` against its libdrm_radeon development files; the recipe uses the pinned libdrm 2.4.110 copies. Core units keep `SYSTEM_INCLUDES`. |
+| Lane libraries' `/usr/include/libdrm` (and the default-path `xf86drm.h`) → `third_party/libdrm-2.4.110` (`radeon`, `include/drm`, root; one libdrm tree since fx-nv30 round 8) | `sdk/gallium/build.py` `LANE_SYSTEM_INCLUDES` (fx-r300) | The oracle host compiled `libr300`/`libradeonwinsys` against its libdrm_radeon development files; the recipe uses the pinned libdrm 2.4.110 copies. Core units keep `SYSTEM_INCLUDES`. |
 | UBSan `nonnull-attribute` off for `libr300` (host sanitizer tier) | `sdk/gallium/build.py` `LIBRARY_SANITIZE` (fx-r300) | `src/gallium/drivers/r300/compiler/radeon_code.c:71` and similar list growth copy zero bytes from a NULL list. |
 | `-include sdk/gallium/drm_platform.h` for `libradeonwinsys` (every profile) | `sdk/gallium/build.py` `LIBRARY_FORCED_INCLUDES` (fx-r300, round 3; one table with fx-svga's `libsvgadrm` entry since the round-5 merge) | `src/gallium/winsys/radeon/drm/radeon_drm_bo.c:473` maps a buffer object with `os_mmap` (= `mmap`, `src/gallium/auxiliary/os/os_mman.h:61-62`) on its DRM descriptor and unmaps it at 373 and 605; fx-gpuplat's `drm_platform.h` binds `mmap`/`munmap` to the module's libdrm personality (`cg_drm_mmap`/`cg_drm_munmap`, a `CG_DRM_IOCTL_MAP`/`UNMAP` request for a DRM descriptor, the C library's call otherwise). `libr300` and libdrm's `radeon_surface.c` map nothing. |
+| `/usr/include/libdrm/nouveau` → `third_party/libdrm-2.4.110/nouveau` and `include/drm` (fx-nv30; one libdrm tree since round 8) | `sdk/gallium/build.py` `SYSTEM_INCLUDES` | The oracle compiled the nouveau driver and winsys against the host's libdrm_nouveau (pkg-config `-I.../libdrm/nouveau`); the pinned libdrm 2.4.110 headers stand for it (`nouveau.h`, `nvif/*.h`; `nouveau_drm.h` from its `include/drm`). |
+| libdrm 2.4.110 `config.h` spelled out as `-D` defines; `-include sdk/gallium/drm_platform.h` (fx-nv30) | `sdk/gallium/build.py` `LIBDRM_NOUVEAU` | libdrm's meson build forces its generated `config.h` (`meson.build:205-296`); the recipe never runs libdrm's configure. `drm_platform.h` binds `drm_mmap`/`drm_munmap` (`libdrm_macros.h:57-60`) to the CiukiOS personality; the libdrm files are unchanged (`third_party/libdrm-2.4.110/PATCHES.md`). |
+| `-fno-sanitize=nonnull-attribute` for the four libdrm_nouveau units (sanitizer tier, fx-nv30) | `sdk/gallium/build.py` `libdrm_nouveau_commands` | `nouveau.c:277-279` copies class data with `memcpy(dst, NULL, 0)` for objects created without data (`nv30_screen.c:632`). |
+| `libgalliumvl_stub` linked instead of `libgalliumvl` (fx-nv30) | `sdk/gallium/build.py` `LANE_LINK` (shared with fx-r300), `sdk/gallium/manifest.json` | The nouveau driver references the video layer (`vl_*`); upstream links `libgalliumvl_stub` (`src/gallium/auxiliary/meson.build:547-556`) into targets without a video front end (xa, d3dadapter9). The CiukiOS module has no VA/VDPAU/XvMC front end. |
 
 ## fx-r300 lane (2026-11-25)
 
@@ -85,6 +89,16 @@ are both lanes of `derive_manifest.py` `LANE_LIBRARIES` (r300 first, then svga);
 lanes' derivations (no file of one lane's list changed in the other's), and `NOTICE.txt` is
 `derive_manifest.notice()` re-run on the union (1849 files). The r300 TGSI path now runs the
 patched `st_glsl_to_tgsi.cpp` with full ASan checks.
+
+Round 7 of fx-nv30 (2026-11-25): merged with fx-gpuplat round 5 and fx-r300/fx-svga. The nouveau
+libraries (`libnouveau`, `libnouveauwinsys`, with `libgalliumvl_stub` shared with r300) are a lane of
+`derive_manifest.py` `LANE_LIBRARIES` after r300 and svga; the manifest's `libraries`, `units` and
+`vendor` lists and `UPSTREAM.json`'s `files` are the union of the three lanes' derivations (no file of
+one lane's list differs in another's; 2065 files, each hash checked against the vendored bytes),
+and `NOTICE.txt` is `derive_manifest.notice()` re-run on the union with fx-gpuplat's two hand-written
+notes on `include/GLES/glplatform.h` kept. The fx-nv30 sanitizer ignore list for `st_translate_program`
+(`sdk/gallium/compat/sanitize-ignorelist.txt`) is gone: the listed patch 0001 bounds the copy, so the
+nv30 TGSI path also runs fully checked.
 
 ## fx-svga round 2: the svga pipe driver and the svga/drm winsys
 
@@ -152,3 +166,72 @@ so the result is unchanged for every index a program reads
 (`t->inputMapping[attr]` with `attr` below the caller's bound). The
 `UNIT_SANITIZE` entry of round 2 is gone. This deviation from the wording of
 S11.13 is reported to the lead (fx-svga round 3 report).
+
+
+## fx-i915 lane, gen3 (round 4, 2026-11-25): the i915 pipe driver and the i915/drm winsys
+
+The Intel 915G/915GM/945G/945GM lane (`docs/directives/fx-i915.md`, round 4,
+P6 client half) builds Mesa's `i915` pipe driver (`libi915`, 26 units) and
+its DRM winsys (`libi915drm`, 4 units) from this tree, on libdrm 2.4.110's
+`libdrm_intel` (the intel subset of `third_party/libdrm-2.4.110`, its `PATCHES.md`; one tree since fx-i915 round 9).
+The manifest entries come from one meson oracle of the archive with
+`-Dgallium-drivers=swrast,r300,svga,i915` and otherwise the round-1 options
+(every lane of `derive_manifest.py` `LANE_LIBRARIES` in one oracle;
+`LANE_LIBRARIES` order r300, i915, svga). The core, r300 and svga entries
+came out identical; re-running `derive_manifest.py --out` on that oracle
+reproduces `sdk/gallium/manifest.json` byte for byte, and
+`derive_manifest.notice()` reproduces `NOTICE.txt` (1898 files). The
+derivation vendored 49 more files, byte for byte from the archive: the 41
+files of `src/gallium/drivers/i915/` the build reads, the 7 of
+`src/gallium/winsys/i915/drm/`, and `include/drm-uapi/i915_drm.h`.
+
+Changes to upstream files: none.
+
+Build-time adaptations (outside the vendored bytes):
+
+| Adaptation | Where | Why |
+| --- | --- | --- |
+| `libi915`, `libi915drm`, `libdrm_intel` in the module link | `sdk/gallium/build.py` `LINK_ORDER` | Mesa links `driver_i915` (`libi915` + `libi915drm`) into `libgallium_dri` for `-Dgallium-drivers=i915` (`src/gallium/meson.build`); `libdrm_intel` is the buffer manager the winsys calls. The `CG_FAMILY_I915` family (`sdk/gallium/i915.c`) references `i915_drm_winsys_create` and `i915_screen_create`, as the static DRM target does (`src/gallium/auxiliary/target-helpers/drm_helper.h:76-88`). |
+| `-include sdk/gallium/drm_platform_ioctl.h` in every C unit of `libi915drm` (and of `libdrm_intel`, beside `drm_platform.h`) | `sdk/gallium/build.py` `LIBRARY_FORCED_INCLUDES` | The winsys reads the device ID with `ioctl(2)` on its DRM descriptor (`src/gallium/winsys/i915/drm/i915_drm_winsys.c:27`, `DRM_IOCTL_I915_GETPARAM`) instead of `drmIoctl`; the header binds `ioctl` to the module's libdrm personality (`cg_drm_ioctl`, `sdk/gallium/libdrm.c`: one request on the display's ioctl path for a DRM descriptor, the C library's `ioctl` otherwise), the rule of `docs/design/gpu-platform-complete.md` 7.4. |
+| `/usr/include/libdrm` of `libi915drm` → `third_party/libdrm-2.4.110/{intel,include/drm,.}` | `sdk/gallium/build.py` `LIBRARY_SYSTEM_INCLUDES` | The oracle host compiled the winsys against its libdrm_intel development files (`intel_bufmgr.h`); the recipe reads the pinned libdrm 2.4.110 copies. The manifest's `-DWITH_GZFILEOP` of `libi915drm` is the oracle host's `pkg-config libdrm_intel` (libpciaccess) flag, kept as derived; no source reads it. |
+| i915 glue include directories (`third_party/libdrm-2.4.110/intel`, `sdk/gallium/compat/i915`) | `sdk/gallium/build.py` `glue_command` | `i915.c` reads `i915_drm_winsys.h` (the winsys' buffer manager), which includes `intel_bufmgr.h`, and answers libdrm_intel's libpciaccess calls (`compat/i915/pciaccess.h`). |
+| Winsys table entries decorated by the family before `i915_screen_create` | `sdk/gallium/i915.c` | `buffer_create_tiled` asks the upstream winsys for `I915_TILE_NONE` (the contract of `i915_winsys.h:147-156`; the winsys reports the mode it asked for, `i915_drm_buffer.c:72-82`, and the CiukiOS kernel port gives clients no fence-detiled GTT view); `buffer_map` records the mapping's purpose the winsys drops (`i915_drm_buffer.c:172-196`); libdrm's VMA cache is set to 0 (`drm_intel_bufmgr_gem_set_vma_cache_size`, `intel_bufmgr_gem.c:3047-3056`). Buffer-object maps are served as process-local shadows uploaded with `GEM_PWRITE` and read back with `GEM_PREAD` (no client mapping of the aperture, `gpu-platform-complete.md` 4.3). No vendored byte changes. |
+| Every context's vertex buffers unbound before the driver's destroy | `sdk/gallium/i915.c` `context_destroy` | `i915_set_vertex_buffers` keeps a reference to each bound buffer (`i915_state.c:973-975`) and `i915_destroy` (`i915_context.c:137-166`) never releases them, while `cso_unbind_context` unbinds no vertex buffer (`cso_context.c:295-402`): each destroyed context kept the 512 KiB glBegin/glEnd upload buffer of `vbo_exec_vtx_map` (`vbo_exec_draw.c:248`). The family calls the driver's own `set_vertex_buffers(pipe, 0, 0, PIPE_MAX_ATTRIBS, false, NULL)` first; softpipe releases them in its destroy (`sp_context.c:116-117`). No vendored byte changes. |
+
+Upstream behaviour recorded, not changed (host tests: `tests/host/test_gallium_i915.py`):
+
+- Three upstream leaks of the i915 driver, suppressed by function name in the
+  test's LeakSanitizer run (the r300 precedent above), none of them fixed in
+  Mesa 24.1.7's copy of the same functions: `i915_delete_fs_state`
+  (`i915_state.c:591-603`) never deletes the draw module's copy that
+  `i915_create_fs_state` makes (`:546`, 3336 bytes per fragment shader);
+  `i915_create_vs_state` (`:622`) never frees the `nir_to_tgsi` tokens it
+  hands to `draw_create_vertex_shader`, which keeps its own copy
+  (`draw_vs_exec.c:235`); `i915_destroy` never destroys the two transfer slab
+  pools `i915_create_context` creates (`i915_context.c:206-207`; one slab
+  page each per context that mapped a buffer or texture). Patching them is a
+  lead decision (fx-i915 round 4 report).
+- `i915_screen_create` also admits G33/Q33/Q35/Pineview and 945GME
+  (`i915_screen.c:661-682`); the family admits only 915G, 915GM, 945G and
+  945GM (lead decision 3) before the winsys runs. 0x258a (E7221), which
+  Linux lists with the 915G (`i915_pciids.h` `INTEL_I915G_IDS`), is not in
+  the Gallium driver's table.
+- The static target leaks the winsys when `i915_screen_create` fails
+  (`drm_helper.h:86-87`); the family destroys it.
+- The fence wait of the winsys answers false after a completed wait
+  (`i915_screen.c:607-617` compares the winsys' 0 with 1,
+  `i915_drm_fence.c:65-80`); the family's present reads the result with a
+  second, non-blocking query.
+- libdrm 2.4.110 submits every batch with `DRM_IOCTL_I915_GEM_EXECBUFFER2_WR`
+  (`intel_bufmgr_gem.c:2369`), the `_IOWR` form of the same request number.
+
+
+## fx-r300 Round 10: one libdrm pin (2026-11-26)
+
+All Gallium core, glue and profile compilation now resolves libdrm headers
+from the integration's third_party/libdrm-2.4.110 tree, including its root
+xf86drm.h and include/drm. No Gallium compile recipe uses the separate
+libdrm-headers pin. Family subsets share the same tree. No Mesa byte
+changed. The ATI DDX's previous-front radeon_bo_wait is explicitly retained
+by the Round 10 contract; the actual DDX GPU-copy provider is not present
+in this merge, so no claim of that presentation path is added here.

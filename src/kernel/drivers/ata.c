@@ -21,6 +21,18 @@
 #include <ciuki/power_sleep.h>
 #include <ciuki/timing.h>
 #include <ciuki/mm.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
+#include "sata_controller.h"
+/* Standalone SFF host harnesses can link without native PCI glue. */
+#pragma weak sata_native_match
+#pragma weak sata_native_channels
+#pragma weak sata_native_bind
+#pragma weak sata_native_fence
+#pragma weak sata_native_power_fence
+#pragma weak sata_native_registry_idle
+#pragma weak sata_native_flush
+#pragma weak sata_match
 
 #define ATA_ERR 0x01u
 #define ATA_DRQ 0x08u
@@ -31,7 +43,14 @@
 #define ATA_SRST 0x04u
 #define ATA_IDENTIFY 0xecu
 
-static struct ata_channel channels[ATA_CHANNELS];
+static struct ata_buffers {struct ata_channel channels[ATA_CHANNELS];} *ata_storage;
+#define channels (ata_storage->channels)
+int ata_buffers_reserve(void)
+{
+    if (ata_storage) return 0;
+    ata_storage=kpages_alloc(sizeof(*ata_storage));
+    return ata_storage ? 0 : -ENOMEM;
+}
 static int ata_emergency_write(struct blkdev *,uint64_t,const void *);
 static bool initialized;
 static int command_data(struct ata_device *, uint64_t, uint32_t, uint8_t *, bool);
@@ -67,6 +86,8 @@ int ata_addin_wait(struct ata_channel *c, unsigned ms)
 const char *ata_channel_owner(unsigned i) { return i<ATA_CHANNELS ? owners[i] : "ata?"; }
 bool ata_setup_install_allowed(const struct ata_device *d)
 {
+    if(d && d->channel->sata)return d->raid_checked && !d->raid_member &&
+        !d->channel->stopped && !d->channel->quiescing && blkdev_durable((struct blkdev *)&d->block);
     return d && !ata_addin_match(d->channel->pci) && !d->raid_member && !d->block.quarantined;
 }
 static unsigned mmio_port(struct ata_channel *c, unsigned p)
@@ -1631,6 +1652,34 @@ int ata_channel_discover(struct ata_channel *c)
     return e ? e : found;
 }
 
+int ata_sata_pata_discover(struct ata_channel *c)
+{
+    if(!c || !c->sata || !c->sata_sff || !c->pci || c->discovered || c->active)return -FS_EINVAL;
+    unsigned local=c->chipset.channel;
+    if(c->native) {c->ops=&native_ops;c->port_ctx=c;}
+    c->selected_shadow=0xa0;c->control_shadow=ATA_NIEN;
+    c->chipset=(struct ata_chipset){.pci=c->pci,.channel=local,.maximum=-1,.ops=&ata_native_config,
+        .reason="combined_pata_optical_pio"};
+    for(unsigned u=0;u<ATA_DEVICES;u++) {
+        struct ata_device *d=&c->devices[u];memset(d,0,sizeof(*d));
+        d->channel=c;d->unit=u;d->firmware_udma=-1;d->block.ctx=d;d->block.queue=&c->requests;
+        d->block.stats_unit=u;d->block.sector_size=512;
+    }
+    int found=ata_channel_discover(c);
+    if(found>0) {
+        ata_lock(c);
+        for(unsigned u=0;u<ATA_DEVICES;u++) {
+            struct ata_device *d=&c->devices[u];
+            if(d->identified && !d->atapi) {
+                int e=ata_raid_screen(d);if(e) {found=e;break;}
+                if(d->raid_member)found--;
+            }
+        }
+        ata_unlock(c);
+    }
+    return found;
+}
+
 /* 9.5/9.6: one DRQ/IRQ per multiple block, possibly a short final block.
  * Firmware owns bus cycle/IORDY timing (10.2.2). Software pacing belongs
  * after the block, not after each word. Small bursts bound cooperative work
@@ -1902,6 +1951,7 @@ static int ata_flush(struct blkdev *b)
     if (hardware_check_io_cancelled && hardware_check_io_cancelled()) return -FS_EAGAIN;
     struct ata_device *d = b->ctx;
     struct ata_channel *c = d->channel;
+    if(c->sata && !c->sata_sff && sata_native_flush)return sata_native_flush(d);
     ata_lock(c);
     bool addin=ata_addin_match(c->pci);
     int e = b->quarantined || c->stopped || c->quiescing ? -FS_EQUARANTINED : 0;
@@ -1937,6 +1987,7 @@ static int ata_flush(struct blkdev *b)
 int ata_standby_timer(struct ata_device *d, uint8_t count)
 {
     struct ata_channel *c = d->channel;
+    if(c->sata)return -FS_EOPNOTSUPP;
     if (!d->identified || d->atapi || !d->power_mgmt) return -FS_EOPNOTSUPP;
     if (hardware_check_io_cancelled && hardware_check_io_cancelled()) return -FS_EAGAIN;
     ata_lock(c);
@@ -1970,6 +2021,7 @@ int ata_standby_timer_all(uint32_t seconds, struct ata_standby_result *out)
     uint8_t count = ata_standby_count(seconds, &applied);
     *out = (struct ata_standby_result){0, 0, applied, 0};
     unsigned fixed = 0;
+    if (!ata_storage) return 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) for (unsigned u = 0; u < ATA_DEVICES; u++) {
         struct ata_channel *c = &channels[i];
         struct ata_device *d = &c->devices[u];
@@ -1990,9 +2042,11 @@ static bool power_context_lost;
 void ata_power_context_lost(void){power_context_lost=true;}
 bool ata_power_resume_ready(void)
 {
+    if (!ata_storage) return true;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
         if (!c->discovered) continue;
+        if(c->sata)return false; /* no unqualified suspend context replay */
         if (c->stopped || c->quiescing || !ata_addin_power_ready(c)) return false;
         for (unsigned u = 0; u < ATA_DEVICES; u++) {
             struct ata_device *d = &c->devices[u];
@@ -2046,6 +2100,7 @@ static int ata_power_restore_device(struct ata_device *d, bool asleep)
 }
 int ata_power_resume(void)
 {
+    if (!ata_storage) return 0;
     int first = 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
@@ -2070,6 +2125,7 @@ int ata_power_resume(void)
 }
 int ata_power_suspend(void)
 {
+    if (!ata_storage) return 0;
     if (!ata_power_resume_ready()) return -FS_EOPNOTSUPP;
     int e = 0;
     for (unsigned i = 0; !e && i < ATA_CHANNELS; i++) {
@@ -2158,6 +2214,11 @@ static bool channel_fence_master(struct ata_channel *c, bool device_present, boo
 {
     if (!c)
         return false;
+    if(c->sata && sata_native_fence) {
+        bool idle=sata_native_fence(c);
+        if(master_contained)*master_contained=idle;
+        return idle;
+    }
     c->quiescing = true;            /* rejects even submissions queued on the mutex */
     device_control(c, c->control_shadow | ATA_NIEN);
     kwait_wake_all(&c->wait);        /* an issued waiter aborts, never issues another command */
@@ -2223,6 +2284,10 @@ uint32_t ata_power_refused_channel(const char **cause)
 int ata_channel_power_fence(struct ata_channel *c)
 {
     if (!c) return -FS_EBUSY;
+    if(c->sata && sata_native_power_fence) {
+        if(sata_native_power_fence(c))return 0;
+        power_refused=c->index;power_refused_cause="sata_fence";return -FS_EBUSY;
+    }
     bool present = false, fixed = false;
     for (unsigned u = 0; u < ATA_DEVICES; u++) {
         present |= c->devices[u].present;
@@ -2245,6 +2310,7 @@ int ata_channel_power_fence(struct ata_channel *c)
  * fixed disk. Transient owners or BSY phases are not predicted. */
 int ata_power_quiesce_blocked(uint32_t *channel)
 {
+    if (!ata_storage) return 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         const struct ata_channel *c = &channels[i];
         if (!c->discovered || !c->stopped) continue;
@@ -2255,6 +2321,7 @@ int ata_power_quiesce_blocked(uint32_t *channel)
 }
 int ata_power_quiesce(void)
 {
+    if (!ata_storage) return 0;
     int e = 0;
     /* Each attempt names its own refusal: the first channel that refused. */
     uint32_t first = UINT32_MAX; const char *first_cause = NULL;
@@ -2271,6 +2338,11 @@ int ata_power_quiesce(void)
 }
 bool ata_registry_idle(int handle, gen_t generation)
 {
+    if(sata_native_registry_idle) {
+        int result=sata_native_registry_idle(handle,generation);
+        if(result>=0)return result!=0;
+    }
+    if (!ata_storage) return false;
     bool matched=false, idle=true;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
@@ -2331,8 +2403,9 @@ static int ata_bind_resources(struct ata_channel *c, unsigned index)
         unsigned slot=2;
         for(unsigned j=0;j<pci_count();j++) {
             const struct pci_func *p=pci_get(j);
-            if(!ata_addin_match(p)) continue;
-            unsigned n=ata_addin_channels(p);
+            bool sata=sata_native_match && sata_native_match(p);
+            if(!ata_addin_match(p) && !sata) continue;
+            unsigned n=sata ? sata_native_channels(p) : ata_addin_channels(p);
             if(index>=slot && index<slot+n) {
                 if(slot+n>ATA_CHANNELS) return -FS_EOPNOTSUPP;
                 selected=p;local=index-slot;break;
@@ -2345,11 +2418,23 @@ static int ata_bind_resources(struct ata_channel *c, unsigned index)
     for (unsigned j = 0; j < pci_count(); j++) {
         const struct pci_func *p = pci_get(j);
         if(ata_addin_match(p)) continue;
+        if(sata_native_match && sata_native_match(p)) continue;
         if (p->class_code != 1 || p->subclass != 1 || (p->header_type & 0x7f)) continue;
         if (selected) return -FS_EBUSY; /* never probe an ambiguous legacy alias */
         selected = p;
     }
-    if (!selected) return 0; /* actual ISA compatibility controller */
+    if (!selected) {
+        /* ICH combined/compatibility mode is owned by the SATA function.
+         * Do not probe its taskfile a second time as an ISA controller. */
+        if(index<2 && sata_match)for(unsigned j=0;j<pci_count();j++) {
+            const struct pci_func *p=pci_get(j);const struct sata_id *id=sata_match(p);
+            if(id && id->kind==SATA_ICH && !(p->prog_if&(1u<<(2*index))))return -FS_EOPNOTSUPP;
+        }
+        return 0;
+    }
+    if(sata_native_match && sata_native_match(selected)) {
+        c->pci=selected;c->chipset.channel=local;return 0;
+    }
     struct ata_resources r;
     bool native_irq = ata_addin_match(selected) || !!(selected->prog_if & (1u << (2 * local)));
     int e = ata_pci_resources(selected, local, native_irq && pci_irq_routed(selected), &r);
@@ -2413,6 +2498,7 @@ static int activate_once(int h, gen_t generation)
 
 int ata_init(void)
 {
+    if (!ata_storage) return -ENOMEM;
     if (initialized)
         return 0;
     if (!(read_eflags() & 0x200) || !g_current)
@@ -2424,8 +2510,9 @@ int ata_init(void)
     unsigned slots=2;
     for(unsigned j=0;j<pci_count();j++) {
         const struct pci_func *p=pci_get(j);
-        if(!ata_addin_match(p)) continue;
-        slots+=ata_addin_channels(p);
+        bool sata=sata_native_match && sata_native_match(p);
+        if(!ata_addin_match(p) && !sata) continue;
+        slots+=sata ? sata_native_channels(p) : ata_addin_channels(p);
         if(slots>ATA_CHANNELS) klog("[ata] pci=%04x:%04x bus=%u device=%u function=%u reason=channel_capacity limit=%u",
             p->vendor,p->device,p->bus,p->dev,p->fn,ATA_CHANNELS);
     }
@@ -2435,6 +2522,14 @@ int ata_init(void)
         ata_channel_setup(c, i, &native_ops, 0);
         c->port_ctx=c;
         e = ata_bind_resources(c, i);
+        if(!e && sata_native_match && sata_native_match(c->pci)) {
+            e=sata_native_bind(c,c->pci,c->chipset.channel);
+            if(e<0) {
+                c->stopped=true;for(unsigned u=0;u<2;u++)c->devices[u].block.quarantined=true;
+                klog("[ata%u] transport=sata pci=%04x:%04x port=%u error=%d",i,c->pci->vendor,c->pci->device,c->chipset.channel,e);
+            }
+            continue;
+        }
         if(!e) e=addin_claim(c);
         if (!e) e = claim_channel(c, i);
         if (e) {
@@ -2474,6 +2569,15 @@ int ata_init(void)
     for (unsigned i = 0; i < ATA_CHANNELS; i++) channels[i].modes_published = true;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
+        if(c->sata) {
+            if(!c->stopped && c->discovered) {
+                bool present=false;for(unsigned u=0;u<2;u++)present|=c->devices[u].identified && !c->devices[u].block.quarantined;
+                if(present && blk_queue_start(&c->requests)) {
+                    c->stopped=true;for(unsigned u=0;u<2;u++)c->devices[u].block.quarantined=true;
+                }
+            }
+            continue;
+        }
         if (found[i] > 0 && !c->stopped) {
             if (blk_queue_start(&c->requests)) {
                 klog("[storage] queue name=%s worker=unavailable",owners[i]);
@@ -2498,7 +2602,7 @@ int ata_init(void)
 
 struct ata_device *ata_device_get(unsigned channel, unsigned unit)
 {
-    if (!initialized || channel >= ATA_CHANNELS || unit >= ATA_DEVICES)
+    if (!ata_storage || !initialized || channel >= ATA_CHANNELS || unit >= ATA_DEVICES)
         return 0;
     struct ata_device *d = &channels[channel].devices[unit];
     /* PnP discovery may identify a disabled optical unit; binding/mounting
@@ -2509,13 +2613,14 @@ struct ata_device *ata_device_get(unsigned channel, unsigned unit)
 
 const struct ata_device *ata_inventory_get(unsigned channel, unsigned unit)
 {
-    if (!initialized || channel >= ATA_CHANNELS || unit >= ATA_DEVICES) return 0;
+    if (!ata_storage || !initialized || channel >= ATA_CHANNELS || unit >= ATA_DEVICES) return 0;
     const struct ata_device *d = &channels[channel].devices[unit];
     return d->identified ? d : 0;
 }
 
 uint64_t ata_command_count(void)
 {
+    if (!ata_storage) return 0;
     uint64_t n = 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++)
         n += channels[i].commands;

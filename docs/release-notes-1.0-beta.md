@@ -214,7 +214,10 @@ its logs. One action collects everything we need in one file.
    is CIUKIL01.ZIP, CIUKIL02.ZIP and so on: the window names it; send the
    newest.)
 
-Where to send it: **[REPORT-DESTINATION: the CiukiOS team fills this in]**.
+Open [ciukios.com][report-destination]; the report page is linked from there.
+Upload **CIUKILOG.ZIP** by hand through the form, with a description of the
+problem. You can use another computer with Internet access. CiukiOS never
+sends the file automatically.
 
 What the file contains: the hardware report, the installed build, the logs of
 this boot, the previous one and the last one that did not end normally, the
@@ -223,12 +226,15 @@ display, 3D, audio and network driver states. `MANIFEST.TXT` inside lists
 every part and says what could not be collected and why.
 
 Your privacy: before saving, CiukiOS removes user, computer and network names,
-user folders and the names of your files, network computer and share names,
-IP and MAC addresses, e-mail, IRC and Telegram names, web addresses, the names
-of programs that are not installed, what programs printed and anything typed
-(window titles, commands, keys pressed). It keeps only what describes the
-hardware and the system: numbers, error and state codes, driver and device
-names. Nothing is sent automatically; the file stays where you
+user folders and personal document names, network computer and share names,
+IP and MAC addresses, e-mail, IRC and Telegram names, web addresses,
+what programs printed and anything typed (window titles, commands, keys
+pressed). It keeps only what describes the hardware and the system: numbers, error and state codes, driver and device
+names, program/executable/module and symbol names, and Start-menu/shortcut
+names, regardless of installation provenance. Personal accounts and directories
+in paths are removed. These diagnostic names stay only in the messages
+CiukiOS itself writes, in the form each message has; anything else in a log
+line is replaced. Nothing is sent automatically; the file stays where you
 saved it until you send it. Reading the system logs needs an administrator
 account; another account saves the other parts.
 
@@ -265,7 +271,7 @@ CiukiOS kernel code is GPL-2.0, the unified DOS fork is GPL-2.0-or-later under i
 
 ### Wine 10.0 LGPL source offer
 
-The reused Wine 10.0 libraries are LGPL-2.1-or-later, without warranty. Recipients may modify, rebuild and replace them under that licence. Complete corresponding source accompanies each asset group in its `ciukios-1.0.0-beta.1-<group>-sources.zip` and the Setup CD's `SOURCES` directory: the exact Wine archive (`WINE100.TXZ`), CiukiOS patches, pins, recipes and helper sources (`CIUKIOS.ZIP`). Rebuild with `make upper`; see `third_party/wine/SOURCE-OFFER.txt` for component-specific recipes. Notices accompany the release in each group’s `ciukios-1.0.0-beta.1-<group>-notices.zip` and the CD's `LICENSES` directory. These sources must be available from the same release location; upstream links alone do not replace them. See [Wine 10.0's LGPL text, sections 4 and 6](https://github.com/wine-mirror/wine/blob/wine-10.0/COPYING.LIB).
+The reused Wine 10.0 libraries are LGPL-2.1-or-later, without warranty. Recipients may modify, rebuild and replace them under that licence. Complete corresponding source accompanies each asset group in its `ciukios-1.0.0-beta.1-<group>-sources.zip` and the Setup CD's `SOURCES` directory: the exact Wine archive (`WINE100.TXZ`), CiukiOS patches, pins, recipes and helper sources (`CIUKIOS.TXZ`). Rebuild with `make upper`; see `third_party/wine/SOURCE-OFFER.txt` for component-specific recipes. Notices accompany the release in each group’s `ciukios-1.0.0-beta.1-<group>-notices.zip` and the CD's `LICENSES` directory. These sources must be available from the same release location; upstream links alone do not replace them. See [Wine 10.0's LGPL text, sections 4 and 6](https://github.com/wine-mirror/wine/blob/wine-10.0/COPYING.LIB).
 
 ### Game data policy
 
@@ -274,3 +280,6 @@ The reused Wine 10.0 libraries are LGPL-2.1-or-later, without warranty. Recipien
 ## Release evidence
 
 The release manifest and notes record the approved image SHA-256, source commit and approval record. Acceptance and self-test results must refer to that image before publication. See the published release assets for the final evidence; no beta image is qualified by this document alone.
+
+<!-- Generated from apps/hwreport/report_destination.h; scripts/report_destination.py --update -->
+[report-destination]: https://ciukios.com/
