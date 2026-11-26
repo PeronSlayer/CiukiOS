@@ -7,16 +7,12 @@ import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests/host'))
-from test_cirrus_ddx import RECIPE,DDX,SAN,run
+from test_cirrus_ddx import DDX,SAN,run,model_objects
 class CirrusDriver(unittest.TestCase):
     def test_scenarios(self):
         folder=ROOT/'build/host';folder.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='cirrus-owner-',dir=folder) as temp:
-            out=Path(temp);objects=[]
-            for i,source in enumerate(RECIPE['sources']()):
-                obj=out/f'{i}.o'
-                run(['clang','-std=gnu99','-O1','-g','-w',*RECIPE['includes'](False),'-DHAVE_CONFIG_H',
-                     '-DHAVE_XORG_CONFIG_H','-fsanitize=address','-c',source,'-o',obj]);objects.append(obj)
+            out=Path(temp);objects=model_objects(out,64)
             binary=out/'owner'
             video=ROOT/'src/kernel/drivers/video'
             run(['clang','-std=c17','-D_DEFAULT_SOURCE','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
