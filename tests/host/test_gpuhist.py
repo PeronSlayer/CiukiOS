@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""fx-gpuhist source recovery, whole-driver compilation and primitive gate.
+
+No H1, image, guest, network or environment sanitizer override. The executable
+test covers a real ViRGE GL colour triangle, not a runtime GPU owner or WGL.
+"""
+from pathlib import Path
+import hashlib
+import json
+import re
+import runpy
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+RECIPE = runpy.run_path(str(ROOT / 'sdk/mesa-historical/build.py'))
+MESA = ROOT / 'third_party/mesa-6.5.3-historical'
+DRM = ROOT / 'third_party/historical-dri1-drm'
+DDX = ROOT / 'third_party/historical-dri1-ddx'
+
+
+class HistoricalGPU(unittest.TestCase):
+    def test_sources(self):
+        for root in (MESA, DRM / 's3v', DRM / 'trident', DDX / 's3v', DDX / 'trident'):
+            for line in (root / 'SHA256SUMS').read_text().splitlines():
+                digest, name = line.split('  ', 1)
+                self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), digest, name)
+            self.assertTrue((root / 'NOTICE.txt').is_file())
+            self.assertTrue((root / 'PATCHES.md').is_file())
+        with tarfile.open(MESA / 'MesaLib-6.5.3.tar.gz') as archive:
+            # Every exposed upstream file is an exact original archive member.
+            for path in (MESA / 'upstream').rglob('*'):
+                if path.is_file():
+                    name = 'Mesa-6.5.3/' + path.relative_to(MESA / 'upstream').as_posix()
+                    self.assertEqual(path.read_bytes(), archive.extractfile(name).read(), name)
+            names = archive.getnames()
+            for absent in ('i740', 'sis315', 'sis330'):
+                self.assertFalse(any('/drivers/dri/' + absent + '/' in name for name in names))
+        for root in (DRM / 's3v', DRM / 'trident', DDX / 's3v', DDX / 'trident'):
+            manifest = json.loads((root / 'UPSTREAM.json').read_text())
+            self.assertIsNone(manifest['original_release_archive'])
+            with tarfile.open(root / manifest['snapshot_archive']) as archive:
+                self.assertEqual(sorted(archive.getnames()), sorted(e['path'] for e in manifest['files']))
+                for entry in manifest['files']:
+                    data = (root / 'upstream' / entry['path']).read_bytes()
+                    blob = b'blob ' + str(len(data)).encode() + b'\0' + data
+                    self.assertEqual(hashlib.sha1(blob).hexdigest(), entry['git_blob'])
+                    self.assertEqual(len(data), entry['size'])
+                    self.assertEqual(data, archive.extractfile(entry['path']).read())
+        print('Original Mesa archive, complete exposed drivers, DRM Git blobs and snapshots PASS', flush=True)
+
+    def test_whole_driver_compile_and_primitives(self):
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='gpuhist-', dir=parent) as temp:
+            out = Path(temp)
+            mesa = RECIPE['extract'](out)
+            RECIPE['patch_build_copy'](mesa)
+            oracle = out / 'interface_test'
+            subprocess.run(['clang', *RECIPE['flags'](mesa),
+                            '-I', str(mesa / 'src/mesa/drivers/dri/s3v'),
+                            str(ROOT / 'tests/host/gpuhist_interface_test.c'),
+                            str(ROOT / 'sdk/mesa-historical/s3v_records.c'),
+                            '-o', str(oracle)], check=True)
+            subprocess.run([str(oracle)], check=True)
+            subprocess.run(['clang', *RECIPE['flags'](mesa), '-m32',
+                            '-I', str(mesa / 'src/mesa/drivers/dri/s3v'),
+                            '-c', str(ROOT / 'sdk/mesa-historical/s3v_records.c'),
+                            '-o', str(out / 's3v-records-i386.o')], check=True)
+            subprocess.run(['clang', *RECIPE['flags'](mesa), '-m32',
+                            '-I', str(mesa / 'src/mesa/drivers/dri/s3v'),
+                            '-c', str(ROOT / 'sdk/mesa-historical/s3v_transport.c'),
+                            '-o', str(out / 's3v-transport-i386.o')], check=True)
+            print('Private ViRGE transport/extent guards i386 object compile PASS', flush=True)
+            libraries = []
+            drivers = {}
+            all_symbols = set()
+            for family, expected in (('s3v', 14), ('trident', 5)):
+                library, count = RECIPE['build'](out, mesa, family)
+                self.assertEqual(count, expected)
+                libraries.append(library)
+                drivers[family] = library
+                listing = subprocess.check_output(['nm', '-g', '--defined-only', str(library)], text=True)
+                symbols = {fields[2] for line in listing.splitlines()
+                           if len(fields := line.split()) == 3 and fields[1] not in ('W', 'V')
+                           and not (fields[1] == 'C' and fields[2] == '___asan_globals_registered')}
+                self.assertFalse(all_symbols & symbols, ('external symbol collision', all_symbols & symbols))
+                all_symbols.update(symbols)
+                print(f'{family}: all {count} upstream units compiled; nm namespace/collision check PASS', flush=True)
+            binary = out / 'gpuhist_test'
+            flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', '-ffunction-sections', '-fdata-sections',
+                     '-fuse-ld=lld', '-Wl,--gc-sections', '-Wl,-z,start-stop-gc']
+            # Compile the only new kernel unit with canonical target flags;
+            # this is object compilation, never an image build or H1 run.
+            kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+            subprocess.run(['clang', *kernel['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
+                            '-c', str(ROOT / 'src/kernel/drivers/video/historical/s3v_verify.c'),
+                            '-o', str(out / 's3v_verify_i686.o')], check=True)
+            print('Colour-packet verifier canonical i686 compile PASS', flush=True)
+            core, count = RECIPE['build_core'](out, mesa)
+            self.assertEqual(count, 187)  # 180 matching core + seven common DRI units.
+            platform = RECIPE['build_platform'](out, mesa)
+            utilities = RECIPE['build_utilities'](out, mesa)
+            whole_symbols = set()
+            modules = []
+            for family in ('s3v', 'trident'):
+                module = RECIPE['whole_module'](out, family, drivers[family], core, platform, utilities)
+                modules.append(module)
+                if family == 's3v':
+                    self.assertNotIn('ioctl', (out / (family + '-undefined.txt')).read_text().splitlines())
+                symbols = RECIPE['strong_symbols'](module)
+                self.assertFalse(whole_symbols & symbols,
+                                 ('whole-core namespace collision', whole_symbols & symbols))
+                whole_symbols.update(symbols)
+                self.assertTrue(all(s.startswith('gpuhist_' + family + '_') for s in symbols))
+                self.check_module(out, mesa, family, module)
+            print('Both complete historical cores isolated; nm all-definition collision checks PASS', flush=True)
+            # Primitive capture now uses the same bounded staging transport
+            # and matching error service as the complete client. No empty
+            # core/libdrm replacement is linked into the smaller probe.
+            subprocess.run(['clang', *flags, str(ROOT / 'tests/host/gpuhist_test.c'),
+                            str(ROOT / 'src/kernel/drivers/video/historical/s3v_verify.c'),
+                            *map(str, modules), '-lm', '-lexpat', '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+            self.check_ddx_layouts(out, mesa)
+            # The default shared source still compiles against Mesa 7 and
+            # retains both drawable wrappers; the DRI6 guard is additive.
+            shared = runpy.run_path(str(ROOT / 'sdk/mesa/build.py'))
+            cc, common, env = shared['compile_flags'](sanitize=False)
+            obj = out / 'dri-platform-mesa7.o'
+            subprocess.run([cc, '-std=gnu99', *common, '-fsanitize=address,undefined',
+                            '-fno-sanitize-recover=all', '-c',
+                            str(ROOT / 'sdk/mesa/dri_platform.c'), '-o', str(obj)],
+                           check=True, env=env)
+            definitions = RECIPE['strong_symbols'](obj)
+            self.assertTrue({'cm_dri_open', 'cm_dri_swap_interval', 'cm_dri_wait_swap'} <= definitions)
+            print('Unchanged default Mesa 7 shared DRI personality and drawable wrappers compile PASS', flush=True)
+
+    def check_module(self, out, mesa, family, module):
+        header = out / (family + '-namespace.h')
+        entries = []
+        names = {}
+        driver_names = dict(line.split() for line in (out / (family + '-symbols.txt')).read_text().splitlines())
+        for suffix in ('-symbols.txt', '-whole-symbols.txt'):
+            for line in (out / (family + suffix)).read_text().splitlines():
+                old, new = line.split()
+                entries.append(f'#define {old} {new}\n')
+                names[old] = new
+        header.write_text(''.join(entries))
+        extra = ['-DGPUHIST_TRIDENT'] if family == 'trident' else []
+        wrappers = ['_swrast_CreateContext', '_vbo_CreateContext', '_tnl_CreateContext',
+                    '_swsetup_CreateContext', '_mesa_create_context', 'mmInit',
+                    '_mesa_init_extensions', '_mesa_init_texture',
+                    'tridentInitVB' if family == 'trident' else 's3vInitVB']
+        wrap_flags = ['-Wl,' + ','.join('--wrap=' + names[name] for name in wrappers)]
+        # Relocatable aggregation resolves internal references. Install fault
+        # wrappers while the same input objects still have undefined helper
+        # references, before that aggregation. The ordinary complete module
+        # above stays independently linked/checked with no test dependencies.
+        fault_module = out / (family + '-fault.o')
+        subprocess.run(['ld', '-r', *('--wrap=' + driver_names.get(n, n) for n in wrappers),
+                        '--whole-archive', str(out / (family + '.a')), str(out / 'core.a'),
+                        str(out / 'libdrm-utilities.a'), '--no-whole-archive',
+                        str(out / 'dri-platform.o'), '-o', str(fault_module)], check=True)
+        for suffix in ('-symbols.txt', '-whole-symbols.txt'):
+            subprocess.run(['objcopy', '--redefine-syms=' + str(out / (family + suffix)),
+                            str(fault_module)], check=True)
+        wrap_map = out / (family + '-fault-symbols.txt')
+        wrap_map.write_text(''.join(f'__wrap_{driver_names.get(n, n)} __wrap_{names[n]}\n'
+                                    for n in wrappers))
+        subprocess.run(['objcopy', '--redefine-syms=' + str(wrap_map), str(fault_module)], check=True)
+        self.assertEqual(RECIPE['strong_symbols'](fault_module), RECIPE['strong_symbols'](module))
+        for linked, args in ((module, ['--direct']), (fault_module, [])):
+            binary = out / (family + ('-direct-test' if args else '-module-test'))
+            subprocess.run(['clang', *RECIPE['flags'](mesa), *extra,
+                            '-I', str(mesa / 'src/mesa/drivers/dri' / family),
+                            '-I', str(ROOT / 'sdk/mesa'), '-idirafter', str(ROOT / 'src/kernel/include'),
+                            '-include', str(header), str(ROOT / 'tests/host/gpuhist_module_test.c'),
+                            str(linked),
+                            str(ROOT / 'src/kernel/drivers/video/historical/s3v_verify.c'),
+                            '-lm', '-lexpat',
+                            *wrap_flags,
+                            '-Wl,--wrap=malloc,--wrap=calloc,--wrap=free,--wrap=ioctl',
+                            '-o', str(binary)], check=True)
+            # No --gc-sections: every original unit and compiled section is
+            # retained. The ordinary module runs too; only targeted helper
+            # faults need the additional wrappers installed before ld -r.
+            subprocess.run([str(binary), *args], check=True)
+        print(f'{family}: complete client + matching 187 core/common units + shared DRI services link PASS; '
+              'complete original libdrm utilities; no hardware/WGL admission claimed', flush=True)
+
+    def check_ddx_layouts(self, out, mesa):
+        source = ROOT / 'tests/host/gpuhist_ddx_layout_test.c'
+        for family in ('s3v', 'trident'):
+            name = 's3virge' if family == 's3v' else family
+            ddx = DDX / family / 'upstream/xc/programs/Xserver/hw/xfree86/drivers' / name
+            client = mesa / 'src/mesa/drivers/dri' / family
+            host, target = [], []
+            for index, directory in enumerate((client, ddx)):
+                binary = out / f'{family}-layout-{index}'
+                flags = ['-std=gnu99', '-I', str(ROOT / 'third_party/libdrm-headers'),
+                         '-I', str(directory)]
+                if index == 1:
+                    flags = ['-DGPUHIST_DDX', '-I', str(DDX / family /
+                        'upstream/xc/programs/Xserver/hw/xfree86/os-support'), *flags]
+                if family == 'trident': flags += ['-DGPUHIST_TRIDENT']
+                subprocess.run(['clang', *flags, '-fsanitize=address,undefined',
+                                '-fno-sanitize-recover=all', str(source), '-o', str(binary)], check=True)
+                host.append(subprocess.check_output([str(binary)], text=True))
+                assembly = subprocess.check_output(['clang', *flags, '-m32', '-S',
+                                                    str(source), '-o', '-'], text=True)
+                offsets = {}
+                for field, kind, value in re.findall(
+                        r'^(layout_\w+):[^\n]*\n\s*\.(long|zero)\s+(\d+)', assembly, re.M):
+                    offsets[field] = int(value) if kind == 'long' else 0
+                self.assertEqual(len(offsets), 38 if family == 's3v' else 16)
+                target.append(offsets)
+            # Old drmHandle is unsigned long; the client now uses a 32-bit
+            # drm_handle_t. Only the actual 32-bit target is wire-compatible.
+            self.assertNotEqual(host[0], host[1], family + ' expected native LP64 mismatch')
+            if family == 's3v':
+                self.assertEqual([line for line in host[0].splitlines() if line.startswith('sarea.')],
+                                 [line for line in host[1].splitlines() if line.startswith('sarea.')],
+                                 'every original client/DDX SAREA field')
+            self.assertEqual(target[0], target[1], family + ' i386 original client/DDX layout')
+            print(f'{family}: every original client/DDX field matches on i386; '
+                  'native LP64 mismatch detected (target assembly oracle; no i386 execution) PASS', flush=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

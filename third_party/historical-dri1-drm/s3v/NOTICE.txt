@@ -1,0 +1,19 @@
+S3 ViRGE drm.git historical branch
+
+Upstream: https://gitlab.freedesktop.org/mesa/drm
+Recovery mirror: https://github.com/freedesktop-unofficial-mirror/mesa__drm
+Commit: b41983cae938f50772f2aabed6a3502101505b96
+Upstream commit date: 2002-07-03T17:53:27Z
+
+The six Linux s3v files and their DRM template headers are unmodified.
+UPSTREAM.json records each original Git blob ID, and SHA256SUMS records the
+recovered bytes and the deterministic, locally packed source snapshot. This
+snapshot is not represented as an original upstream release tarball. The DDX
+branch has not been recovered with this module.
+
+Preserve the notices inside every file. The s3v files carry Max Lingua's
+author-only comments; their separate distribution licence is not established
+by the core DRM template licences. The DRM core headers contain their original
+Precision Insight, VA Linux, Tungsten Graphics and other notices. No blanket
+SPDX assignment or licence substitution is made. Licence closure is required
+before shipping this module; it is not connected to runtime by this import.

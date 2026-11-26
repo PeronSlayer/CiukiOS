@@ -96,6 +96,9 @@ void drmFreeVersion(drmVersionPtr version) { free(version); }
 
 int drmCommandNone(int fd,unsigned long command) { return drmCommandWrite(fd,command,NULL,0); }
 
+/* Mesa 6 uses __DRIdrawablePrivate and its own vblank utility; it reuses
+ * the device/libdrm services above, without Mesa 7's drawable wrappers. */
+#ifndef CIUKI_MESA_DRI6
 /* Mesa 7.11.2 driSwapControlExtension stores the per-drawable interval;
  * classic SwapBuffers calls driWaitForVBlank before issuing the swap.
  * Upstream (r128_context.c 347-352, radeon_common_context.c 840-848) gives
@@ -132,3 +135,4 @@ int cm_dri_wait_swap(struct cm_dri_device *device,__DRIdrawable *drawable) {
     if(driWaitForVBlank(drawable,&missed)) return device->vblank_error;
     return 0;
 }
+#endif

@@ -1,0 +1,24 @@
+Historical XFree86 DRI s3virge-0-0-1 branch
+
+Preserved upstream repository: https://github.com/hatarch/dri-xc
+Commit: a592905214636cc30f941a0f9b921c5f4a4a5e6f
+Upstream commit date: 2002-07-03T17:53:27Z
+Original path: xc/programs/Xserver/hw/xfree86/drivers/s3virge
+
+All 21 family files plus the matching xf86drm.h and complete hash/PRNG
+utilities (24 files total) are preserved byte for byte. UPSTREAM.json
+records every Git blob identity. SHA256SUMS covers the exposed files and
+the deterministic, locally packed snapshot; it is not an original release
+tarball. The original upstream release archive has not been recovered.
+
+Original per-file copyright and permission notices are retained in full.
+s3v_driver.c carries the XFree86 Project's permissive/no-publicity grant;
+other files retain their respective grants and attribution. s3v_dri.c,
+s3v_dri.h and s3v_common.h carry author-only Max Lingua comments: a separate
+distribution grant for those files is not established here. Do not assign
+the permission notice of a different file to them. Licence closure remains
+required before distribution of the historical 3D stack.
+The libdrm header and utility files retain Precision Insight's permissive
+grant, attribution and warranty disclaimer in full.
+
+Source recovery does not qualify runtime support or exact-chip acceleration.

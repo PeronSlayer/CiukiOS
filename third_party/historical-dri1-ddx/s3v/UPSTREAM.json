@@ -1,0 +1,129 @@
+{
+  "repository": "https://github.com/hatarch/dri-xc",
+  "commit": "a592905214636cc30f941a0f9b921c5f4a4a5e6f",
+  "upstream_date": "2002-07-03T17:53:27Z",
+  "original_release_archive": null,
+  "snapshot_archive": "s3v-a592905214636cc30f941a0f9b921c5f4a4a5e6f.tar.gz",
+  "files": [
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/CALLMAP",
+      "git_blob": "b6d1b3feea83438d26eeb7e5bbf94aa4c1cc5e86",
+      "size": 514
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/Imakefile",
+      "git_blob": "32775444d7d53787b6cb664821188d2d46c5a357",
+      "size": 2867
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/README",
+      "git_blob": "9bd36405c40aa8b95063ea5c7ad013e0d87107ad",
+      "size": 4033
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/TODO_NOTES",
+      "git_blob": "ad8133f093b1113f2128046fda7979e1af7964c0",
+      "size": 11109
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/newmmio.h",
+      "git_blob": "cb942de0757672b5f05e318553d6132925d5c6ab",
+      "size": 24379
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/regs3v.h",
+      "git_blob": "a1abaeafa6343bf49879026c621bf42689b6422b",
+      "size": 12119
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v.h",
+      "git_blob": "2c41e714988d010524c13217a468ef259364d63d",
+      "size": 15922
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_accel.c",
+      "git_blob": "cf1ffc77d4f9cdebad8fb93ee6794f524613ab56",
+      "size": 27173
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_common.h",
+      "git_blob": "d33ae2b0d1b3356c8f083300712588ca01ba09b1",
+      "size": 2178
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_dac.c",
+      "git_blob": "d0c2c5770aca97599c0b63eae1f544579557df8e",
+      "size": 3493
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_dga.c",
+      "git_blob": "2197338b6009c2017e322c74f842a6ca8d49ea57",
+      "size": 10549
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_dri.c",
+      "git_blob": "6bff918bb4f50b82e901adef80bb3798e76322b4",
+      "size": 27965
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_dri.h",
+      "git_blob": "ad8d877c10c72e12a90a4d1d7c2538bce2c0b5f0",
+      "size": 3987
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_driver.c",
+      "git_blob": "106720153ee03af718a728c9ed59d2c09bc1c3fa",
+      "size": 125682
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_hwcurs.c",
+      "git_blob": "3afec3a0ea6a884c46d0954e00405189f8fde87a",
+      "size": 7100
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_i2c.c",
+      "git_blob": "e44e7e30646e63cd2bd5e90a061b1b56e04d1eea",
+      "size": 3941
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_macros.h",
+      "git_blob": "5f039b06baf6bc2b19d87528f5ec9c08d2e12096",
+      "size": 4331
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_rop.h",
+      "git_blob": "e4b393a6dfe1e2a74865d83e6161ae78a0cef6a7",
+      "size": 5952
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_shadow.c",
+      "git_blob": "7499d8412ae8fc5f317f837476a2ff002d6020bc",
+      "size": 8701
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_xv.c",
+      "git_blob": "1952b2d24e7c861176d257fadfe22c6e66ccde3f",
+      "size": 27523
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3virge.man",
+      "git_blob": "e65afbe7f06afea0f3915208747b88557b07793a",
+      "size": 7198
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/os-support/xf86drm.h",
+      "git_blob": "a7b0b560d9da259447d41500835ba48f51048174",
+      "size": 25141
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/os-support/linux/drm/xf86drmHash.c",
+      "git_blob": "1f1a05b3ac978e16ac48a52a7afd79b75bbe41f9",
+      "size": 12683
+    },
+    {
+      "path": "xc/programs/Xserver/hw/xfree86/os-support/linux/drm/xf86drmRandom.c",
+      "git_blob": "9e1e9ee2c34940a9f85a9b39c1cf7352ec855519",
+      "size": 6614
+    }
+  ]
+}
