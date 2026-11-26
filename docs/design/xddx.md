@@ -7,6 +7,25 @@ ViRGE and Savage use this layer now, followed by every other DDX/Mesa family (Ra
 Radeon, Mach64, VMware). A port extends this layer; it does not copy a server
 shim into its own third-party directory.
 
+The i740 continuation adds a qualified, pinned framebuffer area cache in
+`fbman.c`, dispatched by `struct xddx_hooks.driver_offscreen` (false by
+default). Cursor areas and framebuffer-cached mono patterns share the
+screen's linear allocation ledger. Full-row reservations exclude visible
+rows, are checked against the actual framebuffer mapping and driver box,
+never move/evict one another, and are freed at generation end. Invalid
+geometry, overlap/exhaustion and allocation failure return failure. Existing
+ports retain their prior area-allocation refusal until separately qualified.
+`xddx_pattern` follows the pinned `xaaPCache.c` path for screen-origin
+patterns without `HARDWARE_PATTERN_PROGRAMMED_BITS`: sync, upload the eight
+bytes to reserved storage, pass pixel coordinates to the upstream callback.
+Programmed-bit patterns retain their existing path.
+
+`xf86ValidateModes` accepts a positive pitch increment in bits even when it
+is smaller than a framebuffer pixel (i740 passes 8 at all depths). The
+pinned `src/xf86Mode.c:1145,1220` defines this unit; validate the resulting
+fixed framebuffer pitch's bit alignment instead of requiring the increment
+to be a multiple of bits per pixel. Layout rounding remains refused.
+
 ## Research and boundary
 
 The primary source is [xorg-server 1.7.7](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
@@ -65,6 +84,16 @@ covered by its host model. Native VBE firmware/DDC module entry points remain ab
 (the video BIOS *image* is a separate service: amendment 2026-11-20 below)
 when that profile does not have firmware support; merely supplying an
 `int10` callback does not enable those modules in the native profile.
+
+## Native offscreen cache restoration (fx-ddxi740 round 6)
+
+The i740 continuation also uses shared fbman backing preservation: the first
+native mono-pattern upload saves the eight original framebuffer bytes. The
+owner's idle/VT teardown calls `xddx_fbman_restore_pattern` before firmware
+state restoration. The function checks the active mapping extent, restores
+and reads back those bytes, retaining its snapshot/reservation on refusal.
+Other ports' teardown behavior is unchanged. Cursor-specific register and
+backing snapshots belong to the i740 port, not the shared server.
 
 ## Native DDC reader prerequisite (fx-ddxi740 round 3)
 

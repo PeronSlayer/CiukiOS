@@ -61,6 +61,10 @@ struct xddx_screen {
     int adaptor_count;
     BoxRec offscreen;
     struct xddx_linear *linears;
+    struct xddx_area *areas;
+    struct _FBArea *mono_pattern;
+    uint8_t mono_original[8];
+    bool mono_original_valid;
     int linear_start, linear_end;
     unsigned char *cursor_bits;
     unsigned long last_use;
@@ -118,6 +122,7 @@ struct xddx_driver {
  * a server without a port descriptor and replace one at link time.
  * Members (default in parentheses):
  *   driver_i2c, driver_ddc  opt-in to the shared I2C / DDC modules (false);
+ *   driver_offscreen       opt-in to pinned framebuffer areas (false);
  *   driver_vbe_ddc          opt-in to the DDC-only VBE broker (false);
  *   driver_timeout_proof    no engine resync after a timeout (false);
  *   driver_halt_on_fault, wait_preserve_write, mapping_kind,
@@ -147,6 +152,7 @@ struct xddx_hooks {
     bool (*release_ready)(ScrnInfoPtr);
     bool (*supported_3d)(void);
     int (*resume_2d)(ScrnInfoPtr);
+    bool (*driver_offscreen)(void); /* qualified pinned framebuffer areas, false */
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -269,6 +275,11 @@ void xddx_free_all(void);
 bool xddx_driver_i2c(void);
 Bool xddx_exa_pixmap_valid(PixmapPtr);
 void xddx_fbman_fini(struct xddx_screen *);
+bool xddx_driver_offscreen(void);
+int xddx_fbman_pattern(struct xddx_screen *, const uint8_t[8], int *, int *);
+/* After an owner idle proof, restore the native cache's borrowed bytes.
+ * Failure retains the snapshot and reservation. No register programming. */
+int xddx_fbman_restore_pattern(struct xddx_screen *);
 void xddx_free_owner(unsigned long owner);
 void xddx_forget_screen(int index);
 void xddx_i2c_forget(int index);

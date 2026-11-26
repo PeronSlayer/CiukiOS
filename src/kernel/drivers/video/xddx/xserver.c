@@ -407,6 +407,8 @@ __attribute__((weak)) bool xddx_3d_supported(void)
 { bool (*h)(void) = XDDX_HOOK(supported_3d); return h ? h() : false; }
 __attribute__((weak)) int xddx_resume_2d(ScrnInfoPtr scrn)
 { int (*h)(ScrnInfoPtr) = XDDX_HOOK(resume_2d); return h ? h(scrn) : -95; }
+__attribute__((weak)) bool xddx_driver_offscreen(void)
+{ bool (*h)(void) = XDDX_HOOK(driver_offscreen); return h ? h() : false; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
  * waits may spin a million reads. A run of reads of one listed register with
  * no other access in between is one wait. Past its time budget the wait is
@@ -1239,8 +1241,10 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
                       int pitchInc, int minHeight, int maxHeight, int virtualX, int virtualY,
                       int apertureSize, LookupModeFlags strategy)
 {
-    if (!scrp || !availModes || !clockRanges || pitchInc <= 0 ||
-        (!linePitches && pitchInc % scrp->bitsPerPixel)) return -1;
+    /* xf86Mode.c: pitchInc is in bits, not a count of whole pixels. The
+     * i740 passes 8 at every framebuffer depth. Validate the resulting
+     * pitch below rather than rejecting a subpixel increment. */
+    if (!scrp || !availModes || !clockRanges || pitchInc <= 0 || scrp->bitsPerPixel <= 0) return -1;
     int pitch = virtualX > minPitch ? virtualX : minPitch;
     if (virtualX <= 0 || (maxPitch > 0 && pitch > maxPitch)) return -1;
     /* xf86ValidateModes accepts a driver-supplied discrete pitch list
@@ -1546,14 +1550,8 @@ Bool xf86InitFBManager(ScreenPtr pScreen, BoxPtr FullBox)
     s->offscreen = *FullBox;
     return TRUE;
 }
-/* No offscreen pixmap manager: nothing in CiukiOS allocates X pixmaps. */
-FBAreaPtr xf86AllocateOffscreenArea(ScreenPtr pScreen, int w, int h, int granularity,
-                                    MoveAreaCallbackProcPtr moveCB, RemoveAreaCallbackProcPtr removeCB, pointer privData)
-{ return NULL; }
-void xf86FreeOffscreenArea(FBAreaPtr area) {}
-Bool xf86ResizeOffscreenArea(FBAreaPtr resize, int w, int h) { return FALSE; }
-Bool xf86QueryLargestOffscreenArea(ScreenPtr pScreen, int *width, int *height, int granularity, int preferences, int priority)
-{ if (width) *width = 0; if (height) *height = 0; return FALSE; }
+/* Qualified pinned offscreen areas: fbman.c. Existing ports keep their
+ * previous refusal until their descriptor opts in. */
 Bool xf86PurgeUnlockedOffscreenAreas(ScreenPtr pScreen) { return TRUE; }
 /* xf86fbman.c xf86InitFBManagerArea: the same single region as
  * xf86InitFBManager, PixelArea pixels from the top-left at the screen pitch. */
