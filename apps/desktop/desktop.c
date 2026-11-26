@@ -3787,7 +3787,7 @@ static void system_end_service(struct desktop *d)
     if (system_end_requested==1 && !d->power.state && !d->session.state) {
         system_end_requested=2;
         fprintf(stderr,"[desktop] end of session requested by the system: logging off\n");
-        d->sh.want_power=3;
+        d->sh.want_power=3; d->sh.want_power_unattended=1;   /* fx-endsession: nobody is here to answer End Task */
     }
 }
 static void shell_service(struct desktop *d)
@@ -3888,7 +3888,7 @@ static void shell_service(struct desktop *d)
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
         }
     }
-    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=sh->want_power_force=sh->want_standby=0; sh->want_reload&=~1; sh->want_run[0]=0; }
+    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=sh->want_power_force=sh->want_power_unattended=sh->want_standby=0; sh->want_reload&=~1; sh->want_run[0]=0; }
     if (d->power.state) {
         mouse_registry_service(d); /* normal shell service below is suspended */
         links_service(d);
@@ -3911,11 +3911,13 @@ static void shell_service(struct desktop *d)
     custom_service(d);
     desk_shell_menu_keys_service(d);   /* fx-verifyinput: type-ahead waiting for the snapshot */
     if (sh->want_power) {
-        int action=sh->want_power, force=sh->want_power_force; sh->want_power=sh->want_power_force=0;
+        int action=sh->want_power, force=sh->want_power_force, unattended=sh->want_power_unattended;
+        sh->want_power=sh->want_power_force=sh->want_power_unattended=0;
         if (d->session.state) return;   /* G3: the programs are being asked already */
         if (settings_save(d)) settings_save_failed(d,errno);
         desk_session_begin(d,action);   /* G3: ask every program; power only when all agreed */
         if (force && d->session.state) d->session.force=1;   /* G11 alarm "Force" */
+        if (unattended && d->session.state) d->session.unattended=1;
         return;
     }
     if (sh->want_programs) {

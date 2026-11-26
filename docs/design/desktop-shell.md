@@ -460,6 +460,34 @@ Both use the G3 engine as a fourth action, `DESK_ACTION_DOSMODE`:
    interim desktop opens its lock gate if locking is on, and the Startup
    programs run again.
 
+### Refusals, unreachable windows and unattended sessions (fx-endsession, 2026-11-26)
+
+Research, evidence and tests: `docs/validation/fx-endsession.md`.
+
+- **A refusal is known at once and is named.** The broker's STATUS answers
+  key 4 (`W32R_SESSION_REFUSING`, `DESK_W32_REFUSING`) as soon as a window
+  answers FALSE, with that window's PID and HWND; key 2 follows when
+  WM_ENDSESSION(FALSE) has reached the windows already asked. The desktop
+  cancels on either. A window that does not take its WM_ENDSESSION(FALSE)
+  within 5 s is passed over.
+- **Records.** `[desktop] end-session win32 turn ... delivered=` is the first
+  poll's view of a turn; `end-session win32 fetched` says the message reached
+  the window's thread; `end-session win32 refused pid= hwnd=` names a
+  refusal; `end-session win32 unreachable` a window whose thread cannot be
+  notified. w32srv and USER32 record the refusal too (`[win32] end-session
+  refused`, `[user32] end-session refused ... class=`).
+- **A window that is not fetched or cannot be reached is never an answer.**
+  STATUS's `delivered` is a bit mask (`DESK_W32_FETCHED`,
+  `DESK_W32_UNREACHABLE`); after `DESK_HUNG_NS` either case is "not
+  responding" (rule 3 above). w32srv tries a refused notification again
+  every 250 ms.
+- **Unattended sessions** (`struct desk_session.unattended`): the system's
+  own end of session (SIGTERM, `desktop.c` `system_end_service`). A program
+  that is not responding is ended without the End Task dialog; a program
+  that still holds its query `DESK_WAIT_TO_KILL_NS` after it took it is
+  ended, its own prompt included; the DOS warning is answered Yes at that
+  time. A session the user starts is never unattended: rules 2 to 4 apply.
+
 ### Not covered (gaps, owned elsewhere)
 
 - Stand by hardware qualification (PW-6, G11). Restart in MS-DOS mode is

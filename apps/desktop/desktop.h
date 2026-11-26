@@ -666,7 +666,16 @@ struct desk_session_part {
 #define DESK_EWX_SHUTDOWN 1u
 #define DESK_EWX_REBOOT 2u
 #define DESK_EWX_POWEROFF 8u
-enum { DESK_W32_PENDING, DESK_W32_ENDED, DESK_W32_VETOED, DESK_W32_HELD };
+/* fx-endsession: REFUSING is a refusal known at once (WM_ENDSESSION(FALSE)
+ * still in delivery; VETOED once that is done); with either, pid/hwnd name
+ * the window that answered FALSE (0: none known). While a query runs,
+ * delivered is a bit mask: DESK_W32_FETCHED once the window's thread took
+ * the message, DESK_W32_UNREACHABLE while that thread cannot be notified at
+ * all. Neither an unfetched nor an unreachable window is ever an answer: it
+ * is not responding after DESK_HUNG_NS. */
+enum { DESK_W32_PENDING, DESK_W32_ENDED, DESK_W32_VETOED, DESK_W32_HELD, DESK_W32_REFUSING };
+#define DESK_W32_FETCHED 1u
+#define DESK_W32_UNREACHABLE 2u
 struct desk_w32_status { uint32_t state, pid, hwnd, delivered; };
 /* G11 (docs/design/power-policy.md): WM_POWERBROADCAST through the same
  * broker (W32R_ENDSESSION indices W32R_POWER_*). STATUS state: 0 running,
@@ -732,6 +741,15 @@ struct desk_session {
     uint64_t w32_killed_ns;
     int escalated;              /* review 3, finding 6: the user asked for the End Task dialog; it stays until answered */
     int force;   /* G11 alarm "Force": a program that stops responding is ended */
+    /* fx-endsession: nobody is at the machine to answer (the system's own
+     * end of session, desktop.c system_end_service; kernel proc/power_end.c
+     * ends what is left after its grace). A program that is not responding
+     * is ended without the End Task dialog waiting, and one still holding
+     * its query DESK_WAIT_TO_KILL_NS after it took it is ended too, prompt
+     * or not (Windows AutoEndTasks = 1 / EWX_FORCEIFHUNG: "forces hung
+     * applications to close and does not display the dialog box"). */
+    int unattended;
+    uint32_t w32_unreachable;   /* the window in turn cannot be notified (recorded once per turn) */
 };
 /* The "This program is not responding" (End Task, Cancel) and DOS warning
  * (Yes, No) dialogs: one at a time, for a window close, End Task or the session. */

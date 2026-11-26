@@ -5736,12 +5736,17 @@ static void session_agree(struct desktop *d, struct desk_session_part *p, int st
  * thread that has not even fetched its WM_QUERYENDSESSION is hung too. */
 static int session_hung(struct desktop *d, struct desk_session_part *p, const char **name, uint32_t *pid, uint32_t *target)
 {
+    struct desk_session *s=&d->session;
     if (p->kind==DESK_PART_WINDOW) {
         int i=session_slot(d,p->window_id);
-        if (i<0 || !d->clients[i].unresponsive || d->now_ns<p->sent_ns+DESK_HUNG_NS) return 0;
+        if (i<0) return 0;
+        /* fx-endsession: nobody answers a program's question in an
+         * unattended session; it is bounded like every other program
+         * (WaitToKillAppTimeout), the DOS warning included. */
+        int late=s->unattended && (p->state==DESK_PART_QUERIED || p->state==DESK_PART_ASKING) && d->now_ns>=p->sent_ns+DESK_WAIT_TO_KILL_NS;
+        if (!late && (!d->clients[i].unresponsive || d->now_ns<p->sent_ns+DESK_HUNG_NS)) return 0;
         *name=d->clients[i].title; *pid=d->clients[i].pid; *target=d->clients[i].window_id; return 1;
     }
-    struct desk_session *s=&d->session;
     if (p->kind!=DESK_PART_WIN32 || !s->w32_pid || d->now_ns<s->w32_since+DESK_HUNG_NS) return 0;
     if (s->w32_pid==s->w32_killed_pid && d->now_ns<s->w32_killed_ns+DESK_KILL_WAIT_NS) return 0;   /* End Task done: its exit is awaited */
     int hung=!s->w32_delivered, shown=-1, prompt=0;
@@ -5759,7 +5764,7 @@ static int session_hung(struct desktop *d, struct desk_session_part *p, const ch
      * messages (PONGs) without showing a prompt holds the session at most
      * WaitToKillAppTimeout; then the user decides (End Task / Cancel). A
      * prompt opened after the query is waited for without a deadline. */
-    if (!hung && s->w32_delivered && !prompt && d->now_ns>=s->w32_since+DESK_WAIT_TO_KILL_NS) hung=1;
+    if (!hung && s->w32_delivered && (!prompt || s->unattended) && d->now_ns>=s->w32_since+DESK_WAIT_TO_KILL_NS) hung=1;
     /* T23 c42f556e: a process with no window on the desktop (its connection
      * ended, as the first Quake III installer's did, or it only ever had
      * hidden windows elsewhere) cannot be showing a prompt and cannot be
@@ -5846,14 +5851,21 @@ static void session_step(struct desktop *d)
             p->state=DESK_PART_AGREED; p->answered=0; s->at++; continue;
         }
         s->w32_error_since=0;
-        if (st.state==DESK_W32_VETOED) {
-            /* fx-sessionend: a veto behind the program's own prompt was the user's answer; a silent one is named. */
-            if (desk_sescreen_vetoed && !session_w32_prompt(d)) {
-                const char *name=NULL;
+        if (st.state==DESK_W32_VETOED || st.state==DESK_W32_REFUSING) {
+            /* fx-endsession: a window answered FALSE to WM_QUERYENDSESSION
+             * ("If any application returns zero, the session is not ended",
+             * Microsoft). The record names it and what the desktop last saw
+             * of the turn, so a refusal is never read as a lost message:
+             * `delivered` of the turn record is only the first poll's view. */
+            const char *name=NULL;
+            for (int pass=0; pass<2 && !name; pass++)
                 for (int i=0; i<DESK_CLIENTS && !name; i++)
-                    if (d->clients[i].window && st.pid && d->clients[i].pid==st.pid && d->clients[i].version==DESK_V3_VERSION && d->clients[i].title[0]) name=d->clients[i].title;
-                desk_sescreen_vetoed(d,name);
-            }
+                    if (d->clients[i].window && st.pid && d->clients[i].pid==st.pid && d->clients[i].version==DESK_V3_VERSION &&
+                        d->clients[i].title[0] && (pass || d->clients[i].v3_win32_hwnd==st.hwnd)) name=d->clients[i].title;
+            fprintf(stderr,"[desktop] end-session win32 refused pid=%u hwnd=%08x turn_pid=%u turn_hwnd=%08x fetched=%u after_ms=%u\n",
+                    st.pid,st.hwnd,s->w32_pid,s->w32_hwnd,(unsigned)s->w32_delivered,(unsigned)((d->now_ns-p->sent_ns)/1000000ull));
+            /* fx-sessionend: a veto behind the program's own prompt was the user's answer; a silent one is named. */
+            if (desk_sescreen_vetoed && !session_w32_prompt(d)) desk_sescreen_vetoed(d,name);
             desk_session_cancel(d); return;
         }
         if (st.state==DESK_W32_HELD || st.state==DESK_W32_ENDED) { session_agree(d,p,DESK_PART_AGREED); return; }
@@ -5868,14 +5880,24 @@ static void session_step(struct desktop *d)
             s->w32_unknown=1; s->w32_pid=0;
             p->state=DESK_PART_AGREED; p->answered=0; s->at++; continue;
         }
+        const uint32_t fetched=st.delivered&DESK_W32_FETCHED, unreachable=!fetched && (st.delivered&DESK_W32_UNREACHABLE);
         if (st.pid!=s->w32_pid || st.hwnd!=s->w32_hwnd) {
             /* T23 c42f556e: the next log names the window the session waits on. */
-            if (st.pid) fprintf(stderr,"[desktop] end-session win32 turn pid=%u hwnd=%08x delivered=%u\n",st.pid,st.hwnd,st.delivered);
+            if (st.pid) fprintf(stderr,"[desktop] end-session win32 turn pid=%u hwnd=%08x delivered=%u\n",st.pid,st.hwnd,(unsigned)fetched);
             if (s->escalated) { s->escalated=0; session_close_dialog(d); }   /* the escalated window's turn is over */
             s->w32_pid=st.pid; s->w32_hwnd=st.hwnd; s->w32_since=d->now_ns; s->w32_mark=before;
+            s->w32_delivered=0; s->w32_unreachable=0;
         }
-        if (st.delivered && !s->w32_delivered) { s->w32_since=d->now_ns; s->w32_mark=before; }  /* fetched: its handler runs now */
-        s->w32_delivered=st.delivered;
+        if (fetched && !s->w32_delivered) {   /* fetched: its handler runs now */
+            /* fx-endsession: the turn record above is the first poll's view;
+             * this one says the message did reach the window's thread. */
+            if (st.pid) fprintf(stderr,"[desktop] end-session win32 fetched pid=%u hwnd=%08x after_ms=%u\n",st.pid,st.hwnd,(unsigned)((d->now_ns-s->w32_since)/1000000ull));
+            s->w32_since=d->now_ns; s->w32_mark=before;
+        }
+        if (unreachable && !s->w32_unreachable && st.pid)
+            fprintf(stderr,"[desktop] end-session win32 unreachable pid=%u hwnd=%08x: not responding after %u ms\n",st.pid,st.hwnd,(unsigned)(DESK_HUNG_NS/1000000ull));
+        s->w32_unreachable=unreachable;
+        s->w32_delivered=fetched;
         return;
     }
     if (s->state==DESK_SESSION_QUERY && s->at>=s->count) session_finish(d);
@@ -6042,6 +6064,23 @@ void desk_session_tick(struct desktop *d)
         /* It answers again: the automatic dialog closes; one the user asked
          * for (escalation) stays until answered (review 3, finding 6). */
         if (d->end_task.kind==DESK_HANG_NOT_RESPONDING && !hung && !d->session.escalated) session_close_dialog(d);
+        /* fx-endsession: nobody answers a question in an unattended session
+         * (the DOS warning's Yes, End Task). */
+        else if (hung && d->session.unattended) {
+            fprintf(stderr,"[desktop] end-session unattended: pid=%u answered for the user kind=%s\n",d->end_task.pid,d->end_task.kind==DESK_HANG_DOS ? "dos" : "not-responding");
+            desk_end_task_choice(d,1);
+        }
+        return;
+    }
+    if (hung && d->session.unattended) {
+        /* "Forces hung applications to close and does not display the dialog
+         * box" (Microsoft, ExitWindowsEx EWX_FORCEIFHUNG; AutoEndTasks = 1):
+         * no dialog, so none can fail to open and cancel the session. */
+        fprintf(stderr,"[desktop] end-session unattended: pid=%u not responding, ended\n",pid);
+        if (d->end_task.kind) desk_end_task_choice(d,-1);   /* a dialog of a single window's close: the session's decision replaces it */
+        d->end_task=(struct desk_end_task){.kind=DESK_HANG_NOT_RESPONDING,.session=1,.pid=pid,.target=target,.window=-1};
+        snprintf(d->end_task.name,sizeof(d->end_task.name),"%s",name && name[0] ? name : _("Program"));
+        desk_end_task_choice(d,1);
         return;
     }
     if (hung) desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,1,pid,target,name);
