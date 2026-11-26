@@ -7530,7 +7530,7 @@
      "settle": 5,
      "actions": [
       {
-       "sleep": 60
+       "sleep": 30
       },
       {
        "keys": [
@@ -7715,66 +7715,6 @@
       },
       {
        "sleep": 5
-      },
-      {
-       "keys": [
-        "q"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "y"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 8
-      },
-      {
-       "keys": [
-        "esc"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 4
-      },
-      {
-       "keys": [
-        "q"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "y"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 8
-      },
-      {
-       "keys": [
-        "esc"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 4
       },
       {
        "keys": [
@@ -8431,7 +8371,18 @@
        "hold": 0.2
       },
       {
-       "sleep": 20
+       "wait_screen": {
+        "region": [
+         104,
+         100,
+         420,
+         118
+        ],
+        "sha256": "b940492f058897c5e4db455e1717337325d96581c5b978aab01ea1902aa65a91",
+        "timeout": 120,
+        "stable": 0,
+        "checkpoint": true
+       }
       }
      ]
     },
@@ -8485,7 +8436,7 @@
         "esc"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 4
@@ -8495,7 +8446,7 @@
         "q"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 2
@@ -8505,7 +8456,7 @@
         "ret"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 4
@@ -8515,7 +8466,7 @@
         "y"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 10
@@ -8525,7 +8476,7 @@
         "q"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 3
@@ -8535,7 +8486,7 @@
         "ret"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 4
@@ -8545,7 +8496,7 @@
         "y"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 6
@@ -9058,50 +9009,23 @@
       },
       {
        "keys": [
-        "ctrl+up"
+        "ctrl"
        ],
        "pause": 1,
-       "hold": 2
+       "hold": 1
       },
       {
-       "sleep": 3
+       "sleep": 2
       },
       {
        "keys": [
-        "ctrl+up"
+        "ctrl"
        ],
        "pause": 1,
-       "hold": 2
+       "hold": 1
       },
       {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "ctrl+up"
-       ],
-       "pause": 1,
-       "hold": 2
-      },
-      {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "ctrl+up"
-       ],
-       "pause": 1,
-       "hold": 2
-      },
-      {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "ctrl+up"
-       ],
-       "pause": 1,
-       "hold": 2
+       "sleep": 2
       },
       {
        "mouse": {
@@ -9129,23 +9053,13 @@
      "actions": [
       {
        "keys": [
-        "esc"
+        "f10"
        ],
        "pause": 1,
        "hold": 0.2
       },
       {
        "sleep": 4
-      },
-      {
-       "keys": [
-        "esc"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 3
       },
       {
        "keys": [
@@ -17753,11 +17667,11 @@
    ],
    "dos_install": {
     "title": "quake",
-    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+    "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
     "profile": "qemu-t23",
-    "run_id": "2bfa9e97",
-    "steps_identity": "bf2bbdfa4fcbbb633fb5f9289c26e287142cbb8da4f26739762a846b40ef74de",
-    "measured_seconds": 894,
+    "run_id": "f937b73a",
+    "steps_identity": "e9fe4f4e8b7064d10484d9f2b2e8fc0f6400d984baf24c8ba8705ee7bab99fbf",
+    "measured_seconds": 940,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -17936,7 +17850,7 @@
       ],
       "settle": {
        "kind": "idle",
-       "seconds": 3,
+       "seconds": 20,
        "timeout": 1200,
        "changed": true
       },
@@ -19916,11 +19830,11 @@
    ],
    "dos_install": {
     "title": "keen4",
-    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+    "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
     "profile": "qemu-t23",
-    "run_id": "0082e099",
-    "steps_identity": "20a1dde32b7f01fc02778ed6346bc2f6aafad161eaeb0675fcbc7d1f49d2966d",
-    "measured_seconds": 389,
+    "run_id": "b4e7e69b",
+    "steps_identity": "8824e8086bb30bc21788fc02c70a5eabc01dee065653664acf2f05af2e95d68b",
+    "measured_seconds": 407,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -20218,10 +20132,10 @@
        }
       ],
       "settle": {
-       "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
-       "changed": true
+       "kind": "timeout",
+       "seconds": 20,
+       "timeout": 20,
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"

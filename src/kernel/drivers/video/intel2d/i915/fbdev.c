@@ -143,6 +143,15 @@ int fb_deferred_io_mmap(struct fb_info *info, struct vm_area_struct *vma)
 { (void)info; (void)vma; unreached("fb_deferred_io_mmap"); return -ENODEV; }
 
 /* ---- the console's seam (i915_port.h) ---------------------------------------- */
+static u32 mode_millihz(const struct drm_display_mode *m)
+{
+    if (!m->clock || !m->htotal || !m->vtotal) return 0;
+    u64 n=(u64)m->clock*1000000u, d=(u64)m->htotal*m->vtotal;
+    if (m->flags&DRM_MODE_FLAG_INTERLACE) n*=2;
+    if (m->flags&DRM_MODE_FLAG_DBLSCAN) d*=2;
+    if (m->vscan>1) d*=m->vscan;
+    return (u32)div64_u64(n+d/2,d);
+}
 static int console_fn(void *arg)
 {
     struct i915_port_console *out = arg;
@@ -151,6 +160,9 @@ static int console_fn(void *arg)
     memset(out, 0, sizeof(*out));
     if (!info || !info->screen_base) return -ENODEV;
     out->pixels = (void *)info->screen_base;
+    out->physical = (u32)info->fix.smem_start;
+    if (!drm_master_internal_acquire(&p->i915->drm)) out->master = true;
+    else drm_master_internal_release(&p->i915->drm);
     out->bytes = (uint32_t)info->screen_size;
     out->pitch = info->fix.line_length;
     out->width = info->var.xres;
@@ -169,6 +181,8 @@ static int console_fn(void *arg)
     drm_modeset_lock_all(dev);
     drm_for_each_crtc(crtc, dev)
         if (crtc->state && crtc->state->active) {
+            if (crtc->primary->state->fb != dev->fb_helper->fb) out->master = true;
+            if (!out->refresh) out->refresh=mode_millihz(&crtc->state->adjusted_mode);
             out->width = min_t(u32, out->width, crtc->state->mode.hdisplay);
             out->height = min_t(u32, out->height, crtc->state->mode.vdisplay);
         }
@@ -202,6 +216,7 @@ static int console_run(struct i915_port *p, int (*fn)(void *), void *arg)
 {
     if (!p || !p->ldev || p->abandoned) return -ENODEV;
     if (!ciuki_i915_has_display(p)) return -ENODEV;
+    if (p->fault) return -EIO;
     if (linuxdrm_quarantined(p->ldev)) return -EIO;
     int e = linuxdrm_call(fn, arg);
     return e == -ETIMEDOUT ? -EIO : e;
@@ -369,9 +384,8 @@ static void flush_commit_cleanup(void)
  * modeset's mode becomes a CVT mode of the selected size (drm_modes.c
  * drm_cvt_mode: only its active size matters, the panel's own timings stay
  * the adjusted mode). True when a modeset changed (commit again). */
-static bool scale_panels(struct drm_device *dev, const struct mode_args *a)
+static bool scale_client_panels(struct drm_device *dev, struct drm_client_dev *client, const struct mode_args *a)
 {
-    struct drm_client_dev *client = &dev->fb_helper->client;
     struct drm_mode_set *ms;
     bool changed = false;
     mutex_lock(&client->modeset_mutex);
@@ -391,37 +405,25 @@ static bool scale_panels(struct drm_device *dev, const struct mode_args *a)
     mutex_unlock(&client->modeset_mutex);
     return changed;
 }
-/* Reconfigure the console for the connectors' selections: with the same
- * framebuffer, or (again) a new one; the commit's result. */
-static int reconfigure(struct i915_port *p, bool again, const struct mode_args *size)
+static int select_client_timing(struct drm_device *dev,struct drm_client_dev *client,const struct mode_args *a)
 {
-    struct drm_i915_private *i915 = p->i915;
-    struct drm_device *dev = &i915->drm;
-    if (again || !dev->fb_helper) {
-        intel_fbdev_unregister(i915);
-        intel_fbdev_fini(i915);                   /* the old framebuffer goes: its planes and CRTCs off */
-        int err = intel_fbdev_init(dev);
-        if (err) return err;
-        ciuki_i915_mark_works(p);                 /* intel_fbdev_init initialised its resume work again */
-        /* fb_probe (intelfb_create), register_framebuffer, the commit.
-         * Upstream drops this step's result (intel_fbdev_initial_config
-         * 557-565 unregisters the fbdev and returns nothing; struct
-         * intel_fbdev is private to its unit): when the framebuffer cannot
-         * be had (intelfb_alloc, the pin) no console comes up, which is
-         * what the request answers below (-ENODEV; the cause is in the
-         * log). */
-        intel_fbdev_initial_config_async(dev);
-        p->stats.console_regrown++;
-    } else {
-        int err = drm_fb_helper_hotplug_event(dev->fb_helper);   /* probe with the selections, set_par */
-        if (err) return err;
+    if (!a->millihz) return 0;
+    struct drm_mode_set *ms;
+    mutex_lock(&client->modeset_mutex);
+    drm_client_for_each_modeset(ms,client) {
+        if (!ms->mode || !ms->num_connectors || (u32)ms->mode->hdisplay!=a->width ||
+            (u32)ms->mode->vdisplay!=a->height) continue;
+        struct drm_display_mode *m;
+        list_for_each_entry(m,&ms->connectors[0]->modes,head) {
+            if ((u32)m->hdisplay!=a->width || (u32)m->vdisplay!=a->height || mode_millihz(m)!=a->millihz) continue;
+            struct drm_display_mode *copy=drm_mode_duplicate(dev,m);
+            if (!copy) { mutex_unlock(&client->modeset_mutex);return -ENOMEM; }
+            drm_mode_destroy(dev,ms->mode);ms->mode=copy;
+            break;
+        }
     }
-    if (!dev->fb_helper || !p->console) return -ENODEV;          /* no console came up (fb_probe failed) */
-    flush_commit_cleanup();                                      /* the configuration's own commit (set_par) */
-    if (size && size->width) (void)scale_panels(dev, size);
-    int err = drm_fb_helper_restore_fbdev_mode_unlocked(dev->fb_helper);
-    flush_commit_cleanup();
-    return err;
+    mutex_unlock(&client->modeset_mutex);
+    return 0;
 }
 /* After a hotplug the fbdev emulation probes again and its modesets take
  * the outputs' own modes (drm_fb_helper_hotplug_event): the connectors keep
@@ -434,91 +436,132 @@ int ciuki_i915_console_hotplug(struct i915_port *p)
     struct drm_device *dev = &p->i915->drm;
     if (!dev->fb_helper || !p->console || !p->console_mode.width || p->display_suspended) return 0;
     flush_commit_cleanup();                       /* the fbdev's own commit of this event */
-    if (!scale_panels(dev, &p->console_mode)) return 0;
+    bool changed=scale_client_panels(dev, &dev->fb_helper->client, &p->console_mode);
+    if (p->console_mode.millihz) {
+        int err=select_client_timing(dev,&dev->fb_helper->client,&p->console_mode);
+        if (err) return err;
+        changed=true;
+    }
+    if (!changed) return 0;
     int err = drm_fb_helper_restore_fbdev_mode_unlocked(dev->fb_helper);
     flush_commit_cleanup();
     return err;
 }
-/* A framebuffer that must grow: the memory first. The DDX allocates the new
- * front buffer and adds its framebuffer before it touches the old one
- * (xf86-video-intel 2.21.15 src/uxa/intel_display.c intel_xf86crtc_resize
- * 1551-1562: intel_allocate_framebuffer, drmModeAddFB; a failure there
- * leaves the screen as it was, 1592-1603). The fbdev emulation's own order
- * is the reverse (intel_fbdev_fini releases the framebuffer, its CRTCs go
- * off, then intelfb_alloc), so the guarantee is taken up front: an object
- * of the new framebuffer's size is created the way intelfb_alloc creates
- * it (display/intel_fbdev.c 134-173: the pitch aligned to 64 bytes, 32 bpp
- * for a framebuffer that is not the firmware's; stolen memory when twice
- * the size fits, else system pages), its pages are taken, and it is put
- * again, while the current framebuffer is still held (both exist for a
- * moment, as in the DDX). Without the memory the request is refused with
- * the console untouched. The aperture is not probed: the whole GGTT is the
- * module's with the display, and the new framebuffer takes the place the
- * old one leaves. */
-static int grow_preflight(struct drm_i915_private *i915, const struct mode_args *a)
+/* The listed fbdev seam calls intelfb_create unchanged, but keeps both
+ * allocations alive until the internal client's commit and publication. */
+int ciuki_i915_fb_prepare(struct drm_device *, u32, u32, u32, void **);
+struct drm_fb_helper *ciuki_i915_fb_helper(void *);
+struct fb_info *ciuki_i915_fb_adopt(struct drm_device *, void *);
+void ciuki_i915_fb_discard(struct drm_device *, void *);
+
+static int retire_fn(void *arg)
 {
-    struct drm_device *dev = &i915->drm;
-    struct drm_framebuffer *cur = dev->fb_helper ? dev->fb_helper->fb : NULL;
-    u32 width = max_t(u32, a->width, cur ? cur->width : 0), height = max_t(u32, a->height, cur ? cur->height : 0);
-    u64 size = PAGE_ALIGN((u64)ALIGN(width * 4u, 64) * height);
-    struct drm_i915_gem_object *obj = ERR_PTR(-ENODEV);
-    if (size > INT_MAX) return -ENOMEM;
-    if (size * 2 < i915->stolen_usable_size) obj = i915_gem_object_create_stolen(i915, (resource_size_t)size);
-    if (IS_ERR(obj)) obj = i915_gem_object_create_shmem(i915, (resource_size_t)size);
-    if (IS_ERR(obj)) return -ENOMEM;
-    int err = i915_gem_object_pin_pages_unlocked(obj);
-    if (!err) i915_gem_object_unpin_pages(obj);
-    i915_gem_object_put(obj);
-    i915_gem_drain_freed_objects(i915);           /* its pages are back before the reconfiguration */
-    return err ? -ENOMEM : 0;
+    struct i915_port *p = arg;
+    if (p->mode_result.rollback_error) return -EIO;
+    if (p->retired_console) {
+        ciuki_i915_fb_discard(&p->i915->drm, p->retired_console);
+        p->retired_console = NULL;
+    }
+    return 0;
+}
+int i915_port_console_retire(struct i915_port *p)
+{ return console_run(p, retire_fn, p); }
+void i915_port_console_mode_result(struct i915_port *p, struct i915_port_mode_result *out)
+{
+    if (out) *out = p ? p->mode_result : (struct i915_port_mode_result){ .error = -ENODEV };
 }
 static int mode_fn(void *arg)
 {
     const struct mode_args *a = arg;
     struct i915_port *p = ciuki_i915_current;
     struct drm_device *dev = &p->i915->drm;
+    struct drm_fb_helper *live = dev->fb_helper;
     struct drm_cmdline_mode saved[MODE_CONNECTORS];
-    if (!p->display_registered || p->display_suspended) return -ENODEV;
-    /* The master owns the modes (the DDX): nothing is touched. */
+    void *candidate = NULL;
+    int err;
+    p->mode_result.error = p->mode_result.rollback_error = 0;
+    p->mode_result.view_valid = p->console != NULL;
+    p->mode_result.view_changed = false;
+    if (!p->display_registered || p->display_suspended || !live) return -ENODEV;
+    if (p->retired_console) return -EBUSY;
     if (!drm_master_internal_acquire(dev)) return -EBUSY;
     drm_master_internal_release(dev);
-    struct drm_fb_helper *helper = dev->fb_helper;
-    bool grow = !helper || !helper->fb || a->width > helper->fb->width || a->height > helper->fb->height;
     memset(saved, 0, sizeof(saved));
     if (!select_modes(dev, a, saved, false)) {
-        /* No connected output reaches the size: refused before anything
-         * is reconfigured (nothing to roll back). */
         (void)select_modes(dev, a, saved, true);
         p->stats.mode_refused++;
         return -EINVAL;
     }
-    if (grow && helper && helper->fb && grow_preflight(p->i915, a)) {
-        /* No memory for the larger framebuffer: refused before anything
-         * is reconfigured. */
-        (void)select_modes(dev, a, saved, true);
-        p->stats.mode_refused++;
-        return -ENOMEM;
+    /* Keep enough surface for every already active clone as well. */
+    u32 width = max_t(u32, a->width, live->fb->width);
+    u32 height = max_t(u32, a->height, live->fb->height);
+    err = ciuki_i915_fb_prepare(dev, width, height, a->bpp, &candidate);
+    if (err) goto refused;
+    struct drm_fb_helper *next = ciuki_i915_fb_helper(candidate);
+    struct drm_client_dev *client = &next->client;
+    err = drm_client_modeset_probe(client, width, height);
+    if (err) goto discard;
+    (void)scale_client_panels(dev, client, a);
+    err=select_client_timing(dev,client,a);
+    if (err) goto discard;
+    struct drm_mode_set *ms;
+    bool selected = false;
+    drm_client_for_each_modeset(ms, client) {
+        if (!ms->mode || !ms->num_connectors) continue;
+        ms->fb = next->fb;
+        if ((u32)ms->mode->hdisplay == a->width && (u32)ms->mode->vdisplay == a->height) selected = true;
     }
-    int err = reconfigure(p, grow, a);
-    if (!err && !committed(dev, a->width, a->height)) err = -EINVAL;   /* no output took the size */
-    if (!err) {
-        p->console_mode = *a;                     /* what a rollback of a later change puts back */
-        p->stats.mode_sets++;
-        return 0;
+    if (!selected) { err = -EINVAL; goto discard; }
+    err = drm_client_modeset_commit(client);
+    flush_commit_cleanup();
+    if (err || !committed(dev, a->width, a->height)) {
+        if (!err) err = -EINVAL;
+        p->mode_result.rollback_error = drm_client_modeset_commit(&live->client);
+        flush_commit_cleanup();
+        p->stats.mode_rollbacks++;
+        if (p->mode_result.rollback_error) {
+            /* Hardware may still name either allocation. Retain both. */
+            p->mode_result.view_valid = false;
+            p->retired_console = candidate;
+            candidate = NULL;
+        }
+        goto discard;
     }
-    /* Rollback: the previous selections, configured and committed the same
-     * way (again with a framebuffer of their own when this attempt had
-     * replaced or lost the console's). */
-    ciuki_i915_log("[i915] console mode %ux%u: %d, the previous mode is put back\n", a->width, a->height, err);
+    bool replaced = next->fb != live->fb;
+    p->console = ciuki_i915_fb_adopt(dev, candidate);
+    p->retired_console = candidate;
+    p->console_mode = *a;
+    p->mode_result.generation++;
+    p->mode_result.view_changed = true;
+    p->mode_result.view_valid = true;
+    p->stats.mode_sets++;
+    if (replaced) { p->stats.console_regrown++; p->stats.console_registered++; }
+    return 0;
+ discard:
+    if (candidate) ciuki_i915_fb_discard(dev, candidate);
+ refused:
     (void)select_modes(dev, a, saved, true);
-    int back = reconfigure(p, grow || !dev->fb_helper || !p->console, &p->console_mode);
-    if (back) ciuki_i915_log("[i915] console mode rollback: %d\n", back);
-    p->stats.mode_rollbacks++;
+    p->stats.mode_refused++;
     return err;
 }
 int i915_port_console_mode(struct i915_port *p, uint32_t width, uint32_t height, uint32_t refresh)
+{ return i915_port_console_mode_format(p, width, height, refresh, 0); }
+int i915_port_console_mode_format(struct i915_port *p, uint32_t width, uint32_t height, uint32_t refresh, uint32_t bpp)
 {
-    if (!width || !height || width > 8192 || height > 8192 || refresh > 240) return -EINVAL;
-    struct mode_args a = { .width = width, .height = height, .refresh = refresh };
-    return console_run(p, mode_fn, &a);
+    if (refresh>240) return -EINVAL;
+    return i915_port_console_mode_timing(p,width,height,refresh*1000u,bpp);
+}
+int i915_port_console_mode_timing(struct i915_port *p, uint32_t width, uint32_t height, uint32_t millihz, uint32_t bpp)
+{
+    if (p) {
+        p->mode_result.error=-EINVAL;
+        p->mode_result.rollback_error=0;
+        p->mode_result.view_changed=false;
+        p->mode_result.view_valid=p->console!=NULL;
+    }
+    if (!width || !height || width > 8192 || height > 8192 || millihz > 240000 || (bpp && bpp!=16 && bpp!=32)) return -EINVAL;
+    struct mode_args a = { .width = width, .height = height, .refresh = (millihz+500u)/1000u, .bpp = bpp, .millihz=millihz };
+    int err = console_run(p, mode_fn, &a);
+    if (p) p->mode_result.error = err;
+    return err;
 }

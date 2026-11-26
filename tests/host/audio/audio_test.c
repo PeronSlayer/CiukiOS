@@ -187,6 +187,7 @@ bool kwait_wait_until(struct kwait *q, kwait_cond_fn condition, void *arg, uint6
 static struct resource audio_resources[64];
 static unsigned resource_releases, resource_quarantines, irq_removals;
 const struct resource *registry_get(unsigned i) { CHECK(i<64);return &audio_resources[i]; }
+unsigned registry_count(void) {return ARRAY_SIZE(audio_resources);}
 bool registry_valid(int h,gen_t generation)
 {return h>=0 && h<64 && audio_resources[h].generation==generation && audio_resources[h].state!=RS_RELEASED && audio_resources[h].state!=RS_QUARANTINED;}
 int registry_activate(int h,gen_t generation)
@@ -2137,6 +2138,17 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
+    const char *irqack=getenv("CIUKI_IRQACK_ONLY");
+    if(irqack) {
+        if(!strcmp(irqack,"cmipci"))test_cmipci();
+        else if(!strcmp(irqack,"maestro"))test_maestro();
+        else if(!strcmp(irqack,"ali5451"))test_voice_engines();
+        else if(!strcmp(irqack,"emu10k1"))emu10k1_model_test();
+        else if(!strcmp(irqack,"crystal"))crystal_model_test();
+        else if(!strcmp(irqack,"ac97"))test_ac97_layout_matrix();
+        else CHECK(false);
+        goto security_done;
+    }
     if(getenv("CIUKI_AUDIOMORE_ONLY")) { audiomore_model_test(); audiomore_awe_model_test(); goto security_done; }
     if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
     if(getenv("CIUKI_AUDIOTRIDENT_ONLY")) { audiotrident_model_test(); goto security_done; }

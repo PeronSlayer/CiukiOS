@@ -21,7 +21,13 @@ static void outl(uint16_t port, uint32_t value)
     if (port==0xcf8) pci_address=value; else config_written(0,value,4);
 }
 static void cpu_outw(uint16_t port, uint16_t value) { CHECK(port==0xcfc || port==0xcfe); config_written(port-0xcfcu,value,2); }
-static void outb(uint16_t port, uint8_t value) { CHECK(port>=0xcfc && port<=0xcff); config_written(port-0xcfcu,value,1); }
+static uint8_t vga_bytes[0x30];
+static uint8_t inb(uint16_t port) { CHECK(port>=0x3b0 && port<0x3e0);return vga_bytes[port-0x3b0]; }
+static void outb(uint16_t port, uint8_t value)
+{
+    if (port>=0x3b0 && port<0x3e0) { vga_bytes[port-0x3b0]=value;return; }
+    CHECK(port>=0xcfc && port<=0xcff); config_written(port-0xcfcu,value,1);
+}
 static uint32_t inl(uint16_t);
 static void cpuid(uint32_t, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
 static void cpu_write_drain(void) { }
@@ -212,6 +218,8 @@ int mm_unpin(struct mm_pin *p, uint32_t generation)
 { CHECK(p->ticket==77 && generation==42); p->ticket=0; unpins++; return 0; }
 void framebuffer_write_drain(void) { }
 uint64_t ktime_cycles(void) { return 0; }
+int fbdev_accel_exclusive(const struct fb_device *d, int (*callback)(void *), void *ctx)
+{ (void)d;(void)callback;(void)ctx;return -EBUSY; }
 int fbdev_accel_probe(const struct fb_device *d, int (*callback)(void *), void *ctx)
 {
     CHECK(d==&fb && callback==activation && ctx==&engine);
@@ -263,6 +271,9 @@ int vfs_close(struct vfs_table *t, int fd)
 { CHECK(t==marker_table && fd==1); closes++; return close_fail ? -FS_EIO : 0; }
 static void reset(void)
 {
+    display_lent=display_revoked=ports_released=false;display_mmio=0;
+    for (unsigned i=0;i<2;i++) display_gaps[i]=(struct lease){.handle=-1};
+    for (unsigned i=0;i<3;i++) vga_leases[i]=(struct lease){.handle=-1};
     CHECK(!pte_allocation && !pte_allocation_bytes);
     pte_alloc_fail=false;
     memset(&engine,0,sizeof(engine)); engine.cpu_safe=true;
@@ -446,8 +457,39 @@ static void gen3_round5(void)
     printf("intel2d adapter round 6: the layer's pci_bar_bytes; flush page past a claimed expansion ROM, a 64-bit BAR above "
            "4 GiB not blocking the search PASS\n");
 }
+static void kms_authority_tests(void)
+{
+    reset();
+    CHECK(eligible(&fb));
+    display=fb;display_lent=true;display_mmio=mmio;engine.handed=true;
+    original_ggc=config(bridge,0x50);
+    original_bsm=config(gpu,0x5c);original_msac=config(gpu,0x60);original_ifp=config(bridge,0x60);
+    for (unsigned i=0;i<4;i++) {
+        leases[i]=(struct lease){.handle=(int)i+1,.generation=100+i};
+        resources[i+1]=(struct resource){.generation=100+i,.state=RS_ACTIVE};
+    }
+    leases[0].mapping=mmio;leases[1].mapping=table;gtt_bytes=GTT_BYTES;
+    for (unsigned i=0;i<3;i++) {
+        vga_leases[i]=(struct lease){.handle=(int)i+5,.generation=200+i};
+        resources[i+5]=(struct resource){.generation=200+i,.state=RS_ACTIVE};
+    }
+    CHECK(intel2d_i915_live());
+    fb=(struct fb_device){.phys=0xc0100000,.pitch=3200,.width=800,.height=600,.bpp=32,
+        .handle=-1,.generation=999,.present=false};
+    mmio[0x70008/4]=0x12345678;
+    CHECK(intel2d_i915_live() && intel2d_i915_mmio_read(0x70008,4)==0x12345678);
+    intel2d_i915_pte_write(100,0x08001001);CHECK(table[100]==0x08001001);
+    intel2d_i915_port_write(0x3c4,0x55);CHECK(intel2d_i915_port_read(0x3c4)==0x55);
+    resources[1].state=RS_RELEASED;CHECK(!intel2d_i915_live());resources[1].state=RS_ACTIVE;
+    resources[5].generation++;CHECK(!intel2d_i915_live());resources[5].generation--;
+    host_ggc^=1u<<20;CHECK(!intel2d_i915_live());host_ggc^=1u<<20;
+    intel2d_i915_revoke();CHECK(!intel2d_i915_live() && !engine.cpu_safe);
+    reset();
+    puts("intel2d KMS authority: MMIO/PTE leases survive console geometry/handle/generation withdrawal; device/VGA lease loss refuses access; containment never reuses the 2D idle proof PASS");
+}
 int main(void)
 {
+    kms_authority_tests();
     reset(); reject_activation=true;
     CHECK(acquire(0,0xf0000000,MMIO_BYTES)==-EIO && !maps);
     CHECK(!release_all() && releases==1 && leases[0].handle<0);

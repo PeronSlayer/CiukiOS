@@ -116,6 +116,8 @@ struct i915_port_io {
     uint8_t (*port_read)(void *ctx, uint16_t port);
     void (*port_write)(void *ctx, uint16_t port, uint8_t value);
     const void *(*rom)(void *ctx, uint32_t *bytes);
+    int (*console_enter)(void *ctx);
+    void (*console_leave)(void *ctx, int error);
 };
 struct i915_port_config {
     uint16_t pci_device, bridge_device, subsystem_vendor, subsystem_device;
@@ -344,6 +346,21 @@ int i915_port_present_blt(struct linuxdrm_file *, uint32_t handle, uint64_t offs
  * (contract 22.2 P4.8a). -EINVAL without a `begin`. */
 int i915_port_display_suspend(struct i915_port *);
 int i915_port_display_resume(struct i915_port *);
+/* Nonzero only before resume passes GGTT enable. Only this phase permits a
+ * firmware retry; a later error retains the hold and requires containment. */
+int i915_port_display_firmware_owned(struct i915_port *);
+struct i915_port_mode_result {
+    int error;
+    int rollback_error;
+    /* Successful explicit mode transactions; never a device authority token. */
+    uint32_t generation;
+    bool view_valid;
+    bool view_changed;
+};
+void i915_port_console_mode_result(struct i915_port *, struct i915_port_mode_result *);
+/* After the owner published the new view and no CPU drawer holds the old
+ * one. No owner hook: the standalone module test owns publication itself. */
+int i915_port_console_retire(struct i915_port *);
 /* Round 11 (port plan P4b; contract 22.2 P4.6a): the console. With the
  * display lent, upstream's fbdev emulation (display/intel_fbdev.c on
  * drm_fb_helper.c) owns the console framebuffer: the firmware's when every
@@ -366,6 +383,9 @@ int i915_port_display_resume(struct i915_port *);
  * says none), or the display is handed over. */
 struct i915_port_console {
     void *pixels;
+    uint32_t physical;
+    uint32_t refresh;
+    bool master;
     /* width x height: the area every active output shows (upstream's
      * console size: the smallest output's mode); surface_width x
      * surface_height: the framebuffer (an output with a larger mode shows
@@ -423,6 +443,8 @@ int i915_port_output(struct i915_port *, uint32_t index, struct linuxdrm_kms_out
  * i915_port_console answers -ENODEV until a later request succeeds (the
  * owner's containment case, contract 22.2 P4.8a). */
 int i915_port_console_mode(struct i915_port *, uint32_t width, uint32_t height, uint32_t refresh);
+int i915_port_console_mode_format(struct i915_port *, uint32_t width, uint32_t height, uint32_t refresh, uint32_t bpp);
+int i915_port_console_mode_timing(struct i915_port *, uint32_t width, uint32_t height, uint32_t millihz, uint32_t bpp);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test
  * check (selftest.c): one DRM file, two COLOR_BLT batches through
  * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,

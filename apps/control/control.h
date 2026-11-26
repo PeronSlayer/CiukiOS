@@ -13,6 +13,7 @@
 #include "network_admin.h"
 #include "certificates.h"
 #include "default_programs.h"
+#include "board_page.h"   /* fx-voodoo12 round 3, fx-integfix6: add-in board pages (DM12) */
 struct cp_setup_result {
     struct cp_component rows[CP_COMPONENT_MAX];
     int count, error, action;
@@ -71,7 +72,8 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_MONITOR_W 120
 #define CP_MONITOR_H 84
 #define CP_MONITOR_BOX ((struct du_rect){CP_MONITOR_CX-CP_MONITOR_W/2-8,CP_MONITOR_Y-8,CP_MONITOR_W+16,CP_MONITOR_H+30})
-enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_WEB, CP_DISPLAY_TABS };
+/* fx-voodoo12 round 3, fx-integfix6: CP_BOARD, an add-in board's tab (board_page.h), fifth in the tab bar. */
+enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_WEB, CP_BOARD, CP_DISPLAY_TABS };
 enum { CP_DISPLAY_TABS_ID = 960, CP_OK, CP_CANCEL, CP_CATEGORY, CP_POWER_ACTION, CP_OPEN_LOG, CP_LOG_PREV, CP_LOG_NEXT, CP_LOG_VIEW, CP_LOG_STATUS };
 enum { CP_HOME_SEARCH=9900, CP_HOME_SEARCH_LABEL, CP_HOME_TASK0, CP_HOME_TASK1, CP_HOME_DESCRIPTION,
        CP_BREADCRUMB, CP_INTERNET_WEB, CP_INTERNET_PARENT, CP_PRINTERS_OPEN };
@@ -326,6 +328,18 @@ struct cp_host {
     int (*font_catalog)(void *, struct cp_font_entry *, unsigned);
     int (*font_install)(void *, const char *, int copy);
     int (*font_remove)(void *, const struct cp_font_entry *);
+    /* fx-voodoo12 round 3, fx-integfix6 (board_page.h): the first PCI
+     * function of the device snapshot, in bus order, that one of ids[0..count)
+     * names and that is not absent, as vendor << 16 | device; 0 for none.
+     * With the Win32 registry exchange the board pages write through
+     * (desk_w32_exchange); either NULL hides the board pages. */
+    uint32_t (*pci_present)(void *, const struct cp_pci_id *ids, unsigned count);
+    uint32_t (*w32_registry)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+    /* fx-voodoo12 round 5 (point 4), fx-integfix6: a file of the Windows
+     * directory named by a board page (one leaf name): write 0 reads at most
+     * cap bytes into text (*bytes; -ENOENT without a file), write 1 replaces
+     * the file with text[0..*bytes). 0 or -errno. NULL: no such files. */
+    int (*windows_file)(void *, const char *name, int write, char *text, unsigned cap, unsigned *bytes);
 };
 enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH, CP_WEB_NEW };
 /* fx-animfluid round 4: the loads of a deferred start, in the order they run. */
@@ -512,6 +526,9 @@ struct cp_app {
     struct du_item icon_font_items[DESK_FONTS];
     char icon_font_labels[DESK_FONTS][64];
     int display_tab, display_session, display_dirty, display_preview, display_write;
+    /* fx-voodoo12 round 3, fx-integfix6: an add-in board's page (board_page.h);
+     * the page keeps its own values (board_pages.h providers). */
+    struct cp_board board;
     int display_accept, display_leaving, close_pending;
     int navigation_pending, next_page;
     uint16_t display_original_mode;

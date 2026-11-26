@@ -313,3 +313,9 @@ dixResetPrivates(void)
     offsetsSize = 0;
     return TRUE;
 }
+
+/* Native lookup without allocation; EXA payload getters must remain read-only. */
+pointer xddx_lookup_private(PrivateRec **privates, const DevPrivateKey key)
+{
+    return privateExists(privates, key) ? (*privates)[*key].value : NULL;
+}

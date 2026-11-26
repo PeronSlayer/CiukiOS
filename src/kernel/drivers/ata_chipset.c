@@ -136,7 +136,8 @@ static int chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[5
     unsigned cable = fs_rd16(id + 186);
     /* NVIDIA's host and drive cable reports are unreliable (nv_mode_filter).
      * Its per-drive cached BIOS ceiling below is the evidence instead. */
-    if (s->family != ATA_CHIP_NV && (!s->cable80 || (cable & 0xe000) != 0x6000)) {
+    if (s->family != ATA_CHIP_NV && (!s->cable80 ||
+        (!ata_identify_is_sata(id) && (cable & 0xe000) != 0x6000))) {
         if (mode > 2) mode = 2;
     }
     if (s->family == ATA_CHIP_NV) {

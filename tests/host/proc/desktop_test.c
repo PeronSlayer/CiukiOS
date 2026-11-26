@@ -2238,6 +2238,7 @@ void desktop_spawn_host_finish(void)
 #endif
 int CIUKI_DESKTOP_HOST_MAIN(int argc, char **argv)
 {
+    if (fbdev_buffers_reserve()) return 1;
     setvbuf(stdout, 0, _IOLBF, 0);
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING; g_current = &controller;

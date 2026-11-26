@@ -355,8 +355,10 @@ void ciuki_i915_io_mapping_fini(struct io_mapping *m) { (void)m; }
 void __iomem *ciuki_i915_io_mapping_map_wc(struct io_mapping *m, unsigned long offset, unsigned long size)
 {
     (void)m;
-    return ciuki_i915_aperture_map(m, offset, size ? size : PAGE_SIZE, true);
+    return ciuki_i915_aperture_map(m, offset, size ? size : PAGE_SIZE, false);
 }
+void __iomem *ciuki_i915_io_mapping_map_atomic(struct io_mapping *m, unsigned long offset)
+{ return ciuki_i915_aperture_map(m,offset,PAGE_SIZE,true); }
 static void owner_view_release(struct i915_port *p, struct owner_view *w)
 {
     if (p && p->io.aperture_unmap) p->io.aperture_unmap(p->io.ctx, w->view, w->bytes);

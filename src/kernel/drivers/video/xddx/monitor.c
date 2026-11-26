@@ -66,7 +66,9 @@ static Bool xddx_cvt_valid(int w, int h, float rate)
            (rate == 0 || (rate >= 1 && rate <= 240));
 }
 void xddx_decode_standard_timings(Uchar *, struct std_timings *, struct edid_version *, int); /* ddc.c, E9 */
+#define bits_to_bytes(bits) (((bits) + 7) >> 3)
 #include "gen/mode_helpers.c.inc"
+#undef bits_to_bytes
 #include "gen/xf86cvt.c.inc"
 #include "gen/xf86gtf.c.inc"
 #include "gen/xf86EdidModes.c.inc"

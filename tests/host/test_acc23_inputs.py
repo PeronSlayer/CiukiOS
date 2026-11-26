@@ -175,6 +175,9 @@ class InputsTests(unittest.TestCase):
         # step file changed after its review (Blake Stone, fx-accdos53L 3c1646bcf) is unverified with a stale
         # identity until the lead explores it again. Duke Nukem II's catalogue quit appends two attract-loop
         # retries after the reviewed draft (e72202c45); test_dos_calibrate pins the same delta.
+        # fx-dosreg: Duke Nukem II's step file is a candidate again. Only the wait before the first
+        # intro skip differs from the catalogue (60 s there, the instant the intro movie ended on
+        # image 5cfff0de); every key, the play phase and the reviewed quit are the catalogue's.
         duke_retries = ['esc', {'wait': 4}, 'q', {'wait': 3}, 'y', {'wait': 8}] * 2
         titles = {t['id']: t for t in dos_games.load()[0]}
         for ident in ('duke2', 'cosmo', 'blakestone'):
@@ -185,9 +188,14 @@ class InputsTests(unittest.TestCase):
             self.assertEqual(calibration['reviewer'], 'Lead')
             reviewed = calibration['steps_identity'] == dos_gameplay.steps_identity(plan)
             self.assertEqual(plan['verified'], reviewed, ident)
-            for phase in ('enter', 'play', 'quit') if plan['verified'] else ('enter', 'play'):
+            for phase in ('enter', 'play', 'quit') if plan['verified'] or ident == 'duke2' else ('enter', 'play'):
                 extra = duke_retries if (ident, phase) == ('duke2', 'quit') else []
-                self.assertEqual(plan[phase] + extra, title[phase])
+                expected = plan[phase] + extra
+                if (ident, phase) == ('duke2', 'enter') and not plan['verified']:
+                    self.assertEqual(plan['enter'][0], {'wait': 30})
+                    self.assertEqual(title['enter'][0], {'wait': 60})
+                    expected = title['enter'][:1] + plan['enter'][1:]
+                self.assertEqual(expected, title[phase])
             modified = copy.deepcopy(plan)
             modified['quit'][0] = {'key': 'q', 'hold': .75}
             self.assertNotEqual(dos_gameplay.steps_identity(plan), dos_gameplay.steps_identity(modified))

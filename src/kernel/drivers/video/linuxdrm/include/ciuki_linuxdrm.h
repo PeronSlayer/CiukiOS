@@ -1250,7 +1250,7 @@ typedef void (*work_func_t)(struct work_struct *work);
  * have got the lock. Items a waiter waits for under its mutex (amendment
  * 13) are not marked and run as before. */
 struct work_struct { struct list_head entry; work_func_t func; int pending; struct workqueue_struct *wq_ciuki;
-                     int after_locks_ciuki; };
+                     int after_locks_ciuki; unsigned long sequence_ciuki; };
 static inline void ldrm_work_after_locks(struct work_struct *w) { w->after_locks_ciuki = 1; }
 struct delayed_work { struct work_struct work; struct timer_list timer; struct workqueue_struct *wq; };
 struct workqueue_struct { const char *name; };
@@ -2010,7 +2010,7 @@ static inline bool fault_flag_allow_retry_first(unsigned int flags)
 /* fx-i915 round 8 (listed for fx-gpuplat): one record per client process
  * (current->mm, the layer's pid of the operation), carrying its interval
  * notifiers (mm/mmu_notifier.c): see "user memory" below. */
-struct mm_struct { int unused; uint32_t pid_ciuki; unsigned long seq_ciuki; struct list_head notifiers_ciuki;
+struct mm_struct { unsigned refs_ciuki; int unused; uint32_t pid_ciuki; unsigned long seq_ciuki; struct list_head notifiers_ciuki;
                    struct list_head link_ciuki; };
 #define mmap_read_unlock(mm) do { (void)(mm); } while (0)
 #define mmap_read_lock(mm) do { (void)(mm); } while (0)
@@ -2067,6 +2067,8 @@ void ldrm_set_pte_at(struct mm_struct *, unsigned long addr, pte_t *ptep, pte_t 
  * mmu_interval_read_begin never waits. The pages pin_user_pages_fast gives
  * are page records of the layer (virtual_ciuki, bus_ciuki the platform's,
  * run_ciuki NULL); a module finds them by frame (ldrm_user_pfn_to_page). */
+struct mm_struct *ldrm_mm_get(void);
+void ldrm_mm_put(struct mm_struct *);
 struct mmu_notifier_range { struct vm_area_struct *vma; struct mm_struct *mm; unsigned long start, end; unsigned flags;
                             int event; void *owner; };
 #define MMU_NOTIFIER_RANGE_BLOCKABLE (1u << 0)

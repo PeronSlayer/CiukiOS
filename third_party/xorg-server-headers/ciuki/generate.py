@@ -114,6 +114,13 @@ privates=replace_once(privates,'    nextPriv = 1;', '    memset(items, 0, sizeof
 start=privates.index('    offsetsSize = sizeof(offsetDefaults);')
 end=privates.index('    return TRUE;',start)
 privates=privates[:start]+'    offsets = NULL;\n    offsetsSize = 0;\n'+privates[end:]
+privates += """
+/* Native lookup without allocation; EXA payload getters must remain read-only. */
+pointer xddx_lookup_private(PrivateRec **privates, const DevPrivateKey key)
+{
+    return privateExists(privates, key) ? (*privates)[*key].value : NULL;
+}
+"""
 utils=(ROOT/'src/dixutils.c').read_text()
 callbacks=utils[:utils.index('#ifdef HAVE_DIX_CONFIG_H')]+ '#include "xddx_objects.h"\n'
 callbacks+=utils[utils.index('static int numCallbackListsToCleanup'):]
@@ -146,6 +153,10 @@ pixmaps=replace_once(pixmaps,'    if (pScreen->totalPixmapSize > ((size_t)-1) - 
     '    if (!pScreen || pixDataSize < 0 || pScreen->totalPixmapSize < sizeof(PixmapRec) ||\n        pScreen->totalPixmapSize > ((size_t)-1) - (size_t)pixDataSize)')
 pixmaps=replace_once(pixmaps,'    pPixmap->devPrivates = NULL;',
     '    if (!xddx_pixmap_track(pPixmap, pScreen)) { xfree(pPixmap); return NullPixmap; }\n    pPixmap->devPrivates = NULL;')
+# Consumers of borrowed CPU pixmap storage detach before caching/freeing it.
+pixmaps=replace_once(pixmaps,'FreeScratchPixmapHeader(PixmapPtr pPixmap)\n{',
+    'FreeScratchPixmapHeader(PixmapPtr pPixmap)\n{\n    if (!pPixmap) return;\n'
+    '    xddx_shadow_forget(&pPixmap->drawable);\n    xddx_damage_forget(&pPixmap->drawable);')
 # The original screen scratch cleanup leaves a dangling cached pointer.
 pixmaps=replace_once(pixmaps,'    FreeScratchPixmapHeader(screenInfo.screens[scrnum]->pScratchPixmap);',
     '''    ScreenPtr s = screenInfo.screens[scrnum];
@@ -167,6 +178,9 @@ fb=replace_once(fb,'    pPixmap = AllocatePixmap(pScreen, datasize);',
     '    if (datasize > 0x7fffffffU) return NullPixmap;\n    pPixmap = AllocatePixmap(pScreen, (int)datasize);')
 fb=replace_once(fb,'    if(--pPixmap->refcnt)',
     '    if (!pPixmap || pPixmap->refcnt <= 0) return FALSE;\n    if(--pPixmap->refcnt)')
+fb=replace_once(fb,'    dixFreePrivates(pPixmap->devPrivates);',
+    '    xddx_shadow_forget(&pPixmap->drawable);\n    xddx_damage_forget(&pPixmap->drawable);\n'
+    '    dixFreePrivates(pPixmap->devPrivates);')
 fb=replace_once(fb,'    xfree(pPixmap);',
     '    pPixmap->devPrivates = NULL;\n    if (xddx_pixmap_untrack(pPixmap)) xfree(pPixmap);')
 mi=(ROOT/'src/miscrinit.c').read_text()
@@ -276,7 +290,7 @@ fbh=(ROOT/'reference/fb.h').read_text()
 bits=fbh[:fbh.index('/* Macros for dealing with dashing */')]
 bits=re.sub(r'#include [^\n]+\n', '', bits)
 bits=replace_once(bits, '#define _FB_H_',
-    '#define _FB_H_\n#include "xddx.h"\n#define LOG2_BITMAP_PAD 5\n#define GLYPHPADBYTES 4\n#define modulus(a,b,r) do { (r) = (a) % (b); if ((r) < 0) (r) += (b); } while (0)')
+    '#define _FB_H_\n#include "xddx.h"\n#define LOG2_BITMAP_PAD 5\n#define GLYPHPADBYTES 4')
 # fbrop needs FbBits/FbStip defined, as in the original include order.
 bits=replace_once(bits, '#if BITMAP_BIT_ORDER == LSBFirst',
     '#include "native_fbrop.h"\n\n#if BITMAP_BIT_ORDER == LSBFirst')

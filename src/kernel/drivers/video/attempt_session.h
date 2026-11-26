@@ -6,6 +6,6 @@
 /* Worker context, under the caller's bounded VFS request. BEGIN returns
  * previous for the software boot or a held session; only a fresh BEGIN
  * authorizes hardware. END follows a clean idle/close. */
-int display_attempt_session(struct vfs *, const char *, const struct pci_func *,
+CKM_EXPORT int display_attempt_session(struct vfs *, const char *, const struct pci_func *,
     bool clear, bool *previous);
 #endif

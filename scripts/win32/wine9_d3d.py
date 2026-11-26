@@ -172,7 +172,9 @@ def record(output=OUTPUT):
                          '(SHIMS.INI or the AppCompat override) binds the named importers to wineddraw.dll; default: '
                          'the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its '
                          'Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device '
-                         'creation D3DERR_NOTAVAILABLE)',
+                         'creation D3DERR_NOTAVAILABLE). With a 3dfx Voodoo Graphics or Voodoo2 add-in board '
+                         '(opengl32 gl_board_query, fx-voodoo12): a second adapter whose GL is the board\'s module, '
+                         'DirectDraw\'s non-display device, also beside a primary adapter without 3D',
             'image_staged': True, 'runtime_qualified': False}
     wu.dump(RECORD, data)
     return data

@@ -539,9 +539,15 @@ I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i91
                        "intel2d_i915_aperture_map", "intel2d_i915_aperture_unmap",
                        # fx-i915 round 10: the scanout lease's bound (the
                        # GTT's entry count, driver.c).
-                       "intel2d_i915_pte_count"}
+                       "intel2d_i915_pte_count",
+                       "intel2d_i915_display_lease", "intel2d_i915_firmware_ports", "intel2d_i915_port_read",
+                       "intel2d_i915_port_write", "intel2d_i915_revoke", "fbdev_accel_exclusive",
+                       "fbdev_get", "fbdev_kms_begin", "fbdev_kms_publish", "fbdev_kms_withdraw", "fbdev_kms_end",
+                       "display_kms_register", "display_kms_unregister", "display_kms_changed",
+                       "biosvm_video_prepare", "biosvm_video_rom", "biosvm_video_switch", "display_attempt_session",
+                       "w32_render3d_locked", "w32_render3d_try_locked"}
 # The names it defines for the kernel: the module's seam and the backend.
-I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats"}
+I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats", "intel_i915_bind", "intel_i915_shutdown"}
 
 
 def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dict:
@@ -1177,7 +1183,7 @@ def main(argv: list[str] | None = None) -> int:
     for c in sorted(list((SRC / "core").glob("*.c")) + list((SRC / "lib").glob("*.c")) +
                     list((SRC / "arch").glob("*.c")) + list((SRC / "probes").glob("*.c")) +
                     list((SRC / "drivers").glob("*.c")) +
-                    [SRC / "drivers/video" / name for name in ("registry.c", "panelprobe/panel_detect.c", "attempt.c", "swdib.c", "native.c", "batch.c",
+                    [SRC / "drivers/video" / name for name in ("registry.c", "addin.c", "panelprobe/panel_detect.c", "attempt.c", "swdib.c", "native.c", "batch.c",
                         "native_hw.c", "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "intel2d/engine.c", "intel2d/driver.c",
                         "unichrome/engine.c", "unichrome/driver.c", "unichrome/unichrome3d.c", "unichrome/unichrome3d_state.c",
                         "unichrome/unichrome3d_backend.c", "unichrome/unichrome3d_probe.c", "unichrome/unichrome3d_owner.c", "unichrome/mesa_drm.c", "unichrome/mesa_owner.c", "sis/engine.c",
@@ -1188,6 +1194,8 @@ def main(argv: list[str] | None = None) -> int:
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
+                    # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
+                    [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c")] +
                     [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +

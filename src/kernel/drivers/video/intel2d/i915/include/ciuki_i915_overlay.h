@@ -434,10 +434,11 @@ static inline u64 ciuki_i915_readq(const volatile void __iomem *a)
 struct io_mapping *ciuki_i915_io_mapping_init_wc(struct io_mapping *, resource_size_t, unsigned long);
 void ciuki_i915_io_mapping_fini(struct io_mapping *);
 void __iomem *ciuki_i915_io_mapping_map_wc(struct io_mapping *, unsigned long, unsigned long);
+void __iomem *ciuki_i915_io_mapping_map_atomic(struct io_mapping *, unsigned long);
 void ciuki_i915_io_mapping_unmap(void __iomem *);
-#define io_mapping_map_local_wc(m, off) io_mapping_map_wc((m), (off), PAGE_SIZE)
+#define io_mapping_map_local_wc(m, off) ciuki_i915_io_mapping_map_atomic((m), (off))
 #define io_mapping_unmap_local(v) io_mapping_unmap(v)
-#define io_mapping_map_atomic_wc(m, off) io_mapping_map_wc((m), (off), PAGE_SIZE)
+#define io_mapping_map_atomic_wc(m, off) ciuki_i915_io_mapping_map_atomic((m), (off))
 #define io_mapping_unmap_atomic(v) io_mapping_unmap(v)
 
 /* ---- the CPU caches (gen2/gen3 GPUs do not snoop the CPU's caches) ------- */

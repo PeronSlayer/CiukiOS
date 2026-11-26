@@ -44,7 +44,7 @@ static int own_config(void *ctx,unsigned offset,uint32_t *value)
 { (void)ctx;(void)offset;*value=0xdeadbeef;return -5; }
 static const struct xddx_services services={.alloc=allocate,.free=release,.pci_at=at,.pci_read=read_config,
     .config_read=own_config,.host_config_read=own_config};
-extern int *xddx_errno_address(void);
+extern int *xddx_errno_location(void);
 extern void *xddx_mmap(void *,size_t,int,int,int,int64_t);
 extern int xddx_munmap(void *,size_t);
 static void option_tests(void)
@@ -64,9 +64,16 @@ static void option_tests(void)
     const struct xddx_option options[]={{"MigrationHeuristic","smart"}};port.options=options;port.option_count=1;
     xf86ProcessOptions(0,scrn.options,table);assert(!strcmp(xf86GetOptValString(table,1),"smart"));
     port.options=NULL;port.option_count=0;port.screens[0].scrn=NULL;
-    assert(xddx_mmap(NULL,4096,3,1,0,0)==(void *)-1 && *xddx_errno_address()==38);
-    assert(xddx_munmap((void *)1,4096)==-1 && *xddx_errno_address()==38);
-    assert(!shadowSetup(&port.screens[0].screen) && !shadowUpdatePackedWeak());
+    assert(xddx_mmap(NULL,4096,3,1,0,0)==(void *)-1 && *xddx_errno_location()==38);
+    assert(xddx_munmap((void *)1,4096)==-1 && *xddx_errno_location()==38);
+    /* This incomplete Screen refuses setup; the unified server does provide
+     * the checked packed updater for fully registered screens. */
+    assert(!shadowSetup(&port.screens[0].screen) && shadowUpdatePackedWeak()==shadowUpdatePacked);
+    struct xddx other={0};xddx_current=&other;
+    assert(*xddx_errno_location()==0);
+    assert(xddx_mmap(NULL,1,3,1,0,0)==(void *)-1 && *xddx_errno_location()==38);
+    *xddx_errno_location()=5;xddx_current=&port;
+    assert(*xddx_errno_location()==38);
 }
 int main(void)
 {

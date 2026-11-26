@@ -162,6 +162,19 @@ static const char *class_icon(unsigned k);
 static const char *product(struct cp_app *a, const struct ciuki_device_record *d, char *resolved, size_t size);
 static void list_style(struct du_widget *w, const char *title);
 #include "hardware.inc"   /* G30: device actions, Add New Hardware, Performance, Hardware Profiles */
+#include "board_pages.h"   /* fx-voodoo12 round 3, fx-integfix6: add-in board tabs of Display Properties (DM12) */
+/* The first listed page whose board is present (board_page.h): the host's
+ * device snapshot against each provider's own PCI table. */
+static void board_detect(struct cp_app *a)
+{
+    a->board.page = NULL; a->board.id = 0;
+    if (!a->host.pci_present || !a->host.w32_registry) return;
+    for (size_t i = 0; i < sizeof(cp_board_pages) / sizeof(cp_board_pages[0]); i++) {
+        uint32_t id = a->host.pci_present(a->host.ctx, cp_board_pages[i]->ids, cp_board_pages[i]->id_count);
+        if (id) { a->board.page = cp_board_pages[i]; a->board.id = id; return; }
+    }
+}
+static int board_event(struct cp_app *a, const struct du_event *e) { return a->board.page && a->board.page->event(a, e); }
 
 /* ---- settings: merge the panel's keys into the file as it is now ---- */
 static void property_commands(struct cp_app *a,int apply_id)
@@ -1722,6 +1735,7 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
     if (dp_event(a,e)) return;   /* cpaudit */
     if (network_event(a, e)) return;
     if (game_event(a,e)) return;
+    if (board_event(a, e)) return;   /* fx-voodoo12 round 3, fx-integfix6 */
     if (cp_display_event(a, e)) return;
     if (cp_fonts_event(a, e)) return;
     if (appearance_event(a,e)) return;
@@ -1932,10 +1946,11 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         }
         break;
     case CP_DISPLAY_TABS_ID:
-        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < 4 && a->page==CP_DISPLAY && !a->mode_state) {
+        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < 4 + (a->board.page != NULL) && a->page==CP_DISPLAY && !a->mode_state) {
             if(a->web_invalid) { text(a,C_STATUS,_("Correct the Web item before changing pages."));return; }
-            if (a->display_tab != e->index) cp_preview_cancel(a);
-            a->display_tab=e->index; build(a); du_focus(u,CP_DISPLAY_TABS_ID);
+            int tab=e->index==CP_BOARD_TAB_INDEX ? CP_BOARD : e->index;   /* fx-voodoo12 round 3 */
+            if (a->display_tab != tab) cp_preview_cancel(a);
+            a->display_tab=tab; build(a); du_focus(u,CP_DISPLAY_TABS_ID);
         }
         break;
     case CP_OK:
@@ -3044,8 +3059,15 @@ static void build(struct cp_app *a)
     } else if (cp_display_page(a->page)) {
         const char *const tabs[]={_("Background"),_("Appearance"),_("Settings"),_("Screen Saver")};
         for (int k=0;k<4;k++) a->display_tabs[k].text[0]=tabs[k];
+        /* fx-voodoo12 round 3, fx-integfix6: an add-in board's tab, fifth, only with a board */
+        board_detect(a);
+        if (!a->board.page && a->display_tab==CP_BOARD) a->display_tab=CP_BACKGROUND;
+        a->display_tabs[CP_BOARD_TAB_INDEX].text[0]=a->board.page ? a->board.page->title(a->board.id) : "";
+        unsigned tab_count=4u+(a->board.page!=NULL);
         w=du_get(u,C_TABS); w->id=CP_DISPLAY_TABS_ID; w->items=a->display_tabs;
-        w->count=a->page==CP_DISPLAY ? 4 : 0; w->active=a->page==CP_DISPLAY ? (unsigned)a->display_tab : 0; w->disabled=a->mode_state!=0;
+        w->count=a->page==CP_DISPLAY ? tab_count : 0;
+        w->active=a->page!=CP_DISPLAY ? 0u : a->display_tab==CP_BOARD ? (unsigned)CP_BOARD_TAB_INDEX : (unsigned)a->display_tab;
+        w->disabled=a->mode_state!=0;
         if (a->display_tab==CP_BACKGROUND) {
             add(a,DU_LABEL,C_WALL_L,248,44,240,16,_("&Picture:"));
             wallpaper_remember(a);
@@ -3102,6 +3124,8 @@ static void build(struct cp_app *a)
             du_combo_set(w,a->desktop_icon_items,CFG_SYSTEM_ICONS,(int)a->desktop_icon_selected);
             add(a,DU_BUTTON,C_DESK_CHANGE,40,310,176,24,_("Change Icon..."));
             add(a,DU_BUTTON,C_DESK_DEFAULT,228,310,176,24,_("Restore Default"));
+        } else if (a->display_tab==CP_BOARD) {
+            a->board.page->build(a);   /* fx-voodoo12 round 3, fx-integfix6: board_detect above */
         } else if (a->display_tab==CP_SCREEN_SAVER) {
             const char *const names[]={_("(None)"),_("Blank"),_("Ciuki logo"),_("Starfield")};
             int choice=a->cfg.saver_enabled ? a->cfg.saver_kind+1 : 0;
@@ -3574,6 +3598,7 @@ void cp_open(struct cp_app *a, int page)
     else if(page==CP_VISUAL_EFFECTS) a->display_tab=CP_EFFECTS;
     else if(page==CP_DESKTOP_WEB) a->display_tab=CP_WEB;
     else if(page==CP_DISPLAY && a->display_tab>CP_SCREEN_SAVER) a->display_tab=CP_BACKGROUND;
+    if (page==CP_DISPLAY && a->page!=CP_DISPLAY && a->board.page) a->board.page->reopen(a);   /* fx-voodoo12 round 3: read again */
 
     /* Preview state cancels immediately; installed fonts remain owned until detach. */
     if (cp_display_page(a->page) && page != CP_DISPLAY) cp_preview_cancel(a);

@@ -461,3 +461,14 @@ eight), and EstIII's six bytes include bits beyond its 44-entry timing table.
 Generated views pass actual descriptor lengths and ignore reserved table
 indices; tests cover the final descriptor, reserved bits and bit zero. All
 adaptations, including those safety fixes, are listed in shared PATCHES.md.
+
+## fx-integfix6: the held units in the nomination test (2026-11-26)
+
+`tests/host/test_display_driver_model.py` (`test_integrated_nomination_tables`)
+lists `i740/ddx.c`, `i740/platform.c` and `i740/owner.c` as admission holds:
+each must stay out of every production object (VMM.ELF and the kmod module
+lists), be compiled by `tests/host/test_i740_ddx.py`, and this document must
+keep stating the hold. `owner.c` defines the same `i740_driver` symbol as the
+donor `driver.c`, so the two cannot be linked together; the admission
+transaction removes the three entries from the test's hold table when it
+registers the port and retires the donor.

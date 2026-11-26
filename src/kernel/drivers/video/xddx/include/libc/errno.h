@@ -8,6 +8,6 @@
 #define EBUSY 16
 #define EINVAL 22
 #define ENOSYS 38
-int *xddx_errno_address(void);
-#define errno (*xddx_errno_address())
+int *xddx_errno_location(void);
+#define errno (*xddx_errno_location())
 #endif

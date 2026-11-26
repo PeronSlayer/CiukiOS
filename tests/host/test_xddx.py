@@ -24,8 +24,8 @@ class XddxTests(unittest.TestCase):
     def test_single_upstream_inventory(self):
         record = json.loads((SERVER / 'UPSTREAM.json').read_text())
         listed = dict(reversed(row.split('  ', 1)) for row in (SERVER / 'SHA256SUMS').read_text().splitlines())
-        self.assertEqual(listed, record['files'])
-        self.assertEqual(set(listed), set(record['original_paths']))
+        self.assertEqual(listed, {**record['files'], record['archive']: record['archive_sha256']})
+        self.assertEqual(set(record['files']), set(record['original_paths']))
         # No duplicated VBE header or COPYING from the two imports.
         originals = list(record['original_paths'].values())
         self.assertEqual(len(originals), len(set(originals)))
@@ -109,10 +109,11 @@ KERNEL_RECIPES = ('drivers/video/s3virge/build.py', 'drivers/video/vesa/build.py
 # with RENDER, registers ARGB entry points; the others leave them NULL in the
 # server's zeroed record).
 CONFIGURATION_DEPENDENT = {'XAACreateInfoRec', 'xf86CreateCursorInfoRec', 'xddx_cursor_load_argb',
-                           'xddx_cursor_decide', 'cursor_record',
-                           # CRTC registration adds only the ARGB tail hooks
-                           # in a Render server; all core fields keep offsets.
-                           'xf86_cursors_init', 'cursor_use_argb', 'cursor_argb'}
+                           'xddx_cursor_decide', 'cursor_record', 'xddx_xf86_cursors_init_core',
+                           'xf86_crtc_convert_cursor_to_argb', 'xf86_load_cursor_argb',
+                           'xf86_load_cursor_image', 'xf86_reload_cursors',
+                           # Native ARGB preflight is referenced only by the Render cursor core.
+                           'xddx_crtc_use_argb'}
 
 
 def quiet(argv, **kwargs):

@@ -565,7 +565,9 @@ static int resume_fn(void *arg)
     p->resume_early = false;
     p->firmware_turn = false;                     /* the module runs the device again from here */
     i915_ggtt_resume(gt->ggtt);
+    if (p->fault || !p->io.valid(p->io.ctx)) goto lost;
     i915_restore_display(i915);
+    if (p->fault || !p->io.valid(p->io.ctx)) goto lost;
     intel_pps_unlock_regs_wa(i915);
     /* "Interrupts have to be enabled before any batches are run ...
      * Modeset enabling in intel_modeset_init_hw() also needs working
@@ -573,10 +575,14 @@ static int resume_fn(void *arg)
     intel_runtime_pm_enable_interrupts(i915);
     drm_mode_config_reset(dev);
     i915_gem_resume(i915);
+    if (p->fault || !p->io.valid(p->io.ctx)) goto lost;
     intel_modeset_init_hw(i915);
+    if (p->fault || !p->io.valid(p->io.ctx)) goto lost;
     intel_init_clock_gating(i915);
     intel_hpd_init(i915);
+    if (p->fault || !p->io.valid(p->io.ctx)) goto lost;
     intel_display_resume(dev);
+    if (p->fault || !p->io.valid(p->io.ctx)) goto lost;
     intel_hpd_poll_disable(i915);
     drm_kms_helper_poll_enable(dev);
     intel_fbdev_set_suspend(dev, FBINFO_STATE_RUNNING, false);
@@ -592,7 +598,15 @@ static int resume_fn(void *arg)
         return -EIO;
     }
     p->stats.display_resumes++;
-    return 0;
+    return linuxdrm_device_release(p->ldev);
+lost:
+    /* Authority was lost after GGTT enable: do not read display state or
+     * retry firmware. Suppress deferred work before leaving the frame. */
+    (void)linuxdrm_quarantine_by_owner(p->ldev,"display-resume-authority");
+    p->display_suspended=false;
+    p->stats.display_suspended=0;
+    p->stats.display_resume_failures++;
+    return -EIO;
 }
 static int display_run(struct i915_port *p, int (*fn)(void *))
 {
@@ -602,8 +616,18 @@ static int display_run(struct i915_port *p, int (*fn)(void *))
     int e = linuxdrm_call(fn, p);
     return e == -ETIMEDOUT ? -EIO : e;
 }
-int i915_port_display_suspend(struct i915_port *p) { return display_run(p, suspend_fn); }
+int i915_port_display_suspend(struct i915_port *p)
+{
+    if (!p || !p->ldev) return -ENODEV;
+    int e = linuxdrm_device_hold(p->ldev);
+    if (e) return e;
+    e = display_run(p, suspend_fn);
+    if (e && !p->display_suspended) (void)linuxdrm_device_release(p->ldev);
+    return e;
+}
 int i915_port_display_resume(struct i915_port *p) { return display_run(p, resume_fn); }
+int i915_port_display_firmware_owned(struct i915_port *p)
+{ return p && p->firmware_turn; }
 
 /* ---- the request gate of the hand-over (device.c; header above) -------------- */
 bool ciuki_i915_handover_refuses(struct i915_port *p)

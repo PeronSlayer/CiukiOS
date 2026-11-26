@@ -145,8 +145,6 @@ struct dma_buf *drm_gem_prime_export(struct drm_gem_object *obj, int flags)
 { (void)obj; (void)flags; return ERR_PTR(-EOPNOTSUPP); }
 void drm_prime_gem_destroy(struct drm_gem_object *obj, struct sg_table *sg)
 { (void)obj; (void)sg; PRECONDITION_FAILED(); /* no imported object can exist */ }
-int drm_prime_sg_to_dma_addr_array(struct sg_table *sgt, dma_addr_t *addrs, int max_pages)
-{ (void)sgt; (void)addrs; (void)max_pages; return -EOPNOTSUPP; }
 int drm_gem_prime_handle_to_fd(struct drm_device *dev, struct drm_file *file_priv, u32 handle, u32 flags,
                                int *prime_fd)
 { (void)dev; (void)file_priv; (void)handle; (void)flags; (void)prime_fd; return -EOPNOTSUPP; }

@@ -101,6 +101,14 @@ int fbdev_change_recover_begin(void);
 const char *fbdev_display_reset_access(void);
 int fbdev_change_reset_begin(void);
 int fbdev_change_commit(const struct fb_device *next);
+/* KMS console publication. Keeps the bound accelerator and its device
+ * leases; stops CPU drawing across upstream hotplug/lastclose/modesets.
+ * A same-task presenter section may borrow the exclusion. The supplied
+ * mapping belongs to the provider and remains pinned until end. */
+CKM_EXPORT int fbdev_kms_begin(void);
+CKM_EXPORT int fbdev_kms_publish(const struct fb_device *);
+CKM_EXPORT int fbdev_kms_withdraw(void);
+CKM_EXPORT void fbdev_kms_end(bool drawable, bool firmware);
 void fbdev_change_end(void);
 /* fx-q3vbe: true only inside a change whose begin stopped (or abandoned) the
  * bound accelerator, or without a framebuffer. Every firmware video call

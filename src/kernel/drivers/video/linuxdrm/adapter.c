@@ -266,7 +266,9 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     c->owner = o;
     c->service = s;
     c->lease = *info;
-    e = linuxdrm_open(o->device, 0, 0, &c->file);
+    /* Render clients are authenticated by the render node. linuxdrm_open
+     * falls back to primary only for drivers without DRIVER_RENDER. */
+    e = linuxdrm_open(o->device, 0, 1, &c->file);
     if (e) { s->host.free(s->host.ctx, c); return e; }
     *priv = c;
     return 0;
@@ -280,6 +282,7 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
 static int ld_close(void *priv)
 {
     struct ldrm_client *c = priv;
+    if (linuxdrm_device_held(c->owner->device)) return -EBUSY;
     for (struct linuxdrm_ciuki_map *m = maps, *next; m; m = next) {
         next = m->next;
         if (m->client != c) continue;

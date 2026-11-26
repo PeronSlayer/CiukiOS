@@ -3,7 +3,28 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx.h"
 #include "exa.h"
+#include "xddx_objects.h"
 #include <limits.h>
+
+static int driver_private_key;
+struct driver_private { struct xddx *instance; pointer value; };
+Bool xddx_bind_pixmap_driver_private(PixmapPtr pixmap, pointer value)
+{
+    if (!xddx_pixmap_tracked(pixmap) || xddx_current->damage_dispatch ||
+        (value && xddx_current->fault)) return FALSE;
+    if (!dixRequestPrivate(&driver_private_key, sizeof(struct driver_private))) return FALSE;
+    struct driver_private *p = dixLookupPrivate(&pixmap->devPrivates, &driver_private_key);
+    if (!p) return FALSE;
+    p->instance = value ? xddx_current : NULL;
+    p->value = value; /* borrowed: no BO allocation or ownership grant */
+    return TRUE;
+}
+pointer exaGetPixmapDriverPrivate(PixmapPtr pixmap)
+{
+    if (!xddx_pixmap_tracked(pixmap) || xddx_current->fault || !driver_private_key) return NULL;
+    struct driver_private *p = xddx_lookup_private(&pixmap->devPrivates, &driver_private_key);
+    return p && p->instance == xddx_current ? p->value : NULL;
+}
 
 static struct xddx_screen *screen(ScreenPtr p)
 {

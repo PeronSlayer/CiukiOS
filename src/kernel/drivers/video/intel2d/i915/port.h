@@ -124,9 +124,11 @@ struct i915_port {
     /* Round 11 (port plan P4b): the console framebuffer upstream's fbdev
      * emulation registered (fbdev.c register_framebuffer). */
     struct fb_info *console;
+    struct i915_port_mode_result mode_result;
+    void *retired_console;
     /* The last Display Properties selection committed (fbdev.c; 0: the
      * outputs' own preferred modes, the bind's configuration). */
-    struct mode_args { u32 width, height, refresh; } console_mode;
+    struct mode_args { u32 width, height, refresh, bpp, millihz; } console_mode;
 };
 /* The one port (one display owner and one bound layer device per boot). */
 extern struct i915_port *ciuki_i915_current;

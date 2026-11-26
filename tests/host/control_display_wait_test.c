@@ -219,7 +219,7 @@ static void publish(void)
     case DRAIN_PEER: CHECK(channel_recv(&client,pair[1],8192,DONTWAIT)==1);break;
     case RAW_INPUT: {
         /* Actual input producer and deferred IRQ wake, including IF=0. */
-        uint32_t f=irq_save();enqueue(&native,INPUT_KEY,0x1e,1,g_ticks);irq_restore(f);break;
+        uint32_t f=irq_save();enqueue(native_storage,INPUT_KEY,0x1e,1,g_ticks);irq_restore(f);break;
     }
     case CLOSE_FD: {
         struct proc_object *old=test_fds[pair[0]].object;
@@ -283,7 +283,7 @@ static void setup(void)
     ui_thread=(struct proc_thread){.task=&ui,.process=&client,.tid=ui.id,.slot=0,.in_syscall=true};
     worker_thread=(struct proc_thread){.task=&normal,.process=&client,.tid=normal.id,.slot=1,.in_syscall=true};
     actions[SIGUSR1].handler=0x400000;
-    memset(&native.queue,0,sizeof(native.queue));
+    memset(&native_storage->queue,0,sizeof(native_storage->queue));
     memset(user_messages,0,sizeof(user_messages));user_messages[0].length=1;user_messages[0].data[0]=42;
     CHECK(!channel_pair(&client,pair));
     input_fd=desktop_fd_slot(&client,0);CHECK(input_fd>=0);
@@ -354,6 +354,7 @@ int channel_fixture_main(void)
 int main(void)
 #endif
 {
+    if (i8042_buffers_reserve()) return 1;
     CHECK(!proc_signal_init()); /* fx-bootmap: proc_init's signal table */
     /* fx-hlplay: the socket transport threads run in the device band. */
     CHECK(stack_thread_class("tcpip_thread")==P_DEVICE && stack_thread_class("net-sockets")==P_DEVICE &&

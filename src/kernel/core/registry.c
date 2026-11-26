@@ -706,7 +706,7 @@ struct irq_member {
     int handle;
     gen_t generation;
     struct irq_budget budget;
-    uint32_t pending_token;
+    uint32_t pending_token, thread_token;
 };
 struct irq_chain {
     struct irq_member members[IRQ_CHAIN_MAX];
@@ -800,6 +800,53 @@ static void chain_mask(unsigned irq)
         pic_mask(irq);
         c->masked = true;
     }
+}
+
+static bool chain_threads_pending(const struct irq_chain *c)
+{
+    for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++)
+        if (c->members[i].handler && c->members[i].thread_token) return true;
+    return false;
+}
+static void chain_thread_rearm(unsigned irq)
+{
+    struct irq_chain *c = &chains[irq];
+    if (!c->servicing && !c->stats.deferred && !c->stats.quarantined && c->stats.participants &&
+        c->masked && !chain_threads_pending(c)) {
+        pic_unmask(irq);
+        c->masked = false;
+    }
+}
+bool irq_chain_thread_hold(unsigned irq, const char *owner, uint32_t token)
+{
+    if (!chains || irq >= 16 || !owner || !token) return false;
+    struct irq_chain *c = &chains[irq];
+    if (!c->servicing || c->executing_slot < 0 || c->executing_slot >= (int)IRQ_CHAIN_MAX ||
+        c->stats.quarantined) return false;
+    struct irq_member *m = &c->members[c->executing_slot];
+    if (!m->handler || !same_owner(m->owner, owner) || !registry_valid(m->handle, m->generation) ||
+        (m->thread_token && m->thread_token != token)) return false;
+    m->thread_token = token;
+    c->pending = true;
+    chain_mask(irq); /* before trap.c sends EOI */
+    return true;
+}
+bool irq_chain_thread_complete(unsigned irq, const char *owner, uint32_t token, bool recognized)
+{
+    if (!chains || irq >= 16 || !owner || !token) return false;
+    uint32_t f = irq_save();
+    struct irq_chain *c = &chains[irq];
+    for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++) {
+        struct irq_member *m = &c->members[i];
+        if (!m->handler || !same_owner(m->owner, owner) || m->thread_token != token) continue;
+        m->thread_token = 0;
+        if (recognized) c->stats.async_handled++; else c->stats.async_unclaimed++;
+        chain_thread_rearm(irq);
+        irq_restore(f);
+        return true;
+    }
+    irq_restore(f);
+    return false;
 }
 
 static void chain_detached_report(void *arg)
@@ -979,7 +1026,7 @@ static void chain_resume(void *arg)
     }
     uint32_t f = irq_save();
     c->stats.deferred = false;
-    if (!c->stats.quarantined && c->stats.participants && c->masked) {
+    if (!c->stats.quarantined && c->stats.participants && c->masked && !chain_threads_pending(c)) {
         pic_unmask(irq);
         c->masked = false;
     }
@@ -1088,6 +1135,7 @@ int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owne
          * member. Existing deferral/quarantine masks retain ownership. */
         if (!--c->stats.participants)
             irq_set_handler(irq, 0);
+        chain_thread_rearm(irq);
         irq_restore(f);
         return 0;
     }

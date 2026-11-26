@@ -449,3 +449,22 @@ copy.
 
 When a later round must change an upstream file, the hunk is listed here with
 its reason, as a patch file under `src/kernel/drivers/video/intel2d/i915/patches/`.
+
+## Round 12
+
+`0003-fbdev-transaction-seam.patch` appends the platform include
+`ciuki_i915_fbdev.inc` to intel_fbdev.c. It exposes allocate/pin/map,
+adopt and discard operations over the private intel_fbdev record, using
+unchanged intelfb_create and the original cleanup. No upstream algorithm
+is replaced. Display Properties commits through a separate internal DRM
+client before adopting the candidate. The layer no longer restarts work
+callbacks on mutex contention; only explicitly marked work defers before
+entry. Its four built-in workqueues now have distinct identities.
+
+The candidate cleanup drops its framebuffer reference with drm_framebuffer_put,
+not RMFB: a resize within the same allocation still uses that framebuffer.
+It balances the extra iomap pin before releasing the candidate. The regular
+io_mapping_map_wc seam now returns NULL on failure, as i915_vma_pin_iomap
+checks; only the one-page atomic/local forms use the bounded sink. Resume
+checks platform authority between stages and contains a late loss before
+readout; no upstream file is changed for these platform checks.

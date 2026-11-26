@@ -106,7 +106,8 @@
     "drivers/gpu/drm/radeon/si_reg.h",
     "include/drm/drm_fixed.h",
     "include/drm/drm_pciids.h",
-    "include/uapi/drm/radeon_drm.h"
+    "include/uapi/drm/radeon_drm.h",
+    "drivers/gpu/drm/radeon/radeon_mn.c"
   ],
   "generated_at_build_time": "r100_reg_safe.h r200_reg_safe.h r300_reg_safe.h r420_reg_safe.h rn50_reg_safe.h: mkregtable.c run on reg_srcs/<family>, exactly as the upstream Makefile rule $(obj)/%_reg_safe.h",
   "selection": "the R300/R350/RV350/RV380 (r300_asic, r300_asic_pcie) and R420/R423/RV410 (r420_asic) paths of radeon_asic.c: every Makefile radeon-y unit those paths, the KMS core and the shared R100/R200 helpers use, and every header they include",
@@ -138,7 +139,6 @@
     "radeon_atpx_handler.c",
     "radeon_audio.c",
     "radeon_dp_auxch.c",
-    "radeon_mn.c",
     "radeon_ucode.c",
     "radeon_uvd.c",
     "radeon_vce.c",

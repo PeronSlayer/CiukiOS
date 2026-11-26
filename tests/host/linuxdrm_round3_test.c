@@ -737,6 +737,11 @@ static void irq_tests(void)
     CHECK(ciuki_r3_hw.threaded == threaded);           /* not in the interrupt */
     CHECK(!linuxdrm_poll(dev));
     CHECK(ciuki_r3_hw.threaded == threaded + 1);
+    /* A queued thread must not enter a module the owner has lost. */
+    assert_line(R3_HW_THREAD);
+    CHECK(!linuxdrm_quarantine_by_owner(dev, "threaded owner loss"));
+    CHECK(!linuxdrm_poll(dev));
+    CHECK(ciuki_r3_hw.threaded == threaded + 1);
     printf("request_threaded_irq: IRQ_WAKE_THREAD runs the thread function in thread context afterwards PASS\n");
     /* A refused detach: no dispatch after free_irq, retried, the next bind
      * waits for it. */

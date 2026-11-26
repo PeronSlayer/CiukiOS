@@ -110,6 +110,8 @@ struct model {
     unsigned char run_used[RAM_PAGES];
     unsigned runs_live, run_pages, run_refusals;
     bool run_fail;
+    bool aperture_fail_once;
+    unsigned atomic_alloc_failures;
     unsigned run_limit;                  /* round 11: 0, or the most pages the owner lends at once */
     /* Round 11: pages that vanish after a first allocation was given back
      * (the console's growth preflight passed, the framebuffer's own
@@ -1153,6 +1155,9 @@ static void delay_us(void *ctx, unsigned us) { M.clock += (uint64_t)us * 1000u; 
  * frame-pointer walk of its allocation passes through those functions. */
 extern void linuxdrm__idr_preload(unsigned int gfp);
 extern void linuxdrm__ldrm_set_pid(uint32_t pid);
+extern void *linuxdrm__drm_atomic_state_alloc(void *);
+extern int linuxdrm__drm_client_modeset_commit(void *);
+extern int linuxdrm__drm_client_modeset_commit_locked(void *);
 struct mblock { struct mblock *next; void *pc[6]; bool persistent; unsigned serial; };
 static unsigned mserial;
 static struct mblock *mblocks;
@@ -1176,6 +1181,13 @@ static void *xalloc(void *ctx, size_t bytes)
     }
     b->persistent = allocated_in(b, (const void *)&linuxdrm__idr_preload) ||
                     allocated_in(b, (const void *)&linuxdrm__ldrm_set_pid);
+    if (M.atomic_alloc_failures && (allocated_in(b,(const void *)&linuxdrm__drm_atomic_state_alloc) ||
+        allocated_in(b,(const void *)&linuxdrm__drm_client_modeset_commit) ||
+        allocated_in(b,(const void *)&linuxdrm__drm_client_modeset_commit_locked))) {
+        M.atomic_alloc_failures--;
+        free(b);
+        return NULL;
+    }
     if (!b->persistent) M.allocs++;
     b->serial = ++mserial;
     b->next = mblocks; mblocks = b;
@@ -1308,6 +1320,7 @@ static bool model_aliased(const void *view)
 static const void *model_aperture_map(void *ctx, uint32_t offset, uint32_t bytes)
 {
     (void)ctx;
+    if (M.aperture_fail_once) { M.aperture_fail_once=false;return NULL; }
     if (!bytes || (uint64_t)offset + bytes > APERTURE) { M.error = "aperture view outside the aperture"; return NULL; }
     uint8_t *a = aperture_alias(offset, bytes);
     if (a) { aperture_views++; M.alias_views++; M.alias_live++; return a; }

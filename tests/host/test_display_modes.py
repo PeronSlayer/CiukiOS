@@ -76,6 +76,9 @@ class DisplayTests(unittest.TestCase):
     def test_kernel_switch(self):
         self.build_run(['tests/host/display_test.c'])
 
+    def test_kms_console_provider(self):
+        self.build_run(['tests/host/display_kms_test.c'])
+
     def test_failed_power_save_restores_framebuffer(self):
         self.build_run(['tests/host/display_test.c'], run_args=['power-save'])
 

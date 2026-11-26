@@ -27,7 +27,6 @@
 #include "xddx.h"
 #define LOG2_BITMAP_PAD 5
 #define GLYPHPADBYTES 4
-#define modulus(a,b,r) do { (r) = (a) % (b); if ((r) < 0) (r) += (b); } while (0)
 
 
 #ifdef RENDER

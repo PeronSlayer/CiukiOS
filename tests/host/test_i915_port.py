@@ -47,7 +47,7 @@ SCENARIOS = ('submit-830', 'submit-845', 'submit-855', 'submit-865', 'faults', '
              'display-gen2', 'display-gen3',
              # Round 11: hotplug across the console and the DOS hand-over;
              # partial probe and the containment of a failed return.
-             'display-hotplug', 'display-biosfb', 'display-fail', 'lost')
+             'display-hotplug', 'display-biosfb', 'display-fail', 'display-rollback-fail', 'lost')
 
 
 def load(name, path):
@@ -154,7 +154,7 @@ def run(cmd, **kw):
 # kernel flags for the dry run of the link.
 IMPORT_DEFINERS = ('drivers/video/intel2d/driver.c', 'drivers/video/intel2d/engine.c', 'drivers/fbdev.c',
                    'drivers/video/render3d.c', 'drivers/video/linuxdrm/adapter.c', 'drivers/video/linuxdrm/kernel.c',
-                   'core/pmm.c', 'core/output.c')
+                   'core/pmm.c', 'core/output.c', 'core/display.c', 'vm/biosvm.c', 'drivers/video/attempt.c', 'core/render3d_transport.c')
 
 
 def kernel_object():

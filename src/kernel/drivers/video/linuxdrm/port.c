@@ -15,6 +15,14 @@ int ldrm_enter(struct ldrm_frame *f, struct linuxdrm_device *dev)
     if (!ldrm.initialised) return -ENODEV;
     if (dev && dev->quarantined) return -EIO;
     memset(f, 0, sizeof(*f));
+    struct linuxdrm_device *owner = dev ? dev : ldrm.bound;
+    if (!ldrm.frame && !ldrm.owner_operation && !ldrm.in_irq && owner && owner->owner.operation_begin) {
+        ldrm.owner_operation = 1;
+        int e = owner->owner.operation_begin(owner->owner.operation_ctx);
+        if (e) { ldrm.owner_operation = 0; return e; }
+        f->operation_end = owner->owner.operation_end;
+        f->operation_ctx = owner->owner.operation_ctx;
+    }
     f->outer = ldrm.frame;
     f->device = dev;
     f->locks = ldrm.nlocks;
@@ -52,8 +60,12 @@ void ldrm_leave(struct ldrm_frame *f)
     ldrm.frame = f->outer;
     if (!ldrm.frame) {
         /* The operation is over: a grace period, and no lock is held. */
-        ldrm_run_deferred();
+        if (!ldrm.bound || (!ldrm.bound->quarantined && !ldrm.bound->owner_lost)) ldrm_run_deferred();
         run_rcu_callbacks();
+    }
+    if (f->operation_end) {
+        f->operation_end(f->operation_ctx, 0);
+        ldrm.owner_operation = 0;
     }
 }
 
@@ -79,6 +91,10 @@ int ldrm_unwound(struct ldrm_frame *f)
     ldrm.running_deferred = 0;
     ldrm.running_irq_work = 0;
     if (!ldrm.frame) run_rcu_callbacks();
+    if (f->operation_end) {
+        f->operation_end(f->operation_ctx, reason);
+        ldrm.owner_operation = 0;
+    }
     return reason;
 }
 
@@ -86,6 +102,7 @@ static void quarantine(int reason, const char *file, int line, const char *what)
 {
     struct ldrm_frame *f = ldrm.frame;
     struct linuxdrm_device *dev = f && f->device ? f->device : ldrm.bound;
+    if (dev) dev->held=0; /* permanent quarantine supersedes reversible exclusion */
     if (dev && !dev->quarantined) { dev->quarantined = 1; ldrm.stats.quarantined++; }
     const char *base = file;
     for (const char *p = file; *p; p++) if (*p == '/') base = p + 1;
@@ -625,25 +642,10 @@ static void pop_lock(struct spinlock *l)
     BUG();    /* released a lock this thread does not hold */
 }
 
-/* fx-i915 round 11 (listed for fx-gpuplat): a work item run at a wait step
- * while the waiting thread holds a mutex (amendment 13 below) may need that
- * very mutex. On Linux the worker thread then blocks until the waiter
- * releases it; here the item is postponed: put back on the queue and run at
- * a later wait step or at the operation's end, when the mutex is free. Only
- * while the item has taken no lock of its own (its first blocking
- * acquisition: nothing it did before can have been observed through a
- * lock); after that a held mutex stays the self-deadlock it was. Met with
- * i915's hotplug works (display/intel_hotplug.c i915_hpd_poll_init_work,
- * i915_hotplug_work_func: mutex_lock(&dev->mode_config.mutex) first), queued
- * by the probe or the interrupt handler while a connector probe holds that
- * mutex across its DDC waits. */
-static struct { void *jmp[5]; int armed; unsigned postponed; } work_postpone;
-
 static void acquire(struct spinlock *l, int sleeping)
 {
     if (l->held) BUG();      /* self-deadlock: Linux would spin (or sleep) forever */
     l->held = 1;
-    work_postpone.armed = 0; /* the running work item took a lock: no longer postponable */
     push_lock(l, sleeping);
 }
 
@@ -685,12 +687,6 @@ bool ldrm_lock_try(struct spinlock *l)
 
 void ldrm_mutex_lock(struct mutex *m)
 {
-    /* A held mutex can only be the caller's own: sleeping on it would
-     * never end. (With amendment 13 it can also be the lock of a waiter
-     * whose wait step runs this work item: the deadlock Linux would have
-     * when the waiter waits without a timeout.) Round 11: a work item
-     * that has taken no lock yet is postponed instead (work_postpone). */
-    if (m->held && work_postpone.armed) __builtin_longjmp(work_postpone.jmp, 1);
     acquire((struct spinlock *)m, 1);
 }
 
@@ -902,7 +898,9 @@ static void run_deferred(int at_wait);
 void ldrm_wait_step(void)
 {
     if (ldrm.in_irq) BUG();      /* "scheduling while atomic": a handler never waits */
-    if (ldrm.platform && ldrm.platform->step) ldrm.platform->step(ldrm.platform->ctx);
+    struct linuxdrm_device *dev = ldrm.frame ? ldrm.frame->device : ldrm.bound;
+    if (dev && dev->owner.step) dev->owner.step(dev->owner.step_ctx);
+    else if (ldrm.platform && ldrm.platform->step) ldrm.platform->step(ldrm.platform->ctx);
     ldrm_irq_poll();             /* round 3: polled handlers, retried detaches (irq.c) */
     if (!ldrm.rcu_nesting && only_sleeping_locks()) run_deferred(1);
 }
@@ -1039,10 +1037,14 @@ int ldrm_del_timer(struct timer_list *t)
 }
 
 static struct workqueue_struct system_wq_storage = { "events" };
+static struct workqueue_struct system_unbound_storage = { "events_unbound" };
+static struct workqueue_struct system_long_storage = { "events_long" };
+static struct workqueue_struct system_highpri_storage = { "events_highpri" };
+static unsigned long work_sequence;
 struct workqueue_struct *system_wq = &system_wq_storage;
-struct workqueue_struct *system_unbound_wq = &system_wq_storage;
-struct workqueue_struct *system_long_wq = &system_wq_storage;
-struct workqueue_struct *system_highpri_wq = &system_wq_storage;
+struct workqueue_struct *system_unbound_wq = &system_unbound_storage;
+struct workqueue_struct *system_long_wq = &system_long_storage;
+struct workqueue_struct *system_highpri_wq = &system_highpri_storage;
 
 void ldrm_init_work(struct work_struct *w, work_func_t fn)
 {
@@ -1073,6 +1075,7 @@ bool ldrm_queue_work(struct workqueue_struct *wq, struct work_struct *w)
     if (queued) {
         lists_ready();
         w->wq_ciuki = wq;
+        w->sequence_ciuki = ++work_sequence;
         w->pending = 1;
         list_add_tail(&w->entry, &ldrm.works);
     }
@@ -1115,29 +1118,6 @@ static void run_work(struct work_struct *w)
     w->func(w);
     running_work = outer;
 }
-/* A work item at a wait step under the waiter's mutexes (work_postpone,
- * above): true when it was postponed (requeued at the tail, nothing run). */
-static bool run_work_postponable(struct work_struct *w)
-{
-    struct work_struct *outer = running_work;
-    running_work = w;
-    work_postpone.armed = 1;
-    if (__builtin_setjmp(work_postpone.jmp)) {
-        work_postpone.armed = 0;
-        work_postpone.postponed++;
-        running_work = outer;
-        unsigned long fl = ldrm_irq_save();
-        w->pending = 1;
-        list_add_tail(&w->entry, &ldrm.works);
-        ldrm_irq_restore(fl);
-        return true;
-    }
-    w->func(w);
-    work_postpone.armed = 0;
-    running_work = outer;
-    return false;
-}
-
 /* flush_work: a queued item runs now, in the caller's thread. */
 bool ldrm_flush_work(struct work_struct *w)
 {
@@ -1155,11 +1135,12 @@ bool ldrm_flush_work(struct work_struct *w)
 void ldrm_flush_workqueue(struct workqueue_struct *wq)
 {
     lists_ready();
+    unsigned long before=work_sequence;
     for (unsigned n = 0; n < 4096; n++) {
         struct work_struct *w, *found = NULL;
         unsigned long fl = ldrm_irq_save();
         list_for_each_entry(w, &ldrm.works, entry)
-            if (w->wq_ciuki == wq) { found = w; break; }
+            if (w->wq_ciuki == wq && (long)(w->sequence_ciuki-before)<=0) { found = w; break; }
         ldrm_irq_restore(fl);
         if (!found) break;
         ldrm_flush_work(found);
@@ -1175,8 +1156,15 @@ struct workqueue_struct *ldrm_alloc_workqueue(const char *name)
 
 void ldrm_destroy_workqueue(struct workqueue_struct *wq)
 {
-    ldrm_flush_workqueue(wq);
-    if (wq != &system_wq_storage) ldrm_kfree(wq);
+    for (unsigned n=0;n<4096;n++) {
+        bool pending=false;
+        struct work_struct *w;
+        list_for_each_entry(w,&ldrm.works,entry) if (w->wq_ciuki==wq) { pending=true;break; }
+        if (!pending) break;
+        if (n==4095) { ldrm_record("[linuxdrm] workqueue still pending at destroy: retained");return; }
+        ldrm_flush_workqueue(wq);
+    }
+    if (wq != system_wq && wq != system_unbound_wq && wq != system_long_wq && wq != system_highpri_wq) ldrm_kfree(wq);
 }
 
 void ldrm_init_irq_work(struct irq_work *w, void (*fn)(struct irq_work *))
@@ -1295,11 +1283,7 @@ static void run_deferred(int at_wait)
         }
         ldrm_irq_restore(fl);
         if (w) {
-            /* Under the waiter's mutexes the item may be postponed; the
-             * rest of the queue then waits for the next step (the same
-             * item would come first again). */
-            if (at_wait && ldrm.nlocks) { if (run_work_postponable(w)) break; }
-            else run_work(w);
+            run_work(w);
             continue;
         }
         struct kthread_work *kw = take_kthread_work();
@@ -1523,7 +1507,11 @@ struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
 }
 
 void ldrm_pagevec_release(struct pagevec *pv) { WARN_ON(pv->nr); pv->nr = 0; }
-void ldrm_put_page(struct page *p) { WARN_ON(p); }
+void ldrm_put_page(struct page *p)
+{
+    if (p && !p->run_ciuki && p->private) ldrm_unpin_user_pages(&p, 1);
+    else WARN_ON(p);
+}
 
 /* fx-i915 round 8: anonymous files (fs/anon_inodes.c anon_inode_getfile,
  * i915_gem_mman.c mmap_singleton): one allocation with its own inode and

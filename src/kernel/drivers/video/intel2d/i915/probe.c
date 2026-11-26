@@ -547,6 +547,9 @@ static void teardown(struct i915_port *p)
      * intel_modeset_driver_remove_noirq, i915_gem_driver_remove,
      * intel_modeset_driver_remove_nogem; then the release. */
     ciuki_i915_display_remove(p);
+    /* Atomic disable queued cleanup on the distinct high-priority queue.
+     * Drain it before GEM/regions and the drm_device can be released. */
+    flush_workqueue(system_highpri_wq);
     ciuki_i915_display_remove_noirq(p);
     if (p->gt_init) {
         ciuki_i915_verifier_fini(gt->engine[RCS0]);

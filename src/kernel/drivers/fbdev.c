@@ -2,6 +2,8 @@
 /* F1 LFB presenter and f1-23 quiesced runtime remapping.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 /* Batch slice timing reads the TSC directly instead of including cpu.h, whose
  * P2V/irq_save macros collide with host harness stubs that include this file
  * (test_boot_modes); same unserialized P6 RDTSC as cpu.h. Lead fix 2026-10-23. */
@@ -80,6 +82,8 @@ static struct kmutex presenter;
 static const struct accel_ops *acceleration;
 static const struct display_driver *adapter;
 static bool initialized, changing;
+static bool kms_changing, kms_locked, kms_drawing, kms_view;
+static bool kms_blocked, kms_firmware;
 static struct vfs *accel_vfs;
 static bool accel_queued, accel_initializing;
 static bool accel_blocked;
@@ -279,7 +283,7 @@ unsigned fbdev_native_capabilities(void)
 }
 
 bool fbdev_cpu_ready(void)
-{ return !acceleration || acceleration->cpu_ready(acceleration->ctx); }
+{ return !kms_blocked && (!acceleration || acceleration->cpu_ready(acceleration->ctx)); }
 
 bool fbdev_console_begin(void)
 {
@@ -899,7 +903,7 @@ int fbdev_fill_to(const struct fb_device *d, const struct fb_rect *r, uint32_t c
 
 static bool live(void)
 {
-    if (!initialized || changing || !device.present || !registry_valid(device.handle, device.generation))
+    if (!initialized || changing || kms_blocked || !device.present || !registry_valid(device.handle, device.generation))
         return false;
     const struct resource *r = registry_get((unsigned)device.handle);
     return r && r->state == RS_ACTIVE;
@@ -1914,7 +1918,7 @@ static bool change_idle(int handle, gen_t generation)
     if (drawing) return false;
     framebuffer_write_drain();
     console_framebuffer_revoke();
-    if (!device.windowed) vmm_revoke_mmio(device.mapped, device.size); /* the shadow is kernel RAM */
+    if (!device.windowed && !kms_view) vmm_revoke_mmio(device.mapped, device.size); /* the shadow is kernel RAM */
     device.mapped = 0;
     device.present = false;
     return true;
@@ -1925,6 +1929,84 @@ static bool change_retired(void)
     const struct resource *old=device.handle>=0 ? registry_get((unsigned)device.handle) : 0;
     return old && old->generation==device.generation && !device.present && !device.mapped &&
         !acceleration && (old->state==RS_QUIESCING || old->state==RS_RELEASED);
+}
+
+static bool kms_idle(int handle, gen_t generation)
+{
+    (void)handle; (void)generation;
+    framebuffer_write_drain();
+    return kms_changing;
+}
+int fbdev_kms_begin(void)
+{
+    if (!initialized || changing || kms_changing) return -EBUSY;
+    bool owned = presenter.owner == g_current;
+    if (!owned) kmutex_lock(&presenter);
+    if (changing || kms_changing || (accel_inflight && inflight_owner != g_current)) {
+        if (!owned) presenter_unlock();
+        return -EBUSY;
+    }
+    unsigned idle = 0;
+    bool claimed = __atomic_compare_exchange_n(&drawing, &idle, PRESENT_BUSY, false,
+                                               __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    if (!claimed && !owned) { presenter_unlock(); return -EBUSY; }
+    kms_changing = changing = true;
+    kms_locked = !owned;
+    kms_drawing = claimed;
+    console_framebuffer_revoke();
+    framebuffer_write_drain();
+    return 0;
+}
+int fbdev_kms_publish(const struct fb_device *next)
+{
+    if (!kms_changing || !next || !next->mapped || !layout_valid(next)) return -EINVAL;
+    if (device.present && registry_valid(device.handle,device.generation) &&
+        device.phys == next->phys && device.size == next->size &&
+        device.width == next->width && device.height == next->height &&
+        device.pitch == next->pitch && device.bpp == next->bpp && device.mapped == next->mapped) {
+        device.mode_id = next->mode_id;
+        return 0;
+    }
+    struct fb_device d = *next;
+    const struct resource *old=registry_get((unsigned)device.handle);
+    int e=0;
+    if (!old || old->generation!=device.generation) return -EIO;
+    if (old->state!=RS_RELEASED) {
+        e = registry_quiesce(device.handle, device.generation, kms_idle);
+        if (e) return e;
+        e = registry_release(device.handle, device.generation);
+        if (e) return e;
+    }
+    d.handle = registry_claim(RES_MMIO, d.phys, d.phys + d.size, "fbdev", false);
+    if (d.handle < 0) { device.present = false; return d.handle; }
+    d.generation = registry_get((unsigned)d.handle)->generation;
+    e = registry_activate(d.handle, d.generation);
+    if (e) { device.present = false; return e; }
+    d.present = true;
+    device = d;
+    kms_view = true;
+    return 0;
+}
+int fbdev_kms_withdraw(void)
+{
+    if (!kms_changing) return -EINVAL;
+    if (!device.present) return 0;
+    int e=registry_quiesce(device.handle,device.generation,kms_idle);
+    if (!e) e=registry_release(device.handle,device.generation);
+    if (!e) device.present=false; /* provider retains the pinned mapping */
+    return e;
+}
+void fbdev_kms_end(bool drawable, bool firmware)
+{
+    if (!kms_changing) return;
+    kms_blocked = !drawable;
+    kms_firmware = firmware;
+    if (drawable && device.present) console_framebuffer_changed(&device);
+    framebuffer_write_drain();
+    if (kms_drawing) __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
+    kms_changing = changing = false;
+    if (kms_locked) presenter_unlock();
+    kms_locked = kms_drawing = false;
 }
 static void flip_forget(void);
 static int change_admit(bool recovery, bool reset);
@@ -2199,6 +2281,7 @@ int fbdev_change_commit(const struct fb_device *next)
     }
     d.present = true;
     device = d;
+    kms_view=kms_blocked=kms_firmware=false;
     console_framebuffer_changed(&device);
     return 0;
 }
@@ -2305,7 +2388,7 @@ bool fbdev_firmware_ready(void)
 {
     /* A windowed desktop has no accelerator and no device mapping: its
      * presentation through the bank window is firmware video at any time. */
-    return !initialized || ((changing || device.windowed) && !acceleration && !accel_initializing) ||
+    return kms_firmware || !initialized || ((changing || device.windowed) && !acceleration && !accel_initializing) ||
         (changing && powering && power_parked);
 }
 int fbdev_power_begin(void)
@@ -3455,14 +3538,24 @@ static struct {
     unsigned excluded;            /* a 3D frame is being written to the scanout */
     int32_t x, y;
     uint32_t w, h, serial;
-    uint32_t palette[256];        /* the program's (indexed leases) */
-    uint32_t argb[LCUR_MAX * LCUR_MAX];
-    struct lcur_saved page[3];    /* [0] row 0, [1] the flip's second page, [2] a DRI1 module's flipped plane */
+    uint32_t *palette, *argb;
+    struct lcur_saved *page;    /* [0] row 0, [1] the flip's second page, [2] a DRI1 module's flipped plane */
     struct fbdev_lease_cursor_stats stats;
 } lsc;
+static struct lease_cursor_backing {
+    uint32_t palette[256], argb[LCUR_MAX * LCUR_MAX];
+    struct lcur_saved page[3];
+} *cursor_backing;
+int fbdev_buffers_reserve(void)
+{
+    if (!cursor_backing) cursor_backing=kpages_alloc(sizeof(*cursor_backing));
+    if (!cursor_backing) return -ENOMEM;
+    lsc.palette=cursor_backing->palette; lsc.argb=cursor_backing->argb; lsc.page=cursor_backing->page;
+    return 0;
+}
 static bool lsc_lease(uint32_t generation)
 {
-    return lsc.generation && lsc.generation==device.generation && generation==device.generation && device.present;
+    return cursor_backing && lsc.generation && lsc.generation==device.generation && generation==device.generation && device.present;
 }
 static void lsc_format(struct lcur_format *f)
 {
@@ -3649,7 +3742,7 @@ static int lsc_sync(unsigned slot)
     if (!e) lsc_paid(slot);
     return e;
 }
-static void lsc_forget(unsigned slot) { lsc.page[slot].drawn=false; }
+static void lsc_forget(unsigned slot) { if (cursor_backing) lsc.page[slot].drawn=false; }
 /* Before a band is written to SLOT at x,y,w,h (caller: presenter, drawing
  * claim): the pointer's saved pixels go back where the band overlaps it. */
 static void lsc_exclude(unsigned slot, unsigned x, unsigned y, unsigned w, unsigned h)
@@ -3765,16 +3858,18 @@ static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err)
 }
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed)
 {
+    if (!cursor_backing) return;
     kmutex_lock(&presenter);
     lsc.generation=generation==device.generation ? generation : 0;
     lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.indexed=indexed; lsc.excluded=0;
     lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false; lsc.serial++;
-    memset(lsc.palette,0,sizeof(lsc.palette));   /* the lease's palette starts black (display_present.c grant) */
+    memset(lsc.palette,0,sizeof(cursor_backing->palette));   /* the lease's palette starts black (display_present.c grant) */
     lsc.stats=(struct fbdev_lease_cursor_stats){0};
     presenter_unlock();
 }
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
 {
+    if (!cursor_backing) { if (out) memset(out,0,sizeof(*out)); return; }
     kmutex_lock(&presenter);
     /* fx-hlcursor: which pointer showed it when the lease ended. */
     lsc.stats.final=lsc.sw && lsc.visible && lsc.shape ? 1u : !lsc.sw && lsc.hw_visible ? 2u : 0u;
@@ -3804,7 +3899,7 @@ void fbdev_lease_cursor_palette(uint32_t generation, const uint32_t palette[256]
 {
     kmutex_lock(&presenter);
     if (lsc_lease(generation) && lsc.indexed) {
-        memcpy(lsc.palette,palette,sizeof(lsc.palette));
+        memcpy(lsc.palette,palette,sizeof(cursor_backing->palette));
         lsc.serial++;   /* the pointer's colours are the nearest entries of the new palette */
         if (lsc.sw) lsc_page_ready(lsc_shown());
     }
@@ -3850,6 +3945,7 @@ void fbdev_lease_cursor_include(uint32_t generation)
 int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uint32_t h, bool show,
                       const uint32_t *pixels)
 {
+    if (!cursor_backing) return -ENOMEM;
     if (!pixels || !w || !h || w>LCUR_MAX || h>LCUR_MAX) return -EINVAL;
     if (!initialized || !device.present) return -ENODEV;
     if (changing) return -EBUSY;

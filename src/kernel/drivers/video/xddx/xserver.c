@@ -20,6 +20,14 @@
 #include "xddx_modes.h"
 #include <sys/time.h>
 #include <stdio.h>
+/* Firmware-profile fixtures do not link the optional native stream unit.
+ * The native server inventory always includes it. */
+extern void xddx_io_release(unsigned long) __attribute__((weak));
+extern void xddx_timer_release(unsigned long) __attribute__((weak));
+extern void xddx_cursors_release(unsigned long) __attribute__((weak));
+extern void xddx_randr_release(unsigned long) __attribute__((weak));
+extern void xddx_shadow_release(unsigned long) __attribute__((weak));
+extern void xddx_damage_release(unsigned long) __attribute__((weak));
 /* The protocol/extension/cursor-record vocabulary of fx-svga round 2
  * (xf86-video-vmware); reached by ports through the extnsionst.h,
  * cursorstr.h, randrstr.h, damage.h and panoramiXproto.h wrappers. */
@@ -75,9 +83,10 @@ static void bytes_copy(void *d, const void *s, unsigned long n)
 struct block { struct block *next, *prev; unsigned long bytes, owner; };
 void *xddx_alloc(unsigned long bytes, int zero)
 {
-    if (!P || !bytes || bytes > 0x1000000ul) return NULL;
+    if (!P || !bytes) return NULL;
+    if (bytes > 0x1000000ul) { P->alloc_failures++; return NULL; }
     struct block *b = P->sv->alloc(P->sv->ctx, bytes + sizeof(*b));
-    if (!b) return NULL;
+    if (!b) { P->alloc_failures++; return NULL; }
     b->bytes = bytes; b->owner = P->alloc_owner; b->prev = NULL;
     b->next = P->blocks;
     if (b->next) ((struct block *)b->next)->prev = b;
@@ -95,6 +104,13 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_shadow_release) xddx_shadow_release(~0ul);
+    if (xddx_damage_release) xddx_damage_release(~0ul);
+    if (xddx_io_release) xddx_io_release(~0ul);
+    if (xddx_timer_release) xddx_timer_release(~0ul);
+    if (xddx_cursors_release) xddx_cursors_release(~0ul);
+    if (xddx_randr_release) xddx_randr_release(~0ul);
     xddx_i2c_forget(-1);
     if (P) {
         P->atoms = NULL;
@@ -127,6 +143,13 @@ bool xddx_allocation_set_owner(const void *p, unsigned long owner)
 }
 void xddx_free_owner(unsigned long owner)
 {
+    if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_shadow_release) xddx_shadow_release(owner);
+    if (xddx_damage_release) xddx_damage_release(owner);
+    if (xddx_io_release) xddx_io_release(owner);
+    if (xddx_timer_release) xddx_timer_release(owner);
+    if (xddx_cursors_release) xddx_cursors_release(owner);
+    if (xddx_randr_release) xddx_randr_release(owner);
     if (P && owner && owner <= XDDX_MAX_SCREENS) {
         xddx_i2c_forget((int)owner - 1);
         xddx_properties_forget_screen((int)owner - 1);
@@ -139,7 +162,7 @@ void xddx_free_owner(unsigned long owner)
 void *xddx_malloc(size_t bytes) { return xddx_alloc((unsigned long)bytes, 0); }
 void *xddx_calloc(size_t count, size_t bytes)
 {
-    if (bytes && count > (size_t)-1 / bytes) return NULL;
+    if (bytes && count > (size_t)-1 / bytes) { if (P) P->alloc_failures++; return NULL; }
     return xddx_alloc((unsigned long)(count * bytes), 1);
 }
 void *xddx_realloc_c(void *old, size_t bytes) { return xddx_realloc(old, (unsigned long)bytes); }
@@ -1401,7 +1424,8 @@ void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
  * loader; the built-in server modules' entry points a driver asks for are. */
 Bool xf86LoaderCheckSymbol(const char *name)
 {
-    static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs"};
+    static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs",
+        "DRIQueryVersion", "DRICreatePCIBusID"}; /* record utilities, never drmAvailable/GLX */
     for (unsigned i = 0; name && i < sizeof(built_in) / sizeof(*built_in); i++) {
         const char *a = name, *b = built_in[i];
         while (*a && *a == *b) { a++; b++; }
@@ -1525,7 +1549,6 @@ void SwapShorts(short *list, unsigned long count) /* dix/swaprep.c */
     while (count--) { swaps(list, n); list++; }
 }
 void RRSendConfigNotify(ScreenPtr pScreen) {}
-void DamageDamageRegion(DrawablePtr pDrawable, RegionPtr pRegion) {}
 int FreeCursor(pointer value, XID cid) /* dix/cursor.c: the record is the server role's */
 {
     CursorPtr c = value;
@@ -1640,7 +1663,7 @@ int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height
 {
 #ifdef ARGB_CURSOR
     xf86CursorInfoPtr info = s->cursor;
-    if (!info->UseHWCursorARGB || !info->LoadCursorARGB) return -2;
+    if (!info->LoadCursorARGB) return -2;
     struct cursor_record *r = cursor_record(s);
     if (!r) return -1;
     r->bits.width = (unsigned short)width;
@@ -1649,7 +1672,7 @@ int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height
     r->bits.yhot = (unsigned short)hot_y;
     r->bits.argb = (CARD32 *)argb;
     int e = 0;
-    if (!info->UseHWCursorARGB(&s->screen, &r->cursor)) e = -1;
+    if (info->UseHWCursorARGB && !info->UseHWCursorARGB(&s->screen, &r->cursor)) e = -1;
     else {
         if (!(info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN)) info->HideCursor(s->scrn);
         info->LoadCursorARGB(s->scrn, &r->cursor);
@@ -1947,25 +1970,13 @@ pointer LoadSubModule(pointer mod, const char *name, const char **paths, const c
 void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}
 /* EXA registration, sync markers and pixmap offsets: exa.c; the linear
  * offscreen manager: fbman.c (fx-ddxchrome, shared since fx-xddxinteg). */
-Bool shadowSetup(ScreenPtr screen) { return FALSE; }
-Bool shadowAdd(ScreenPtr screen, PixmapPtr pixmap, ShadowUpdateProc update, ShadowWindowProc window, int rotate, void *closure)
-{ return FALSE; }
-void shadowRemove(ScreenPtr screen, PixmapPtr pixmap) {}
-/* No shadow registration can succeed in this native profile. A caller that
- * asks for its optional update entry sees absence, never a successful no-op. */
-ShadowUpdateProc shadowUpdatePackedWeak(void) { return NULL; }
-
-/* File-backed Linux mappings have no provider in the native server. Keep
- * these names private, including errno, so hosted sanitizer/libc mmap is
- * never interposed by a test binary linking the shared server. */
-int *xddx_errno_address(void) { static int error; return &error; }
+int *xddx_errno_location(void);
+/* File-backed Linux mappings have no native provider. Private entry points
+ * preserve hosted libc/sanitizer mappings and the per-instance errno slot. */
 void *xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
-{ *xddx_errno_address()=38; return (void *)-1; }
+{ *xddx_errno_location()=38; return (void *)-1; }
 int xddx_munmap(void *address, size_t bytes)
-{ *xddx_errno_address()=38; return -1; }
-/* damage.c 1.7.7 DamageRegion; reached only through a shadow buffer, which
- * shadowSetup above never creates. */
-RegionPtr DamageRegion(DamagePtr pDamage) { return &pDamage->damage; }
+{ *xddx_errno_location()=38; return -1; }
 Bool xf86IsPc98(void) { return FALSE; }
 void xf86ShowClocks(ScrnInfoPtr scrn, MessageType from) {}
 void xf86GetClocks(ScrnInfoPtr scrn, int num, Bool (*clock)(ScrnInfoPtr,int),

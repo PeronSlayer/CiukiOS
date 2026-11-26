@@ -45,24 +45,34 @@ static void test_dosvideo(void)
     CHECK(n==10);
     struct v86_frame f=vf(0x4F02,0x4101,0,0);
     CHECK(!dosvm_vbe_bios(v,&f) && (uint16_t)f.tf.eax==0x014F && !v->vbe_mode);
-    /* Quake discovers VBE before setting an SVGA mode. Discovery must enter
-     * full screen immediately, without waiting for a future 4F02h. */
+    /* fx-accfail: VBE discovery from a focused window never takes the screen.
+     * Shadow Warrior asks at two points of its start and stays in text mode
+     * for its whole load (GAME.C InitGame: the second is getvalidvesamodes
+     * before Set_GameMode); the entry at discovery put that text screen
+     * full screen. The window is answered with the inventory of the full screen
+     * that the first VESA mode set enters: Quake enumerates once, before it
+     * ever issues 4F02h (vid_ext.c VID_InitExtra). */
+    CHECK(!dosvm_fullscreen_admissible(key));
     CHECK(dosvm_input_focus(key,true));v->fullscreen_parked=true;
-    unsigned begins=fs_begins;
+    CHECK(dosvm_fullscreen_admissible(key));
+    unsigned begins=fs_begins,firmware=0;
+    for (unsigned k=0;k<ARRAY_SIZE(fs_bios_calls);k++) firmware+=fs_bios_calls[k];
     f=vf(0x4F00,0,0,0);f.es=0xF000;
     CHECK(dosvm_vbe_bios(v,&f)==-EFAULT && !v->fullscreen && fs_begins==begins);
     CHECK(!dosvm_write(v,0x20000,"VBE2",4));
     (void)dosvideo_call(v,0x4F00,0,0,0);
-    CHECK(v->fullscreen && !dosvm_read(v,0x20000,info,512));
+    CHECK(!v->fullscreen && !fullscreen_owner && fs_begins==begins && !dosvm_read(v,0x20000,info,512));
     CHECK(vm_u16(info+4)==0x200 && vm_u32(info+14)!=vm_u32(g_boot.vbe_ctrl+14));
     list=vm_far(vm_u32(info+14));
+    static uint8_t ahead[16][256];CHECK(ARRAY_SIZE(modes)<=ARRAY_SIZE(ahead));
     for (n=0;n<ARRAY_SIZE(modes)-1;n++) {
         uint16_t id;CHECK(!dosvm_read(v,list+2*n,&id,2) && id==modes[n].id);
         (void)dosvideo_call(v,0x4F01,0,id,0);
-        CHECK(!dosvm_read(v,0x20000,info,256));
+        CHECK(!v->fullscreen && !dosvm_read(v,0x20000,info,256));memcpy(ahead[n],info,256);
         CHECK(vm_u16(info+18)==modes[n].width && vm_u16(info+20)==modes[n].height &&
               vm_u16(info+16)==modes[n].pitch && info[25]==modes[n].bpp &&
               vm_u32(info+40)==(modes[n].linear ? DOS_VBE_PHYS : 0));
+        CHECK((vm_u16(info)&0x1F9B)==(modes[n].linear ? 0x009B : 0x001B)); /* no VBE 3.0 bit promised ahead */
         /* Original Quake maps four MiB once per indexed mode, before a
          * mode set. All references share one stable VM address. */
         if (info[25]==8 && modes[n].linear) {
@@ -73,9 +83,27 @@ static void test_dosvideo(void)
         }
     }
     uint16_t end;CHECK(!dosvm_read(v,list+2*n,&end,2) && end==0xFFFF);
+    /* The off-panel mode is in no list and has no answer ahead either. */
+    f=vf(0x4F01,0,modes[ARRAY_SIZE(modes)-1].id,0);f.es=0x2000;
+    CHECK(!dosvm_vbe_bios(v,&f) && (uint16_t)f.tf.eax==0x014F);
+    /* The protected-mode table is ROM data: answered as while discovery held the screen. */
+    f=dosvideo_call(v,0x4F0A,0,0,0);
+    CHECK(f.es==0xF000 && (uint16_t)f.tf.edi==DOSVM_VBE_PM_TABLE && (uint16_t)f.tf.ecx==sizeof(vbe_pm_table));
+    /* A function with VM display state still needs the adapter. */
+    f=vf(0x4F05,0x0100,0,0);CHECK(!dosvm_vbe_bios(v,&f) && (uint16_t)f.tf.eax==0x014F);
+    /* Shadow Warrior: the second enumeration, then BIOS mode 13h for the
+     * logo. No VBE call transferred the display or reached the firmware. */
+    CHECK(!dosvm_write(v,0x20000,"VBE2",4));
+    (void)dosvideo_call(v,0x4F00,0,0,0);(void)dosvideo_call(v,0x4F01,0,modes[0].id,0);
+    f=vf(0x13,0,0,0);CHECK(!dosvm_vga_bios(v,&f) && !v->vbe_mode);
+    f=vf(0x03,0,0,0);CHECK(!dosvm_vga_bios(v,&f));
+    unsigned asked=0;for (unsigned k=0;k<ARRAY_SIZE(fs_bios_calls);k++) asked+=fs_bios_calls[k];
+    CHECK(!v->fullscreen && !fullscreen_owner && fs_begins==begins && asked==firmware && !v->fullscreen_refusals);
     uint32_t address=v->vbe_buffer.base;
     for (n=0;n<ARRAY_SIZE(modes)-1;n++) {
         (void)dosvideo_call(v,0x4F02,(modes[n].linear ? 0x4000 : 0)|modes[n].id,0,0);
+        /* The first VESA mode set is the request for the adapter. */
+        CHECK(v->fullscreen && fullscreen_owner==v && fs_begins==begins+1);
         CHECK(v->vbe_mode==modes[n].id && v->vbe_pitch==modes[n].pitch &&
               v->vbe_buffer.base==address && v->vbe_hardware);
         if (!modes[n].linear) {
@@ -83,6 +111,15 @@ static void test_dosvideo(void)
             f=vf(0x4F02,0x4000|modes[n].id,0,0);
             CHECK(!dosvm_vbe_bios(v,&f) && (uint16_t)f.tf.eax==0x014F);
         }
+    }
+    /* What the window was told ahead is what the firmware confirms in full
+     * screen: layout, memory model, image pages, linear buffer, pitches. The
+     * VBE 3.0 attribute bits and the pixel clock limit come only from the
+     * firmware call (D8-D12 and offset 62). */
+    for (n=0;n<ARRAY_SIZE(modes)-1;n++) {
+        (void)dosvideo_call(v,0x4F01,0,modes[n].id,0);
+        CHECK(!dosvm_read(v,0x20000,info,256));
+        CHECK((vm_u16(info)&0x00DF)==(vm_u16(ahead[n])&0x00DF) && !memcmp(info+2,ahead[n]+2,60));
     }
     /* Warcraft II: 101h linear -> 13h -> 101h banked -> 13h -> 101h
      * linear. Verify precision, stride, bank addressing, offscreen page
@@ -148,5 +185,5 @@ static void test_dosvideo(void)
     v->dpmi.clients=0;destroy(v,true);empty();
     free(fs_direct_mmio);fs_direct_mmio=NULL;fs_direct_available=fs_vbe_passthrough=false;
     fs_expected_owner=NULL;edid_inventory=false;g_boot=saved;
-    puts("PASS fx-dosvideo: physical IDs/duplicate tuples/padded stride, panel admission, VGA-only unfocused window, auto fullscreen discovery, Quake pre-mode 4-MiB maps, every mode set, Warcraft II 101h/13h bank/LFB/page/palette sequence");
+    puts("PASS fx-dosvideo: physical IDs/duplicate tuples/padded stride, panel admission, VGA-only unfocused window, windowed discovery answered ahead with the full-screen inventory and no display transfer (fx-accfail), full screen at the first VESA mode set, Quake pre-mode 4-MiB maps, every mode set, Warcraft II 101h/13h bank/LFB/page/palette sequence");
 }

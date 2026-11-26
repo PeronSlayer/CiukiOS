@@ -1806,6 +1806,23 @@ static void dos_session(const struct display_chip *chip)
     memset(M.scan, 0x33, SCAN_BYTES);
     dm_tick();
 }
+/* The harness is the console publisher: acknowledge only after inspecting
+ * the transaction result. ASan also checks that the old view is still live. */
+static int console_mode_test(struct i915_port *p, uint32_t width, uint32_t height, uint32_t refresh)
+{
+    struct i915_port_console old;
+    int had = !i915_port_console(p, &old);
+    int err = i915_port_console_mode(p, width, height, refresh);
+    struct i915_port_mode_result result;
+    i915_port_console_mode_result(p, &result);
+    if (result.view_changed && had) {
+        volatile uint8_t pixel = *(volatile uint8_t *)old.pixels;
+        (void)pixel;
+    }
+    if (!err) CHECK(!i915_port_console_retire(p));
+    return err;
+}
+
 static void display_run(const struct display_chip *chip, bool rom)
 {
     const uint32_t W = 1024, H = 768, PITCH = 2048;          /* RGB565: 1.5 MiB of the 2 MiB of stolen memory */
@@ -2094,12 +2111,19 @@ static void display_run(const struct display_chip *chip, bool rom)
         uint32_t h = bo_create(s, sizeof(picture)), tgt = bo_create(s, 4096), bat = bo_create(s, 4096);
         for (uint32_t i = 0; i < sizeof(picture); i++) picture[i] = (uint8_t)(i * 17u + 3u + round);
         CHECK(h && tgt && bat && !bo_pwrite(s, h, 0, picture, sizeof(picture)));
+        struct drm_i915_gem_mmap_gtt hold_offset={.handle=h};
+        struct linuxdrm_mapping *hold_map=NULL;
+        struct linuxdrm_map_page hold_page;
+        CHECK(!ioc(s,DRM_IOCTL_I915_GEM_MMAP_GTT,&hold_offset));
+        CHECK(!linuxdrm_map(s,hold_offset.offset,4096,1,&hold_map,NULL));
+        CHECK(!linuxdrm_map_pages(hold_map,0,1,&hold_page));
         /* GPU work still pending when the hand-over begins. */
         CHECK(!exec_blit(s, tgt, bat, 0x0bad0000u + round, false));
         /* A master (the DDX) owns the display: no hand-over until it left
          * (LeaveVT: drmDropMaster; its file stays open). */
         CHECK(!file_open(p, 60, &m));
         CHECK(i915_port_display_suspend(p) == -EBUSY);
+        CHECK(!linuxdrm_device_held(i915_port_device(p)));
         CHECK(!ioc0(m, DRM_IOCTL_DROP_MASTER));
         e = i915_port_display_suspend(p);
         if (e) fprintf(stderr, "display suspend %04x round %u: %d %s\n", chip->device, round, e, M.lastlog);
@@ -2115,6 +2139,12 @@ static void display_run(const struct display_chip *chip, bool rom)
         CHECK(i915_port_present_blt(s, h, 0, PITCH, W, ROWS, 2) == -EAGAIN);
         CHECK(i915_port_display_suspend(p) == -EBUSY);
         CHECK(linuxdrm_open(i915_port_device(p), 96, 0, &x) == -EBUSY && !x);
+        CHECK(linuxdrm_device_held(i915_port_device(p)));
+        CHECK(i915_port_destroy(p)==-EBUSY && !linuxdrm_shrink(8));
+        CHECK(linuxdrm_close(m)==-EBUSY);
+        CHECK(linuxdrm_unmap(hold_map)==-EBUSY);
+        CHECK(linuxdrm_map_pages(hold_map,0,1,&hold_page)==-EBUSY);
+        CHECK(ioc(s,DRM_IOCTL_GEM_CLOSE,&(struct drm_gem_close){.handle=h})==-EBUSY);
         /* No request of a client runs under the firmware: the DDX cannot
          * take the master back (EnterVT) while DOS owns the display, and a
          * GL client's ioctl is refused whole; the console is suspended. */
@@ -2123,7 +2153,7 @@ static void display_run(const struct display_chip *chip, bool rom)
         refused0 = st.handover_refused;
         CHECK(ioc0(m, DRM_IOCTL_SET_MASTER) == -EBUSY);
         CHECK(ioc(s, DRM_IOCTL_I915_GEM_BUSY, &(struct drm_i915_gem_busy){ .handle = tgt }) == -EBUSY);
-        CHECK(i915_port_console_mode(p, 800, 600, 60) == -ENODEV && i915_port_console_blank(p, 1) == -ENODEV);
+        CHECK(console_mode_test(p, 800, 600, 60) == -ENODEV && i915_port_console_blank(p, 1) == -ENODEV);
         CHECK(i915_port_backlight_set(p, 1) == -ENODEV);
         CHECK(!i915_port_console(p, &con) && con.suspended);
         /* The polled service reads and writes nothing meanwhile, however
@@ -2134,7 +2164,7 @@ static void display_run(const struct display_chip *chip, bool rom)
         CHECK(DM.iir_reads == irq0 && DM.pipe_enables == enables0);
         i915_port_stats(p, &st);
         CHECK(st.display_suspended == 1 && st.display_suspends == round + 1 && !st.fault);
-        CHECK(st.handover_refused == refused0 + 2);
+        CHECK(st.handover_refused == refused0); /* layer refuses before module entry */
         dos_session(chip);
         if (round == 1) {
             /* A firmware that left the page table un-enableable: the
@@ -2158,6 +2188,9 @@ static void display_run(const struct display_chip *chip, bool rom)
         if (e) fprintf(stderr, "display resume %04x round %u: %d %s\n", chip->device, round, e, M.lastlog);
         CHECK(!e && !M.error);
         CHECK(i915_port_display_resume(p) == -EINVAL);
+        CHECK(!linuxdrm_device_held(i915_port_device(p)));
+        CHECK(!linuxdrm_map_pages(hold_map,0,1,&hold_page));
+        CHECK(!linuxdrm_unmap(hold_map));
         i915_port_stats(p, &st);
         CHECK(!st.display_suspended && st.display_resumes == round + 1 && st.display_resume_failures == (round ? 2u : 0u) &&
               !st.fault);
@@ -2214,11 +2247,11 @@ static void display_run(const struct display_chip *chip, bool rom)
         regs0 = st.console_registered;
         /* A master owns the modes: refused, nothing touched. */
         CHECK(!file_open(p, 62, &m));
-        CHECK(i915_port_console_mode(p, 800, 600, 60) == -EBUSY);
+        CHECK(console_mode_test(p, 800, 600, 60) == -EBUSY);
         CHECK(!linuxdrm_close(m));
         /* (1) A smaller mode in the same framebuffer: every output that
          * reaches it shows 800x600 (the panel scales it up). */
-        e = i915_port_console_mode(p, 800, 600, 60);
+        e = console_mode_test(p, 800, 600, 60);
         if (e) fprintf(stderr, "mode 800x600 %04x: %d %s\n", chip->device, e, M.lastlog);
         CHECK(!e && !M.error);
         CHECK(!i915_port_console(p, &con) && con.width == 800 && con.height == 600 && con.pitch == PITCH &&
@@ -2244,7 +2277,7 @@ static void display_run(const struct display_chip *chip, bool rom)
         CHECK(M.nblits && M.blits[M.nblits - 1].width == 800 * 2u && M.blits[M.nblits - 1].height == ROWS);
         /* (2) A size beyond every connected output is refused before
          * anything changes: the same mode, the same framebuffer. */
-        e = i915_port_console_mode(p, 4000, 3000, 60);
+        e = console_mode_test(p, 4000, 3000, 60);
         CHECK(e == -EINVAL);
         i915_port_stats(p, &st);
         CHECK(st.mode_sets == 1 && st.mode_refused == 1 && !st.mode_rollbacks && !st.fault);
@@ -2257,7 +2290,7 @@ static void display_run(const struct display_chip *chip, bool rom)
          * refused, the same mode on the same framebuffer. */
         if (chip->device != 0x3577) {
             M.run_limit = M.run_pages + 1000;
-            e = i915_port_console_mode(p, 1280, 1024, 60);
+            e = console_mode_test(p, 1280, 1024, 60);
             M.run_limit = 0;
             i915_port_stats(p, &st);
             if (e != -ENOMEM || st.mode_rollbacks)
@@ -2270,74 +2303,32 @@ static void display_run(const struct display_chip *chip, bool rom)
                   (uint8_t *)con.pixels == M.scan && !con.suspended);
             CHECK(!i915_port_present_blt(s, h16, 0, PITCH, W, ROWS, 2));
             CHECK(M.regs[D_PIPECONF(chip->lvds ? 1 : 0) / 4] & D_PIPE_ENABLE);   /* nothing went off */
-            /* Then a change that fails after the reconfiguration began, and
-             * its rollback: the memory was there when it was asked for and
-             * is gone when the framebuffer itself is allocated (the
-             * firmware's framebuffer is released by then). The rollback
-             * sets the previous size up again on a framebuffer of its own
-             * and the request answers the failure. */
-            M.run_fail_after_free = 1;
-            M.run_fail_until_log = "the previous mode is put back";
-            e = i915_port_console_mode(p, 1280, 1024, 60);
-            CHECK(!M.run_fail_after_free && !M.run_fail_until_log);   /* the pages went and came back */
-            i915_port_stats(p, &st);
-            if (e >= 0 || st.mode_rollbacks != 1)
-                fprintf(stderr, "failed growth %04x: %d rollbacks %u sets %u registered %u refusals %u: %s\n", chip->device, e,
-                        st.mode_rollbacks, st.mode_sets, st.console_registered, M.run_refusals, M.lastlog);
-            CHECK(e == -ENODEV && M.run_refusals);            /* no console came up for the new size */
-            CHECK(st.mode_rollbacks == 1 && st.mode_sets == 1 && st.mode_refused == 2 && !st.fault && !st.quarantined);
-            e = i915_port_console(p, &con);
-            if (e || con.width != 800 || con.height != 600)
-                fprintf(stderr, "console after rollback %04x: %d %ux%u (surface %ux%u) bpp %u: %s\n", chip->device, e, con.width,
-                        con.height, con.surface_width, con.surface_height, con.bpp, M.lastlog);
-            CHECK(!e && con.width == 800 && con.height == 600 && con.bpp == 32 && con.pixels &&
-                  (uint8_t *)con.pixels != M.scan && !con.suspended);
-            CHECK(!file_open(p, 65, &m));
-            unsigned back = 0;
-            for (unsigned i = 0; i < res.count_crtcs; i++) {
-                struct drm_mode_crtc c = { .crtc_id = crtcs[i] };
-                CHECK(!ioc(m, DRM_IOCTL_MODE_GETCRTC, &c));
-                if (!c.mode_valid) continue;
-                back++;
-                CHECK(c.mode.hdisplay == 800 && c.mode.vdisplay == 600);
-            }
-            CHECK(back == expected_active);
-            CHECK(!linuxdrm_close(m));
-            /* PRESENT follows the rollback's framebuffer (32 bpp now). */
-            static uint8_t rollback32[800 * 4 * 8];
-            for (uint32_t i = 0; i < sizeof(rollback32); i++) rollback32[i] = (uint8_t)(i * 5u + 3u);
-            uint32_t hr = bo_create(s, sizeof(rollback32));
-            CHECK(hr && !bo_pwrite(s, hr, 0, rollback32, sizeof(rollback32)));
-            M.nblits = 0;
-            e = i915_port_present_blt(s, hr, 0, 800 * 4, 800, 8, 4);
-            if (e) fprintf(stderr, "present after rollback %04x: %d %s\n", chip->device, e, M.lastlog);
-            CHECK(!e && M.nblits && M.blits[M.nblits - 1].dpitch == con.pitch && M.blits[M.nblits - 1].width == 800 * 4u);
-            /* The same with the pages gone for good: the rollback's
-             * framebuffer cannot be had either. The request answers the
-             * failure, no console exists (the owner's containment case,
-             * plan P4.8a), PRESENT is refused; a later request with pages
-             * brings the console back. */
-            M.run_fail_after_free = 1;
-            e = i915_port_console_mode(p, 1280, 1024, 60);
-            CHECK(M.run_fail_after_free == 3);
-            M.run_fail_after_free = 0;
-            i915_port_stats(p, &st);
-            CHECK(e == -ENODEV && st.mode_rollbacks == 2 && !st.fault && !st.quarantined);
-            CHECK(i915_port_console(p, &con) == -ENODEV);
-            CHECK(i915_port_present_blt(s, hr, 0, 800 * 4, 800, 8, 4) == -EAGAIN);
-            e = i915_port_console_mode(p, 800, 600, 60);
-            if (e) fprintf(stderr, "console back %04x: %d %s\n", chip->device, e, M.lastlog);
-            CHECK(!e && !i915_port_console(p, &con) && con.width == 800 && con.height == 600 && con.bpp == 32);
-            CHECK(!i915_port_present_blt(s, hr, 0, 800 * 4, 800, 8, 4));
-            bo_close(s, hr);
-            i915_port_stats(p, &st);
-            CHECK(st.mode_sets == 2 && !st.fault && !st.quarantined && !M.error);
+            /* Round 12: allocation failure keeps the exact old view and
+             * its picture alive; no destructive preflight or recreation. */
+            struct i915_port_mode_result result;
+            i915_port_console_mode_result(p, &result);
+            CHECK(result.error == -ENOMEM && !result.rollback_error && result.view_valid && !result.view_changed);
+            unsigned errors=model_error_logs;
+            /* Fragment free RAM so the candidate needs the aperture map
+             * instead of the contiguous direct-map shortcut. */
+            for (unsigned i=1;i<RAM_PAGES;i+=2) if (!M.run_used[i]) M.run_used[i]=2;
+            M.aperture_fail_once=true;
+            CHECK(console_mode_test(p,1280,1024,60)<0 && !M.aperture_fail_once);
+            for (unsigned i=1;i<RAM_PAGES;i+=2) if (M.run_used[i]==2) M.run_used[i]=0;
+            CHECK(!i915_port_console(p,&con) && con.pixels==M.scan && con.width==800 && con.bpp==16);
+            CHECK(model_error_logs==errors+1);
+            model_error_logs=errors; /* expected "Failed to remap framebuffer" */
+            M.atomic_alloc_failures=1;
+            CHECK(console_mode_test(p,1280,1024,60)==-ENOMEM && !M.atomic_alloc_failures);
+            i915_port_console_mode_result(p,&result);
+            CHECK(result.error==-ENOMEM && !result.rollback_error && result.view_valid && !result.view_changed);
+            CHECK(!i915_port_console(p,&con) && con.pixels==M.scan && con.width==800 && con.bpp==16);
             regs0 = st.console_registered;
         }
         /* (4) Growth beyond the firmware framebuffer: 1280x1024 on the
          * monitor (its EDID lists it); a new, larger console framebuffer
          * (intelfb_alloc), the panel keeps its own mode on the same one. */
-        e = i915_port_console_mode(p, 1280, 1024, 60);
+        e = console_mode_test(p, 1280, 1024, 60);
         i915_port_stats(p, &st);
         if (e) fprintf(stderr, "mode 1280x1024 %04x: %d refused %u rollbacks %u regrown %u registered %u: %s\n", chip->device, e,
                        st.mode_refused, st.mode_rollbacks, st.console_regrown, st.console_registered, M.lastlog);
@@ -2386,7 +2377,7 @@ static void display_run(const struct display_chip *chip, bool rom)
                   M.blits[M.nblits - 1].height == 16);
             bo_close(s, h32);
             /* (5) Back to 1024x768 in the larger framebuffer. */
-            CHECK(!i915_port_console_mode(p, W, H, 60));
+            CHECK(!console_mode_test(p, W, H, 60));
             CHECK(!i915_port_console(p, &con) && con.width == W && con.height == H && con.bpp == 32);
         }
         bo_close(s, h16);
@@ -2454,11 +2445,9 @@ static void display_run(const struct display_chip *chip, bool rom)
            'A', connected,
            chip->lvds ? ", the panel's fixed mode" : "", chip->lvds ? " (the panel scales it)" : "",
            chip->device == 0x3577 ? "1280x1024 refused (its monitor answers no DDC)"
-                                  : "a growth to 1280x1024 without the memory refused untouched (-ENOMEM, the memory asked "
-                                    "for first), one whose pages vanish afterwards answered -ENODEV and rolled back to 800x600 on a "
-                                    "framebuffer of its own with PRESENT following it, the same with the pages gone for good leaving "
-                                    "no console until the next request, then growth to 1280x1024 on a new 32 bpp "
-                                    "framebuffer with PRESENT following it, and back",
+                                  : "growth to 1280x1024 without memory or an aperture mapping refused with the exact old "
+                                    "view retained, a KMS commit allocation failure rolled back on that same framebuffer, "
+                                    "then growth on a new 32 bpp framebuffer with PRESENT following it, and back",
            chip->gen3 ? "" : " (the bridge's I830_GMCH_ENABLED through the owner)");
 }
 static const struct display_chip display_gen2[] = {
@@ -2768,7 +2757,7 @@ static void scenario_display_biosfb(void)
     for (uint32_t i = 0; i < 1024 * 2; i += 7) CHECK(((const uint8_t *)con.pixels)[i] == rows16[i]);
     CHECK(!memcmp(firmware_row, M.scan, sizeof(firmware_row)));
     /* The firmware's size again, in the console's framebuffer. */
-    CHECK(!i915_port_console_mode(p, 800, 600, 60));
+    CHECK(!console_mode_test(p, 800, 600, 60));
     CHECK(!i915_port_console(p, &con) && con.width == 800 && con.height == 600 && con.bpp == 16 &&
           (uint8_t *)con.pixels != M.scan);
     CHECK(!i915_port_present_blt(s, h16, 0, PITCH, 800, 8, 2));
@@ -2919,7 +2908,7 @@ static void scenario_display_fail(void)
     CHECK(st.quarantined && runs && M.runs_live == runs && M.pte_writes == ptes && DM.vga_port_writes == vga);
     CHECK(M.regs[D_PIPECONF(0) / 4] == pipeconf && M.regs[D_VGACNTRL / 4] == vgacntrl && M.regs[R_PGETBL / 4] == pgtbl);
     CHECK(i915_port_display_resume(p) < 0 && i915_port_display_suspend(p) < 0);
-    CHECK(i915_port_console(p, &con) < 0 && i915_port_console_mode(p, 800, 600, 60) < 0 && i915_port_console_blank(p, 0) < 0);
+    CHECK(i915_port_console(p, &con) < 0 && console_mode_test(p, 800, 600, 60) < 0 && i915_port_console_blank(p, 0) < 0);
     uint32_t level, max;
     CHECK(i915_port_backlight(p, &level, &max) < 0 && i915_port_backlight_set(p, 1) < 0);
     CHECK(i915_port_present_blt(s, h, 0, PITCH, W, 8, 2) < 0);
@@ -2932,6 +2921,26 @@ static void scenario_display_fail(void)
            "answers -EIO with the display still the firmware's; the owner revokes the lease and abandons: quarantined, "
            "%u runs retained, no register, VGA port or GTT write afterwards, every later entry refused\n", chip->device,
            chip->what, runs);
+}
+
+static void scenario_display_rollback_fail(void)
+{
+    struct i915_port_config cfg=display_config(&display_gen3[4],true,2048);
+    struct i915_port *p=NULL;
+    CHECK(!i915_port_create(&IO_DISPLAY,&cfg,&p));
+    struct i915_port_console old,after;
+    CHECK(!i915_port_console(p,&old));
+    M.atomic_alloc_failures=2;
+    CHECK(i915_port_console_mode(p,1280,1024,60)==-ENOMEM && !M.atomic_alloc_failures);
+    struct i915_port_mode_result result;
+    i915_port_console_mode_result(p,&result);
+    CHECK(result.error==-ENOMEM && result.rollback_error==-ENOMEM && !result.view_valid && !result.view_changed);
+    CHECK(!i915_port_console(p,&after) && after.pixels==old.pixels);
+    unsigned runs=M.runs_live;
+    CHECK(i915_port_console_retire(p)==-EIO && M.runs_live==runs);
+    M.lost=true;
+    CHECK(!i915_port_abandon(p) && M.runs_live==runs);
+    puts("PASS i915 failed KMS commit and rollback: explicit invalid view/rollback errno, old and candidate retained, retirement refused, containment");
 }
 
 int main(int argc, char **argv)
@@ -2968,6 +2977,7 @@ int main(int argc, char **argv)
     RUN("display-hotplug", scenario_display_hotplug());
     RUN("display-biosfb", scenario_display_biosfb());
     if (only && !strcmp(only, "display-fail")) scenario_display_fail();   /* leaves the device quarantined */
+    if (only && !strcmp(only, "display-rollback-fail")) scenario_display_rollback_fail();
     if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */
 #undef RUN
     free(w); free(scan);

@@ -58,6 +58,10 @@
 #include <ciuki/mm.h>
 #include <ciuki/fbdev.h>
 #include <ciuki/display_driver.h>
+#include <ciuki/display.h>
+#include <ciuki/display_kms.h>
+#include <ciuki/biosvm.h>
+#include "../attempt_session.h"
 #include "intel2d.h"
 #include "i915_platform.h"
 #include "i915/i915_port.h"
@@ -83,6 +87,12 @@ static struct {
     struct i915_port *port;
     uint32_t generation, qualified_generation;
     bool loaded, lost, probed, qualified, registered;
+    bool persistent, stopping, firmware, bind_attempted;
+    const struct pci_func *pci;
+    uint16_t firmware_mode, mode_id;
+    uint32_t refresh;
+    const void *rom;
+    uint32_t rom_bytes;
     uint32_t loads, load_failures, unloads, presents, present_failures, layouts;
     /* fx-i915 round 10 (contract 21.2): the scanout's GTT entries leased to
      * the module with the stolen range (from 0: the plane's page-rounded
@@ -130,8 +140,8 @@ static void pte_write(void *ctx, unsigned index, uint32_t pte)
     /* The module confines its writes to the window and (round 10) the
      * scanout lease with its leased values (glue.c GTT gate); this is the
      * owner's own bound. */
-    bool window = index >= platform.handed.window_first &&
-        index - platform.handed.window_first < platform.handed.window_pages;
+    bool window = platform.persistent || (index >= platform.handed.window_first &&
+        index - platform.handed.window_first < platform.handed.window_pages);
     if (!valid(NULL) || (!window && !lease_value(index, pte))) { platform.lost = true; return; }
     intel2d_i915_pte_write(index, pte);
 }
@@ -156,7 +166,7 @@ static void ifp_write(void *ctx, uint32_t offset, uint32_t value)
 static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes)
 {
     (void)ctx;
-    if (!valid(NULL) || !platform.view.gen3) return -EPERM;
+    if (!valid(NULL) || (!platform.view.gen3 && !platform.persistent)) return -EPERM;
     return intel2d_i915_config_write(function, where, value, bytes);
 }
 /* Round 8: the present's view of the window (i915_port_present_gtt): the
@@ -461,7 +471,7 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
 static void detach(struct render3d_service *s, void *dev)
 {
     (void)dev;
-    if (platform.service != s || platform.port) return;
+    if (platform.service != s || (platform.port && !platform.persistent)) return;
     if (platform.registered) linuxdrm_ciuki_unregister(&platform.owner);
     platform.registered = false;
     platform.service = NULL;
@@ -471,7 +481,11 @@ static int reserve(void *dev)
 {
     (void)dev;
     if (!platform.qualified || platform.lost) return -ENODEV;
-    if (platform.port) return -EBUSY;
+    if (platform.port) {
+        if (!platform.persistent) return -EBUSY;
+        platform.owner.device=i915_port_device(platform.port);
+        return 0;
+    }
     int e = module_load();
     if (!e) platform.owner.device = i915_port_device(platform.port);
     return e;
@@ -480,6 +494,7 @@ static void unreserve(void *dev)
 {
     (void)dev;
     platform.owner.device = NULL;
+    if (platform.persistent) return;
     if (module_unload() == -EBUSY && platform.port) platform.owner.device = i915_port_device(platform.port);
 }
 static const struct render3d_backend backend = {
@@ -500,6 +515,12 @@ int intel_i915_stats(struct i915_port_stats *out)
 /* ---- hardware probe (self-test check 3d) ----------------------------------- */
 int intel_i915_probe(uint32_t generation)
 {
+    if (platform.persistent && platform.port) {
+        int e=i915_port_selftest(platform.port,0,0x00c0ffeeu);
+        platform.probed=true; platform.qualified=!e && !platform.lost;
+        platform.qualified_generation=generation;
+        return e;
+    }
     if (platform.port || platform.service) return -EBUSY;   /* a client holds the module */
     platform.generation = generation;
     int e = module_load();
@@ -519,3 +540,5 @@ int intel_i915_probe(uint32_t generation)
     klog("[3d] i915 probe result=%d qualified=%d", e, platform.qualified);
     return e;
 }
+
+#include "i915_kms.inc"

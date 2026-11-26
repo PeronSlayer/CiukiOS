@@ -334,6 +334,9 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
         .revision = cfg->revision, .bus = 0, .slot = 2, .function = 0, .pci_class = PCI_CLASS_DISPLAY_VGA << 8,
         .irq = 0,                                   /* polled: GEN2_IER is never written (glue.c) */
         .ram_budget = cfg->ram_pages << PAGE_SHIFT,
+        .operation_begin = p->io.console_enter,
+        .operation_end = p->io.console_leave,
+        .operation_ctx = p->io.ctx,
     };
     bool gen3 = cfg->gtt_bus != 0;
     owner.bar[gen3 ? 0 : 1] = cfg->mmio_bus; owner.bar_bytes[gen3 ? 0 : 1] = CIUKI_I915_MMIO_BYTES;
@@ -502,6 +505,7 @@ int i915_port_poll(struct i915_port *p)
 {
     if (!p || !p->ldev) return -EINVAL;
     if (p->abandoned) return -EIO;
+    if (p->display_suspended) return 0; /* no dispatch while firmware owns it */
     int e = linuxdrm_poll(p->ldev);
     if (!e && p->fault) e = -EIO;
     return e;
@@ -524,6 +528,7 @@ int i915_port_destroy(struct i915_port *p)
     if (!p) return 0;
     if (p->abandoned) return -EIO;
     if (!p->io.valid(p->io.ctx)) return -ENODEV;   /* lease lost: i915_port_abandon */
+    if (linuxdrm_device_held(p->ldev)) return -EBUSY;
     int e = run(p, idle_fn, p);
     if (e == -EBUSY) {
         ciuki_i915_log("[i915] destroy refused: the engine is not idle; everything is kept\n");

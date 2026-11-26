@@ -3054,3 +3054,120 @@ picture stays and the self-test record says so.
 (`mesa_i915_kernel_test.c`, `gallium_i915_port_kernel.c`) with the display
 model for O1-O3 and PRESENT; `core/display.c`'s host fixtures for O4-O6;
 then boards or tester logs.
+
+## 23. Round 12 ownership amendment (2026-11-26 21:47)
+
+This section supersedes 22.9's destructive growth and O1-O6 above. Sources:
+[Linux render nodes](https://docs.kernel.org/6.1/gpu/drm-uapi.html#render-nodes),
+[workqueues](https://docs.kernel.org/6.1/core-api/workqueue.html),
+[DRM clients](https://www.kernel.org/doc/html/v6.1/gpu/drm-client.html), and
+[fbdev helpers](https://www.kernel.org/doc/html/v6.1/gpu/drm-kms-helpers.html).
+The pinned 6.1.100 source, particularly intel_fbdev.c, drm_client_modeset.c,
+drm_fb_helper.c and i915_driver.c, and the pinned Intel 2.21.15 DDX's
+intel_display.c:1551-1603 are the implementation references. Online source
+mirrors were unavailable; the vendored, hash-checked source supplies those
+exact versions.
+
+The reversible device hold rejects client open, ioctl (including GEM_CLOSE),
+close, mmap, faults, VMA close and unbind before any callback, retaining
+their resources. Owner calls remain possible to resume the device. Failure
+before suspend releases the hold; failure after resume retains it until the
+owner contains the device. GL files use render nodes where DRIVER_RENDER is
+advertised (already present in the merged adapter). Work deferral happens
+only before entry, through the explicit after-locks mark; callbacks are
+never restarted. Built-in queues have separate identities.
+
+P4.6a retains the previous framebuffer, aperture pin, mapping and modesets
+until a candidate has been allocated, pinned, mapped and committed by an
+internal DRM client. Failure returns explicit rollback error, view validity
+and view generation, independently of errno. The helper adopts the candidate
+only after success; its lastclose, hotplug and DPMS then use that framebuffer.
+
+Device authority is the immutable PCI/BAR/GTT/VGA lease, separate from each
+published console view. Publishing stops CPU drawing and drains PRESENT,
+retains the old view until the new view is published, then requests repaint;
+it does not stop or restart intel2d. The same exclusion surrounds polling,
+hotplug, lastclose and explicit modesets. A DDX master suppresses console
+drawing until the console client restores its view.
+
+DOS entry acquires the device hold, suspends upstream, then relinquishes the
+stopped VGA claims before the BIOS broker claims them. A master refusal
+releases the hold before waiting for LeaveVT. Exit finishes the broker and
+releases its claims before reacquiring the module's VGA authority and
+resuming it. Entry abort follows the same return sequence. Resume exposes
+whether firmware still owns the device; only the early GGTT-enable failure
+is retryable. A later restore failure is contained, never sent to BIOS again.
+
+Containment revokes authority and checks abandon's result. Software revocation
+and retained DMA allocations do not prove idle. VESA takeover requires an
+independent idle/reset proof; otherwise CPU drawing and firmware remain
+blocked with all hardware resources retained.
+
+Provider mode IDs are stable geometry/format entries for the bound device,
+with refresh selected separately. Connected-output timings plus the DDX's
+scaled panel sizes supply the inventory; the committed framebuffer supplies
+pitch. Hotplug invalidates inventory without recycling IDs. VBE fallback IDs
+are kept separately and are never interpreted as provider mode IDs.
+
+### 23.1 Implemented owner and publication boundary
+
+The idle activation worker calls `intel_i915_bind` once under the existing
+ASD marker (`kms-i915`). The persistent port lends the whole GGTT and display
+to upstream; render clients reserve files, not the device lifetime. The
+provider is retained by the display binding, and core callbacks pin that
+binding. The kernel exports the publication, reservation and immutable ROM
+services the family module imports; no public SDK or syscall layout changes.
+
+`linuxdrm_owner.operation_begin/end` encloses the outer thread operation,
+including its deferred hotplug work and lastclose. It drains presentation,
+excludes CPU drawing, obtains the current committed console, publishes its
+physical aperture/pitch/layout/generation, then retires the previous view.
+Interrupt handlers never enter these sleeping hooks. Master ownership blocks
+drawing until upstream restores the console. Explicit mode/refresh changes,
+DPMS, output probing, power and DOS transitions use the same serialization.
+
+Patch 0003 includes a platform seam in the build copy of `intel_fbdev.c` so
+the original allocator supplies the candidate's framebuffer, pins, iomap and
+fb_info. The live helper identity survives adoption, keeping upstream's
+hotplug/lastclose callbacks valid. Cleanup drops a framebuffer reference;
+it must not use RMFB, which would disable a reused live framebuffer. A failed
+commit rolls back on the retained live helper; failed rollback retains both
+views and reports invalid view state until the owner revokes and contains it.
+Regular `io_mapping_map_wc` failure returns NULL; only the atomic/local
+single-page mapping path uses the layer's page-sized fault sink.
+
+The real owner's device check validates PCI configuration, full MMIO/GTT and
+VGA leases independently of fbdev address, geometry, handle and generation.
+The gen2 GMCH-enable bit alone can vary during firmware return; changing the
+stolen-memory configuration still invalidates device authority. Explicit
+revocation invalidates the old 2D idle proof, preventing firmware takeover
+beside an unproven module writer.
+
+During DOS, fbdev withdraws its published aperture claim while retaining the
+module's pinned view. Packed VBE modes use the separately saved firmware
+aperture base. The broker's finish/abort releases its VGA and framebuffer
+claims before the owner reacquires VGA and resumes. Power suspend/resume also
+keeps this persistent provider and never passes a provider ID to VBE.
+
+The mode inventory uses connected timings and the exact X server default
+mode table already vendored for XDDX (the Intel DDX's scaled panel source).
+It provides 16/32-bpp entries with stable IDs, exact connector refresh
+selection, saved timing reapplication after hotplug, and committed pitch.
+
+### 23.2 Host evidence and remaining qualification
+
+The Round 12 report in `build/codex/i915-report.md` records the exact commands
+and results. The module model covers ten chips, held client faults/close,
+candidate allocation/mapping/commit failure, rollback failure and containment.
+The production-owner harness covers one bind, repeated render sessions,
+growth/shrink, master/lastclose, scaled panel inventory, DPMS, DOS abort and
+early-retry versus late-containment return. The core/fbdev fixture covers
+provider modes, asynchronous publication, drawing exclusion, power and packed
+DOS restoration after the console moved. Shared-layer tests cover distinct
+queues, flush snapshots/requeue and explicit deferral without callback replay.
+
+These are host-model results, with LeakSanitizer and i386 H1 reruns assigned
+to the lead outside the sandbox. They do not qualify routed IRQs, physical
+panels/backlights/cursors, DMI quirks, the real Intel DDX or overlay. Existing
+P4e and board/tester evidence remain open. No image, QEMU or hardware run was
+performed by the implementer.

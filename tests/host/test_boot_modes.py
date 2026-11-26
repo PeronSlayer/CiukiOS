@@ -412,7 +412,9 @@ class LoaderParserTests(unittest.TestCase):
     def test_elf_fills_shared_scratch_before_first_header_validation(self):
         m = self.machine
         self.assertEqual(m.symbols['ph_table'], m.symbols['raw_map'])
-        self.assertEqual(self.loader_extent, 0x1e000)  # G29D converter index plus G30B retained profile bytes
+        # G29D converter index plus G30B retained profile bytes (1E000h), then the
+        # fx-vbefull capture: 128 firmware ModeInfoBlocks and the 64-byte revision string.
+        self.assertEqual(self.loader_extent, 0x1e000 + 128 * 256 + 64)
         for count in (1, 32):
             m.reset()
             header = bytearray(52)

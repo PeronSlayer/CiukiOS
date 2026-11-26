@@ -37,6 +37,12 @@ if [[ ${1:-} == --kmod ]]; then
     bash "$root/scripts/test/host_kmod_tests.sh"
     exit $?
 fi
+if [[ ${1:-} == --bootmap3 ]]; then
+    host_run_group bootmap3 python3 -B "$root/tests/host/test_bootmap3.py"
+    host_run_group bootmap3-core python3 -B "$root/tests/host/test_bootmap3.py" --core
+    host_summary bootmap3
+    exit 0
+fi
 if [[ ${1:-} == --bootmap2 ]]; then
     host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
     host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
@@ -232,6 +238,19 @@ python3 -B "$root/tests/host/test_cirrus_ddx.py"
 python3 -B "$root/tests/host/test_cirrus.py"
 python3 -B "$root/tests/host/test_tdfx.py"
 python3 -B "$root/tests/host/test_tdfx3d.py"
+# fx-voodoo12: kernel owner of the Voodoo Graphics / Voodoo2 add-in boards (chip model).
+python3 -B "$root/tests/host/test_voodoo.py"
+# fx-voodoo12 round 2: Glide3x sst1/cvg client builds (store seam, glue) in real sessions on the chip model;
+# round 4: the Glide game DLLs' window copy.
+python3 -B "$root/tests/host/test_voodoo_glide.py"
+# fx-voodoo12 round 2: the boards' GL provider and opengl32's selection; round 3: the Mesa 6.2.1 core with fxMesa.
+python3 -B "$root/tests/host/test_voodoo_mesa.py"
+# fx-voodoo12 round 3: the 3D add-in board's Display Properties tab and its 3dfx registry values.
+python3 -B "$root/tests/host/test_voodoo_page.py"
+# fx-voodoo12 round 3: the board as Direct3D's secondary adapter (opengl32 per adapter, DirectDraw, WineD3D patch).
+python3 -B "$root/tests/host/test_voodoo_d3d.py"
+# fx-voodoo12 round 4: the image payload (two GL modules, six Glide DLLs in C:\WINDOWS\SYSTEM, Mesa 6.2.1 notices).
+python3 -B "$root/tests/host/test_voodoo_image.py"
 python3 -B "$root/tests/host/test_s3legacy.py"
 python3 -B "$root/tests/host/test_s3virge_ddx.py"
 # fx-gpuhist: original sources, whole matching clients/core, shared DRI lifetime,
@@ -462,7 +481,7 @@ void biosvm_input_snapshot(struct biosvm_input_diag *out) { memset(out, 0, sizeo
 (out / "fwqueue_i8042_test.c").write_text(source)
 PY
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$out/fwqueue_i8042_test.c" \
+    -I "$root/src/kernel/include" -I "$root/tests/host" "$out/fwqueue_i8042_test.c" \
     "$root/tests/host/entropy/unavailable_stub.c" -o "$out/i8042_test"
 "$out/i8042_test"
 "$out/i8042_test" power-resume
@@ -515,6 +534,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions; do
     "$out/ata_test" "$family"
 done
+
+# fx-sata: real register/packet engines, native ownership and pinned donor tables.
+bash "$root/tests/host/sata_run.sh"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/sha256_test.c" \

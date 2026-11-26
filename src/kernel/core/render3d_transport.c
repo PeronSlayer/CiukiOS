@@ -141,6 +141,19 @@ int w32_render3d_locked(int (*fn)(void *), void *arg)
     service_leave();
     return e;
 }
+int w32_render3d_try_locked(int (*fn)(void *), void *arg)
+{
+    uint32_t flags=irq_save();
+    if (service_holder==g_current) { irq_restore(flags); return fn(arg); }
+    if (service_holder) { irq_restore(flags); return -EBUSY; }
+    service_holder=g_current;
+    service_waiters.owner_preemptible=true; service_waiters.owner_died=service_owner_died;
+    kwait_set_owner(&service_waiters,g_current);
+    irq_restore(flags);
+    int e=fn(arg);
+    service_leave();
+    return e;
+}
 static struct wire_job *pending, *staging;
 static struct wire_job *idle_job; /* one charged arena, a live DRM lease or render3d client */
 /* Static queue outlives a killed caller's stack waiter and cleanup hook. */
@@ -697,9 +710,17 @@ static uint32_t direct_ages(struct proc_thread *t,struct ciuki_w32_render3d_args
     return 0;
 }
 extern void hangdiag_note_3d(void) __attribute__((weak)); /* fx-hangdiag phase stamp */
+/* fx-voodoo12 round 2, fx-integfix6 (DM12): a 3D add-in board's client
+ * (its token, ciuki/display_addin.h) is not the display service: it runs in
+ * the calling thread under the board's own lock, never on the display
+ * worker. Weak for the harnesses without drivers/video/addin.c. */
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_route
 uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
 {
     if (hangdiag_note_3d) hangdiag_note_3d(); /* fx-hangdiag: phase stamp only, before the timed section */
+    uint32_t routed;
+    if (display_addin_route && display_addin_route(t,a,&routed)) return routed;
     uint64_t t_entry=submit_tsc();
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }

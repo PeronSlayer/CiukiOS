@@ -133,7 +133,8 @@ def layer():
 # "Patches"; round 4): unified diffs against the vendored tree, applied
 # exactly (--fuzz=0) to a copy in build/external, as fx-svga's vmwgfx recipe
 # does; the vendored files stay byte-identical to the release archive.
-PATCHES = {"drivers/char/agp/intel-gtt.c": ("0001-intel-gtt-scratch-page-teardown-once.patch",),
+PATCHES = {"drivers/gpu/drm/i915/display/intel_fbdev.c": ("0003-fbdev-transaction-seam.patch",),
+           "drivers/char/agp/intel-gtt.c": ("0001-intel-gtt-scratch-page-teardown-once.patch",),
            # Round 11: i830_enable_pipe runs from intel_power_domains_init_hw
            # before any CRTC exists on an 830M whose firmware left a pipe off
            # and then waits on a NULL crtc (PATCHES.md, round 11).

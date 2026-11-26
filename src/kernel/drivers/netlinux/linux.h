@@ -138,7 +138,7 @@
 #define netif_msg_wol(p) ((p)->msg_enable&0x4000)
 
 typedef uint8_t u8,u_char,__u8;
-typedef uint16_t u16,__le16,__u16;
+typedef uint16_t u16,__le16,__be16,__u16;
 typedef uint32_t u32,__le32,__be32,__u32;
 typedef uint64_t u64,__le64,__u64;
 typedef int32_t s32;
@@ -166,7 +166,7 @@ void nlc_linux_unlock(spinlock_t *);
 #define le16_to_cpu(x) ((u16)(x))
 
 struct nlc_linux;
-struct device { struct nlc_linux *context;unsigned pm_refs; };
+struct device { struct nlc_linux *context;unsigned pm_refs;void *of_node;bool wakeup_capable; };
 struct pci_bus {unsigned number;};
 struct pci_dev {
     struct device dev;
@@ -174,7 +174,7 @@ struct pci_dev {
     u16 vendor,device,subsystem_vendor,subsystem_device;
     u8 revision;
     unsigned irq;
-    u8 devfn;bool pcie,multifunction;unsigned cfg_size;struct pci_bus *bus;
+    u8 devfn;bool pcie,multifunction;unsigned cfg_size,pcie_cap,d3hot_delay;struct pci_bus *bus;
     void *driver_data;
 };
 struct pci_device_id {u32 vendor,device,subvendor,subdevice,class,class_mask;unsigned long driver_data;};
@@ -199,6 +199,8 @@ struct sk_buff {
     unsigned len;
     u16 protocol;
     unsigned ip_summed,tail,pkt_type;
+    unsigned csum_start,csum_offset,csum;
+    unsigned data_len,truesize,hash;
     bool vlan_present;
     u16 vlan_tci,vlan_proto;
     struct skb_shared_info shinfo;
@@ -238,7 +240,11 @@ struct ethtool_pauseparam;
 struct ethtool_stats;
 struct ethtool_test;
 struct kernel_ethtool_ts_info;
+enum ethtool_phys_id_state {ETHTOOL_ID_INACTIVE,ETHTOOL_ID_ACTIVE,ETHTOOL_ID_ON,ETHTOOL_ID_OFF};
 struct ethtool_ops {
+    int (*set_phys_id)(struct net_device *,enum ethtool_phys_id_state);
+    int (*begin)(struct net_device *);
+    void (*complete)(struct net_device *);
     unsigned supported_coalesce_params;
     int (*get_coalesce)(struct net_device *,struct ethtool_coalesce *,struct kernel_ethtool_coalesce *,struct netlink_ext_ack *);
     int (*set_coalesce)(struct net_device *,struct ethtool_coalesce *,struct kernel_ethtool_coalesce *,struct netlink_ext_ack *);
@@ -266,6 +272,7 @@ struct ethtool_ops {
     int (*set_link_ksettings)(struct net_device *,const struct ethtool_link_ksettings *);
     int (*get_eeprom_len)(struct net_device *);
     int (*get_eeprom)(struct net_device *,struct ethtool_eeprom *,u8 *);
+    int (*set_eeprom)(struct net_device *,struct ethtool_eeprom *,u8 *);
 };
 struct net_device_ops {
     netdev_features_t (*ndo_features_check)(struct sk_buff *,struct net_device *,netdev_features_t);
@@ -279,16 +286,21 @@ struct net_device_ops {
     int (*ndo_eth_ioctl)(struct net_device *,struct ifreq *,int);
     void (*ndo_tx_timeout)(struct net_device *,unsigned);
     void (*ndo_get_stats64)(struct net_device *,struct rtnl_link_stats64 *);
+    struct net_device_stats *(*ndo_get_stats)(struct net_device *);
     int (*ndo_change_mtu)(struct net_device *,int);
     netdev_features_t (*ndo_fix_features)(struct net_device *,netdev_features_t);
     int (*ndo_set_features)(struct net_device *,netdev_features_t);
+    int (*ndo_vlan_rx_add_vid)(struct net_device *,__be16,u16);
+    int (*ndo_vlan_rx_kill_vid)(struct net_device *,__be16,u16);
 };
 struct net_device {
+    struct device dev;
+    unsigned long mem_start,mem_end,base_addr;
     struct device *parent;
     struct nlc_linux *context;
     char name[16];
     u8 dev_addr[6],perm_addr[6];
-    unsigned flags,mtu,min_mtu,max_mtu,watchdog_timeo,if_port,irq;
+    unsigned flags,mtu,min_mtu,max_mtu,watchdog_timeo,if_port,irq,dma;
     netdev_features_t features,hw_features,vlan_features;
     const struct net_device_ops *netdev_ops;
     const struct ethtool_ops *ethtool_ops;
@@ -313,7 +325,7 @@ struct mii_if_info {
     int (*mdio_read)(struct net_device *,int,int);
     void (*mdio_write)(struct net_device *,int,int,int);
 };
-struct timer_list {struct nlc_callback cb;void (*function)(struct timer_list *);unsigned long expires;};
+struct timer_list {struct nlc_callback cb;void (*function)(struct timer_list *);unsigned long expires;bool shutdown;};
 #define from_timer(v,t,m) container_of(t,__typeof__(*v),m)
 #define netdev_priv(d) ((d)->private)
 #define SET_NETDEV_DEV(d,p) ((d)->parent=(p))
@@ -417,6 +429,7 @@ bool nlc_linux_warn(bool);
 void nlc_linux_timer_setup(struct timer_list *,void (*)(struct timer_list *),unsigned);
 void nlc_linux_timer_add(struct timer_list *);
 int nlc_linux_timer_del(struct timer_list *);
+void nlc_linux_timer_shutdown(struct timer_list *);
 #define timer_setup nlc_linux_timer_setup
 #define add_timer nlc_linux_timer_add
 #define del_timer nlc_linux_timer_del
@@ -512,4 +525,5 @@ void nlc_linux_release_firmware(const struct firmware *);
 #define rtl_fw_write_firmware nlc_rtl_fw_write_firmware
 int nlc_linux_sis_apc(struct pci_dev *,struct net_device *);
 #include "extra.h"
+#include "remaining.h"
 #endif

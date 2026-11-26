@@ -496,6 +496,8 @@ int biosvm_video_fullscreen_end(uint16_t mode,uint8_t info[256]) {
     if (fs_end_failure) return -EIO;
     mode_info(mode,info); if (firmware_banked) banked_reply(info); return 0;
 }
+int biosvm_video_handoff_finish(uint16_t mode)
+{ uint8_t info[256]; return biosvm_video_fullscreen_end(mode,info); }
 uint32_t supervisor_desktop_pid(void) { return 2; }
 /* sec-k04: display.c asks the retained subject (security_device.h). The
  * fixture models the k01 interim desktop: one interactive session, no roles. */
@@ -575,6 +577,9 @@ void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped &
 
 static void fixture(void)
 {
+    kms_provider=0; kms_fullscreen=false;
+    power_kms=false;
+    kms_changing=kms_locked=kms_drawing=kms_view=kms_blocked=kms_firmware=false;
     monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
     free(aperture); free(window); aperture = window = 0;
     free(bank_aperture);bank_aperture=NULL;
@@ -1791,6 +1796,7 @@ static void banked_lease_tests(void)
 }
 int main(int argc,char **argv)
 {
+    if (fbdev_buffers_reserve()) return 1;
     if(argc==2) {
         if(!strcmp(argv[1],"power-save")) { power_display_tests();power_kept_tests(); }
         else if(!strcmp(argv[1],"banked-lease"))banked_lease_tests();
