@@ -2545,6 +2545,7 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
             v->exec_pending++;
         } else v->exec_overflow = true;
         v->launch_returned = false; v->launch_exit_valid = false;
+        v->vbe_set_refused = false; /* fx-vbefull: a new program asks the adapter afresh */
     }
     /* XMS 3.0 installation check and control-function address (2Fh/4300h,
      * 4310h) in front of the guest's INT 2Fh chain, as HIMEM.SYS hooks INT 2Fh
