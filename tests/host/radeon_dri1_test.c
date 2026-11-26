@@ -54,6 +54,7 @@ __attribute__((noreturn)) void radeon_forbidden_drm(void)
 #define FORBID(name) __asm__(".globl " #name "\n.set " #name ", radeon_forbidden_drm\n")
 FORBID(DRICloseScreen); FORBID(DRIFinishScreenInit); FORBID(DRIGetContext);
 FORBID(DRIGetDeviceInfo); FORBID(DRIGetSAREAPrivate);
+
 FORBID(drmAddBufs); FORBID(drmAddMap); FORBID(drmAgpAcquire);
 FORBID(drmAgpAlloc); FORBID(drmAgpBase); FORBID(drmAgpBind);
 FORBID(drmAgpDeviceId); FORBID(drmAgpEnable); FORBID(drmAgpFree);
@@ -197,8 +198,11 @@ static void region_tests(void)
         }
         REGION_DESTROY(NULL, region); assert(!live);
     }
-    attempts = 0; refuse = 1; assert(!REGION_CREATE(NULL, NULL, 0) && !live); refuse = 0;
-    REGION_DESTROY(NULL, NULL);
+    /* The pinned MI API returns its static broken sentinel on OOM; unlike
+     * the former standalone wrapper, it does not promise NULL destruction. */
+    attempts = 0; refuse = 1; region = REGION_CREATE(NULL, NULL, 0);
+    assert(region && REGION_NAR(region) && !live); refuse = 0;
+    REGION_DESTROY(NULL, region);
 }
 int main(void)
 {

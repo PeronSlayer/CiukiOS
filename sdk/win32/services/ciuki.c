@@ -214,7 +214,26 @@ static int fingerprint(void *o,struct w32_shim_identity *id){
         ok=!w32_ciuki_call(&a,sizeof(a));
     }
     if(ok){id->timestamp=a.timestamp;id->image_size=a.image_size;id->file_size=a.file_size;w32_copy(id->sha256,hash,65);}
-    release(0,hash,65);if(f.cookie)close_file(0,&f);return ok;
+    release(0,hash,65);
+    /* fx-peimage round 2: the Windows compatibility attributes of the same
+     * source (W32_COMPAT action 3: headers and version resource only). An
+     * older kernel or a structural fixture without them keeps the identity
+     * above; an image whose resource pages cannot be read fails the start
+     * as action 1 would. */
+    struct ciuki_w32_compat_attributes *attributes=ok?alloc(0,sizeof(*attributes)):0;
+    if(attributes){
+        uint32_t source=a.source,source_bytes=a.source_bytes;
+        a=(struct ciuki_w32_compat_args){.header=header(W32_COMPAT,sizeof(a)),.action=W32_COMPAT_ATTRIBUTES,
+            .settings=(uint32_t)(uintptr_t)attributes,.bytes=sizeof(*attributes),.source=source,.source_bytes=source_bytes};
+        int32_t status=w32_ciuki_call(&a,sizeof(a));
+        if(!status){
+            id->checksum=attributes->pe_checksum;id->attributes|=W32_SHIM_ID_CHECKSUM;
+            if(attributes->flags&W32_COMPAT_HAS_VERSION)
+                w32_shim_version_info(attributes->version,attributes->version_bytes<=W32_COMPAT_VERSION_BYTES?attributes->version_bytes:0,id);
+        }else if((uint32_t)status==0xC0000006u)ok=0; /* STATUS_IN_PAGE_ERROR */
+        release(0,attributes,sizeof(*attributes));
+    }
+    if(f.cookie)close_file(0,&f);return ok;
 }
 static int configure(void *o,const struct ciuki_w32_compat *settings,const struct w32_shim_identity *id){
     (void)o;(void)id;

@@ -35,17 +35,18 @@ static const xf86CrtcFuncsRec argb_ops = {.show_cursor = show, .hide_cursor = hi
     .load_cursor_argb = load_argb};
 int main(void)
 {
+    static const xf86CrtcConfigFuncsRec config_funcs = {0};
     instance.sv = &sv; xddx_current = &instance;
     DevUnion privates[XDDX_SCRN_PRIVATES] = {0}; ScreenRec screen = {0};
     ScrnInfoRec scrn = {.privates = privates, .pScreen = &screen, .vtSema = TRUE};
     xf86Screens[0] = &scrn; instance.screens[0].scrn = &scrn;
-    xf86CrtcConfigInit(&scrn, NULL); xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(&scrn);
+    xf86CrtcConfigInit(&scrn, &config_funcs); xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(&scrn);
     xf86CrtcPtr a = xf86CrtcCreate(&scrn, &mono_ops), b = xf86CrtcCreate(&scrn, &argb_ops); assert(a && b);
     a->enabled = b->enabled = TRUE; a->mode.HDisplay = b->mode.HDisplay = 800;
     a->mode.VDisplay = b->mode.VDisplay = 600; b->x = 800; b->driver_private = (void *)1;
     int flags = HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1 | HARDWARE_CURSOR_ARGB;
     unsigned held = live;
-    for (unsigned fail = 1; fail <= 3; fail++) {
+    for (unsigned fail = 1; fail <= 4; fail++) {
         refuse = allocations + fail; assert(!xf86_cursors_init(&screen, 64, 64, flags)); refuse = 0;
         assert(live == held && !cfg->cursor_info && !cfg->cursor_image && !instance.crtc_cursors && !instance.screens[0].cursor);
     }
@@ -115,11 +116,11 @@ int main(void)
     xf86CrtcDestroy(a); xfree(cfg->crtc); xfree(cfg); assert(!live);
     /* Teardown before raw owner heap reclamation, even after failed init. */
     privates[xf86CrtcConfigPrivateIndex].ptr = NULL; instance.alloc_owner = 7;
-    xf86CrtcConfigInit(&scrn, NULL); a = xf86CrtcCreate(&scrn, &mono_ops); assert(a);
+    xf86CrtcConfigInit(&scrn, &config_funcs); a = xf86CrtcCreate(&scrn, &mono_ops); assert(a);
     assert(xf86_cursors_init(&screen, 64, 64, flags)); xddx_cursors_release(6); assert(instance.crtc_cursors);
     xddx_free_owner(7); assert(!instance.crtc_cursors && !live && !instance.screens[0].cursor);
     privates[xf86CrtcConfigPrivateIndex].ptr = NULL; instance.alloc_owner = 0;
-    xf86CrtcConfigInit(&scrn, NULL); assert(xf86CrtcCreate(&scrn, &mono_ops));
+    xf86CrtcConfigInit(&scrn, &config_funcs); assert(xf86CrtcCreate(&scrn, &mono_ops));
     assert(xf86_cursors_init(&screen, 64, 64, flags)); xddx_free_all(); assert(!live && !instance.crtc_cursors);
     puts("xddx CRTC cursors: PASS (two heads, mono/ARGB snapshots, colour conversion, clipping, hidden reload, VT, fault, OOM, destroy/owner/all cleanup)");
     return 0;

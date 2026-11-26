@@ -233,6 +233,13 @@ static unsigned write_register(struct tdfx_mesa *m, bool wax, uint32_t chip, uin
     unsigned k = register_class(index);
     if (k == R_REFUSE || k == R_DROP) return k;
     if (chip & ~7u) return R_REFUSE;
+    /* fx-tdfxold: no refusal of the TMU1 chip field on Banshee. Glide h5
+     * itself names TMU1 on one-TMU boards: the state packets initGC builds
+     * for all GLIDE_NUM_TMU units (gsst.c:1246-1250, textureMode/tLOD; seen
+     * in the host Banshee session), _grTexCheckTriLinear (gtex.c:969) and
+     * the eChipTMU0 | eChipTMU1 NOPs (gtex.c:1050, distate.c:1591). Linux
+     * DRI1 sent them to the chip; only TMU0 is checked for drawing (tmus()),
+     * the TMU1 shadow is never used there. */
     /* eChipBroadcast reaches every unit (fxcmd.h), eChipFBI/TMU0/TMU1 one. */
     if (!chip || (chip & 1u)) m->next.chip[0][index] = value;
     if (!chip || (chip & 2u)) m->next.chip[1][index] = value;

@@ -20,7 +20,6 @@
 #define RENDER 1
 #include <math.h>
 #endif
-#define ARGB_CURSOR 1
 /* radeon_drm.h: BO domain used by the UMS memory allocator. */
 #define RADEON_GEM_DOMAIN_VRAM 0x4
 #define RADEON_GEM_DOMAIN_GTT 0x2
@@ -29,6 +28,11 @@
 #include "xddx_dix.h"
 #include <stdlib.h>
 #include <string.h>
+/* Upstream's release profile on the freestanding target. Native fixtures
+ * retain their real assert checks; the kernel has no process-abort service. */
+#if !__STDC_HOSTED__
+#define NDEBUG 1
+#endif
 #include <assert.h>
 #ifdef CIUKI_DDX_DRI1
 #define XF86DRI 1

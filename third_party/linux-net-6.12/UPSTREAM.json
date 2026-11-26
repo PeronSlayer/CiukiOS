@@ -1,0 +1,31 @@
+{
+  "project": "Linux",
+  "tag": "v6.12",
+  "repository": "https://github.com/torvalds/linux",
+  "license": "GPL-2.0 WITH Linux-syscall-note",
+  "files": [
+    {
+      "path": "include/uapi/linux/mii.h",
+      "upstream_path": "include/uapi/linux/mii.h",
+      "git_blob": "39f7c44baf5350714f338b333867ceacaf7a916e",
+      "sha256": "181c6d7ca9a75a12682ebac65102c601a67530f282732bf6bd939f0071a4bd07"
+    },
+    {
+      "path": "GPL-2.0",
+      "upstream_path": "LICENSES/preferred/GPL-2.0",
+      "git_blob": "ff0812fd89cc41fc1b1ed6732a621057d30ed2ad",
+      "sha256": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79"
+    },
+    {
+      "path": "Linux-syscall-note",
+      "upstream_path": "LICENSES/exceptions/Linux-syscall-note",
+      "git_blob": "9abdad71fafdf29de61157bfa9a31e244a32f5b8",
+      "sha256": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f"
+    }
+  ],
+  "archive": {
+    "file": "linux-v6.12-net-headers.tar.xz",
+    "sha256": "cc0ed012a13dd2d5750fc2fd5e7247e22c0842aab5c03cbe03f68e27002c31af",
+    "kind": "deterministic source subset; not the full Linux release"
+  }
+}

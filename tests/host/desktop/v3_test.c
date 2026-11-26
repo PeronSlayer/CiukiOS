@@ -3280,6 +3280,9 @@ static int task_launch_record(struct desktop *p,const struct desk_program *progr
 { assert(p==&d && !strcmp(program->name,"tasks")); return 90; }
 static unsigned native_fault_closed;
 static int native_fault_close(uint32_t pid){native_fault_closed=pid;return 0;}
+/* fx-peimage round 2: the desktop's W32_REPORT_ANSWER, recorded. */
+static unsigned hard_answers;static uint32_t hard_last_id,hard_last;
+static int hard_answer(uint32_t id,uint32_t response){hard_answers++;hard_last_id=id;hard_last=response;return 0;}
 /* fx-wormsplay: the crash dialog of the program that has the foreground
  * opens in front of it with the focus (Windows 98's fault dialog; the
  * program's thread is held at the fault). */
@@ -3424,6 +3427,23 @@ static void frames(const char *folder)
             assert(d.v3_dialog_kind==3&&!strcmp(d.sh.message_title,"Error Starting Program"));
             assert(strstr(d.sh.message_text,"SETUP.EXE is a 16-bit Windows program. It needs 16-bit Windows support"));
             key(0x1c,1);key(0x1c,0);assert(!d.v3_dialog_kind);flush();cleanup();}
+        /* fx-peimage round 2: the system's "insert the disk" prompt: NT's {No Disk} / {Wrong Volume}
+         * wording with Windows 95's serial number; Retry (Enter) and Cancel (Esc, the button) answer. */
+        setup();{struct ciuki_w32_fault he={.kind=W32_REPORT_HARD_ERROR,.pid=42,.tid=43,.code=W32_HARD_ERROR_NO_DISK,.eip=77,.offset=3,.valid=0x1a2b3c4du};
+            he.registers[0]=1;strcpy(he.exe,"SETUP.EXE");strcpy(he.module,"WINZIPSE");
+            hard_answers=0;d.v3_hard_error=hard_answer;desk_w32_fault_dialog(&d,&he);
+            assert(d.v3_dialog_kind==DESK_DIALOG_HARD_ERROR&&d.v3_dialog_pid==42&&d.v3_restart_flags==77);
+            assert(!strcmp(d.sh.message_title,"SETUP.EXE - No Disk"));
+            assert(!strcmp(d.sh.message_text,"There is no disk in drive D:.\nInsert the disk labeled WINZIPSE (serial number 1A2B-3C4D) into drive D:, then click Retry."));
+            desk_redraw(&d);
+            key(0x1c,1);key(0x1c,0);assert(!d.v3_dialog_kind&&hard_answers==1&&hard_last_id==77&&hard_last==W32_HARD_ERROR_RETRY);flush();cleanup();}
+        setup();{struct ciuki_w32_fault he={.kind=W32_REPORT_HARD_ERROR,.pid=42,.code=W32_HARD_ERROR_WRONG_VOLUME,.eip=78,.offset=0};
+            strcpy(he.exe,"GAME.EXE");
+            hard_answers=0;d.v3_hard_error=hard_answer;desk_w32_fault_dialog(&d,&he);
+            assert(d.v3_dialog_kind==DESK_DIALOG_HARD_ERROR&&!strcmp(d.sh.message_title,"GAME.EXE - Wrong Volume"));
+            assert(!strcmp(d.sh.message_text,"The wrong disk is in drive A:.\nInsert the original disk into drive A:, then click Retry."));
+            desk_redraw(&d);
+            key(0x01,1);key(0x01,0);assert(!d.v3_dialog_kind&&hard_answers==1&&hard_last_id==78&&hard_last==W32_HARD_ERROR_CANCEL);flush();cleanup();}
         /* G13 (ER-1): a native program's fault, Windows 9x wording, Details and the crash file text. */
         setup();struct ciuki_w32_fault nf={.kind=W32_REPORT_NATIVE_FAULT,.pid=42,.tid=43,.code=14u|6u<<8,.eip=0x401234,.offset=0x10,.valid=3};
         strcpy(nf.exe,"crasher");nf.registers[7]=0xbffffff0;nf.stack[0]=0xdeadbeef;nf.stack[1]=0x01020304;
@@ -3855,6 +3875,48 @@ static void wormsmouse_round6(void)
     assert(r6_warp(rb,b,fb.x+5,fb.y+5,&hwnd,&pid)==-EPERM && hwnd==0xffffffffu && d.mouse_x==mx && d.mouse_y==my);
     cleanup();
     puts("PASS fx-wormsmouse round 6 desktop: an accepted DESK_V3_WARP is answered with the window at the new position (DESK_V3_WINDOW_AT, the WARP's token) before its RESULT, in the turn that applies it; a refused one names none");
+}
+/* fx-wormsmouse round 7 (build/codex/review-wormsmouse-5.md): WindowFromPoint
+ * walks the desktop's order. A DESK_V3_WINDOW_AT request may carry a third
+ * word, a window USER passed over at the point (disabled, HTTRANSPARENT); the
+ * answer is the next window down the desktop's order, as Wine 10.0
+ * win32u/window.c window_from_point walks the server's ordered list. */
+static uint32_t r7_window_at(int root, int32_t x, int32_t y, uint32_t below)
+{
+    flush(); struct ciuki_message m; msg(&m,DESK_V3_WINDOW_AT,12,0,0); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)x); desk_put32(m.data+20,(uint32_t)y); desk_put32(m.data+24,below);
+    if (below) check_packet(&m,1,NULL);
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+    for (unsigned k=0;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_WINDOW_AT && desk_get32(fake_messages[k].data+4)==token) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p)); return p.values[0];
+    }
+    assert(0); return 0;
+}
+static void wormsmouse_round7(void)
+{
+    setup();
+    /* X and Z are one program's windows, Y another's; all three hold P. */
+    int ra=peer(10,42), x=create_size(ra,20,1,1,0,0,300,200), z=create_size(ra,21,3,1,0,0,300,200);
+    int rb=peer(11,43), y=create_size(rb,22,2,1,0,0,300,200);
+    d.clients[x].v3_win32_hwnd=0x100; d.clients[z].v3_win32_hwnd=0x101; d.clients[y].v3_win32_hwnd=0x200;
+    desk_focus(&d,y); desk_focus(&d,z); desk_focus(&d,x); flush();   /* the desktop's order: X, Z, Y */
+    int32_t px=200, py=250;
+    assert(desk_contains(d.clients[x].frame,px,py) && desk_contains(d.clients[y].frame,px,py) && desk_contains(d.clients[z].frame,px,py));
+    assert(desk_layer_above(&d.clients[x],&d.clients[z]) && desk_layer_above(&d.clients[z],&d.clients[y]));
+    assert(r3_window_at(ra,px,py)==0x100 && r7_window_at(ra,px,py,0)==0x100);
+    uint32_t below_x=r7_window_at(ra,px,py,0x100), below_z=r7_window_at(ra,px,py,0x101);
+    if (below_x!=0x101 || below_z!=0x200)
+        printf("fx-wormsmouse round 7 desktop: below X %08x, below Z %08x\n",(unsigned)below_x,(unsigned)below_z);
+    assert(below_x==0x101 && below_z==0x200);
+    assert(r7_window_at(ra,px,py,0x200)==0);       /* nothing below Y at P: the desktop's background */
+    assert(r7_window_at(ra,px,py,0x999)==0x100);   /* a window the desktop does not know: from the top */
+    /* The request is 8 or 12 bytes; the answer keeps its reserved third word. */
+    struct ciuki_message m; struct desk_packet p;
+    msg(&m,DESK_V3_WINDOW_AT,16,0,0); assert(!desk_parse(&m,1,NULL,&p));
+    msg(&m,DESK_V3_WINDOW_AT,12,0,0); desk_put32(m.data+24,0x100); assert(desk_parse(&m,1,NULL,&p) && p.values[0]==0x100);
+    assert(!desk_parse(&m,0,NULL,&p));
+    cleanup();
+    puts("PASS fx-wormsmouse round 7 desktop: DESK_V3_WINDOW_AT below a window passed over answers the next window down the desktop's order (0 past the last, from the top for an unknown window)");
 }
 static int r3_launch(int root, int window, const char *title, const char *argument)
 {
@@ -4710,6 +4772,7 @@ int main(int argc,char **argv)
     xprocwin_round5();
     xprocwin_round6();
     wormsmouse_round6();
+    wormsmouse_round7();
     win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

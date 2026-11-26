@@ -1,3 +1,8 @@
+/* ES subset expectations are superseded by audiotrident_test.c. Numeric
+ * constants remain only for the old fixture's unused AudioPCI bus branches. */
+#define ES_DAC2_ENABLE (1u<<5)
+#define ES_P2_IRQ (1u<<9)
+#define ES_SRC_MASK (15u<<19)
 /* Synthetic register devices exercise production admission, playback,
  * boundaries and cleanup; no privileged instructions or QEMU. */
 struct second_hw {
@@ -25,7 +30,7 @@ static uint32_t second_read(void *cookie,uint16_t port,unsigned width)
 {
     struct second_hw *h=cookie; struct audio_dma_device *d=h->d;
     if (port==0xcfc) return h->cfg[(h->pci_address&255)/4];
-    if (port==0x4d0 || port==0x4d1) return d->kind==AUDIO_SB16 ? 0 : 255;
+    if (port==0x4d0 || port==0x4d1) return d->kind==AUDIO_SB16 ? 0 : port==0x4d0 ? 0xf8 : 0xde;
     if (port==0xc6) {
         unsigned frame=d->capture.running && d->capture.native16?h->input_frame:h->frame;
         unsigned words=h->count_word-(frame*2)%(h->count_word+1);
@@ -50,7 +55,7 @@ static uint32_t second_read(void *cookie,uint16_t port,unsigned width)
     }
     if (d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) {
         if(off==9)return h->uart_gone ? 255 : h->uart_busy ? 0 : 2;
-        if (off==4) return h->regs[1] | (h->codec_busy ? 0x700 : 0);
+        if (off==4) return h->regs[1] | ((h->regs[1]&15) ? 0x80000000u : 0) | (h->codec_busy ? 0x700 : 0);
         if (off==0x34) return h->regs[off/4]|h->input_frame<<16;
         if (off==0x3c) return h->regs[off/4] | (uint32_t)h->frame<<16;
         if (off==0x10 && d->kind==AUDIO_ES1371) {
@@ -63,13 +68,13 @@ static uint32_t second_read(void *cookie,uint16_t port,unsigned width)
     }
     unsigned input=d->kind==AUDIO_VIA686 ? 0x10 : 0x60;
     if(off==input)return (h->regs[off/4]&255)|(h->input_active ? 0x80 : 0);
-    if(off==input+4 && h->input_active)return d->capture.phys+AUDIO_HW_BYTES+(h->input_frame/AUDIO_QUANTUM+1)*8;
+    if(off==input+4 && h->input_active)return (d->audioroute?h->regs[off/4]:d->capture.phys+AUDIO_HW_BYTES)+(h->input_frame/AUDIO_QUANTUM+1)*8;
     if(off==input+0xc)return (d->kind==AUDIO_VIA686 ? 0 : h->input_frame/AUDIO_QUANTUM<<24) |
         (AUDIO_QUANTUM-h->input_frame%AUDIO_QUANTUM)*4;
     if (off==0x80) return h->regs[off/4] | (h->codec_busy ? 1u<<24 : 0);
     if (h->pending_start && h->tick>=h->active_at) { h->active=true; h->pending_start=false; }
     if (off==d->channel) return (h->regs[off/4]&255) | (h->active ? 0x80 : 0);
-    if (off==d->channel+4 && h->active) return d->desc_phys+(h->frame/AUDIO_QUANTUM+1)*8;
+    if (off==d->channel+4 && h->active) return (d->audioroute?h->regs[off/4]:d->desc_phys)+(h->frame/AUDIO_QUANTUM+1)*8;
     if (off==d->channel+0xc) return (d->kind==AUDIO_VIA686 ? 0 : (h->frame/AUDIO_QUANTUM)<<24) | (h->zero_remaining ? 0 : (AUDIO_QUANTUM-h->frame%AUDIO_QUANTUM)*4);
     return h->regs[off/4];
 }
@@ -136,7 +141,7 @@ static void second_write(void *cookie,uint16_t port,uint32_t value,unsigned widt
             h->src_state=value&ES_SRC_MASK; h->window=(value&0x10000)!=0; h->window_reads=0; return;
         }
         if (off==0x14 && d->kind==AUDIO_ES1371) {
-            CHECK(h->window && h->window_reads>=2);
+            if(value)CHECK(h->window && h->window_reads>=2); /* upstream reset writes codec 0 outside the SRC window */
             unsigned reg=(value>>16)&0x7f;
             if (value&(1u<<23)) h->regs[off/4]=1u<<31 | (uint32_t)reg<<16 | (h->zero_codec ? 0 : h->codec[reg/2] | (reg==0x26 ? 15 : 0));
             else { if (!h->reject_codec) h->codec[reg/2]=value&0xffff; h->codec_writes++; h->regs[off/4]=0; }
@@ -432,6 +437,7 @@ static void test_second_set(void)
     unsigned baseline=pages_used;
     static struct audio_frame marker[256]; for (unsigned i=0;i<256;i++) marker[i]=(struct audio_frame){1234,-2345};
     for (unsigned which=0;which<12;which++) {
+        if(which<3 || (which>=8 && which<=10))continue;
         enum audio_backend_kind kind=which==0 ? AUDIO_ES1370 : which<=2 || (which>=8 && which<=10) ? AUDIO_ES1371 : which==3 ? AUDIO_SB16 : which==4 ? AUDIO_VIA686 : AUDIO_VIA8233;
         second_setup(kind,which==2 ? 7 : which==5 ? 0x30 : which==6 ? 0x40 : 0x50);
         if (which>=8 && which<=10) { audio_dma.pci.device=0x5880; audio_dma.pci.revision=which-6; }
@@ -508,17 +514,11 @@ static void test_second_set(void)
     second_setup(AUDIO_SB16,0); alloc_fail=0;
     CHECK(backend_dma_init(&audio_dma)==-ENOMEM && !second.starts && pages_used==baseline);
     alloc_fail=-1;
-    second_setup(AUDIO_ES1371,0); second.src_busy=true;
-    CHECK(backend_dma_init(&audio_dma)==-ETIMEDOUT && !second.starts && pages_used==baseline && !audio.quarantined);
-    second_setup(AUDIO_ES1371,0); second.codec_busy=true;
-    CHECK(backend_dma_init(&audio_dma)==-ETIMEDOUT && !second.starts && pages_used==baseline && !audio.quarantined);
     second_setup(AUDIO_VIA8233,0x30); second.codec_busy=true;
     CHECK(backend_dma_init(&audio_dma)==-ETIMEDOUT && !second.starts && pages_used==baseline && !audio.quarantined);
-    second_setup(AUDIO_ES1371,0); second.reject_codec=true;
-    CHECK(backend_dma_init(&audio_dma)==-EIO && !second.starts && pages_used==baseline && !audio.quarantined);
     second_setup(AUDIO_VIA8233,0x30); second.reject_codec=true;
     CHECK(backend_dma_init(&audio_dma)==-EIO && !second.starts && pages_used==baseline && !audio.quarantined);
-    for (unsigned kind=AUDIO_ES1370;kind<=AUDIO_VIA8233;kind+=3) {
+    for (unsigned kind=AUDIO_VIA686;kind<=AUDIO_VIA8233;kind++) {
         second_setup(kind,0x30); second.active=true; second.regs[0]=kind==AUDIO_ES1370 ? ES_DAC2_ENABLE : 0;
         CHECK(backend_dma_init(&audio_dma)==-EBUSY && !second.writes && !audio_dma.touched && pages_used==baseline);
     }
@@ -531,16 +531,14 @@ static void test_second_set(void)
     CHECK(backend_dma_init(&audio_dma)==-ENODEV && !second.dsp_bytes && !second.starts && pages_used==baseline);
     CHECK(!strcmp(audio.reason,"isa_resources_unqualified"));
     /* Silent progress is mandatory; a codec identity alone is insufficient. */
-    second_setup(AUDIO_ES1370,0); second.no_progress=true;
-    CHECK(backend_dma_init(&audio_dma)==-ETIMEDOUT && !audio_dma.state.ready && pages_used==baseline);
-    for (unsigned kind=AUDIO_ES1371;kind<=AUDIO_VIA686;kind+=2) {
+    for (unsigned kind=AUDIO_VIA686;kind<=AUDIO_VIA686;kind++) {
         second_setup(kind,0x20); second.zero_codec=true;
         CHECK(backend_dma_init(&audio_dma)<0 && !second.starts && !audio_dma.state.ready);
         /* A codec refusal has never enabled an engine; rollback releases. */
         CHECK(pages_used==baseline && !audio.commitment_pages);
     }
     /* Failed stop pins both data and descriptor storage, permanently. */
-    for (unsigned kind=AUDIO_ES1370;kind<=AUDIO_VIA8233;kind++) {
+    for (unsigned kind=AUDIO_SB16;kind<=AUDIO_VIA8233;kind++) {
         second_setup(kind,0x30); CHECK(!backend_dma_init(&audio_dma));
         for (unsigned i=0;i<8;i++) CHECK(!audio_backend_publish(marker)); CHECK(!audio_backend_start());
         second.stop_stuck=true; unsigned held=pages_used;
@@ -561,5 +559,5 @@ static void test_second_set(void)
     audio.error=0; audio.ready=audio.running=audio.quarantined=false; memset(&audio.caps,0,sizeof(audio.caps));
     CHECK(pages_used==baseline);
     puts("audio PIC: publish/start/progress/IRQ/mute/stop/clean shutdown+reattach=0 writes after init; SB16 unproved stop=1 quarantine mask PASS");
-    puts("second audio set: synthetic ES1370/ES1371/CT5880, ISA SB16, VIA 686/8233/8233A/8235: progress, wrap, IRQ, rate, mute and quarantine PASS");
+    puts("second audio set (AudioPCI superseded by upstream model): ISA SB16, VIA 686/8233/8233A/8235: progress, wrap, IRQ, rate, mute and quarantine PASS");
 }

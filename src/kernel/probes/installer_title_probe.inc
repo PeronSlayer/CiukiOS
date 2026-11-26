@@ -22,7 +22,7 @@
 #define TITLE_DEPTH 24u
 struct title_frame { struct vfs_find find; unsigned length; bool open; };
 #define TITLE_WALK_PAGES ((TITLE_DEPTH * sizeof(struct title_frame) + FS_PATH_BYTES * 2 + PAGE_SIZE - 1) / PAGE_SIZE)
-static struct {
+struct installer_title_buffers {
     bool armed, done, failed, snapshot_ok, ready, installed, uninstall_open, uninstall_done, root_exit_seen;
     const char *name, *failure;
     char scene[32], payload[65], image[65], tier[16];
@@ -31,7 +31,15 @@ static struct {
     struct vfs_table table;
     bool table_ok;
     uint8_t buffer[4096];
-} title_obs;
+};
+static struct installer_title_buffers *installer_title_storage;
+#define title_obs (*installer_title_storage)
+int installer_title_buffers_reserve(void)
+{
+    if (installer_title_storage) return 0;
+    installer_title_storage=kpages_alloc(sizeof(*installer_title_storage));
+    return installer_title_storage ? 0 : -ENOMEM;
+}
 static struct title_entry *title_entries(void) { return P2V(title_obs.snapshot_phys); }
 static unsigned title_capacity(void) { return TITLE_SNAPSHOT_PAGES * PAGE_SIZE / sizeof(struct title_entry); }
 static void title_fail(const char *reason)
@@ -317,6 +325,7 @@ static bool title_uninstalled(const struct title_result *r)
 /* Called from native_report for `case=w32-title ...` of the armed desktop. */
 static bool title_report(struct process *server, const char *line)
 {
+    if (!installer_title_storage) return false;
     uint32_t phase, serial;
     if (!report_unsigned(line, "phase", &phase) || !report_unsigned(line, "serial", &serial)) return false;
     static struct title_result r;
@@ -407,14 +416,17 @@ static int title_parameters(char *text, unsigned cap)
 #include "play_title_probe.inc"
 static int probe_title(const char *name)
 {
+    if (!installer_title_storage) return -ENOMEM;
+    if (!desktop_probe_storage) return -ENOMEM;
     memset(&title_obs, 0, sizeof(title_obs));
     title_obs.name = name;
     struct storage *storage = storage_get();
-    static char identity[4096];
+    if (!storage) return -ENOMEM;
+    char *identity=desktop_probe_storage->title_identity;
     int run_drive = -1, cd_drive = -1;
     if (!vfs_table_init(&storage->vfs, &title_obs.table, 2)) {
         title_obs.table_ok = true;
-        run_drive = title_parameters(identity, sizeof(identity));
+        run_drive = title_parameters(identity, 4096u);
     }
     char probe[32] = "", tier[16] = "";
     bool identity_ok = run_drive >= 0 && title_value(identity, "probe", probe, sizeof(probe)) && !strncmp(probe, name, sizeof(probe)) &&
@@ -496,7 +508,7 @@ cleanup:
     native_reports.title = false;
     title_obs.armed = false;
     if (server) {
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[9];
         /* Descendants of the installer tree first (adopted orphans included),
          * then the desktop's own children, then the desktop. */
         unsigned listed = proc_list_snapshot(children, CIUKI_PROCESS_MAX, 0);

@@ -159,6 +159,19 @@ state-by-state reimplementation was added; the Linux module is unchanged.
 | `third_party/glide3x/glide3x/h5/glide3/src/gglide.c:3153` | Upstream out-of-bounds: `_grBufferNumPending` loops from `MAX_BUFF_PENDING` over `bufferSwaps[MAX_BUFF_PENDING]` (`fxglide.h:1709`); starts at `MAX_BUFF_PENDING - 1`. Not fixed at the pinned upstream head. |
 | `third_party/glide3x/glide3x/h5/glide3/src/gglide.c:3165` | Same loop, wrapped read pointer case. |
 | `third_party/glide3x/glide3x/h5/glide3/src/gglide.c:3177` | Same loop, read pointer behind case. |
+| `third_party/glide3x/glide3x/h5/glide3/src/gpci.c:20-23,28` | fx-tdfxall (2026-11-25): dated change notice required by the 3dfx GLIDE General Public License section 3.2(d). |
+| `third_party/glide3x/glide3x/h5/glide3/src/gpci.c:1079` | fx-tdfxall: `_grSstDetectResources` tries `hwcInit(0x121a, 0x7)` after 0x9. Upstream probes only 0x9, 0x5 and 0x3 (original `gpci.c:1068-1070`), although `IS_NAPALM` (`minihwc.h:520-524`, `fxhal.h` 6..15, "H4+ 6-9") classifies 0x7 as VSA-100; the DDX (`tdfx.h:81`) and the Linux module (`drm_pciids.h:766`) list it. Identity only: 0x7 then runs Glide's unchanged Napalm programming. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/tdfx/tdfx_context.h:190` | fx-tdfxall: the fallback `PCI_CHIP_VOODOO4` is 0x0007, the DDX's value (`tdfx.h:81`), instead of a duplicate of `PCI_CHIP_VOODOO5` 0x0009; `TDFX_IS_NAPALM` now covers both. 0x0009 is unchanged. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/tdfx/tdfx_context.c:815` | fx-tdfxall: `tdfxInitGlide` accepts `PCI_CHIP_VOODOO4` with `PCI_CHIP_VOODOO5` (the v5 Glide library); upstream answered 0x0007, which its DDX passes as the DRI device ID (`tdfx_dri.c:300-302`), with "unrecognized 3dfx deviceID". |
+| `third_party/glide3x/glide3x/h5/glide3/src/gpci.c:24-27` | fx-tdfxold (2026-11-25): dated change notice (licence section 3.2(d)) for the 0x4 probe. |
+| `third_party/glide3x/glide3x/h5/glide3/src/gpci.c:1081` | fx-tdfxold: `_grSstDetectResources` also tries `hwcInit(0x121a, 0x4)` after 0x5. 0x4 is `SST_DEVICE_ID_H4` "Avenger low speed" (`fxhal.h:49`), which the same function's board switch already drives as two-TMU Voodoo3 silicon (`gpci.c:1172-1179`; `GR_HARDWARE` "Voodoo3", `diget.c:906-908`); the DDX lists it as `PCI_CHIP_VELOCITY`, card type `Voodoo3_Unknown` (`tdfx.h:79`, `tdfx_driver.c:157`) and the Linux module (`drm_pciids.h`) as a tdfx ID. Identity only. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/tdfx/tdfx_context.h:193-195` | fx-tdfxold: `PCI_CHIP_VELOCITY` 0x0004, the DDX's value (`tdfx.h:79`), in its own `#ifndef` block. `TDFX_IS_BANSHEE` (0x0003 only) and `TDFX_IS_NAPALM` are unchanged, so 0004 keeps two texture units and 9 levels, as Glide's `SST_DEVICE_ID_H4`. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/tdfx/tdfx_context.c:811` | fx-tdfxold: `tdfxInitGlide` selects the Banshee/Voodoo3 library for `PCI_CHIP_VELOCITY`; upstream answered the DDX's DRI device ID 0x0004 with "unrecognized 3dfx deviceID". |
+
+The three fx-tdfxall hunks and the fx-tdfxold hunks (0x4 probe, `PCI_CHIP_VELOCITY`) are identity-only and a lead decision
+([fx-tdfxall](fx-tdfxall.md), [fx-tdfxold](fx-tdfxold.md)): without them a 0007 (or 0004) board keeps the f7-28
+reduced backend and Mesa contexts use the software provider, which is the
+upstream behaviour.
 
 Not compiled (replaced by glue with the same exported functions):
 `third_party/glide3x/swlibs/newpci/pcilib/fxlinux.c`, `swlibs/fxmisc/linutil.c`.

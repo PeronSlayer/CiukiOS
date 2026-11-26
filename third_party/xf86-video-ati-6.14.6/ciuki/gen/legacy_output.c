@@ -236,7 +236,7 @@ RADEONGetLVDSInfo (ScrnInfoPtr pScrn, radeon_lvds_ptr lvds)
 
     if ((s = xf86GetOptValString(info->Options, OPTION_PANEL_SIZE))) {
 	lvds->PanelPwrDly = 200;
-	if (xddx_sscanf (s, "%dx%d", &native_mode->PanelXRes, &native_mode->PanelYRes) != 2) {
+	if (xddx_scan_integers (s, "%dx%d", &native_mode->PanelXRes, &native_mode->PanelYRes) != 2) {
 	    xf86DrvMsg(pScrn->scrnIndex, X_WARNING, "Invalid PanelSize option: %s\n", s);
 	    RADEONGetPanelInfoFromReg(pScrn, lvds);
 	}

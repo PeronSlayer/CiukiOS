@@ -6,6 +6,8 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
+#include <ciuki/sync.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
 #include <ciuki/win32.h>
 #include <ciuki/input.h>
 #include <ciuki/joystick.h>
@@ -30,7 +32,7 @@ struct gameport {
     int claim;
     gen_t lease;
     unsigned mode;
-    bool used;
+    bool used,borrowed;
     unsigned timing_failures;
     uint64_t next_sample, next_discovery;
     const char *reason;
@@ -191,7 +193,7 @@ int gameport_pci_base(const struct pci_func *p, uint16_t *base)
     }
     return -ENODEV;
 }
-int gameport_admit(uint16_t base, const struct pci_func *pci, const struct gameport_io *io)
+static int gameport_admit_common(uint16_t base,const struct pci_func *pci,const struct gameport_io *io,int borrowed,gen_t lease)
 {
     if (!base || !io || !io->read || !io->trigger || !io->clock) return -EINVAL;
     unsigned slot;
@@ -206,17 +208,18 @@ int gameport_admit(uint16_t base, const struct pci_func *pci, const struct gamep
         p->reason = "Disabled by hardware profile; no game port probe."; return (int)slot;
     }
     /* Only the analog register is accessed. Never MIDI/audio registers. */
-    int h=registry_claim(RES_PORT,base,(uint32_t)base+1,"gameport",false);
+    int h=borrowed>=0 ? borrowed : registry_claim(RES_PORT,base,(uint32_t)base+1,"gameport",false);
     if (h<0) return h;
     const struct resource *r=registry_get((unsigned)h);
-    if (!r) return -EIO;
+    if (!r || (borrowed>=0 && !registry_valid(h,lease))) return -EIO;
     p->claim=h; p->lease=r->generation;
-    if (registry_activate(h,p->lease)) {
+    if (borrowed<0 && registry_activate(h,p->lease)) {
         if (!registry_release(h,p->lease)) p->claim=-1;
         else registry_quarantine(h,p->lease);
         return -EBUSY;
     }
-    p->io=*io; p->base=base; p->used=true;
+    unsigned generation=p->caps[0].generation+1;if(!generation)generation=1;
+    p->io=*io; p->base=base; p->used=true;p->borrowed=borrowed>=0;
     if (pci) p->pci=*pci;
     p->reason="Analog port claimed; no connected axes detected.";
     for (unsigned a=0;a<4;a++) {
@@ -224,14 +227,45 @@ int gameport_admit(uint16_t base, const struct pci_func *pci, const struct gamep
     }
     for (unsigned j=0;j<2;j++) {
         p->caps[j]=(struct ciuki_hid_caps){.version=1,.size=sizeof(p->caps[j]),
-            .device=CIUKI_GAMEPORT_FIRST+slot*2+j,.generation=1,.classes=CIUKI_HID_JOYSTICK,
+            .device=CIUKI_GAMEPORT_FIRST+slot*2+j,.generation=generation,.classes=CIUKI_HID_JOYSTICK,
             .host=UINT32_MAX,.address=base,.interface=j};
         p->state[j]=(struct ciuki_hid_state){.version=1,.size=sizeof(p->state[j]),
-            .device=p->caps[j].device,.generation=1};
+            .device=p->caps[j].device,.generation=generation};
         for (unsigned a=0;a<4;a++) p->caps[j].axis[a]=(struct ciuki_hid_axis){.minimum=1,.centre=716,.maximum=RC_TIMEOUT};
         for (unsigned a=0;a<4;a++) p->state[j].hats[a]=-1;
     }
     return 0;
+}
+int gameport_admit(uint16_t base,const struct pci_func *pci,const struct gameport_io *io)
+{return gameport_admit_common(base,pci,io,-1,0);}
+/* The audio driver retains the exclusive lease, mapping and callbacks until
+ * withdrawal completes. Sampling has no preemption point until it returns. */
+int gameport_admit_borrowed(uint16_t base,const struct pci_func *pci,const struct gameport_io *io,int claim,gen_t lease)
+{if(claim<0 || !registry_valid(claim,lease))return -EBUSY;return gameport_admit_common(base,pci,io,claim,lease);}
+void gameport_withdraw(uint16_t base,const void *context)
+{
+ uint32_t flags=irq_save();
+ for(unsigned i=0;i<GAMEPORTS;i++)if(ports[i].used && ports[i].borrowed && ports[i].base==base && ports[i].io.context==context) {
+  struct gameport_sample empty={0};publish(&ports[i],&empty);ports[i].used=false;
+  ports[i].io=(struct gameport_io){0};ports[i].claim=-1;
+ }
+ irq_restore(flags);
+}
+/* fx-kmod KM10.7: borrowed ports whose callbacks or context lie in [lo, hi)
+ * (the audio module's gameport_admit_borrowed registration, KM10.7 table).
+ * The module's port record is addressed only through these four pointers. */
+unsigned gameport_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t flags = irq_save();
+    for (unsigned i = 0; i < GAMEPORTS; i++) {
+        const struct gameport_io *io = &ports[i].io;
+        if (!ports[i].used) continue;
+        n += ksync_addr_in((uintptr_t)io->read, lo, hi) || ksync_addr_in((uintptr_t)io->trigger, lo, hi) ||
+             ksync_addr_in((uintptr_t)io->clock, lo, hi) || ksync_addr_in((uintptr_t)io->context, lo, hi);
+    }
+    irq_restore(flags);
+    return n;
 }
 void gameport_poll(void)
 {

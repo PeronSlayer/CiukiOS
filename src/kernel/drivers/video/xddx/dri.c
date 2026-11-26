@@ -1,5 +1,6 @@
 /* Pinned DRI1 record helpers; the full screen/GLX provider is absent.
  * SPDX-License-Identifier: MIT */
+#define __CIUKIOS__ 1
 #include "xddx_dri.h"
 #include <stdio.h>
 #include "gen/dri.c.inc"

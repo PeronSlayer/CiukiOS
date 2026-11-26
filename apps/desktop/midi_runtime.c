@@ -84,7 +84,9 @@ static int load(void)
     struct sf_info info;void *bank=NULL;struct ms_engine *engine=NULL;
     if(!e)e=sf_read(rt.options.path,available,&bank,&info);
     if(!e && !(engine=ms_create()))e=-ENOMEM;
-    if(!e)e=ms_load(engine,bank,info.bytes,available+info.bytes); /* the bank is already resident */
+    /* available was measured before sf_read: it already includes the input
+     * buffer. SF3 admission also charges the owned decoded bank. */
+    if(!e)e=ms_load(engine,bank,info.bytes,available);
     if(e){ms_destroy(engine);free(bank);fail(rt.options.path,e);(void)claim(0);return e;}
     ms_options(engine,&rt.options);rt.engine=engine;rt.bank=bank;rt.idle_since=0;
     return 0;

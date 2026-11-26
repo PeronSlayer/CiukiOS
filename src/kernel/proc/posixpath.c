@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* POSIX names over F1's drive namespace. Node changes share the short
  * namespace lock; filesystem work uses VFS_IO and drive reservations.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -93,7 +95,13 @@ struct px_negative_row {
     char name[PX_NEGATIVE_NAME];
 };
 struct px_negative_fence { uint64_t generation; uint32_t cache_epoch; };
-static struct px_negative_row px_negative[PX_NEGATIVE_ROWS];
+static struct px_negative_row *px_negative;
+int negative_cache_reserve(void)
+{
+    if (px_negative) return 0;
+    px_negative=kpages_alloc(PX_NEGATIVE_ROWS*sizeof(*px_negative));
+    return px_negative ? 0 : -ENOMEM;
+}
 static unsigned px_negative_next;
 struct px_negative_stats { uint64_t hits, stores; };
 static struct px_negative_stats px_negative_stats;
@@ -114,6 +122,7 @@ static bool negative_fence(struct px_node *p, struct px_negative_fence *f)
 }
 static bool negative_hit(struct px_namespace *s, struct px_node *p, const char *name)
 {
+    if (!px_negative) return false;
     struct px_negative_fence f;
     size_t n = strlen(name);
     if (n >= PX_NEGATIVE_NAME) return false;
@@ -135,6 +144,7 @@ static bool negative_hit(struct px_namespace *s, struct px_node *p, const char *
 static void negative_store(struct px_namespace *s, struct px_node *p, const char *name,
                            const struct px_negative_fence *f)
 {
+    if (!px_negative) return;
     size_t n = strlen(name);
     if (n >= PX_NEGATIVE_NAME) return;
     struct px_negative_row *r = &px_negative[px_negative_next++ % PX_NEGATIVE_ROWS];
@@ -146,6 +156,7 @@ static void negative_store(struct px_namespace *s, struct px_node *p, const char
 }
 static void negative_forget(struct px_namespace *s, struct px_node *n)
 {
+    if (!px_negative) return;
     for (unsigned i = 0; i < PX_NEGATIVE_ROWS; i++)
         if (px_negative[i].space == s && (!n || px_negative[i].parent == n))
             px_negative[i] = (struct px_negative_row){0};
@@ -1875,10 +1886,14 @@ static bool legacy_open(struct px_node *n)
  * that denies them would: Windows 98 keeps it open while it is mapped.
  * Weak for the harnesses that link this file without the personality. */
 #pragma weak w32_image_entry_mapped
+/* fx-peimage: a paged image's file (fdtable.c) from its keyed open, through
+ * every cache reference and mapped view, as a mapped view's is. */
+#pragma weak file_image_backing_mapped
 static bool image_mapped(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
 {
-    return w32_image_entry_mapped && v && vol && e && !(e->attr & FAT_ATTR_DIR) &&
-           w32_image_entry_mapped(v, vol, e->parent, e->index, e->first);
+    if (!v || !vol || !e || (e->attr & FAT_ATTR_DIR)) return false;
+    return (w32_image_entry_mapped && w32_image_entry_mapped(v, vol, e->parent, e->index, e->first)) ||
+           (file_image_backing_mapped && file_image_backing_mapped(v, vol, e->parent, e->index, e->first));
 }
 /* fx-hlacc3 round 2: the Win32 frontend tells this refusal from a share-mode
  * conflict. Round 3 (lead decision, the NT FAT driver fastfat): delete of a
@@ -2080,6 +2095,13 @@ int px_file_info_get_locked(struct px_node *n, struct ciuki_file_info *out)
         out->attributes = CIUKI_ATTR_READONLY | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0);
         out->flags = CIUKI_FILE_INFO_READ_ONLY_MEDIUM | (n->mountpoint ? CIUKI_FILE_INFO_VOLUME_ROOT : 0);
         out->allocated = (uint64_t)st.st_blocks * 512u;
+        /* Read-only providers own stable 8.3 aliases too (CDFS/Joliet,
+         * NTFS). DOS_RUN and GetShortPathName must see the same alias that
+         * directory lookup accepts; never manufacture one here. */
+        if (n->entry.alias[0] && strlen(n->entry.alias) < sizeof(out->short_name)) {
+            memcpy(out->short_name, n->entry.alias, strlen(n->entry.alias) + 1);
+            out->mask |= CIUKI_FILE_INFO_SHORT_NAME;
+        }
         return 0;
     }
     if (!n->volume) {

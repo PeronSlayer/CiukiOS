@@ -13,4 +13,6 @@ struct radeon_ddx_card {
 /* 0: a pre-R500 family through RV410, as classified by upstream's table.
  * -ENODEV: outside that source inventory. This does not claim board support. */
 int radeon_ddx_card_info(uint16_t vendor, uint16_t device, struct radeon_ddx_card *);
+struct xddx_hooks;
+extern const struct xddx_hooks ciuki_radeon_hooks;
 #endif

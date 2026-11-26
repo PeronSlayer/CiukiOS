@@ -38,6 +38,9 @@ struct ata_dma {
 struct ata_channel;
 int ata_dma_prd(struct ata_prd *, unsigned capacity, uint32_t phys, uint32_t bytes);
 int ata_dma_mode(const uint8_t identify[512]); /* selected UDMA, or -1 */
+/* Only NVIDIA's chipset-negotiated verification ignores the unreliable
+ * drive cable report; selected/support/DMA-valid checks are unchanged. */
+int ata_dma_mode_cable(const uint8_t identify[512], bool cable_required);
 int ata_dma_restore_mode(int firmware_mode, const uint8_t identify[512]);
 uint16_t ata_dma_pci_base(const struct pci_func *, unsigned channel);
 int ata_dma_setup(struct ata_channel *, uint16_t base, const struct ata_dma_ops *, void *ctx,

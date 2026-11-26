@@ -15,6 +15,11 @@ struct mga_mock {
     struct mga_mesa_drm *drm;
     struct mga_mesa_config config;
     unsigned submits,triangles,uploads,swaps,words,pipes;
+    unsigned getparams,fences,softraps;   /* fx-legacydrm: GETPARAM/SET_FENCE through the kernel module */
+    /* fx-legacydrm round 6 (L.12.2): the verifier's asynchronous host. Each
+     * reservation hands out the next of four DMA buffers (bus addresses the
+     * emitters must relocate to); queue decodes against that buffer. */
+    uint32_t reserved_bus;unsigned reservations,queues;bool reserved;
     unsigned char *captured;unsigned captured_bytes;
     unsigned registers[0x1000];
 };
@@ -37,6 +42,7 @@ static int mga_decode(void *opaque,const uint32_t *p,unsigned n,const void *vert
             unsigned selector=(selectors>>(8*j))&255u;
             unsigned reg=(selector&128u?0x2c00u:0x1c00u)+((selector&127u)*4u),v=p[at+1+j];
             m->registers[reg/4]=v;
+            if(reg==0x2c48) m->softraps++;   /* mga_set_fence's SOFTRAP (fx-legacydrm) */
             if(m->oracle && reg==0x1d00) {
                 struct clear_oracle *o=m->oracle;
                 unsigned xy=m->registers[0x1c84/4],yh=m->registers[0x1c88/4];
@@ -74,6 +80,20 @@ static int mga_decode(void *opaque,const uint32_t *p,unsigned n,const void *vert
     if(bytes && !secondary) m->uploads+=bytes;
     m->submits++;m->words+=n;return 0;
 }
+__attribute__((unused)) static int mga_buffer(void *opaque,uint32_t *bus) {
+    struct mga_mock *m=opaque;
+    if(!m->reserved) { m->reserved_bus=0x1100000u+(m->reservations%4u)*0x10000u;m->reservations++;m->reserved=true; }
+    *bus=m->reserved_bus;return 0;
+}
+__attribute__((unused)) static int mga_queue(void *opaque,const uint32_t *p,unsigned n,const void *vertices,unsigned bytes) {
+    struct mga_mock *m=opaque;
+    uint32_t code_bytes=0;const void *code=mga_mesa_microcode(m->drm,&code_bytes);
+    uint32_t vertex_bus=m->config.vertex_bus;
+    if(bytes) { assert(m->reserved);m->config.vertex_bus=m->reserved_bus;m->reserved=false; }
+    int e=mga_decode(m,p,n,vertices,bytes,code,code_bytes);
+    m->config.vertex_bus=vertex_bus;m->queues++;
+    return e;
+}
 static int mga_mock_control(void *p,unsigned cmd,void *data,size_t bytes) {
     struct mga_mock *m=p;
     if(cmd==DRM_MGA_VERTEX && bytes) {
@@ -81,6 +101,13 @@ static int mga_mock_control(void *p,unsigned cmd,void *data,size_t bytes) {
         memcpy(m->captured,data,bytes);m->captured_bytes=(unsigned)bytes;
     }
     int error=mga_mesa_control(m->drm,cmd,data,(unsigned)bytes);
+    if(!error && cmd==DRM_MGA_GETPARAM) {
+        const uint32_t *words=(const uint32_t *)((const unsigned char *)data+sizeof(struct cm_mga_wire));
+        assert(bytes==sizeof(struct cm_mga_wire)+8+sizeof(drm_mga_sarea_t));
+        if(words[0]==MGA_PARAM_IRQ_NR) assert(words[1]==0);   /* no device instance: no line */
+        m->getparams++;
+    }
+    if(!error && cmd==DRM_MGA_SET_FENCE) m->fences++;
     if(error) {
         const struct cm_mga_wire *h=data;
         const drm_mga_sarea_t *s=(const void *)((const unsigned char *)data+sizeof(*h)+h->argument_bytes);

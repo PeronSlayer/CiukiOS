@@ -20,6 +20,7 @@ PRIVATE_DRIVERS=(
     'src/kernel/drivers/video/neomagic/',
     'src/kernel/drivers/video/nv2d/',
     'src/kernel/drivers/video/radeon2d/',
+    'src/kernel/drivers/video/radeon_kms/',     # fx-r300: Radeon KMS owner and private Linux glue
     'src/kernel/drivers/video/rage128/',
     'src/kernel/drivers/video/riva128/',
     'src/kernel/drivers/video/s3legacy/',
@@ -33,6 +34,9 @@ PRIVATE_DRIVERS=(
     'src/kernel/drivers/video/vmwaresvga/',
 )
 PRIVATE_DRIVER='src/kernel/drivers/video/s3savage/'
+FAMILY_FILES=(
+    'sdk/gallium/r300.c',  # fx-r300: family-specific Mesa screen/winsys constructor
+)
 # Scope (lead decision, 2026-10-23): DM12 covers generic DISPLAY code only.
 # Audio (AC97 and PCI audio backends), ACPI/APM power (the Control Panel Power
 # page) and the non-display device records legitimately name chip vendors.
@@ -57,7 +61,6 @@ EXACT={
         'extern const struct display_driver radeon2d_driver; /* declarative registration */',
         'extern const struct display_driver sis300_driver; /* declarative registration */',
         'extern const struct display_driver sis315_driver; /* declarative registration */',
-        'extern const struct display_driver cirrus_driver; /* declarative registration */',
         'extern const struct display_driver trident_blade_driver; /* declarative registration */',
         'extern const struct display_driver chipshiqv_driver; /* declarative registration */',
         'extern const struct display_driver matrox_driver; /* declarative registration */',
@@ -74,34 +77,34 @@ EXACT={
         'extern const struct display_driver i810_driver; /* declarative registration */',
         'extern const struct display_driver intel2d_gen2_driver; /* declarative registration */',
         'extern const struct display_driver intel2d_gen3_driver; /* declarative registration */',
-        '&mach64_driver,',
-        '&rage128_driver,',
-        '&radeon2d_driver,',
-        '&sis300_driver,',
-        '&sis315_driver,',
-        '&cirrus_driver,',
-        '&trident_blade_driver,',
-        '&chipshiqv_driver,',
-        '&matrox_driver,',
-        '&nv2d_driver,',
-        '&riva128_driver,',
-        '&neomagic_driver,',
-        '&unichrome_driver,',
-        '&tdfx_driver,',
-        '&vmwaresvga_driver,',
-        '&s3savage_driver,',
-        '&s3trio64_driver,',
-        '&s3virge_driver,',
-        '&i740_driver,',
-        '&i810_driver,',
-        '&intel2d_gen2_driver,',
-        '&intel2d_gen3_driver,',
+        '{.builtin=&mach64_driver},',
+        '{.builtin=&rage128_driver},',
+        '{.builtin=&radeon2d_driver},',
+        '{.builtin=&sis300_driver},',
+        '{.builtin=&sis315_driver},',
+        '{.stub_id="cirrus"},',
+        '{.builtin=&trident_blade_driver},',
+        '{.builtin=&chipshiqv_driver},',
+        '{.builtin=&matrox_driver},',
+        '{.builtin=&nv2d_driver},',
+        '{.builtin=&riva128_driver},',
+        '{.builtin=&neomagic_driver},',
+        '{.builtin=&unichrome_driver},',
+        '{.builtin=&tdfx_driver},',
+        '{.builtin=&vmwaresvga_driver},',
+        '{.builtin=&s3savage_driver},',
+        '{.builtin=&s3trio64_driver},',
+        '{.builtin=&s3virge_driver},',
+        '{.builtin=&i740_driver},',
+        '{.builtin=&i810_driver},',
+        '{.builtin=&intel2d_gen2_driver},',
+        '{.builtin=&intel2d_gen3_driver},',
     },
     'src/kernel/core/devices.c': {
         # audio driver description
-        '{"ac97", "Intel ICH, SiS 7012 and nForce AC97; safe mode disables activation"},',
+        '{"ac97", "Intel ICH, SiS 7012 and nForce AC97; safe mode disables activation", CIUKI_DEVICE_SOUND},',
         # audio and storage owners represented by their own records
-        '!strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "sb16")) continue;',
+        '!strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "audiomore") || equal(r->owner, "isapnp") || equal(r->owner, "solo1") || equal(r->owner, "vortex") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;',
         # ATA chipset family names in the disk record
         'static const char *const chips[] = {"firmware", "PIIX/ICH", "VIA", "SiS", "ALi", "NVIDIA",',
     },
@@ -109,6 +112,18 @@ EXACT={
         # Power page: the ACPI/APM provider label ("via" is the variable)
         'const char *via=p.provider==CIUKI_POWER_PROVIDER_ACPI ? " (ACPI)" : p.provider==CIUKI_POWER_PROVIDER_APM ? " (APM 1.2)" : "";',
         'p.ownership==CIUKI_POWER_QUARANTINED ? _("Uncertain; claims retained") : _("Pending"),via,p.error);',   # fx-l10n: marked for translation
+    },
+    'apps/hwreport/bundle.c': {
+        # Collect logs for CiukiOS: the display drivers' own record tags that
+        # select the display driver-state digest (log identity, not policy)
+        '"[savage-ddx]","[mach64]","[s3virge]","[tdfx]",',
+    },
+    'apps/hwreport/scrub.c': {
+        # Privacy filter: the display drivers' 3D probe task names in its
+        # table of the kernel's own tasks (log identity). fx-testerlogs
+        # round 4: the record tags moved to the generated schema
+        # (log_schema.inc, hashes only, scripts/gen_log_schema.py).
+        '"savage-3d-probe","unichrome-3d-probe",',
     },
     'apps/control/setting_search.h': {
         # Font-search translation: Italian "and so on", not the VIA chipset.
@@ -118,7 +133,7 @@ EXACT={
 VENDORED=('sdk/win32/lz32/mspack/',)
 
 def violations(path,source):
-    if path.startswith(PRIVATE_DRIVERS) or path.startswith(VENDORED) or path in NON_DISPLAY_FILES: return []
+    if path.startswith(PRIVATE_DRIVERS) or path.startswith(VENDORED) or path in FAMILY_FILES or path in NON_DISPLAY_FILES: return []
     # Comments are not policy or calls. Retain newlines for actionable locations.
     source=re.sub(r'/\*.*?\*/|//[^\n]*',lambda m:'\n'*m[0].count('\n'),source,flags=re.S)
     result=[]
@@ -149,8 +164,16 @@ class NamesTests(unittest.TestCase):
         self.assertTrue(violations('src/kernel/drivers/video/another/adapter.c','void savage2d_init(void);'))
         self.assertFalse(violations(PRIVATE_DRIVER+'savage2d.h','void savage2d_init(void);'))
 
+        self.assertFalse(violations('sdk/gallium/r300.c','radeon_drm_winsys_create(fd, config, screen);'))
+        self.assertTrue(violations('sdk/gallium/frontend.c','radeon_drm_winsys_create(fd, config, screen);'))
+        self.assertFalse(violations('src/kernel/drivers/video/radeon_kms/owner.c','radeon_kms_load(id, params);'))
+        self.assertTrue(violations('src/kernel/drivers/video/linuxdrm/core.c','radeon_kms_load(id, params);'))
+
         self.assertTrue(violations('example.c','radeon2d_driver.start(fb,0);'))
         self.assertTrue(violations('example.c','cirrus_start(fb);'))
+        self.assertFalse(violations('src/kernel/drivers/video/radeon_kms/owner.c','void radeon_kms_start(void);'))
+        self.assertFalse(violations('sdk/gallium/r300.c','struct radeon_winsys *rw;'))
+        self.assertTrue(violations('sdk/gallium/other.c','struct radeon_winsys *rw;'))
 
     def test_non_display_scope(self):
         # Lead decision 2026-10-23: only the listed non-display files are exempt
@@ -164,7 +187,7 @@ class NamesTests(unittest.TestCase):
     def test_allowlist_is_current(self):
         # Every exempt file and exact line still exists, so stale exemptions
         # cannot silently cover new code.
-        for path in NON_DISPLAY_FILES:
+        for path in NON_DISPLAY_FILES + FAMILY_FILES:
             self.assertTrue((ROOT/path).is_file(),path)
         for path,lines in EXACT.items():
             present={line.strip() for line in (ROOT/path).read_text().splitlines()}

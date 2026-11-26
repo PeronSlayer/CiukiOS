@@ -1,0 +1,5 @@
+chip 7121 lifecycle digest 2c4f063c97de1eec packets 3023
+chip 7123 lifecycle digest 2c4f063c97de1eec packets 3023
+chip 7125 lifecycle digest 2c4f063c97de1eec packets 3023
+chip 1132 lifecycle digest 2c4f063c97de1eec packets 3023
+Intel legacy DDX host model PASS

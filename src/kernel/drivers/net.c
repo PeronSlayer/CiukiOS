@@ -12,6 +12,8 @@
 #include <ciuki/net_bridge.h>
 #include <ciuki/netlog.h>
 #include <ciuki/kpages.h>
+#include "net_sis900.h"
+#include "netlinux/resource.h"
 
 #define NET_EIO 5
 #define NET_EBUSY 16
@@ -115,7 +117,7 @@ static bool native_destination(const struct netif *d, const struct net_packet *p
 static struct netif *proof_device;
 static const struct netif_driver *const net_drivers[] = {
     &net_e100, &net_rtl8139, &net_ne2000, &net_e1000, &net_pcnet,
-    &net_tulip, &net_3c90x, &net_rhine
+    &net_tulip, &net_3c90x, &net_rhine, &net_sis900, &net_forcedeth, &net_r8169
 };
 static const struct netif_driver *find_driver(const struct pci_func *p)
 {
@@ -366,10 +368,13 @@ int netif_attach(struct netif *d, const struct pci_func *p, const struct net_io 
     /* Intel table 3 specifies 32 bytes. QEMU's eepro100 PCI_IO_SIZE is
      * 64 bytes: retain its complete decoding aperture on validated twins. */
     if (d->driver == &net_e100 && (g_boot.flags & CBI_F_SMBIOS_QEMU)) bytes = 64;
-    bool mmio = d->driver == &net_e1000;
+    bool mmio = d->driver == &net_e1000 || d->driver == &net_forcedeth ||
+        (d->driver == &net_r8169 && d->driver->bar==1);
     unsigned decode = mmio ? 2 : 1;
-    uint32_t bar = p->bar[d->driver->bar], base = bar & (mmio ? ~15u : ~3u);
-    bool valid_bar = mmio ? !(bar & 1) && ((bar & 6) == 0 || ((bar & 6) == 4 && !p->bar[1])) &&
+    unsigned bar_index=nlc_netif_bar(d);
+    uint32_t bar = bar_index<6 ? p->bar[bar_index] : 0, base = bar & (mmio ? ~15u : ~3u);
+    bool valid_bar = mmio ? bar_index<6 && !(bar & 1) && ((bar & 6) == 0 || ((bar & 6) == 4 &&
+        bar_index<5 && !p->bar[bar_index+1])) &&
         base >= PMM_MAX_PAGES * PAGE_SIZE && base <= UINT32_MAX - bytes && io->read_mmio && io->write_mmio :
         (bar & 1) && base <= 0x10000u - bytes;
     if ((p->header_type & 0x7f) || !valid_bar || (base & (bytes - 1)) || !base) {

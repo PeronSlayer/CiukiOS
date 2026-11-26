@@ -4,8 +4,11 @@ static void test_ac97_layout_matrix(void)
     static const struct { uint16_t vendor, device; unsigned bytes; } ids[]={
         {0x8086,0x2415,64},{0x8086,0x2425,64},{0x8086,0x2445,64},
         {0x8086,0x2485,64},{0x8086,0x24c5,128},{0x8086,0x24d5,128},
+        {0x8086,0x25a6,128},{0x8086,0x266e,128},{0x8086,0x27de,128},
+        {0x8086,0x2698,128},{0x8086,0x7195,64},{0x1022,0x7445,64},{0x1022,0x746d,64},
         {0x1039,0x7012,128},{0x10de,0x01b1,128},{0x10de,0x006a,128},
-        {0x10de,0x008a,128},{0x10de,0x00da,128},{0x10de,0x00ea,128}
+        {0x10de,0x008a,128},{0x10de,0x00da,128},{0x10de,0x00ea,128},
+        {0x10de,0x003a,128},{0x10de,0x0059,128},{0x10de,0x026b,128}
     };
     static struct ac97_bd bdl[32]; static struct audio_frame buffers[32][256];
     for(unsigned n=0;n<ARRAY_SIZE(ids);n++) {
@@ -40,7 +43,9 @@ static void test_ac97_layout_matrix(void)
         bad.pci.bar[1]=0x200; CHECK(!controller_layout(&bad,0));
     }
     struct pci_func p={.vendor=0x10b9,.device=0x5451,.class_code=4,.subclass=1}; CHECK(!supported(&p));
-    p.vendor=0x10de; p.device=0x0059; CHECK(!supported(&p)); /* outside directed generation */
+    /* fx-audioroute supersedes f1-107's generation limit: complete baseline. */
+    p.vendor=0x10de; p.device=0x0059; CHECK(supported(&p));
+    p.device=0x005a; CHECK(!supported(&p));
     memset(&ac97,0,sizeof(ac97));
     puts("f1-107 ICH0-5/SiS/nForce1-3: literal BDBAR/SR/PICB, units, silent proof, sibling refusal, own IRQ and stop PASS");
 }
@@ -314,7 +319,7 @@ static void test_ali_layout(void)
 }
 static void test_ac97_via_qualification(void)
 {
-    static const unsigned revisions[]={0x20,0x30,0x40,0x50,0x60};
+    static const unsigned revisions[]={0x00,0x10,0x20,0x30,0x40,0x50,0x60,0x70,0xff};
     for(unsigned i=0;i<ARRAY_SIZE(revisions);i++) {
         second_setup(AUDIO_VIA8233,revisions[i]); enum audio_backend_kind kind;
         CHECK(via82xx_match(&audio_dma.pci,&kind) && kind==AUDIO_VIA8233);
@@ -324,7 +329,11 @@ static void test_ac97_via_qualification(void)
         audio_backend_shutdown(); CHECK(pages_used==before);
     }
     second_setup(AUDIO_VIA8233,0x70); enum audio_backend_kind kind;
-    CHECK(!via82xx_match(&audio_dma.pci,&kind));
+    CHECK(via82xx_match(&audio_dma.pci,&kind));
+    for(unsigned rev=0;rev<256;rev++) {
+        audio_dma.pci.revision=rev;
+        CHECK(via82xx_match(&audio_dma.pci,&kind) && kind==AUDIO_VIA8233);
+    }
     second_setup(AUDIO_VIA8233,0x60); second.regs[0x60/4]=0x80;
     CHECK(via_prepare(&audio_dma)==-EBUSY && !audio_dma.touched);
     second_setup(AUDIO_VIA8233,0x60); second.codec[0x7c/2]=0x414c; second.codec[0x7e/2]=0x4760;
@@ -382,6 +391,7 @@ static void test_ac97_route_qualification(void)
 static void test_ac97_qualification(void)
 {
     unsigned before=pages_used;
+    test_route_admission(); test_new_pir_routes(); test_route_elcr(); test_d30_routes(); test_440mx_playback_cache();
     test_ac97_layout_matrix(); test_ac97_codec_matrix(); test_ac97_partial_quirks(); test_ali_layout(); test_ac97_via_qualification(); test_ac97_route_qualification();
     CHECK(pages_used==before);
 }

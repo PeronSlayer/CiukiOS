@@ -194,6 +194,12 @@ uint32_t w32_system_call(struct proc_thread *t,
       else if(copy_to_user(a->low,&q,sizeof(q))) a->error=998;
       else a->result=1;
     }
+  } else if (a->action == W32_S_ERROR_MODE) {
+    /* fx-peimage round 2: SetErrorMode/GetErrorMode (records.c bounds). */
+    if (!t->process->w32 && w32_process_init(t->process)) { a->error = 8; return 0; }
+    a->result = t->process->w32->error_mode;
+    if (a->low && (a->value & ~W32_ERROR_MODE_BITS)) a->error = 87;
+    else if (a->low) t->process->w32->error_mode = a->value;
   } else if (a->action == W32_S_LAUNCH_IDLE) {
     w32_start_finished(t->process);   /* fx-w32first2: feedback, start boost, loader record */
     a->result = 1;

@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <cmath> of the i686 profiles' C++ subset (README.md):
+// the C header, its names also in std.
+#ifndef CIUKI_CXX_CMATH
+#define CIUKI_CXX_CMATH
+#include <math.h>
+namespace std {
+using ::fabs; using ::floor; using ::ceil; using ::sqrt; using ::pow; using ::exp; using ::log;
+using ::sin; using ::cos; using ::tan; using ::atan2; using ::fmod; using ::ldexp; using ::frexp;
+}
+#endif

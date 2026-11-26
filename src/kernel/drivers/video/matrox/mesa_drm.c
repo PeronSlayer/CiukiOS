@@ -23,7 +23,15 @@ struct mga_mesa_drm {
     struct drm_device device;
     uint32_t *packets;
     unsigned char *microcode,*vertex_copy;
-    uint32_t completed;
+    /* fx-legacydrm: Linux keeps one drm_mga_private_t per device, so its
+     * fences (next_fence_to_post, last_fence_retired, fence_queue), its
+     * vbl_received and its interrupt are device-global. CiukiOS keeps one
+     * verifier instance per client and one device instance per owner
+     * (mga_mesa_device_create): a client's `shared` is its owner's device
+     * instance. pci stands for the struct pci_dev mga_getparam reads. */
+    struct mga_mesa_drm *shared;
+    struct pci_dev pci;
+    bool device_instance;
     void *io_ctx;
     uint32_t (*read)(void *,unsigned);
     void (*write)(void *,unsigned,uint32_t);
@@ -75,8 +83,33 @@ const struct ihex_binrec *ihex_next_binrec(const struct ihex_binrec *r) {
 #include "../../../../../third_party/linux-dri1-drm/mga/mga_dma.c"
 #include "../../../../../third_party/linux-dri1-drm/mga/mga_state.c"
 #include "../../../../../third_party/linux-dri1-drm/mga/mga_warp.c"
+/* fx-legacydrm: the original mga_irq.c (Linux v6.1.100, unmodified): the
+ * VLINE vblank interrupt with its software counter vbl_received, the
+ * SOFTRAP fence interrupt (acknowledge, primary DMA restart,
+ * last_fence_retired, fence_queue) and mga_driver_fence_wait. */
+#include "../../../../../third_party/linux-dri1-drm/mga/mga_irq.c"
 #pragma clang diagnostic pop
 int mga_freelist_put(struct drm_device *d,struct drm_buf *b) { (void)d;(void)b;return 0; }
+/* fx-legacydrm: the wait queue of the original fence code is a queue of the
+ * shared DRI1 core of the instance that owns it (init_waitqueue_head in
+ * mga_driver_irq_postinstall, wake_up in the handler, wait_event_timeout in
+ * mga_driver_fence_wait; mesa_drm_port.h). */
+static struct mga_mesa_drm *queue_owner(wait_queue_head_t *q) {
+    return ((drm_mga_private_t *)(void *)((char *)q-offsetof(drm_mga_private_t,fence_queue)))->port;
+}
+void cm_mga_queue_init(wait_queue_head_t *q) {
+    struct dri1_device *v=queue_owner(q)->device.vbl;
+    int n=v?dri1_queue_init(v):-ENOSPC;
+    *q=n<0?(int)DRI1_QUEUES:n;   /* an unknown queue: wakes ignored, waits bounded */
+}
+void cm_mga_wake_up(wait_queue_head_t *q) {
+    struct dri1_device *v=queue_owner(q)->device.vbl;
+    if(v) dri1_wake_up(v,(unsigned)*q);
+}
+struct dri1_device *cm_mga_queue_device(wait_queue_head_t *q) {
+    struct dri1_device *v=queue_owner(q)->device.vbl;
+    return v && v->irq_enabled?v:NULL;
+}
 static int extent(uint32_t first,uint32_t bytes,uint32_t at,uint64_t length) {
     return length && at>=first && length<=bytes && (uint64_t)at-first+length<=bytes;
 }
@@ -102,7 +135,7 @@ static int config_valid(const struct mga_mesa_config *c) {
     return 1;
 }
 struct mga_mesa_drm *mga_mesa_create(const struct mga_mesa_host *h,const struct mga_mesa_config *c) {
-    if(!h || !h->alloc || !h->free || !h->submit || !config_valid(c)) return NULL;
+    if(!h || !h->alloc || !h->free || !h->submit || !config_valid(c) || !h->buffer!=!h->queue) return NULL;
     struct mga_mesa_drm *m=h->alloc(h->ctx,sizeof(*m));if(!m) return NULL;
     memset(m,0,sizeof(*m));m->host=*h;m->config=*c;
     m->packets=h->alloc(h->ctx,PRIMARY_BYTES);m->microcode=h->alloc(h->ctx,MGA_WARP_UCODE_SIZE);
@@ -122,7 +155,7 @@ struct mga_mesa_drm *mga_mesa_create(const struct mga_mesa_host *h,const struct 
     m->buffer_private.list_entry=&m->entry;
     m->buffer=(struct drm_buf){.idx=0,.bus_address=c->vertex_bus,.dev_private=&m->buffer_private};
     m->buffers[0]=&m->buffer;m->dma=(struct drm_device_dma){m->buffers,1};
-    m->device=(struct drm_device){p,&m->dma};
+    m->device=(struct drm_device){.dev_private=p,.dma=&m->dma,.dev=&m->pci};
     int e=mga_warp_install_microcode(p);
     if(e) { mga_mesa_destroy(m);return NULL; }
     return m;
@@ -246,7 +279,22 @@ int mga_mesa_control(struct mga_mesa_drm *m,unsigned cmd,void *data,uint32_t byt
     drm_mga_private_t saved=m->upstream;
     drm_mga_sarea_t old=m->state;
     memcpy(&m->state,args+h.argument_bytes,sizeof(m->state));
-    int e=-EINVAL;unsigned draws=0;
+    int e=-EINVAL;unsigned draws=0;bool fence_posted=false;
+    /* fx-legacydrm round 6 (L.12.2): on the retained ring a request whose
+     * data the engine reads by bus address (vertices, an index table and the
+     * vertices it names, ILOAD texels) gets its own DMA buffer from the
+     * original freelist before anything is emitted; a refusal emits nothing
+     * and keeps the reservation for the retry (A4). */
+    bool async=m->host.buffer && m->host.queue;
+    bool buffered=h.vertex_bytes && (cmd==DRM_MGA_VERTEX || cmd==DRM_MGA_INDICES || cmd==DRM_MGA_ILOAD);
+    m->buffer.bus_address=m->config.vertex_bus;
+    if(async && buffered) {
+        uint32_t bus=0;
+        e=m->host.buffer(m->host.ctx,&bus);
+        if(e) { m->stats.rejected++;memcpy(&m->state,&old,sizeof(old));return e; }
+        if(!bus || (bus&63u) || bus>UINT32_MAX-CM_MGA_BUFFER_BYTES) { m->stats.rejected++;memcpy(&m->state,&old,sizeof(old));return -EIO; }
+        m->buffer.bus_address=bus;e=-EINVAL;
+    }
     m->upstream.prim=(drm_mga_primary_buffer_t){.start=(u8 *)m->packets,.size=PRIMARY_BYTES,.space=PRIMARY_BYTES,.high_mark=1024};
     /* Registers are restored by the owner after every transaction. Their
      * software cache must never suppress the next complete state emission. */
@@ -273,7 +321,7 @@ int mga_mesa_control(struct mga_mesa_drm *m,unsigned cmd,void *data,uint32_t byt
                 uint32_t offset;memcpy(&offset,vertices+at,4);
                 if((offset&3u) || offset>h.vertex_bytes || stride>h.vertex_bytes-offset ||
                     (offset<indices.end && offset+stride>indices.start) || !finite_vertex(vertices+offset,m->state.vertsize)) { valid=false;break; }
-                uint32_t address=m->config.vertex_bus+offset;memcpy(m->vertex_copy+at,&address,4);
+                uint32_t address=(uint32_t)m->buffer.bus_address+offset;memcpy(m->vertex_copy+at,&address,4);
             }
             if(valid) { vertices=m->vertex_copy;e=mga_dma_indices(&m->device,&indices,NULL);draws=(indices.end-indices.start)/12u; }
         }
@@ -288,13 +336,36 @@ int mga_mesa_control(struct mga_mesa_drm *m,unsigned cmd,void *data,uint32_t byt
         drm_mga_blit_t blit;memcpy(&blit,args,sizeof(blit));
         if(blit_valid(m,&blit)) e=mga_dma_blit(&m->device,&blit,NULL);
     } else if(cmd==DRM_MGA_FLUSH && h.argument_bytes==8 && !h.vertex_bytes) e=0;
-    else if((cmd==DRM_MGA_SET_FENCE || cmd==DRM_MGA_WAIT_FENCE) && h.argument_bytes==4 && !h.vertex_bytes) {
-        uint32_t value;memcpy(&value,args,4);
-        if(cmd==DRM_MGA_SET_FENCE && m->completed!=UINT32_MAX) { value=++m->completed;memcpy(args,&value,4);e=0; }
-        else if(cmd==DRM_MGA_WAIT_FENCE && value<=m->completed) e=0;
+    else if(cmd==DRM_MGA_SET_FENCE && h.argument_bytes==4 && !h.vertex_bytes) {
+        /* fx-legacydrm: the original mga_set_fence: the device's
+         * next_fence_to_post, a SOFTRAP at the end of the primary stream;
+         * the device's interrupt (or the owner's poll, mga_mesa_irq_poll)
+         * retires it when the primary DMA reaches it. */
+        uint32_t fence=0;
+        if(m->shared) m->upstream.next_fence_to_post=m->shared->upstream.next_fence_to_post;
+        e=mga_set_fence(&m->device,&fence,NULL);
+        if(!e) { memcpy(args,&fence,4);fence_posted=true; }
+    } else if(cmd==DRM_MGA_WAIT_FENCE && h.argument_bytes==4 && !h.vertex_bytes) {
+        /* The original mga_wait_fence -> mga_driver_fence_wait on the
+         * device: returns the last retired fence (never an error). */
+        uint32_t fence;memcpy(&fence,args,4);
+        e=mga_wait_fence(m->shared?&m->shared->device:&m->device,&fence,NULL);
+        if(!e) memcpy(args,&fence,4);
+    } else if(cmd==DRM_MGA_GETPARAM && h.argument_bytes==8 && !h.vertex_bytes) {
+        /* The original mga_getparam. Fixed-width wire {param, value}: the
+         * value is written into the reply instead of through a user
+         * pointer (copy_to_user). IRQ_NR is the device's installed line. */
+        uint32_t words[2];memcpy(words,args,sizeof(words));int value=0;
+        drm_mga_getparam_t param={.param=(int)words[0],.value=&value};
+        m->pci.irq=m->shared?mga_mesa_irq(m->shared):0u;
+        e=mga_getparam(&m->device,&param,NULL);
+        if(!e) { words[1]=(uint32_t)value;memcpy(args,words,sizeof(words)); }
     }
-    if(!e && m->upstream.prim.tail) e=m->host.submit(m->host.ctx,m->packets,m->upstream.prim.tail/4,
+    if(!e && m->upstream.prim.tail && async) e=m->host.queue(m->host.ctx,m->packets,m->upstream.prim.tail/4,
+        vertices,h.vertex_bytes);
+    else if(!e && m->upstream.prim.tail) e=m->host.submit(m->host.ctx,m->packets,m->upstream.prim.tail/4,
         vertices,h.vertex_bytes,m->microcode,MGA_WARP_UCODE_SIZE);
+    if(!e && fence_posted && m->shared) m->shared->upstream.next_fence_to_post=m->upstream.next_fence_to_post;
     if(e) { m->upstream=saved;m->state=old;m->stats.rejected++; }
     else { memcpy(args+h.argument_bytes,&m->state,sizeof(m->state));m->stats.submissions++;m->stats.draws+=draws;m->stats.words+=m->upstream.prim.tail/4; }
     return e;
@@ -308,9 +379,99 @@ uint32_t mga_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes
     return out<=bytes ? (uint32_t)out : 0;
 }
 
+bool mga_mesa_is_wait_fence(unsigned cmd) { return cmd==DRM_MGA_WAIT_FENCE; }
+bool mga_mesa_fence_request(const void *record,uint32_t bytes,uint32_t *fence) {
+    struct cm_mga_wire h;
+    if(!record || !fence || bytes<sizeof(h)+4) return false;
+    memcpy(&h,record,sizeof(h));
+    if(h.argument_bytes!=4 || h.vertex_bytes || (uint64_t)sizeof(h)+h.argument_bytes+h.state_bytes!=bytes) return false;
+    memcpy(fence,(const unsigned char *)record+sizeof(h),4);return true;
+}
+const void *mga_mesa_microcode(const struct mga_mesa_drm *m,uint32_t *bytes) {
+    if(!m || m->device_instance || !bytes) return NULL;
+    *bytes=MGA_WARP_UCODE_SIZE;return m->microcode;
+}
 int mga_mesa_warp_initialize(struct mga_mesa_drm *m,void *ctx,uint32_t (*read)(void *,unsigned),void (*write)(void *,unsigned,uint32_t)) {
     if(!m || !read || !write || m->read || m->write) return -EINVAL;
     m->io_ctx=ctx;m->read=read;m->write=write;
     int e=mga_warp_init(&m->upstream);
     m->io_ctx=NULL;m->read=NULL;m->write=NULL;return e;
+}
+
+/* fx-legacydrm: the device instance and the original mga_irq.c on the shared
+ * DRI1 interrupt and vblank core (docs/design/mesa-drm-port.md L.6). */
+struct mga_mesa_drm *mga_mesa_device_create(const struct mga_mesa_host *h,uint32_t chipset,void *ctx,
+    uint32_t (*read)(void *,unsigned),void (*write)(void *,unsigned,uint32_t)) {
+    if(!h || !h->alloc || !h->free || !read || !write || (chipset!=MGA_CARD_TYPE_G200 && chipset!=MGA_CARD_TYPE_G400)) return NULL;
+    struct mga_mesa_drm *m=h->alloc(h->ctx,sizeof(*m));if(!m) return NULL;
+    memset(m,0,sizeof(*m));m->host=*h;m->config.chipset=chipset;m->device_instance=true;
+    m->io_ctx=ctx;m->read=read;m->write=write;
+    m->upstream.port=m;m->upstream.chipset=chipset;
+    m->device=(struct drm_device){.dev_private=&m->upstream,.dma=&m->dma,.dev=&m->pci};
+    return m;
+}
+void mga_mesa_attach(struct mga_mesa_drm *client,struct mga_mesa_drm *device) {
+    if(client && !client->device_instance && (!device || device->device_instance)) client->shared=device;
+}
+/* The hooks of Linux v6.1.100 mga_drv.c's struct drm_driver; ctx is the
+ * device instance's struct drm_device. */
+static void hook_irq_enabled(void *ctx,bool on) { ((struct drm_device *)ctx)->irq_enabled=on; }
+static void hook_preinstall(void *ctx) { mga_driver_irq_preinstall(ctx); }
+static int hook_postinstall(void *ctx) { return mga_driver_irq_postinstall(ctx); }
+static void hook_uninstall(void *ctx) { mga_driver_irq_uninstall(ctx); }
+/* Bounded failure (platform glue, not module logic): an all-ones STATUS (the
+ * 2D owner no longer valid, or the device gone) is not this device's
+ * interrupt; the shared chain's unclaimed-pass detection must see it. */
+static bool hook_handler(void *ctx) {
+    struct drm_device *dev=ctx;drm_mga_private_t *dev_priv=dev->dev_private;
+    if(!dev_priv || MGA_READ(MGA_STATUS)==0xffffffffu) return false;
+    return mga_driver_irq_handler(0,ctx)==IRQ_HANDLED;
+}
+static int hook_enable(void *ctx,unsigned pipe) { return mga_enable_vblank(ctx,pipe); }
+static void hook_disable(void *ctx,unsigned pipe) { mga_disable_vblank(ctx,pipe); }
+static uint32_t hook_counter(void *ctx,unsigned pipe) { return mga_get_vblank_counter(ctx,pipe); }
+int mga_mesa_irq_init(struct mga_mesa_drm *m,struct dri1_device *vbl,const struct dri1_platform *platform,unsigned slot) {
+    if(!m || !m->device_instance || !vbl || !platform || m->device.vbl) return -EINVAL;
+    const struct dri1_driver hooks={.ctx=&m->device,.name="mga",.irq_enabled=hook_irq_enabled,
+        .irq_preinstall=hook_preinstall,.irq_postinstall=hook_postinstall,.irq_uninstall=hook_uninstall,
+        .irq_handler=hook_handler,.enable_vblank=hook_enable,.disable_vblank=hook_disable,
+        .get_vblank_counter=hook_counter};
+    /* mga_driver_load: drm_vblank_init(dev, 1); max_vblank_count stays 0
+     * (vbl_received is a software count: one vblank an interrupt). */
+    int e=dri1_init(vbl,&hooks,platform,slot,1);
+    if(e) return e;
+    m->device.vbl=vbl;return 0;
+}
+int mga_mesa_irq_install(struct mga_mesa_drm *m,unsigned irq) {
+    if(!m || !m->device_instance || !m->device.vbl || m->device.irq_enabled || !irq) return -EINVAL;
+    int e=dri1_irq_install(m->device.vbl,irq);
+    if(!e) return 0;
+    if(m->device.vbl->irq) return -EBUSY;   /* a failed postinstall whose free_irq was refused: keep */
+    m->device.vbl=NULL;return e;
+}
+/* mga_do_cleanup_dma: "if (dev->irq_enabled) drm_legacy_irq_uninstall(dev)".
+ * A refused free_irq leaves only a gated member (the core no longer enters
+ * this instance once mga_driver_irq_uninstall cleared IEN); the instance may
+ * be freed, the platform retries the removal. */
+int mga_mesa_irq_uninstall(struct mga_mesa_drm *m) {
+    if(!m || !m->device.vbl) return 0;
+    int e=m->device.irq_enabled?dri1_irq_uninstall(m->device.vbl):0;
+    m->device.vbl=NULL;m->device.irq_enabled=false;return e;
+}
+unsigned mga_mesa_irq(const struct mga_mesa_drm *m) {
+    return m && m->device.vbl && m->device.irq_enabled?m->device.vbl->irq:0u;
+}
+int mga_mesa_wait_vblank(struct mga_mesa_drm *m,struct dri1_wait_vblank *w) {
+    if(!m || !m->device_instance || !m->device.vbl) return -EOPNOTSUPP;
+    return dri1_wait_vblank(m->device.vbl,w);
+}
+int mga_mesa_irq_poll(struct mga_mesa_drm *m) {
+    if(!m || !m->device_instance || mga_mesa_irq(m)) return 0;
+    return hook_handler(&m->device)?1:0;
+}
+void mga_mesa_fence_state(const struct mga_mesa_drm *m,uint32_t *posted,uint32_t *retired,uint32_t *vblanks) {
+    const drm_mga_private_t *p=&m->upstream;
+    if(posted) *posted=p->next_fence_to_post;
+    if(retired) *retired=(uint32_t)atomic_read(&p->last_fence_retired);
+    if(vblanks) *vblanks=(uint32_t)atomic_read(&p->vbl_received);
 }

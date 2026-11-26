@@ -35,14 +35,16 @@ static Bool set_property(xf86OutputPtr o, Atom atom, RRPropertyValuePtr value)
 static const xf86OutputFuncsRec of = {.create_resources = output_resources, .set_property = set_property};
 int main(void)
 {
+    static const xf86CrtcConfigFuncsRec config_funcs = {0};
     instance.sv = &sv; xddx_current = &instance;
     ScreenRec screen = {.CloseScreen = parent_close, .CreateScreenResources = parent_resources};
     DevUnion privates[XDDX_SCRN_PRIVATES] = {0};
     ScrnInfoRec scrn = {.pScreen = &screen, .privates = privates, .vtSema = TRUE};
     xf86Screens[0] = &scrn;
-    xf86CrtcConfigInit(&scrn, NULL); xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(&scrn);
+    xf86CrtcConfigInit(&scrn, &config_funcs); xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(&scrn);
     xf86CrtcPtr c = xf86CrtcCreate(&scrn, &cf); assert(c);
     xf86OutputPtr output = xf86OutputCreate(&scrn, &of, "native"); assert(output); output->crtc = c;
+    cfg->compat_output = 0;
     unsigned held = live;
     for (unsigned fail = 1; fail <= 6; fail++) {
         refuse = allocations + fail; assert(!xf86CrtcScreenInit(&screen)); refuse = 0;
@@ -97,12 +99,12 @@ int main(void)
     /* Owner teardown is independent of the native screen cache and runs before
      * the owner heap even when ScreenInit never reached CloseScreen. */
     privates[xf86CrtcConfigPrivateIndex].ptr = NULL; instance.alloc_owner = 7;
-    xf86CrtcConfigInit(&scrn, NULL); cfg = XF86_CRTC_CONFIG_PTR(&scrn);
+    xf86CrtcConfigInit(&scrn, &config_funcs); cfg = XF86_CRTC_CONFIG_PTR(&scrn);
     c = xf86CrtcCreate(&scrn, &cf); output = xf86OutputCreate(&scrn, &of, "owner"); assert(c && output);
     assert(xf86CrtcScreenInit(&screen)); xddx_randr_release(6); assert(screen.randr_private);
     xddx_free_owner(7); assert(!screen.randr_private && !instance.randr_screens && !live);
     privates[xf86CrtcConfigPrivateIndex].ptr = NULL; instance.alloc_owner = 0;
-    xf86CrtcConfigInit(&scrn, NULL); cfg = XF86_CRTC_CONFIG_PTR(&scrn);
+    xf86CrtcConfigInit(&scrn, &config_funcs); cfg = XF86_CRTC_CONFIG_PTR(&scrn);
     c = xf86CrtcCreate(&scrn, &cf); output = xf86OutputCreate(&scrn, &of, "all"); assert(c && output);
     assert(xf86CrtcScreenInit(&screen)); xddx_free_all();
     assert(!screen.randr_private && !instance.randr_screens && !live);

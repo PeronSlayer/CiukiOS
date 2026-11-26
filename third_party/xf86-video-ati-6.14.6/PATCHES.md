@@ -196,3 +196,24 @@ recorded separately in radeon-{dri1,exa}-dependencies.txt under build/codex.
 KMS, native EXA migration/render dispatch, full owner lifecycle and hardware
 admission remain unfinished. Original CP retry loops require owner supervision
 before their runtime use; the source-stage profile does not execute them.
+
+## Continuation after xddx unification
+
+No upstream file is modified. The native recipe now uses the ONE common
+server source inventory and default RENDER/PANORAMIX configuration, compiled
+without ATI include directories or feature macros. ATI still selects its
+own DRI1/EXA features; these are host source compositions, not image variants.
+ARGB cursor vocabulary comes from the common server configuration. The target
+explicitly selects upstream's NDEBUG release profile; hosted fixtures keep
+assertions. Read-only option conversions are named xddx_scan_integers so the
+common server's existing decimal-float scanner is not interposed. Existing
+checked source views are regenerated for that spelling only.
+
+Theatre's module list is now registered in ciuki_radeon_hooks.driver_modules,
+not a global xddx_driver_modules definition. Its qualified compiled media
+names include fi1236/msp3430/tda9885/uda1380. Those hooks stay private in the
+source-stage object; the production inventory export does not expose an
+operational driver descriptor. Host nm checks reject strong duplicates before
+localization, including included-C XAA/EXA families; link_ports checks a real
+single-server link beside other native ports. An exported host-only DriverRec
+size witness prevents section collection from hiding the actual driver graph.

@@ -1,0 +1,422 @@
+"""fx-relbeta: candidate release dry run on fixture build outputs.
+
+The fixture media of test_release_stable (a synthetic FAT32 Base disk, a real
+ISO, the twenty-title Games variant) stand in for build/f0 and
+build/games-edition. Only the Git source oracle is replaced; mtools, xorriso
+and qemu-img run for real. No QEMU process, no image build, no network.
+"""
+
+from contextlib import redirect_stdout
+from copy import deepcopy
+import hashlib
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_stable as release
+import test_release_stable as stable
+
+VERSION = "1.0.0-beta.1"
+UNAPPROVED = json.loads((ROOT / "config/release-policy.json").read_text())
+
+
+def tools():
+    return all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy", "mdir", "xorriso", "qemu-img"))
+
+
+@unittest.skipUnless(tools(), "release fixture tools required")
+class CandidateDryRunTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        cls.temporary = tempfile.TemporaryDirectory(dir=parent, prefix="beta-release-test-")
+        cls.root = Path(cls.temporary.name)
+        cls.disk, cls.cd, _, cls.blobs, cls.source_files = stable.fixture(cls.root, "beta")
+        cls.games = json.loads((cls.root / "build/games-edition/build-manifest.json").read_text())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def setUp(self):
+        self.network = []
+        self.blobs_now = dict(self.blobs)
+        self.imports = list(stable.FIXTURE_IMPORTS)
+        original = release.command
+
+        def transport(*args, root=release.ROOT):
+            if args[:2] == ("git", "for-each-ref"):
+                return ""
+            if args[0] == "gh":
+                self.network.append(args)
+                raise AssertionError("no GitHub transport in a dry run")
+            return original(*args, root=root)
+        for name, value in (("command", transport),
+                            ("git_bytes", lambda root, commit, name: self.blobs_now[name]),
+                            ("source_files", lambda *args: deepcopy(self.source_files)),
+                            ("tracked_imports", lambda *args: list(self.imports))):
+            mock = patch.object(release, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        # The tracked default policy: suspended, no owner approval at all.
+        stable.write_json(self.root / "config/release-policy.json", UNAPPROVED)
+        self.addCleanup(lambda: shutil.rmtree(self.root / "build/releases", ignore_errors=True))
+
+    def inventory(self, change):
+        data = deepcopy(stable.FIXTURE_INVENTORY)
+        change(data)
+        self.blobs_now[release.RELEASE_SOURCES] = json.dumps(data).encode()
+
+    def audit(self):
+        info = release.inputs(self.root, VERSION, None)
+        with tempfile.TemporaryDirectory(dir=self.root) as temporary:
+            release.audit_inputs(info, Path(temporary))
+        return info
+
+    def dry_run(self, **options):
+        with io.StringIO() as output, redirect_stdout(output):
+            try:
+                release.release(self.root, VERSION, None, True, **options)
+            finally:
+                printed = output.getvalue()
+        return printed
+
+    def test_candidate_dry_run_without_owner_approval(self):
+        target = self.root / "build/codex/relbeta-manifest.json"
+        printed = self.dry_run(manifest_out=target)
+        self.assertFalse(self.network)
+        self.assertFalse((self.root / "build/releases").exists())
+        self.assertIn("candidate: owner approval still required", printed)
+        self.assertIn("publication commands: refused", printed)
+        manifest = json.loads(target.read_text())
+        self.assertTrue(manifest["mode"].startswith("candidate"))
+        self.assertEqual(manifest["findings"], [])
+        self.assertEqual(manifest["inputs"]["base_image"]["sha256"], self.disk["image_sha256"])
+        self.assertEqual(manifest["inputs"]["games_image"]["sha256"], self.games["image_sha256"])
+        rows = {r["artifact"]: r for r in manifest["artifacts"]}
+        groups = release.edition_artifacts({"version": VERSION})
+        self.assertEqual(set(rows), {n for names in groups.values() for n in names})
+        stem = "ciukios-" + VERSION
+        iso = rows[stem + "-base-setup.iso"]
+        self.assertEqual((iso["sha256"], iso["size"]), (self.cd["iso"]["sha256"], self.cd["iso"]["bytes"]))
+        disk = {m["name"]: m for m in rows[stem + "-base-disk.zip"]["members"]}
+        self.assertEqual(disk["ciukios.img"]["sha256"], self.disk["image_sha256"])
+        self.assertEqual(disk["README.txt"]["sha256"], hashlib.sha256(release.DISK_README.encode()).hexdigest())
+        games = {m["name"]: m for m in rows[stem + "-games-disk.zip"]["members"]}
+        self.assertEqual(games["ciukios.img"]["sha256"], self.games["image_sha256"])
+        readme = hashlib.sha256(self.blobs[release.TESTER_README]).hexdigest()
+        for edition in groups:
+            self.assertEqual(rows[f"{stem}-{edition}-TESTERS.md"]["sha256"], readme)
+            self.assertIsNone(rows[f"{stem}-{edition}-NOTES.md"]["sha256"])   # needs the approval record
+            sources = {m["name"] for m in rows[f"{stem}-{edition}-sources.zip"]["members"]}
+            self.assertEqual(sources, {"SOURCES/CIUKIOS.TXZ", "SOURCES/WINE100.TXZ"})
+        qemu = {m["name"]: m for m in rows[stem + "-vm-qemu.zip"]["members"]}
+        self.assertIsNone(qemu["ciukios.qcow2"]["sha256"])
+        self.assertEqual(qemu["run-qemu.sh"]["sha256"], hashlib.sha256(release.qemu_launchers()[0].encode()).hexdigest())
+        self.assertEqual({r["status"] for r in manifest["corresponding_source"]}, {"ok"})
+        self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
+
+    def test_candidate_never_publishes_and_cli_needs_both_hashes(self):
+        with self.assertRaisesRegex(release.Refusal, "owner's approval"):
+            release.release(self.root, VERSION, None, False)
+        with self.assertRaisesRegex(release.Refusal, "base approval"):
+            release.inputs(self.root, VERSION, None, "f" * 64)
+        with self.assertRaisesRegex(release.Refusal, "dry run"):
+            release.release(self.root, VERSION, self.disk["image_sha256"], False,
+                            manifest_out=self.root / "build/codex/x.json")
+        one = subprocess.run([sys.executable, str(ROOT / "scripts/release_stable.py"), "--version", VERSION,
+                              "--approved-image-sha256", "f" * 64, "--dry-run"], capture_output=True, text=True)
+        self.assertEqual(one.returncode, 2)
+        self.assertIn("both approved hashes", one.stderr)
+        # The approved mode still needs the owner's record in the policy.
+        with self.assertRaisesRegex(release.Refusal, "explicit owner approval"):
+            release.inputs(self.root, VERSION, self.disk["image_sha256"])
+
+    def test_manifest_never_written_to_build_releases(self):
+        with self.assertRaisesRegex(release.Refusal, "build/releases"):
+            self.dry_run(manifest_out=self.root / "build/releases/manifest.json")
+
+    def test_conversions_fill_vm_member_hashes(self):
+        target = self.root / "build/codex/relbeta-converted.json"
+        self.dry_run(manifest_out=target, conversions=True)
+        rows = {r["artifact"]: r for r in json.loads(target.read_text())["artifacts"]}
+        stem = "ciukios-" + VERSION
+        for suffix, member in (("-vm-qemu.zip", "ciukios.qcow2"), ("-vm-vmware.zip", "ciukios.vmdk"),
+                               ("-vm-virtualbox.zip", "ciukios.vdi"), ("-vm-appliance.ova", "ciukios-stream.vmdk")):
+            members = {m["name"]: m for m in rows[stem + suffix]["members"]}
+            self.assertRegex(members[member]["sha256"], r"^[0-9a-f]{64}$", suffix)
+        self.assertIn("ciukios.ovf", {m["name"] for m in rows[stem + "-vm-appliance.ova"]["members"]})
+        self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
+
+    def test_corresponding_source_and_notice_findings(self):
+        cases = {
+            "unclassified import": (lambda d: None, ["wine", "linux-hid"], "unclassified import third_party/linux-hid/"),
+            "absent import": (lambda d: d["vendored"].update(
+                {"linux-hid": {"licence": "GPL-2.0", "shipped": "no", "reason": "x"}}), ["wine"], "absent import"),
+            "not in source zip": (lambda d: d["vendored"].update(
+                {"linux-hid": {"licence": "GPL-2.0", "shipped": "binary", "source": "CIUKIOS.TXZ",
+                               "notices": ["third_party/wine/COPYING.LIB"]}}), ["wine", "linux-hid"],
+                "third_party/linux-hid/ is not in CIUKIOS.TXZ"),
+            "archive not on CD": (lambda d: d["external"]["wine-10.0"].update(source="WINE90.TXZ"), None,
+                                  "WINE90.TXZ is not on the Setup CD"),
+            "wrong pin": (lambda d: d["external"]["wine-10.0"].update(pin="config/other.json"), None,
+                          "is not the CD's pinned copy"),
+            "notice not installed": (lambda d: d["vendored"]["wine"].update(notices=["third_party/wine/patches/0001.patch"]),
+                                     None, "notice third_party/wine/patches/0001.patch is not installed"),
+            "notice absent": (lambda d: d["vendored"]["wine"].update(notices=["third_party/wine/NOPE"]), None,
+                              "absent at the source commit"),
+            "installed notice": (lambda d: d["external"]["wine-10.0"].update(installed_notices=["/system/licenses/none.txt"]),
+                                 None, "installed notice /system/licenses/none.txt is absent"),
+            "no notices": (lambda d: d["vendored"]["wine"].update(notices=[]), None, "shipped without notices"),
+            "no source": (lambda d: d["vendored"]["wine"].update(source=None), None, "without a corresponding-source archive"),
+            "vendored outside zip": (lambda d: d["vendored"]["wine"].update(source="WINE100.TXZ"), None,
+                                     "vendored source must be in CIUKIOS.TXZ"),
+            "no reason": (lambda d: d["vendored"]["wine"].update(shipped="no", reason=""), None, "without a reason"),
+            "bad disposition": (lambda d: d["vendored"]["wine"].update(shipped="maybe"), None, "unknown disposition"),
+            "unclassified download": (lambda d: d["downloads"].pop("dos-titles"), None,
+                                      "unclassified build input build/downloads/dos-titles"),
+            "mismatched download": (lambda d: d["downloads"].update({"dos-titles": {"external": ["wine-10.0"]}}), None,
+                                    "mismatched external row wine-10.0"),
+        }
+        for label, (change, imports, message) in cases.items():
+            with self.subTest(case=label):
+                self.inventory(change)
+                self.imports = imports or list(stable.FIXTURE_IMPORTS)
+                info = self.audit()
+                self.assertTrue(any(message in f for f in info["findings"]), info["findings"])
+        self.inventory(lambda d: None)
+        self.imports = list(stable.FIXTURE_IMPORTS)
+        self.assertEqual(self.audit()["findings"], [])
+
+    def test_findings_refuse_the_dry_run_after_printing_the_manifest(self):
+        self.inventory(lambda d: d["vendored"]["wine"].update(source="NOPE.ZIP"))
+        with io.StringIO() as output, redirect_stdout(output):
+            with self.assertRaisesRegex(release.Refusal, "1 release finding.*NOPE.ZIP"):
+                release.release(self.root, VERSION, None, True)
+            printed = output.getvalue()
+        self.assertIn('"artifact_manifest"', printed)
+        self.assertIn("NOPE.ZIP is not on the Setup CD", printed)
+
+    def test_missing_or_invalid_inventory_and_readme(self):
+        del self.blobs_now[release.RELEASE_SOURCES]
+        with self.assertRaisesRegex(release.Refusal, "release-sources.json"):
+            self.audit()
+        self.blobs_now[release.RELEASE_SOURCES] = json.dumps({"schema_version": 2}).encode()
+        with self.assertRaisesRegex(release.Refusal, "schema"):
+            self.audit()
+        self.inventory(lambda d: d.update(private_roots=["../outside"]))
+        with self.assertRaisesRegex(release.Refusal, "repository-relative"):
+            self.audit()
+        self.inventory(lambda d: None)
+        del self.blobs_now[release.TESTER_README]
+        self.assertIn(f"missing tester README {release.TESTER_README} at the source commit", self.audit()["findings"])
+
+    def test_distributed_manifests_are_scanned(self):
+        path = self.root / "build/f0/cd-manifest.json"
+        original = path.read_text()
+        self.addCleanup(path.write_text, original)
+        data = json.loads(original)
+        data["host_note"] = "/home/builder/CiukiOS/build/f0"
+        path.write_text(json.dumps(data))
+        info = release.inputs(self.root, VERSION, None)
+        with tempfile.TemporaryDirectory(dir=self.root) as temporary:
+            release.audit_inputs(info, Path(temporary))
+        self.assertIn("build-host home path in distributed manifest: cd-manifest.json", info["findings"])
+
+    def test_workload_private_root_from_inventory(self):
+        workload = self.root / "build/downloads/win32/setup.exe"
+        workload.parent.mkdir(parents=True)
+        data = (self.root / "build/f0/build-manifest.json").read_bytes()[:4096]
+        workload.write_bytes(data)
+        self.addCleanup(lambda: shutil.rmtree(self.root / "build/downloads/win32"))
+        self.inventory(lambda d: (d.update(private_roots=["build/downloads/win32"]),
+                                  d["downloads"].update({"win32": {"shipped": "no", "reason": "private workloads"}})))
+        with tempfile.TemporaryDirectory(dir=self.root) as temporary:
+            copy = Path(temporary) / "copy.bin"
+            copy.write_bytes(data)
+            audit = release.PayloadAudit(self.root, ["build/downloads/win32"], set())
+            with self.assertRaisesRegex(release.Refusal, "private payload content"):
+                audit.file(copy, "Programs/app/copy.bin", Path(temporary))
+        self.assertEqual(self.audit()["findings"], [])   # the media do not carry it
+
+
+class PrivateDataScanTests(unittest.TestCase):
+    def setUp(self):
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=parent, prefix="beta-scan-test-")
+        self.addCleanup(self.temporary.cleanup)
+        self.work = Path(self.temporary.name)
+
+    def write(self, name, data):
+        path = self.work / name.replace("/", "_")
+        path.write_bytes(data)
+        return path
+
+    def test_keys_logs_and_host_paths(self):
+        key = b"x" * 70 + b"\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n"
+        audit = release.PayloadAudit(self.work, [], set())
+        audit.file(self.write("Programs/app/key.txt", key), "Programs/app/key.txt", self.work)
+        audit.file(self.write("System/Logs/BOOT.LOG", b"[boot] owner trial\n"), "System/Logs/BOOT.LOG", self.work)
+        audit.file(self.write("System/Logs/BOOT1.LOG", bytes(4096)), "System/Logs/BOOT1.LOG", self.work)
+        audit.file(self.write("system/VMM.ELF", b"\x7fELF" + b"\0" * 100 + b"/home/builder/src/x.c\0"),
+                   "system/VMM.ELF", self.work)
+        audit.file(self.write("System/Services/dropbear_rsa_host_key", b"k" * 80), "System/Services/dropbear_rsa_host_key", self.work)
+        audit.file(self.write("Documents/putty.txt", b"PuTTY-User-Key-File-3: ssh-ed25519\n"), "Documents/putty.txt", self.work)
+        self.assertEqual(audit.findings, [
+            "private key in installed file: Programs/app/key.txt",
+            "owner log on the media: System/Logs/BOOT.LOG",
+            "build-host home path in installed file: system/VMM.ELF",
+            "private key file name: System/Services/dropbear_rsa_host_key",
+            "private key in installed file: Documents/putty.txt"])
+
+    def test_marker_across_a_block_boundary(self):
+        data = b"a" * (1024 * 1024 - 10) + b"-----BEGIN RSA PRIVATE KEY-----\n"
+        sha, kinds = release.digest_scan(self.write("big.bin", data))
+        self.assertEqual(sha, hashlib.sha256(data).hexdigest())
+        self.assertEqual(kinds, {"private key"})
+
+    def test_nested_archives_label_and_source_exemption(self):
+        archive = self.work / "inner.zip"
+        with zipfile.ZipFile(archive, "w") as stream:
+            stream.writestr("keys/id_rsa", b"-----BEGIN RSA PRIVATE KEY-----\nMIIB\n" + b"z" * 64,
+                            compress_type=zipfile.ZIP_DEFLATED)
+        audit = release.PayloadAudit(self.work, [], set())
+        audit.file(archive, "Programs/app/BUNDLE.ZIP", self.work)
+        self.assertEqual(audit.findings, ["private key in installed file: Programs/app/BUNDLE.ZIP:keys/id_rsa",
+                                          "private key file name: Programs/app/BUNDLE.ZIP:keys/id_rsa"])
+        # Upstream source archives are public: their test keys are not findings.
+        sources = release.PayloadAudit(self.work, [], set())
+        sources.file(archive, "SOURCES/UPSTREAM.ZIP", self.work, scan=False)
+        self.assertEqual(sources.findings, [])
+        self.assertEqual(sources.installed, set())
+
+    def test_pinned_and_allowed_bytes_are_exempt(self):
+        data = b"documentation example /home/user/ path\n" + b"." * 64
+        sha = hashlib.sha256(data).hexdigest()
+        for audit in (release.PayloadAudit(self.work, [], {sha}),
+                      release.PayloadAudit(self.work, [], set(), {sha})):
+            audit.file(self.write("Games/X/HARDWARE.TXT", data), "Games/X/HARDWARE.TXT", self.work)
+            self.assertEqual(audit.findings, [])
+            self.assertIn(sha, audit.installed)
+
+
+class TesterReadmeTests(unittest.TestCase):
+    INFO = {"version": VERSION}
+
+    def readme(self):
+        return (ROOT / release.TESTER_README).read_text(encoding="utf-8")
+
+    def test_repository_readme_passes(self):
+        self.assertEqual(release.check_tester_readme(self.readme(), self.INFO), [])
+        for suffix in release.media_suffixes(self.INFO):
+            self.assertIn(suffix, self.readme())
+
+    def test_refusals(self):
+        text = self.readme()
+        cases = {
+            "placeholder": (text.replace("[REPORT-DESTINATION: the CiukiOS team fills this in]", "the team"),
+                            "[REPORT-DESTINATION] placeholder"),
+            "e-mail": (text.replace("[REPORT-DESTINATION: the CiukiOS team fills this in]", "tester@example.org"),
+                       "e-mail address"),
+            "pc model": (text + "\nTested on a ThinkPad.\n", "specific PC model"),
+            "section": (text.replace("## Collect logs", "## Logs"), "section 'Collect logs'"),
+            "artifact": (text.replace("-vm-appliance.ova", "-vm-appliance"), "does not name -vm-appliance.ova"),
+            "hardware": (text.replace("CMOV", "cmov"), "does not name CMOV"),
+            "collector": (text.replace("CIUKILOG.ZIP", "the archive"), "does not name CIUKILOG.ZIP"),
+        }
+        for label, (changed, message) in cases.items():
+            with self.subTest(case=label):
+                findings = release.check_tester_readme(changed, self.INFO)
+                self.assertTrue(any(message in f for f in findings), findings)
+
+
+class RepositoryInventoryTests(unittest.TestCase):
+    """The tracked inventory against this checkout's tree and CD catalogue."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.inventory = json.loads((ROOT / release.RELEASE_SOURCES).read_text())
+        cls.config = json.loads((ROOT / "config/cd-components.json").read_text())
+        listed = subprocess.run(["git", "ls-files", "-z", "--", "third_party/"], cwd=ROOT,
+                                capture_output=True, check=True).stdout.split(b"\0")
+        cls.imports = sorted({p.decode().split("/")[1] for p in listed if p})
+
+    def test_every_import_is_classified(self):
+        self.assertEqual(sorted(self.inventory["vendored"]), self.imports)
+        for name, row in {**self.inventory["vendored"], **self.inventory["external"]}.items():
+            with self.subTest(row=name):
+                self.assertIn(row["shipped"], release.SHIPPED)
+                if row["shipped"] in ("no", "reference"):
+                    self.assertTrue(row["reason"].strip())
+                else:
+                    self.assertTrue(row.get("notices") or row.get("installed_notices") or row.get("notices_via"))
+                for notice in row.get("notices", []):
+                    self.assertTrue((ROOT / notice).is_file(), notice)
+
+    def test_named_new_imports(self):
+        vendored = self.inventory["vendored"]
+        self.assertEqual(vendored["mesa-21.3.9"]["shipped"], "no")        # host-only Gallium oracle today
+        for name in ("linux-agpgart", "linux-savage-drm", "linux-dri1-drm"):
+            self.assertIn("6.1.100", vendored[name]["licence"])
+            self.assertEqual(vendored[name]["source"], "CIUKIOS.TXZ")
+        for name in [n for n in vendored if n.startswith("xf86-video-")] + ["xorg-server-headers"]:
+            self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
+
+    def test_binary_imports_are_carried_by_the_cd_catalogue(self):
+        includes = self.config["source_tree"]["include"]
+        archives = self.config["archives"]
+        attached = {a for c in self.config["components"] for a in c["archives"]}
+        for name, row in self.inventory["vendored"].items():
+            if row["shipped"] != "binary":
+                continue
+            with self.subTest(row=name):
+                if row["source"] == "CIUKIOS.TXZ":
+                    for path in row.get("paths", [f"third_party/{name}/"]):
+                        self.assertTrue(any(path.startswith(i) for i in includes if i.endswith("/")), path)
+                else:
+                    self.assertIn(row["source"], archives)
+        for name, row in self.inventory["external"].items():
+            with self.subTest(row=name):
+                spec = archives[row["source"]]
+                self.assertEqual((spec["kind"], spec["pin"], spec["key"], spec["file"]),
+                                 ("pinned", row["pin"], row["key"], row["file"]))
+                self.assertIn(row["source"], attached)
+                self.assertTrue(release.build_cd.iso_names_ok(row["source"], False), row["source"])
+                pin = json.loads((ROOT / row["pin"]).read_text())
+                for key in row["key"].split("."):
+                    pin = pin[key]
+                self.assertRegex(pin, r"^[0-9a-f]{64}$")
+                local = ROOT / row["file"]
+                if local.is_file():   # this workstation's pinned download, when present
+                    self.assertEqual(release.digest(local), pin)
+
+    def test_download_mapping_and_private_roots(self):
+        external = self.inventory["external"]
+        for entry, rule in self.inventory["downloads"].items():
+            with self.subTest(entry=entry):
+                if "external" in rule:
+                    for name in rule["external"]:
+                        self.assertTrue(external[name]["file"].startswith("build/downloads/" + entry))
+                else:
+                    self.assertIn(rule["shipped"], release.SHIPPED)
+                    self.assertTrue(rule["reason"].strip())
+        mapped = {n for rule in self.inventory["downloads"].values() for n in rule.get("external", [])}
+        self.assertEqual(mapped, set(external))
+        for private in ("build/downloads/win32", "build/rskt"):
+            self.assertIn(private, self.inventory["private_roots"])
+
+
+if __name__ == "__main__":
+    unittest.main()

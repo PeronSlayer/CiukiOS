@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* fx-deskspin: the layout-1 listing work of the kernel's directory reads
  * (proc/posixpath.c px_getdents_locked, fs/vfs.c FindFirst/FindNext) on the
  * view table of image d6b4284d (38 built-in views + the 65 rows of its

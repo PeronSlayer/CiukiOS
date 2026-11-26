@@ -1,0 +1,85 @@
+{
+  "project": "Linux",
+  "version": "v6.12",
+  "repository": "https://github.com/torvalds/linux",
+  "license": "GPL-2.0-only (r8169), GPL-2.0-or-later (realtek PHY)",
+  "archive": "linux-r8169-v6.12-source.tar.xz",
+  "archive_kind": "Reproducible source subset, not the full kernel.org release tarball; original file bytes unchanged",
+  "publisher_release": {
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.tar.xz",
+    "sha256": "b1a2562be56e42afb3f8489d4c2a7ac472ac23098f1ef1c1e40da601f54625eb",
+    "checksum_source": "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc",
+    "availability": "Not present locally; checksum read from the publisher's online list, shell download blocked by DNS. This is not the subset archive hash."
+  },
+  "files": {
+    "upstream/r8169_main.c": {
+      "path": "drivers/net/ethernet/realtek/r8169_main.c",
+      "git_blob_sha1": "713a89bb21e93b926e65b08819b29dc2f3ebdc9c",
+      "sha256": "c7d8ba27d0266db93d5177388b95a688d825ec7244e674a5fd2f2f10d74a0417"
+    },
+    "upstream/r8169_phy_config.c": {
+      "path": "drivers/net/ethernet/realtek/r8169_phy_config.c",
+      "git_blob_sha1": "cf29b120848269a0ca13a00e45743023239e8316",
+      "sha256": "3462237a279ecaf29fc14d5021d68e6aeb45e0123493e3e9e200c64c1944b84b"
+    },
+    "upstream/r8169.h": {
+      "path": "drivers/net/ethernet/realtek/r8169.h",
+      "git_blob_sha1": "e2db944e6fa8bd4031b12f23116ea11a2b07b75c",
+      "sha256": "0caa32bf62eae054150f858d20d02e0da4b4aff8635e238b306cd6cf42056a2f"
+    },
+    "upstream/r8169_firmware.c": {
+      "path": "drivers/net/ethernet/realtek/r8169_firmware.c",
+      "git_blob_sha1": "ed6e721b15552b91a119c6ec3278138388c3e7d9",
+      "sha256": "95d3ab823a5874495a75a23bba912804eb1c940fe33876d8292ae68582cc87a2"
+    },
+    "upstream/r8169_firmware.h": {
+      "path": "drivers/net/ethernet/realtek/r8169_firmware.h",
+      "git_blob_sha1": "7dc348ed834574391f7c5b11dc42eddb066ead5d",
+      "sha256": "d3ccb59f6f0eefd714d1aa7e7b475b42c4951fcad12c1e241be0037f1955c94a"
+    },
+    "upstream/realtek.c": {
+      "path": "drivers/net/phy/realtek.c",
+      "git_blob_sha1": "166f6a7283731e2d3536214b7cda481d7cc7b9ac",
+      "sha256": "0cb29edc739e7eff9323be96e7fc51f587ff9c767bbd3992d3f7ff9ba9117d79"
+    },
+    "COPYING": {
+      "path": "LICENSES/preferred/GPL-2.0",
+      "git_blob_sha1": "ff0812fd89cc41fc1b1ed6732a621057d30ed2ad",
+      "sha256": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79"
+    },
+    "upstream/r8169_leds.c": {
+      "path": "drivers/net/ethernet/realtek/r8169_leds.c",
+      "git_blob_sha1": "e10bee706bc691b8c32ec2410baa8d4279de69a0",
+      "sha256": "1a28b21e32518dfe0c16b108aa3d9a5df1625952607d12ac1c4b3fd2ff5d9d1f"
+    }
+  },
+  "archive_sha256": "38afd5e86230b9f884d2e7cf59522fa09de29f5d3fb1d4787f0a3a279b4866a6",
+  "historical_adaptation": {
+    "version": "Linux v2.6.20-rc7, r8169 2.2LK",
+    "path": "drivers/net/r8169.c",
+    "git_blob_sha1": "577babd4c9386559001b725e030f9b56b878a894",
+    "url": "https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/refs/tags/v2.6.20-rc7/drivers/net/r8169.c",
+    "coverage": "MAC 01 no-vendor-batch/PCIMulRW-without-PLL and TBI reset/negotiation/link behavior, adapted in net_r8169.c",
+    "availability": "Original source and license fetched through the GitHub blob/contents API, verified by Git blob SHA-1 and SHA-256; preserved locally in a separate historical subset archive. The v6.12 source/archive is unchanged.",
+    "archive": "linux-r8169-v2.6.20-rc7-source.tar.xz",
+    "archive_kind": "Reproducible historical source subset; original file bytes unchanged; not the full Linux release.",
+    "archive_sha256": "c627e82aa3e142e9b9d44b57f02befacd0fd227aeb1082f74cac580e58d262da",
+    "files": {
+      "historical/COPYING": {
+        "path": "COPYING",
+        "git_blob_sha1": "ca442d313d86dc67e0a2e5d584b465bd382cbf5c",
+        "sha256": "af8067302947c01fd9eee72befa54c7e3ef8a48fecde7fd71277f2290b2bf0f7"
+      },
+      "historical/r8169-v2.6.20-rc7.c": {
+        "path": "drivers/net/r8169.c",
+        "git_blob_sha1": "577babd4c9386559001b725e030f9b56b878a894",
+        "sha256": "61b0553b4f89d5b1ef2a1cfe36a1231dc2017e3d2efddb87feaecb156517788c"
+      }
+    },
+    "license": "GPL-2.0-only; see historical/COPYING and MODULE_LICENSE(\"GPL\") in the original source.",
+    "retrieval_urls": [
+      "https://api.github.com/repos/torvalds/linux/git/blobs/577babd4c9386559001b725e030f9b56b878a894",
+      "https://github.com/torvalds/linux/blob/v2.6.20-rc7/COPYING"
+    ]
+  }
+}

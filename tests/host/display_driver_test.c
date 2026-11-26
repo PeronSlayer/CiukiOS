@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Integrated production registry/fbdev/swdib with a recording adapter.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_DRIVER_FIXTURE_REAL
@@ -43,7 +44,10 @@ static bool native_cursor;
 static int (*pause_fn)(void *);
 static void *pause_ctx;
 unsigned pci_count(void) { return gpu_count; }
-const struct pci_func *pci_get(unsigned i) { return i<gpu_count ? &gpu : NULL; }
+/* fx-kmod: a second display function (a subordinate die) when gpu_sub_used. */
+static struct pci_func gpu_sub;
+static bool gpu_sub_used;
+const struct pci_func *pci_get(unsigned i) { return i==1 && gpu_sub_used ? &gpu_sub : i<gpu_count ? &gpu : NULL; }
 static bool fake_probe(const struct pci_func *p) { CHECK(!locks && p==&gpu); probes++; return !refuse_probe; }
 static bool fake_eligible(const struct fb_device *d) { CHECK(!locks && d==&device); eligible_calls++; return true; }
 static unsigned fake_caps(void *ctx) { (void)ctx; return quarantined ? 0 : native_cursor ? 3 : 1; }
@@ -140,7 +144,7 @@ const struct display_driver s3savage_driver={
 };
 int display_attempt_prepare(struct vfs *vfs,const struct display_driver *d,const struct pci_func *p,bool recovered_2d,bool *retained)
 { (void)recovered_2d;
-    CHECK(!locks && !vfs && d==&s3savage_driver && p==&gpu && retained);
+    CHECK(!locks && !vfs && (d==&s3savage_driver || display_driver_is_stub(d)) && p==&gpu && retained);
     attempt_prepares++; *retained=attempt_retained_fixture; return attempt_status_fixture;
 }
 void grants_display_yield(void)

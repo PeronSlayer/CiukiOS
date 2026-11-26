@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 #include <w32/ntdll.h>
@@ -27,6 +28,17 @@ _Thread_local struct w32_teb *w32_model_teb;
 static _Thread_local DWORD error;
 static atomic_int events, fail_event;
 static int detaching;
+static atomic_int kill_wait, kill_signal;
+static DWORD killer_tid;
+static DWORD victim_tid;
+static void **victim_key;
+static atomic_int records, fail_record;
+void k32_condition_thread_cleanup(DWORD);
+void *k32_alloc(DWORD n) {
+  if (atomic_exchange(&fail_record, 0)) return 0;
+  void *p = calloc(1, n); if (p) atomic_fetch_add(&records, 1); return p;
+}
+void k32_free(void *p, DWORD n) { (void)n; free(p); atomic_fetch_sub(&records, 1); }
 DWORD W32API GetCurrentThreadId(void) { return (DWORD)syscall(SYS_gettid); }
 DWORD W32API GetLastError(void) { return error; }
 void W32API SetLastError(DWORD e) { error = e; }
@@ -60,9 +72,17 @@ BOOL W32API SetEvent(HANDLE h) {
   struct event *e = h;
   assert(!pthread_mutex_lock(&e->lock));
   e->set = 1; assert(!pthread_cond_signal(&e->cond));
-  assert(!pthread_mutex_unlock(&e->lock)); return 1;
+  assert(!pthread_mutex_unlock(&e->lock));
+  /* Terminated inside wake(): the event is signalled, the queue lock held. */
+  if (atomic_exchange(&kill_signal, 0)) pthread_exit(0);
+  return 1;
 }
 DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
+  int dying = atomic_load(&kill_wait);
+  if (dying) {
+    if (dying == 2) WakeConditionVariable(victim_key);
+    pthread_exit(0); /* native termination: no unwinding of the SDK waiter */
+  }
   struct event *e = h;
   struct timespec until; assert(!clock_gettime(CLOCK_REALTIME, &until));
   until.tv_sec += ms / 1000;
@@ -106,6 +126,52 @@ static void wait_for(unsigned n) {
     sched_yield();
   }
 }
+static void *victim(void *arg) {
+  void *local_cv = 0;
+  victim_key = arg ? &local_cv : &cv;
+  victim_tid = GetCurrentThreadId();
+  assert(!RtlEnterCriticalSection(&cs));
+  SleepConditionVariableCS(victim_key, &cs, 0xffffffffu);
+  abort();
+}
+static void *killer(void *arg) {
+  (void)arg;
+  killer_tid = GetCurrentThreadId();
+  atomic_store(&kill_signal, 1);
+  WakeConditionVariable(&cv);
+  abort();
+}
+static void test_terminated_wait(void) {
+  enum { STACK = 1024 * 1024 };
+  for (int state = 1; state <= 2; state++) for (unsigned local = 0; local < 2; local++) {
+    void *stack = mmap(0, STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(stack != MAP_FAILED);
+    pthread_attr_t attr; pthread_t t;
+    assert(!pthread_attr_init(&attr) && !pthread_attr_setstack(&attr, stack, STACK));
+    atomic_store(&kill_wait, state);
+    assert(!pthread_create(&t, &attr, victim, (void *)(uintptr_t)local));
+    assert(!pthread_join(t, 0) && !pthread_attr_destroy(&attr));
+    atomic_store(&kill_wait, 0);
+    assert(!mprotect(stack, STACK, PROT_NONE));
+    k32_condition_thread_cleanup(victim_tid);
+    k32_condition_thread_cleanup(victim_tid); /* idempotent, including after wake */
+    WakeConditionVariable(&cv); WakeAllConditionVariable(&cv);
+    assert(!cv && !atomic_load(&events) && !atomic_load(&records));
+    assert(!munmap(stack, STACK));
+  }
+  /* A waker stopped while it holds the queue lock: its cleanup releases the
+   * lock, so neither TerminateThread's cleanup nor the woken waiter spins. */
+  pthread_t w, k;
+  assert(!pthread_create(&w, 0, worker, (void *)1));
+  wait_for(1);
+  assert(!pthread_create(&k, 0, killer, 0) && !pthread_join(k, 0));
+  k32_condition_thread_cleanup(killer_tid);
+  assert(!pthread_join(w, 0) && atomic_load(&done) == 1);
+  atomic_store(&done, 0);
+  assert(!cv && !atomic_load(&events) && !atomic_load(&records));
+  puts("PASS fx-cxstackrec condition: terminated wait and post-wake, revoked stacks and local CV, "
+       "waker stopped holding the queue lock, no records/events left");
+}
 int main(void) {
   alarm(30);
   assert(!RtlInitializeCriticalSection(&cs)); InitializeConditionVariable(&cv);
@@ -114,6 +180,8 @@ int main(void) {
   assert(!SleepConditionVariableCS(&cv, &cs, 0) && GetLastError() == 87);
   assert(!RtlEnterCriticalSection(&cs) && RtlIsCriticalSectionLockedByThread(&cs));
   assert(!SleepConditionVariableCS(&cv, &cs, 0) && GetLastError() == 1460 && !cv);
+  atomic_store(&fail_record, 1);
+  assert(!SleepConditionVariableCS(&cv, &cs, 100) && GetLastError() == 8 && !cv);
   atomic_store(&fail_event, 1);
   assert(!SleepConditionVariableCS(&cv, &cs, 100) && GetLastError() == 8 && !cv);
   assert(RtlIsCriticalSectionLockedByThread(&cs));
@@ -126,6 +194,7 @@ int main(void) {
   assert(RtlIsCriticalSectionLockedByThread(&cs) && !atomic_load(&events));
   cv = 0; detaching = 0;
   assert(!RtlLeaveCriticalSection(&cs));
+  test_terminated_wait();
   pthread_t threads[8];
   for (unsigned i = 0; i < 8; i++) assert(!pthread_create(&threads[i], 0, worker, (void *)1));
   wait_for(8);
@@ -141,6 +210,6 @@ int main(void) {
   for (unsigned i = 0; i < 8; i++) assert(!pthread_create(&threads[i], 0, worker, (void *)100));
   while (atomic_load(&done) < 8) { WakeAllConditionVariable(&cv); sched_yield(); }
   for (unsigned i = 0; i < 8; i++) assert(!pthread_join(threads[i], 0));
-  assert(!cv && !atomic_load(&events) && !RtlDeleteCriticalSection(&cs));
+  assert(!cv && !atomic_load(&events) && !atomic_load(&records) && !RtlDeleteCriticalSection(&cs));
   puts("PASS D3D condition variables: wake-one/all, no lost wake, timeout races, lock ownership, no leaked events");
 }

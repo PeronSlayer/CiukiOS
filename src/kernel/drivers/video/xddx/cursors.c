@@ -1,6 +1,5 @@
 /* CRTC cursor algorithms from pinned xorg-server, native retained uploads.
  * No X input devices or X cursor resource registry. SPDX-License-Identifier: MIT */
-#define ARGB_CURSOR 1
 #include "xddx.h"
 #include "randrstr.h"
 #include "xf86Crtc.h"
@@ -14,7 +13,7 @@ struct xddx_native_cursor {
     int x, y, bg, fg;
     unsigned width, height;
     CARD8 mono[1024];
-    CARD32 argb[64 * 64];
+    CARD32 *argb; /* allocated only when registering ARGB uploads */
 };
 static struct xddx_native_cursor *find_cursor(ScrnInfoPtr scrn)
 {
@@ -50,6 +49,16 @@ static void xf86_set_cursor_colors(ScrnInfoPtr, int, int);
 static void xf86_set_cursor_position(ScrnInfoPtr, int, int);
 static void xf86_load_cursor_image(ScrnInfoPtr, unsigned char *);
 static void xf86_load_cursor_argb(ScrnInfoPtr, CursorPtr);
+static unsigned long xddx_cursor_scratch_bytes(ScrnInfoPtr scrn, int width, int height, int flags)
+{
+    xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);
+    Bool needs_argb = !!(flags & HARDWARE_CURSOR_ARGB);
+    for (int c = 0; c < cfg->num_crtc; c++)
+        if (!cfg->crtc[c]->funcs->load_cursor_image) needs_argb = TRUE;
+    /* The native boundary rejects rotation/transforms. Pure mono heads
+     * consume two bits per pixel; conversion/ARGB heads need four bytes. */
+    return needs_argb ? (unsigned long)width * height * 4 : (unsigned long)width * height / 4;
+}
 #include "gen/xf86Cursors.c.inc"
 
 static void xf86_set_cursor_colors(ScrnInfoPtr scrn, int bg, int fg)
@@ -79,7 +88,7 @@ static void xf86_load_cursor_image(ScrnInfoPtr scrn, unsigned char *image)
 static void xf86_load_cursor_argb(ScrnInfoPtr scrn, CursorPtr cursor)
 {
     struct xddx_native_cursor *s = find_cursor(scrn);
-    if (!s || !cursor || !cursor->bits || !cursor->bits->argb || !cursor_ready(scrn, TRUE)) return;
+    if (!s || !s->argb || !cursor || !cursor->bits || !cursor->bits->argb || !cursor_ready(scrn, TRUE)) return;
     unsigned w = cursor->bits->width, h = cursor->bits->height;
     if (!w || !h || w > 64 || h > 64) return;
     memmove(s->argb, cursor->bits->argb, w * h * sizeof(CARD32));
@@ -131,6 +140,7 @@ void xddx_cursors_detach(ScrnInfoPtr scrn)
     if (screen && screen->cursor == cfg->cursor_info) screen->cursor = NULL;
     xfree(cfg->cursor_image); xfree(cfg->cursor_info);
     cfg->cursor_image = NULL; cfg->cursor_info = NULL; cfg->cursor = NULL;
+    xfree(s->argb);
     xfree(s);
 }
 void xddx_cursors_release(unsigned long owner)
@@ -156,6 +166,10 @@ Bool xf86_cursors_init(ScreenPtr screen, int width, int height, int flags)
     if (cfg->cursor_info || cfg->cursor_image) return FALSE;
     struct xddx_native_cursor *s = xcalloc(1, sizeof(*s));
     if (!s) return FALSE;
+    if (flags & HARDWARE_CURSOR_ARGB) {
+        s->argb = xalloc(64 * 64 * sizeof(*s->argb));
+        if (!s->argb) { xfree(s); return FALSE; }
+    }
     s->scrn = scrn; s->owner = xddx_current->alloc_owner;
     s->next = xddx_current->crtc_cursors; xddx_current->crtc_cursors = s;
     cfg->cursor_fg = 0xffffffff; cfg->cursor_bg = 0xff000000;

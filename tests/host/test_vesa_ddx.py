@@ -56,11 +56,13 @@ class VesaDdxTests(unittest.TestCase):
             documented |= set(re.findall(r'^\| ([A-Z]\d+) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
         applied.discard('none')
         self.assertEqual(applied, documented)
-        self.assertEqual(applied, {'I1', 'V1', 'V2', 'V3', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'M1', 'M2'} |
-                         {f'R{i}' for i in range(1, 10)} | {f'D{i}' for i in range(1, 14)} | {f'U{i}' for i in range(5)} | {f'C{i}' for i in range(1, 12)} |
-                         {f'E{i}' for i in range(1, 7)} | {'G1', 'G2'} | {f'N{i}' for i in range(1, 29)} |
-                         {f'T{i}' for i in range(1, 9)} | {f'S{i}' for i in range(1, 37)} |
-                         {'L1', 'L2'} | {f'H{i}' for i in range(1, 24)} | {f'J{i}' for i in range(1, 40)} | {f'W{i}' for i in range(1, 7)} | {f'O{i}' for i in (1, 3, 4, 5, 6, 7, 8)})
+        self.assertEqual(applied, {'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'E1', 'E10', 'E11', 'E2',
+                          'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'H1', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16',
+                          'H24', 'H17', 'H18', 'H19', 'H2', 'H20', 'H22', 'H23', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'I1',
+                          'I2', 'I3', 'I4', 'I5', 'I6', 'L1', 'L2', 'M1', 'M2', 'O1', 'O3', 'O4', 'O5', 'O6', 'O7', 'O8',
+                          'P1', 'Q1', 'Q10', 'Q11', 'Q12', 'Q13', 'Q14', 'Q15', 'Q16', 'Q17', 'Q18', 'Q19', 'Q2', 'Q20',
+                          'Q21', 'Q22', 'Q23', 'Q24', 'Q25', 'Q26', 'Q27', 'Q28', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9',
+                          'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'U0', 'V1', 'V2', 'V3', 'W3', 'W4', 'W5', 'W6'})
 
     def test_driver_model(self):
         with self.folder() as temp:

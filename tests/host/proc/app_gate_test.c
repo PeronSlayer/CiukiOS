@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 #include <ciuki/kheap_limits.h>
 #ifdef APP_GATE_KHEAP_LEDGER_TEST
 #include <stdio.h>

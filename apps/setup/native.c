@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -96,25 +97,66 @@ static int write_file(void *ctx,const char *dos,const char *buf,size_t n)
     int fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0600);if(fd<0)return -errno;
     r=write_all(fd,buf,n);if(!r&&!usb(dos))r=-ENXIO;if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;return r;
 }
-static int make_dir(void *ctx,const char *dos)
+/* fx-testerlogs round 2: write a temporary beside the target, then one
+ * rename over it (FAT_TX_RENAME_REPLACE on the USB FAT volume). */
+/* fx-testerlogs round 4: what an interrupted publication left in `folder`:
+ * CIUKxxxx.TMP temporaries (four hex digits) and an empty CIUKILOG.ZIP,
+ * older than 15 minutes or dated more than a day ahead (a reset clock). A
+ * publication still writing its own is not touched; nothing else is. */
+static void remove_stale(const char *folder)
+{
+    DIR *d=opendir(folder[0]?folder:"/");if(!d)return;
+    struct dirent *e;time_t now=time(NULL);
+    while((e=readdir(d))){
+        const char *n=e->d_name;size_t k=strlen(n);
+        int temporary=k==12&&!strncasecmp(n,"CIUK",4)&&!strcasecmp(n+8,".TMP");
+        for(size_t i=4;temporary&&i<8;i++)if(!((n[i]>='0'&&n[i]<='9')||(n[i]>='A'&&n[i]<='F')||(n[i]>='a'&&n[i]<='f')))temporary=0;
+        int claim=!strcasecmp(n,"CIUKILOG.ZIP");
+        if(!temporary&&!claim)continue;
+        char p[600];struct stat st;
+        if(snprintf(p,sizeof(p),"%s/%s",folder,n)>=(int)sizeof(p)||stat(p,&st)||!S_ISREG(st.st_mode))continue;
+        if(claim&&st.st_size)continue;
+        long long age=(long long)(now-st.st_mtime);
+        if(age<900&&age>-86400)continue;
+        (void)unlink(p);
+    }
+    closedir(d);
+}
+#define PUBLISH_CHUNK (64u*1024u)
+static int publish_file(void *ctx,const char *dos,const char *buf,size_t n,const struct st_write_progress *progress)
+{
+    (void)ctx;if(!usb(dos))return -EROFS;
+    char name[512],temporary[512+16];int r=path(name,sizeof(name),dos);if(r)return r;
+    const char *slash=strrchr(name,'/');size_t folder=slash?(size_t)(slash-name):0;
+    {char where[512];snprintf(where,sizeof(where),"%.*s",(int)folder,name);remove_stale(where);}
+    int fd=-1;static unsigned serial;
+    for(unsigned attempt=0;attempt<64&&fd<0;attempt++){
+        unsigned v=((unsigned)getpid()*2654435761u^(unsigned)time(NULL)^(++serial*40503u))&0xffffu;
+        snprintf(temporary,sizeof(temporary),"%.*s/CIUK%04X.TMP",(int)folder,name,v);
+        fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL,0600);
+        if(fd<0&&errno!=EEXIST)return -errno;
+    }
+    if(fd<0)return -EEXIST;
+    /* Chunks: progress after each, Cancel between them (review 3 finding 11). */
+    for(size_t at=0;!r&&at<n;){
+        size_t take=n-at<PUBLISH_CHUNK?n-at:PUBLISH_CHUNK;
+        r=write_all(fd,buf+at,take);at+=take;
+        if(!r&&!usb(dos))r=-ENXIO;
+        if(!r&&progress&&progress->step)progress->step(progress->ctx,at,n);
+        if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
+    }
+    if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;
+    if(!r&&!usb(dos))r=-ENXIO;
+    if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
+    if(!r&&rename(temporary,name))r=-errno;
+    if(r)(void)unlink(temporary);
+    return r;
+}
+static int read_sectors(void *ctx,unsigned disk,uint64_t lba,uint32_t count,void *buf)
 {
     (void)ctx;
-    if(!usb(dos))return -EROFS;
-    char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
-    return mkdir(name,0700)?-errno:0;
-}
-static int copy_file(void *ctx,const char *from,const char *to,char *buffer,size_t cap)
-{
-    (void)ctx;if(!usb(to))return -EROFS;
-    char source[512],dest[512];int r=path(source,sizeof(source),from);if(r)return r;r=path(dest,sizeof(dest),to);if(r)return r;
-    int in=open(source,O_RDONLY);if(in<0)return -errno;
-    int out=open(dest,O_WRONLY|O_CREAT|O_TRUNC,0600);if(out<0){r=-errno;close(in);return r;}
-    for(;;){ssize_t n=read(in,buffer,cap);if(n<0&&errno==EINTR)continue;if(n<=0){if(n<0)r=-errno;break;}
-        if(!usb(to)){r=-ENXIO;break;}
-        r=write_all(out,buffer,(size_t)n);if(r)break;}
-    if(!r&&!usb(to))r=-ENXIO;
-    if(!r&&fsync(out))r=-errno;
-    if(close(out)&&!r)r=-errno;if(close(in)&&!r)r=-errno;return r;
+    if(disk_read_raw(disk,lba,count,buf)){const struct disk_error_info *e=disk_last_error();return e&&e->err?-e->err:-EIO;}
+    return 0;
 }
 static int list_dir(void *ctx,const char *dos,char (*names)[64],unsigned cap)
 {
@@ -313,7 +355,7 @@ int st_native_open(struct st_host *h,int display_fd,int input_fd)
     if(r||length!=sizeof(N.portrait)){st_native_close();return r?r:-EINVAL;}
     *h=(struct st_host){.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
         .devices=devices,.memory=memory,.display=display,.framebuffer=framebuffer,.network=network,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=catalogue,.release=release,
-        .read_file=read_file,.write_file=write_file,.copy_file=copy_file,.make_dir=make_dir,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
+        .read_file=read_file,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
         .entropy=entropy,.repair_io=repair_io,.native_path=native_path,.rtc_offset=rtc_offset};
     return 0;
 }

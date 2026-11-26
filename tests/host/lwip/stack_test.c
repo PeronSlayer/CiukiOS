@@ -792,7 +792,7 @@ int main(int argc,char **argv)
     }
     concurrent_poll_tests();
     raw_tests();refusal_tests();limits_tests();mixed_tests();udp_tests();tcp_tests();lifecycle_tests();
-    preparation_races();queue_races();connect_error_race();shutdown_close_tests();
+    preparation_races();queue_races();nonblocking_timeouts();connect_error_race();shutdown_close_tests();
     cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();ipx_socket_tests();CHECK(!live_pins);
     extern unsigned cu_arch_bytes(void),cu_socket_bytes(void),cu_socket_object_bytes(void),cu_request_bytes(void);
     printf("MEASURE host pbuf=%zu tcp_pcb=%zu udp_pcb=%zu netconn=%zu socket=%u mbox=%u arch=%u socket_metadata=%u request=%u\n",

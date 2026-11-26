@@ -5,25 +5,40 @@
 #ifndef CIUKI_XDDX_H
 #define CIUKI_XDDX_H
 #include "xf86.h"
+#include "xf86DDC.h"
 #include "xf86_OSproc.h"
 #include "xf86Cursor.h"
 #include "xf86cmap.h"
 #include "xf86xv.h"
 #include "xaa.h"
+#include "exa.h"
 #include "dgaproc.h"
 #include "vgaHW.h"
 #include "xddx_port.h"
-#include "xddx_io.h"
+#include "exa.h"
 
 /* Engine waits: the "0.5 secs" X.Org drivers give their MAXLOOP constants. */
-#define XDDX_SCRN_PRIVATES 32
+#define XDDX_SCRN_PRIVATES 8 /* xf86ConfigPciEntity's unified native allocation */
 #define XDDX_ENGINE_BUDGET_US 500000u
 /* Two 50 Hz frames. Upstream bounds each retrace wait by 1,000,000 register
  * reads and then continues; the port bounds the same wait by time. */
 #define XDDX_RETRACE_BUDGET_US 40000u
 
+#define XDDX_AGP_ALLOCATIONS 16u
+struct xddx_agp_allocation {
+    bool live, bound;
+    int key;
+    uint32_t bytes, offset;
+};
 struct xddx_screen {
+    struct xddx_pixmap_node *pixmaps;
+    AgpInfo agp_info;
+    struct xddx_agp_allocation agp[XDDX_AGP_ALLOCATIONS];
     bool used, preinit, open; /* open: between ScreenInit and CloseScreen */
+    /* A failed ScreenInit held until teardown is safe: the checked profile
+     * retains the saved state (fx-ddxriva), a port without its owner's stop
+     * proof retains everything (fx-ddxintel). */
+    bool failed_start;
     struct xddx_layout layout;
     ScrnInfoPtr scrn;
     ScreenRec screen;
@@ -33,11 +48,12 @@ struct xddx_screen {
     DispRec display;
     GDevRec device;
     int entity;
+    DevUnion entity_private[16];
     DisplayModePtr pool; /* default modes, the monitor's list */
     XAAInfoRecPtr xaa;
+    ExaDriverPtr exa;
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
-    bool fb_access_disabled;
     xf86LoadPaletteProc *load_palette;
     int palette_bits, palette_colors;
     DGAFunctionPtr dga;
@@ -45,8 +61,16 @@ struct xddx_screen {
     int dga_count;
     int adaptor_count;
     BoxRec offscreen;
+    struct xddx_linear *linears;
+    int linear_start, linear_end;
     unsigned char *cursor_bits;
     unsigned long last_use;
+    /* fx-svga round 2 (appended; the record is zero-filled, never
+     * initialised positionally): ShadowFBInit2's damage callbacks, and the
+     * cursor record the server role shows the driver's UseHWCursor
+     * (xddx_cursor_use; a CursorRec and its CursorBits on the server heap). */
+    void (*shadow_pre)(ScrnInfoPtr, int, BoxPtr), (*shadow_post)(ScrnInfoPtr, int, BoxPtr);
+    void *cursor_record;
 };
 /* A status register a driver polls in a wait loop, and the value that ends
  * the loop. engine: past the budget the wait latches a fault; otherwise (a
@@ -76,37 +100,144 @@ struct xddx_driver {
      * server then skips its own colormap install and screen-saver unblank
      * after ScreenInit/EnterVT, which only a programmed mode needs. */
     bool (*scanout_kept)(void);
+    /* Optional (fx-xddxinteg round 5, appended): the port's server hooks
+     * (struct xddx_hooks). NULL: every hook has its default. The ports'
+     * positional initialisers name it (NULL for none): their strict host
+     * builds use -Wmissing-field-initializers. */
+    const struct xddx_hooks *hooks;
 };
-/* Link-time hooks of a driver port (fx-gap61 tdfxddx). xserver.c holds weak
- * defaults; a port that needs one defines it in its own port source, inside
- * its own combined object (build.py), so no other port and no positional
- * initialiser of the records above changes.
+/* The port hooks of one X server shared by every DDX port (fx-xddxinteg
+ * round 5). The kernel links ONE xddx server and every native DDX port
+ * against it (xddx/build.py link_ports), as one Xorg server process loads
+ * several driver modules; a hook is therefore registered per port in its
+ * descriptor, never defined as a global function (that would replace the
+ * hook of every port: link_ports refuses a port object that defines a
+ * server symbol). The server's functions below keep their names and
+ * defaults and dispatch to the hook of the port running the server
+ * (xddx_current->driver->hooks); a NULL member keeps the default. They are
+ * still weak, for the host harnesses (tests/host/xddx_*_test.c) that model
+ * a server without a port descriptor and replace one at link time.
+ * Members (default in parentheses):
+ *   driver_i2c, driver_ddc  opt-in to the shared I2C / DDC modules (false);
+ *   driver_vbe_ddc          opt-in to the DDC-only VBE broker (false);
+ *   driver_timeout_proof    no engine resync after a timeout (false);
+ *   driver_halt_on_fault, wait_preserve_write, mapping_kind,
+ *   driver_vram_kb, screen_dispose, wait_answer, driver_modules,
+ *   wait_port, wait_keep, display_modes, individual_modes, indexed_wait,
+ *   writes_allowed, driver_abort_start, release_ready, supported_3d (xddx_3d_supported),
+ *   resume_2d: the functions of the same xddx_ name described below. */
+struct xddx_hooks {
+    bool (*driver_i2c)(void);
+    bool (*driver_ddc)(void);
+    bool (*driver_vbe_ddc)(void);
+    bool (*driver_timeout_proof)(void);
+    bool (*driver_halt_on_fault)(void);
+    bool (*wait_preserve_write)(unsigned long, unsigned);
+    int (*mapping_kind)(uint64_t base, unsigned flags);
+    unsigned (*driver_vram_kb)(void);
+    void (*screen_dispose)(ScrnInfoPtr);
+    uint32_t (*wait_answer)(const struct xddx_wait *);
+    const char *const *(*driver_modules)(void);
+    const struct xddx_wait *(*wait_port)(unsigned long port, unsigned width);
+    bool (*wait_keep)(unsigned long port, unsigned width, uint32_t value);
+    char **(*display_modes)(const struct xddx_layout *, const struct xddx_mode *);
+    bool (*individual_modes)(void);
+    const struct xddx_wait *(*indexed_wait)(unsigned long port, unsigned width);
+    bool (*writes_allowed)(void);
+    int (*driver_abort_start)(ScrnInfoPtr);
+    bool (*release_ready)(ScrnInfoPtr);
+    bool (*supported_3d)(void);
+    int (*resume_2d)(ScrnInfoPtr);
+};
+/* The running port's hook `member`, or NULL (no server run, no hooks, or
+ * the default). */
+#define XDDX_HOOK(member) \
+    (xddx_current && xddx_current->driver && xddx_current->driver->hooks ? \
+     xddx_current->driver->hooks->member : NULL)
+/* Server hooks of a driver port (fx-gap61 tdfxddx; registered per port in
+ * struct xddx_hooks since fx-xddxinteg round 5, see above).
  *   xddx_wait_answer   the value that ends an expired wait (default: done);
  *                      xf86-video-tdfx's command FIFO read pointer must equal
  *                      the driver's write pointer for TDFXMakeSpace;
+ *   xddx_release_ready refusal retains mappings/backing before VT restore,
+ *                      CloseScreen or failed-start cleanup (default: true);
+ *   xddx_driver_vbe_ddc    opt-in to the VBE DDC-only broker service (false);
  *   xddx_driver_modules NULL-terminated names of further registration-only
  *                      server modules xf86LoadSubModule reports present
- *                      (xf86-video-tdfx fails PreInit without "ddc"). */
+ *                      (xf86-video-tdfx fails PreInit without "ddc");
+ *   xddx_wait_port     (fx-svga round 2) the wait a read of `port` belongs to
+ *                      when the static table has no entry for it: drivers
+ *                      whose status register sits behind an index/value port
+ *                      pair at a BAR-relative address (xf86-video-vmware
+ *                      vmwareWaitForFB: SVGA_REG_BUSY through the value port);
+ *   xddx_wait_keep     (fx-svga round 2) true when a port write is the index
+ *                      select of the wait in progress and therefore does not
+ *                      end it (the same driver's outl(indexReg, SVGA_REG_BUSY)
+ *                      before every inl(valueReg));
+ *   xddx_display_modes (fx-svga round 2) the Display subsection's Modes line
+ *                      of the server run that is about to PreInit `layout`
+ *                      for `mode` (NULL-terminated names, NULL: none, the
+ *                      default). xf86ValidateModes puts named modes first, as
+ *                      hw/xfree86/common/xf86Mode.c:1463-1475 does. */
+bool xddx_driver_halt_on_fault(void);
+bool xddx_wait_preserve_write(unsigned long, unsigned);
+int xddx_mapping_kind(uint64_t base, unsigned flags);
+unsigned xddx_driver_vram_kb(void);
+void xddx_screen_dispose(ScrnInfoPtr);
 uint32_t xddx_wait_answer(const struct xddx_wait *);
 const char *const *xddx_driver_modules(void);
-const char *const *xddx_server_modules(void);
+const struct xddx_wait *xddx_wait_port(unsigned long port, unsigned width);
+bool xddx_wait_keep(unsigned long port, unsigned width, uint32_t value);
+char **xddx_display_modes(const struct xddx_layout *, const struct xddx_mode *);
+/* A driver that deletes/replaces server modes needs separately freeable
+ * nodes/names. Older ports keep their compact contiguous default pools. */
+bool xddx_individual_modes(void);
+/* Optional indexed status decoding. Called before the ordinary wait table;
+ * no register writes and no recursion into supervised accesses. */
+const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width);
+bool xddx_writes_allowed(void);
+/* Failed checked ScreenInit has no installed CloseScreen wrapper. Restore
+ * through the original driver's idle/LeaveVT hooks before disposing it. */
+int xddx_driver_abort_start(ScrnInfoPtr);
+/* fx-ddxintel: after an engine timeout, release (close/leave/destroy)
+ * waits for xddx_release_ready instead of re-synchronizing the engine. */
+bool xddx_driver_timeout_proof(void);
+bool xddx_release_ready(ScrnInfoPtr);
+/* Optional 3D borrow/return capability and original driver action after
+ * the serialized owner stops. Weak defaults: false / EOPNOTSUPP. No
+ * platform mapping or reset belongs in the hook. Zero after refresh/flush. */
+bool xddx_3d_supported(void);
+int xddx_resume_2d(ScrnInfoPtr);
 struct xddx {
-    bool discovery_dispatch;
-    unsigned long discovery_failures;
-    unsigned long alloc_failures; /* source-service transactional OOM detection */
-    struct xddx_file *files[8];
+    struct xddx_file *files[8]; /* optional read-only native streams */
+    int libc_errno; /* serialized native libdrm failures, never host errno */
+    OsTimerPtr timers;
+    struct xddx_native_cursor *crtc_cursors;
+    struct xddx_randr *randr_screens;
+    unsigned long alloc_failures;
+    struct _damage *damages;
+    struct xddx_shadow *shadows;
+    unsigned damage_dispatch;
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
     struct xddx_pci pci;
     struct pci_device dev;
+    struct pci_device host_bridge;
     const struct xddx_option *options;
     unsigned option_count;
     struct xddx_screen screens[XDDX_MAX_SCREENS];
-    struct xddx_screen *current; /* owns the hardware (active or away) */
+    struct xddx_screen *current; /* owns hardware, including an incomplete start */
     enum xddx_state state;
     struct xddx_mode mode;
+    struct xddx_mode requested; /* the xddx_enter request being configured */
     unsigned char *reg_map, *fb_map, *vga_map;
     unsigned long reg_bytes, fb_bytes, vga_bytes;
+    struct {
+        void *address;
+        uint64_t physical;
+        uint32_t bytes;
+        enum xddx_map_kind kind;
+    } maps[32]; /* physical_read/write profile: independent PCI mappings */
     /* wait supervision */
     const struct xddx_wait *poll;
     unsigned polls;
@@ -114,22 +245,16 @@ struct xddx {
     bool poll_expired, toggle;
     const char *fault;
     unsigned engine_timeouts, retrace_timeouts, messages;
-    int libc_errno; /* private DRM/libc error slot under the display lease */
-    unsigned long mode_effects; /* hardware callback attempts, for mode-failure quarantine */
     unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
     bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
-    DevUnion *entity_privates;
-    int entity_private_count;
-    bool entity_shared, entity_sharable, entity_primary_initialized;
-    OsTimerPtr timers;
-    struct xddx_randr *randr_screens; /* owned native registries, detach before heap release */
-    struct xddx_native_cursor *crtc_cursors;
-    struct _Damage *damages;
-    struct xddx_shadow *shadows;
-    unsigned damage_dispatch;
+    int entity_chipset; /* PciChipsets token, which need not equal the PCI device ID */
+    void *pci_devices; /* discovered read-only catalogue records */
+    unsigned agp_owner; /* screen index + 1; zero: released */
     void *blocks; /* live X allocations */
-    struct _I2CBusRec *i2c_buses; /* optional shared upstream I2C service */
+    void *atoms; /* server-owned interned names, private to properties.c */
+    unsigned atom_count;
+    void *properties[XDDX_MAX_SCREENS]; /* pending root properties */
     unsigned long alloc_owner; /* screen configuration (index + 1) new blocks belong to */
     unsigned long clock; /* layout use counter */
     /* server.c working storage (too large for kernel stack frames) */
@@ -137,26 +262,61 @@ struct xddx {
     int indices[256];
     uint32_t planes[256];
     bool palette_valid, cursor_shown;
+    int cursor_x, cursor_y;
+    /* fx-svga round 2 (appended): protocol extensions the driver registered
+     * in this server generation (AddExtension), most recent first. */
+    void *extensions;
+    unsigned extension_count, extension_replies;
 };
 extern struct xddx *xddx_current;
-Bool xddx_bind_pixmap_driver_private(PixmapPtr, pointer);
+void xddx_cursors_detach(ScrnInfoPtr);
+void xddx_cursors_release(unsigned long);
+void xddx_randr_release(unsigned long);
+void xddx_randr_notify(ScrnInfoPtr);
+void xddx_damage_release(unsigned long);
+void xddx_shadow_release(unsigned long);
+void xddx_damage_forget(DrawablePtr);
+void xddx_shadow_forget(DrawablePtr);
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
+bool xddx_driver_vbe_ddc(void); /* port hook opt-in (struct xddx_hooks), default false */
+bool xddx_vbe_ddc_available(void);
+bool xddx_ddc_enabled(void); /* ddc.c: xddx_driver_ddc() || xddx_vbe_ddc_available() */
 void xddx_reset_server(void);
 void xddx_free_all(void);
+bool xddx_driver_i2c(void);
+Bool xddx_exa_pixmap_valid(PixmapPtr);
+void xddx_fbman_fini(struct xddx_screen *);
 void xddx_free_owner(unsigned long owner);
-void xddx_shadow_release(unsigned long owner);
-void xddx_shadow_forget(DrawablePtr);
-void xddx_damage_forget(DrawablePtr);
-void xddx_damage_release(unsigned long owner);
-void xddx_timer_check(void);
-void xddx_timer_release(unsigned long owner);
-void xddx_i2c_release(int screen); /* -1: all; detach before heap reclamation */
-void xddx_randr_release(unsigned long owner); /* ~0ul: all; before heap reclamation */
-void xddx_randr_notify(ScrnInfoPtr);
-void xddx_cursors_release(unsigned long owner);
-void xddx_cursors_detach(ScrnInfoPtr);
 void xddx_forget_screen(int index);
+void xddx_i2c_forget(int index);
+bool xddx_allocation_owned_by(const void *p, unsigned long owner);
+unsigned long xddx_allocation_bytes(const void *p);
+bool xddx_allocation_set_owner(const void *p, unsigned long owner);
+void xddx_free_tracked(void *p);
+void xddx_properties_forget_screen(int index);
+const void *xddx_root_property(int index, Atom property, Atom *type,
+                               int *format, unsigned long *length);
+Bool ValidAtom(Atom atom);
+const char *NameForAtom(Atom atom);
+/* Opt in only after qualifying pin resources and newly reachable probes. */
+bool xddx_driver_i2c(void);
+/* Full native DDC module: opt in after pin and bounded-retrace qualification. */
+bool xddx_driver_ddc(void);
+/* Internal atomic root-property batch; maximum two entries for EDID1/2. */
+struct xddx_property_update {
+    Atom property;
+    Atom type;
+    int format;
+    unsigned long length;
+    void *value;
+};
+int xddx_root_properties_set(int index, const struct xddx_property_update *updates, unsigned count);
+/* Internal EDID policy transaction; staged lists are independently allocated. */
+Bool xddx_edid_monitor_valid(MonPtr monitor);
+Bool xddx_edid_monitor_prepare(int index, MonPtr staged, xf86MonPtr ddc);
+void xddx_edid_monitor_commit(MonPtr target, MonPtr staged);
+void xddx_edid_modes_free(DisplayModePtr modes);
 /* Every server request starts its status waits afresh (fx-gap61 tdfxddx):
  * a driver whose engine commands go to a command FIFO in video memory polls
  * the same status registers in consecutive requests with no register access
@@ -167,4 +327,16 @@ void xddx_wait_begin(void);
  * subdevice (xf86-video-tdfx Voodoo3 2000/3000). Without it only
  * PCI_MATCH_ANY subsystem entries match. */
 void xddx_subsystem(struct xddx *, uint16_t subvendor, uint16_t subdevice);
+/* dix CloseDownExtensions (dix/main.c:293, before the screens close): every
+ * registered extension's CloseDown, most recent first, then its record
+ * (fx-svga round 2). */
+void xddx_extensions_close(void);
+/* The cursor record of xddx_cursor_use: shown to the driver's UseHWCursor
+ * (0, or -1: declined), and released when its screen closes. */
+int xddx_cursor_decide(struct xddx_screen *, unsigned hot_x, unsigned hot_y);
+void xddx_cursor_record_free(struct xddx_screen *);
+/* An ARGB cursor through UseHWCursorARGB/LoadCursorARGB (fx-svga round 2):
+ * 0, -1 declined or no memory, -2 no ARGB cursors in this server or driver. */
+int xddx_cursor_load_argb(struct xddx_screen *, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
+                          const CARD32 *argb);
 #endif

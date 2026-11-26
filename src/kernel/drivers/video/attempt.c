@@ -8,7 +8,9 @@
 #include <ciuki/bootstat.h>
 #include <ciuki/blackbox.h>
 #include <ciuki/hangdiag.h>
+#include <ciuki/keyed_attempt.h>
 #include "../../fs/vfs.h"
+#include "attempt_session.h"
 #include "../../fs/vfs_table_pages.h"
 /* fx-glacc: the boot history the DM8 Automatic Skip Driver step reads
  * (display_attempt_prepare). Weak: a fixture without the boot-status module
@@ -209,10 +211,14 @@ static int attempt_size(const char *path, uint32_t *size)
  *                  the run of failures, a leftover counts.
  * A record without phase (round 1) is armed; a malformed record counts as
  * one failure with its exemption used. */
-#define ASD_LIMIT BOOTSTAT_SKIP_AFTER
-enum { ASD_HELD, ASD_COUNTED, ASD_ARMED, ASD_ACTIVATED, ASD_PHASES };
-static const char *const asd_phase_name[ASD_PHASES]={"held","counted","armed","activated"};
-struct asd_record { unsigned failures, exempt, phase; uint32_t boot; bool present; };
+/* fx-kmod K1: the policy itself (phases, count, limit, exemption, retry) is
+ * include/ciuki/keyed_attempt.h, shared with the raw CKA1 store of audio and
+ * network modules (core/keyed_attempt.c); this file keeps DM8's files. */
+#define ASD_LIMIT KATTEMPT_LIMIT
+enum { ASD_HELD=KATTEMPT_HELD, ASD_COUNTED=KATTEMPT_COUNTED, ASD_ARMED=KATTEMPT_ARMED,
+       ASD_ACTIVATED=KATTEMPT_ACTIVATED, ASD_PHASES=KATTEMPT_PHASES };
+#define asd_phase_name kattempt_phase_name
+#define asd_record kattempt_record
 static int asd_path(char path[80], const char *id, uint16_t vendor, uint16_t device)
 {
     char leaf[48];
@@ -259,7 +265,7 @@ static int asd_read(const char *path, struct asd_record *r)
             return 0;
         }
     }
-    r->failures=1; r->exempt=1; r->phase=ASD_ARMED;   /* malformed or oversized: fail toward the limit */
+    *r=kattempt_malformed();   /* malformed or oversized: fail toward the limit */
     return 0;
 }
 static int asd_write(const char *path, const struct asd_record *r)
@@ -278,70 +284,18 @@ static int asd_clear(const char *path)
     return err || !size ? err : marker_write(path,0,0,true);
 }
 
-/* The previous boot's last panic, from its black-box replay: the PANIC record
- * must be the replay's last line (core/output.c writes it last, with
- * interrupts off; nothing is flushed after it), and its DATA records directly
- * precede it. group=context names the task whose kernel stack the panic ran
- * on (fx-hlpanic). Its stack is the attempt's own when the task is the
- * display marker worker, which runs every 2D activation step (BEGIN, the
- * driver's start, CLEAR: drivers/fbdev.c accel_marker_run), or when it may be
- * an interrupt handler's (IF clear with no irq_save section open: the
- * driver's ISR can run on any task's stack), or the boot stack. */
-static bool panic_field(const char *line, size_t n, const char *key, const char **value, size_t *length)
-{
-    size_t k=strlen(key);
-    for (size_t i=0; i+k<=n; i++) {
-        if ((i && line[i-1]!=' ') || memcmp(line+i,key,k)) continue;
-        size_t j=i+k;
-        while (j<n && line[j]!=' ' && line[j]!='\n' && line[j]!='\r') j++;
-        *value=line+i+k; *length=j-(i+k);
-        return true;
-    }
-    return false;
-}
-static bool panic_has(const char *line, size_t n, const char *text)
-{
-    size_t k=strlen(text);
-    for (size_t i=0; i+k<=n; i++) if (!memcmp(line+i,text,k)) return true;
-    return false;
-}
+/* The previous boot's last panic, from its black-box replay
+ * (kattempt_panic_parse, include/ciuki/keyed_attempt.h): the DM8 view of the
+ * shared parser. Its stack is the attempt's own when the task is the display
+ * marker worker, which runs every 2D activation step (BEGIN, the driver's
+ * start, CLEAR: drivers/fbdev.c accel_marker_run). */
 void display_attempt_panic_parse(const char *replay, size_t n, const char *worker,
     struct display_attempt_panic *out)
 {
-    *out=(struct display_attempt_panic){0};
-    if (!replay || !worker) return;
-    size_t end=n;
-    while (end && (replay[end-1]=='\n' || replay[end-1]=='\r' || replay[end-1]==' ')) end--;
-    for (unsigned lines=0; end && lines<8; lines++) {
-        size_t start=end;
-        while (start && replay[start-1]!='\n') start--;
-        const char *line=replay+start;
-        size_t length=end-start;
-        static const char tag[]="[blackbox] ";
-        if (length>=sizeof(tag)-1 && !memcmp(line,tag,sizeof(tag)-1)) { line+=sizeof(tag)-1; length-=sizeof(tag)-1; }
-        if (!lines) {
-            if (!panic_has(line,length,"probe=panic event=PANIC")) return;
-            out->found=true;
-        } else {
-            if (!panic_has(line,length,"probe=panic event=DATA")) return;
-            const char *task, *flag, *crit;
-            size_t task_n, flag_n, crit_n;
-            if (panic_has(line,length,"group=context ") && panic_field(line,length,"task=",&task,&task_n) &&
-                panic_field(line,length,"if=",&flag,&flag_n) && panic_field(line,length,"crit=",&crit,&crit_n)) {
-                size_t name=0;
-                while (name<task_n && task[name]!='#') name++;
-                size_t copy=task_n<sizeof(out->task)-1 ? task_n : sizeof(out->task)-1;
-                memcpy(out->task,task,copy); out->task[copy]=0;
-                out->context=true;
-                out->worker=(name==strlen(worker) && !memcmp(task,worker,name)) ||
-                    (name==4 && !memcmp(task,"boot",4));
-                out->interrupt=flag_n==1 && flag[0]=='0' && crit_n==4 && !memcmp(crit,"none",4);
-                return;
-            }
-        }
-        end=start ? start-1 : 0;
-        while (end && replay[end-1]=='\r') end--;
-    }
+    struct kattempt_panic p;
+    kattempt_panic_parse(replay,n,worker,&p);
+    *out=(struct display_attempt_panic){.found=p.found,.context=p.context,.worker=p.worker,.interrupt=p.interrupt};
+    memcpy(out->task,p.task,sizeof(out->task));
 }
 
 /* Once per boot, at the first activation of the bound key (the marker worker,
@@ -427,9 +381,9 @@ static int asd_rearm(char paths[][80], unsigned count, unsigned left, unsigned *
     return 0;
 }
 static int asd_evaluate(struct vfs *vfs, const struct display_driver *d, const struct pci_func *p,
-    char paths[][80], unsigned count, unsigned preserved, const struct bootstat_record *boot)
+    char paths[][80], unsigned count, unsigned preserved, const struct bootstat_record *boot, bool session)
 {
-    if (!boot->boots || (asd_boot==boot->boots && !strncmp(asd_key,paths[0],sizeof(asd_key)))) return 0;
+    if (!boot->boots || (!session && asd_boot==boot->boots && !strncmp(asd_key,paths[0],sizeof(asd_key)))) return 0;
     char record_path[80];
     if (asd_path(record_path,d->id,p->vendor,p->device)) return -EINVAL;
     unsigned left=0;
@@ -445,59 +399,56 @@ static int asd_evaluate(struct vfs *vfs, const struct display_driver *d, const s
     if (err) return err;
     bool readonly=vfs->volumes[2]->readonly;
     unsigned cleared=0;
-    if (r.present && r.phase==ASD_COUNTED) {
+    switch (kattempt_classify(&r,left!=0,session,readonly,boot->boots)) {
+    case KATTEMPT_RESUME: {
         /* A cut stopped the re-arm after the count reached disk. */
-        if (!readonly) {
-            struct asd_record next=r;
-            next.phase=ASD_ARMED;
-            if ((err=asd_rearm(paths,count,left,&cleared)) || (err=asd_write(record_path,&next))) return err;
-            klog("[accel] attempt rearm resumed driver=%s pci=%04x:%04x failures=%u exempt=%u boot=%u cleared=%u",
-                d->id,p->vendor,p->device,next.failures,next.exempt,(unsigned)next.boot,cleared);
-            r=next;
-        }
-    } else if (!left) {
-        if (r.present && r.phase==ASD_ACTIVATED && !readonly) {
-            if ((err=asd_clear(record_path))) return err;
-            klog("[accel] attempt history cleared driver=%s pci=%04x:%04x failures=%u boot=%u",
-                d->id,p->vendor,p->device,r.failures,(unsigned)boot->boots);
-            r=(struct asd_record){0};
-        } else if (r.present)
-            klog("[accel] attempt history kept driver=%s pci=%04x:%04x failures=%u exempt=%u phase=%s boot=%u",
-                d->id,p->vendor,p->device,r.failures,r.exempt,asd_phase_name[r.phase],(unsigned)boot->boots);
-    } else if (r.failures>=ASD_LIMIT) {
+        struct asd_record next=r;
+        next.phase=ASD_ARMED;
+        if ((err=asd_rearm(paths,count,left,&cleared)) || (err=asd_write(record_path,&next))) return err;
+        klog("[accel] attempt rearm resumed driver=%s pci=%04x:%04x failures=%u exempt=%u boot=%u cleared=%u",
+            d->id,p->vendor,p->device,next.failures,next.exempt,(unsigned)next.boot,cleared);
+        r=next;
+        break;
+    }
+    case KATTEMPT_CLEAR_HISTORY:
+        if ((err=asd_clear(record_path))) return err;
+        klog("[accel] attempt history cleared driver=%s pci=%04x:%04x failures=%u boot=%u",
+            d->id,p->vendor,p->device,r.failures,(unsigned)boot->boots);
+        r=(struct asd_record){0};
+        break;
+    case KATTEMPT_KEPT:
+        klog("[accel] attempt history kept driver=%s pci=%04x:%04x failures=%u exempt=%u phase=%s boot=%u",
+            d->id,p->vendor,p->device,r.failures,r.exempt,asd_phase_name(r.phase),(unsigned)boot->boots);
+        break;
+    case KATTEMPT_DISABLED:
         klog("[accel] attempt disabled driver=%s pci=%04x:%04x failures=%u limit=%u since_boot=%u",
             d->id,p->vendor,p->device,r.failures,(unsigned)ASD_LIMIT,(unsigned)r.boot);
-    } else {
-        bool blamed=(boot->blamed & (1u<<BOOTSTAT_DISPLAY))!=0, fatal=false;
+        break;
+    case KATTEMPT_ALREADY:
+        /* Already counted this boot; never turn a retained session into a retry. */
+    case KATTEMPT_NONE:
+        break;
+    case KATTEMPT_COUNT: {
+        bool blamed=(boot->blamed & (1u<<BOOTSTAT_DISPLAY))!=0;
         struct display_attempt_panic panic={0};
-        if (!r.exempt && blamed) {
+        struct kattempt_panic parsed={0};
+        bool unrelated=false;
+        if (!session && !r.exempt && blamed) {
             /* fx-glacc round 2: only a breadcrumb makes the end known. */
-            fatal=true;
-            struct hd_prev prev;
-            if (hangdiag_previous && hangdiag_previous(&prev) && prev.crumb) fatal=prev.event==HD_EVENT_FATAL;
-            size_t n=0;
-            const char *replay=blackbox_replay ? blackbox_replay(&n) : 0;
-            if (fatal) display_attempt_panic_parse(replay,n,DISPLAY_ATTEMPT_WORKER,&panic);
+            unrelated=kattempt_unrelated_panic(DISPLAY_ATTEMPT_WORKER,&parsed);
+            panic=(struct display_attempt_panic){.found=parsed.found,.context=parsed.context,.worker=parsed.worker,
+                .interrupt=parsed.interrupt};
+            memcpy(panic.task,parsed.task,sizeof(panic.task));
         }
-        bool unrelated=fatal && panic.found && panic.context && !panic.worker && !panic.interrupt;
-        /* One exemption per run of failures: it stays used until the run
-         * ends, so a misattributed panic costs at most one more attempt
-         * than the limit. */
-        struct asd_record next=r;
-        next.present=true;
-        next.boot=boot->boots;
-        if (unrelated) next.exempt=1;
-        else next.failures=r.failures+1;
+        struct asd_record next=kattempt_count(&r,boot->boots,unrelated);
         /* A read-only system volume keeps DM8's status only: retained. */
         if (readonly) return 0;
-        if (next.failures>=ASD_LIMIT) {
-            next.phase=ASD_HELD;
+        if (next.phase==ASD_HELD) {
             if ((err=asd_write(record_path,&next))) return err;
             klog("[accel] attempt disabled driver=%s pci=%04x:%04x failures=%u limit=%u blamed=%u task=%s",
                 d->id,p->vendor,p->device,next.failures,(unsigned)ASD_LIMIT,blamed,panic.context ? panic.task : "-");
         } else {
             /* The count reaches disk before any attempt file is re-armed. */
-            next.phase=ASD_COUNTED;
             if ((err=asd_write(record_path,&next))) return err;
             if ((err=asd_rearm(paths,count,left,&cleared))) return err;
             next.phase=ASD_ARMED;
@@ -510,7 +461,10 @@ static int asd_evaluate(struct vfs *vfs, const struct display_driver *d, const s
                     d->id,p->vendor,p->device,next.failures,(unsigned)ASD_LIMIT,blamed,panic.context ? panic.task : "-",cleared);
         }
         r=next;
+        break;
     }
+    }
+    if (session) return 0; /* Session END records its own success, independent of 2D. */
     asd_watch_set(paths[0],record_path,&r);
     asd_boot=boot->boots;
     ksnprintf(asd_key,sizeof(asd_key),"%s",paths[0]);
@@ -555,6 +509,18 @@ static int retry_request(struct vfs *vfs, const struct display_driver *d,
         char record[80];
         if (asd_path(record,d->id,p->vendor,p->device)) return -EINVAL;
         if ((err=asd_clear(record))) return err;
+        /* Preserved 3D keyed markers have independent session histories.
+         * The declaration, rather than a directory scan, authorizes each clear. */
+        for (unsigned i=1; i<count; i++) {
+            size_t n=strlen(paths[i]);
+            const char *leaf=paths[i];
+            for (const char *c=paths[i]; *c; c++) if (*c=='/') leaf=c+1;
+            if (n<10 || strncmp(leaf,"accel-",6) || strncmp(paths[i]+n-4,".cfg",5)) continue;
+            if (n+sizeof(DISPLAY_ATTEMPT_RECORD_SUFFIX)-5>=sizeof(record)) return -EINVAL;
+            memcpy(record,paths[i],n-4);
+            memcpy(record+n-4,DISPLAY_ATTEMPT_RECORD_SUFFIX,sizeof(DISPLAY_ATTEMPT_RECORD_SUFFIX));
+            if ((err=asd_clear(record))) return err;
+        }
         if (!strncmp(asd_watch_key,paths[0],sizeof(asd_watch_key))) asd_watch_key[0]=0;
     }
     err=marker_write(retry,0,0,true);
@@ -592,7 +558,7 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
     int err=vfs_table_open(vfs,&attempt_table,2);
     if (err) goto done;
     err=retry_request(vfs,d,p,paths,count);
-    if (!err) err=asd_evaluate(vfs,d,p,paths,count,preserved,&boot);
+    if (!err) err=asd_evaluate(vfs,d,p,paths,count,preserved,&boot,false);
     for (unsigned i=0; !err && i<count; i++) {
         uint32_t size;
         err=attempt_size(paths[i],&size);
@@ -606,5 +572,51 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
 done:
     attempt_busy=false;
     (void)recovered_2d; /* 3D marker history is diagnostic even on a cold boot. */
+    return err;
+}
+
+/* Session variant of the same ASD policy. The software-only boot is named
+ * by the record's boot number, so a restart of the client cannot retry it.
+ * No worker-stack panic exemption: a session runs on the application's stack.
+ * END is durable success only after the owner proved idle and cleared BEGIN. */
+int display_attempt_session(struct vfs *vfs, const char *id, const struct pci_func *p,
+    bool clear, bool *previous)
+{
+    if (previous) *previous=false;
+    char paths[1][80], record[80];
+    if (!p || (!clear && !previous) || key_path(paths[0],id,p->vendor,p->device) ||
+        asd_path(record,id,p->vendor,p->device)) return -EINVAL;
+    if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    if (attempt_busy) return -EBUSY;
+    struct bootstat_record boot={0};
+    if (bootstat_update_get) bootstat_update_get(&boot);
+    attempt_busy=true;
+    int err=vfs_table_open(vfs,&attempt_table,2);
+    if (err) goto done;
+    struct asd_record r;
+    uint32_t size=0;
+    if (clear) {
+        if (vfs->volumes[2]->readonly) { err=-FS_EROFS; goto out; }
+        if ((err=asd_read(record,&r)) || (err=asd_clear(paths[0]))) goto out;
+        open_note(paths[0],false);
+        if (r.present) { r.phase=ASD_ACTIVATED; err=asd_write(record,&r); }
+        goto out;
+    }
+    const struct display_driver declaration={.id=id};
+    err=asd_evaluate(vfs,&declaration,p,paths,1,0,&boot,true);
+    if (err || (err=asd_read(record,&r)) || (err=attempt_size(paths[0],&size))) goto out;
+    *previous=kattempt_session_previous(&r,size!=0,boot.boots);
+    if (*previous) {
+        klog("[accel] attempt retained driver=%s pci=%04x:%04x file=%s",id,p->vendor,p->device,paths[0]);
+        goto out;
+    }
+    if (vfs->volumes[2]->readonly) { err=-FS_EROFS; goto out; }
+    if (attempt_shutdown) { err=-ECANCELED; goto out; }
+    err=marker_write(paths[0],"accel=attempt\n",14,false);
+    if (!err) open_note(paths[0],true);
+out:
+    vfs_table_close(&attempt_table);
+done:
+    attempt_busy=false;
     return err;
 }

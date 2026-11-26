@@ -1,0 +1,1659 @@
+#!/usr/bin/env python3
+"""CiukiOS hardware support ledger (fx-hwevidence).
+
+config/hardware-support.json records, for every device class and GPU family
+of the 1998-2004 baseline, the exact PCI/USB IDs (vendor, device, subsystem,
+revision ranges), the driver that owns them, the support tier of each
+function and the evidence with its provenance. Nothing here is a support
+claim by itself: a detected ID has no "works" status until hardware or tester
+evidence says so; an ID outside the ledger stays unknown.
+
+  hwledger.py generate [--check]       rebuild the families from FAMILIES (verified
+                                       against the driver sources), keep evidence
+  hwledger.py check [--upstream-root D] schema, source agreement, evidence rules, privacy
+  hwledger.py ingest BUNDLE.zip [--report-id ID] [--board NAME] [--dry-run]
+                                       tester log bundle (fx-testerlogs CIUKILOG.ZIP)
+  hwledger.py record --family F --id VVVV:DDDD --function FN --result R --tier T ...
+                                       host / QEMU / lab-board evidence entered by the lead
+  hwledger.py report [--format md|json] per-device works / partial / fails / untested
+
+Design and sources: docs/design/hardware-baseline.md ("Hardware evidence"),
+docs/validation/fx-hwevidence.md.
+"""
+import argparse
+import datetime
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+LEDGER = ROOT / "config/hardware-support.json"
+SCHEMA_FILE = ROOT / "config/hardware-support.schema.json"
+SCHEMA = "ciukios-hardware-support/1"
+MANIFEST_SCHEMA = "ciukios-hwmanifest/1"
+
+FUNCTIONS = ("2d", "opengl", "direct3d", "audio_playback", "audio_capture", "network", "ata_modes",
+             "usb", "input", "power", "optical")
+# Support tiers: what the code provides for the function, never what was observed.
+TIERS = ("implemented", "partial", "fallback", "absent", "not-applicable", "undecided", "runtime")
+# Evidence results. "bound": the driver started on that device, the function was
+# not exercised; "detected": the ID was seen without an owning driver.
+RESULTS = ("works", "partial", "fails", "bound", "detected")
+EVIDENCE_TIERS = ("host", "qemu", "hardware", "tester")
+FIELD_TIERS = ("hardware", "tester")  # the only tiers that set a release-notes status
+HEX4 = re.compile(r"^[0-9a-f]{4}$")
+HEX2 = re.compile(r"^[0-9a-f]{2}$")
+SHA = re.compile(r"^[0-9a-f]{64}$")
+
+# ---------------------------------------------------------------- source extraction
+def _strip_comments(text):
+    return re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=re.S)
+
+def _braced(text, start):
+    """The text between the brace at or after start and its partner."""
+    i = text.index("{", start)
+    depth = 0
+    for k in range(i, len(text)):
+        if text[k] == "{":
+            depth += 1
+        elif text[k] == "}":
+            depth -= 1
+            if not depth:
+                return text[i + 1:k]
+    raise ValueError("unbalanced braces")
+
+def _num(s):
+    return int(s, 0)
+
+class Source:
+    """One authoritative match site in the tree (or a cached upstream file)."""
+    def __init__(self, kind, path, name=None, lhs=None, ops=("eq",), vendor_lhs=None, vendor=None, macro=None,
+                 upstream=False, note=None):
+        self.kind, self.path, self.name, self.lhs, self.ops = kind, path, name, lhs, tuple(ops)
+        self.vendor_lhs, self.vendor, self.macro, self.upstream, self.note = vendor_lhs, vendor, macro, upstream, note
+
+    def key(self):
+        name = "+".join(self.name) if isinstance(self.name, tuple) else (self.name or self.macro or "")
+        return f"{self.kind}:{self.path}:{name}"
+
+    def describe(self):
+        d = {"kind": self.kind, "path": self.path}
+        if self.name:
+            d["symbol"] = "+".join(self.name) if isinstance(self.name, tuple) else self.name
+        if self.macro:
+            d["macro"] = self.macro
+        if self.upstream:
+            d["upstream"] = True
+        return d
+
+    def extract(self, root):
+        """(set of (vendor, device) or device-only ints, set of vendor ints or None)."""
+        path = Path(root) / self.path
+        text = _strip_comments(path.read_text(errors="replace"))
+        if self.kind == "table":
+            m = re.search(r"\b" + re.escape(self.name) + r"\s*\[\s*\]\s*=", text)
+            if not m:
+                raise ValueError(f"{self.path}: table {self.name} not found")
+            body = _braced(text, m.end())
+            pairs = {(_num(v), _num(d)) for v, d in re.findall(r"\{\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)", body)}
+            # Complete Linux audio ports consume their upstream PCI tables
+            # directly. Resolve macros from the same pinned source tree.
+            linux_rows = re.findall(r"PCI_(VDEVICE|DEVICE)\(\s*(\w+)\s*,\s*(\w+)\s*\)", body)
+            if linux_rows:
+                header = next((parent / "include/linux/pci_ids.h" for parent in path.parents
+                               if (parent / "include/linux/pci_ids.h").is_file()), None)
+                if header is None:
+                    raise ValueError(f"{self.path}: missing pinned pci_ids.h")
+                definitions = dict(re.findall(r"^#define\s+(\w+)\s+(0x[0-9a-fA-F]+)\b", header.read_text(), re.M))
+                def number(value):
+                    return _num(definitions.get(value, value))
+                for macro, vendor, device in linux_rows:
+                    if macro == "VDEVICE":
+                        vendor = "PCI_VENDOR_ID_" + vendor
+                    pairs.add((number(vendor), number(device)))
+            return pairs, None
+        if self.kind == "xmacro":
+            region = text
+            if self.name:  # a "#define NAME(X) \" block
+                m = re.search(r"#define\s+" + re.escape(self.name) + r"\s*\(\s*X\s*\)((?:[^\n]*\\\n)*[^\n]*)", text)
+                if not m:
+                    raise ValueError(f"{self.path}: define {self.name} not found")
+                region = m.group(1)
+            out = {}
+            for dev, group in re.findall(re.escape(self.macro) + r"\(\s*(0x[0-9a-fA-F]+)\s*,\s*([A-Za-z0-9_]+)\s*\)", region):
+                out[_num(dev)] = group
+            return out, None
+        if self.kind == "match":
+            pairs = set()
+            for fname in (self.name if isinstance(self.name, tuple) else (self.name,)):
+                m = re.search(r"\b" + re.escape(fname) + r"\s*\([^;{)]*\)\s*\{", text)
+                if not m:
+                    raise ValueError(f"{self.path}: function {fname} not found")
+                body = _braced(text, m.end() - 1)
+                lit = r"(0x[0-9a-fA-F]+|\d+)"
+                pats = []
+                if self.vendor_lhs:
+                    pats.append(("v", re.escape(self.vendor_lhs) + r"\s*[!=]=\s*" + lit))
+                lhs = self.lhs if self.lhs.startswith("(?") else re.escape(self.lhs)
+                if "eq" in self.ops:
+                    pats.append(("d", lhs + r"\s*==\s*" + lit))
+                if "ne" in self.ops:
+                    pats.append(("d", lhs + r"\s*!=\s*" + lit))
+                if "case" in self.ops:
+                    pats.append(("d", r"\bcase\s+" + lit + r"\s*:"))
+                hits = sorted((mm.start(), kind, _num(mm.group(1))) for kind, rx in pats for mm in re.finditer(rx, body))
+                vendor = None  # each device literal belongs to the vendor literal before it
+                for _, kind, value in hits:
+                    if kind == "v":
+                        vendor = value
+                    else:
+                        pairs.add((vendor, value))
+            return pairs, None
+        if self.kind == "codec":
+            return {_num(x) for x in re.findall(r"(?:STANDARD|CODEC)\(\s*(0x[0-9a-fA-F]{8})|\{\s*(0x[0-9a-fA-F]{8})\s*,", text)
+                    for x in x if x}, None
+        if self.kind == "upstream-table":
+            m = re.search(r"\b" + re.escape(self.name) + r"\s*\[\s*\]\s*=", text)
+            body = _braced(text, m.end())
+            pairs = set()
+            for v, d in re.findall(r"PCI_(?:VDEVICE|DEVICE)\(\s*(\w+)\s*,\s*(\w+)\s*\)", body):
+                pairs.add((v, d))
+            for v, d in re.findall(r"\{\s*(PCI_VENDOR_ID_\w+|0x[0-9a-fA-F]+)\s*,\s*(PCI_DEVICE_ID_\w+|0x[0-9a-fA-F]+)", body):
+                pairs.add((v, d))
+            return pairs, None
+        raise ValueError(f"unknown source kind {self.kind}")
+
+def T(path, name):
+    return Source("table", path, name)
+
+def XM(path, macro, define=None):
+    return Source("xmacro", path, define, macro=macro)
+
+def M(path, name, lhs="p->device", ops=("eq",), vendor_lhs="p->vendor"):
+    return Source("match", path, name, lhs=lhs, ops=ops, vendor_lhs=vendor_lhs)
+
+def UP(path, name, note):
+    return Source("upstream-table", path, name, upstream=True, note=note)
+
+# ---------------------------------------------------------------- the families
+LINUX61 = ("Linux 6.1 (build/downloads/batch2/linux-6.1.tar.xz, SHA-256 "
+           "2ca1f17051a430f6fed1196e4952717507171acfd97d96577212502703b25deb)")
+
+def fn(tier, basis):
+    return {"tier": tier, "basis": basis}
+
+def gpu(t2d, b2d, tgl, bgl, td3d, bd3d):
+    return {"2d": fn(t2d, b2d), "opengl": fn(tgl, bgl), "direct3d": fn(td3d, bd3d)}
+
+D3D_SHARED = "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+D3D_NONE = "no hardware GL provider: Direct3D runs only on the software renderer"
+
+def F(fid, cls, name, driver, functions, source=None, select=None, ids=None, groups=None, vendor=None, upstream="",
+      notes="", bus="pci"):
+    return {"id": fid, "class": cls, "name": name, "driver": driver, "functions": functions, "source": source,
+            "select": select, "ids": ids, "groups": groups, "vendor": vendor, "upstream": upstream, "notes": notes, "bus": bus}
+
+def I(vendor, device, label="", rev=None, sv=None, sd=None, bus="pci"):
+    e = {"bus": bus, "vendor": vendor, "device": device}
+    if sv is not None:
+        e["subsystem_vendor"], e["subsystem_device"] = sv, sd
+    if rev is not None:
+        e["revision"] = rev
+    if label:
+        e["label"] = label
+    return e
+
+def L(driver, label, kind=None):
+    e = {"bus": "legacy", "driver": driver, "label": label}
+    if kind:
+        e["kind"] = kind
+    return e
+
+def C(cls, label, bus="pci"):
+    return {"bus": bus, "class": cls, "label": label}
+
+V = "src/kernel/drivers/video/"
+DR = "src/kernel/drivers/"
+SAVAGE_LABELS = {"SAVAGE_3D": "Savage3D", "SAVAGE_MX": "Savage/MX-IX", "SAVAGE_4": "Savage4", "SAVAGE_PRO": "ProSavage",
+                 "SAVAGE_TWISTER": "Twister", "SAVAGE_DDR": "ProSavage DDR", "SAVAGE_SUPER": "SuperSavage",
+                 "SAVAGE_2000": "Savage2000"}
+MACH64 = T(V + "mach64/driver.c", "matches")
+NV2D = T(V + "nv2d/matches.h", "nv2d_matches")
+RADEON = XM(V + "radeon2d/driver.c", "X", "RADEON_CHIPS")
+TDFX = T(V + "tdfx/driver.c", "matches")
+MATROX = T(V + "matrox/driver.c", "matches")
+AC97 = M(DR + "ac97.c", "supported")
+
+FAMILIES = [
+    # ---------------- display: S3
+    F("display.s3.savage", "display", "S3 Savage3D / Savage4 / Savage/MX-IX / ProSavage / Twister / SuperSavage / Savage2000",
+      "s3savage", gpu("implemented", "whole X.Org savage 2.3.9 DDX port (docs/design/savage-ddx-port.md)",
+                      "partial", "complete Mesa 7.11.2 savage + Linux savage DRM verifier/PIO; vertex/BCI DMA off as upstream on SuperSavage, Linux lifecycle adapted (docs/validation/fx-mesasavage.md)",
+                      "partial", "WineD3D on Savage Mesa with truthful reduced TextureOpCaps (docs/design/direct3d-savage-qualification.md)"),
+      source=XM(V + "s3savage/savage_ids.h", "SAVAGE_DEVICE"), groups=SAVAGE_LABELS, vendor="5333",
+      upstream="M7 savage/, Linux v6.1.100 drivers/gpu/drm/savage, xf86-video-savage 2.3.9"),
+    F("display.s3.virge", "display", "S3 ViRGE / VX / DX / GX / GX2 / MX, Trio3D", "s3virge",
+      gpu("implemented", "whole xf86-video-s3virge 1.10.4 DDX (docs/design/f7-family-s3-virge.md)",
+          "absent", "no Mesa 7.11.2/21.3 driver; Mesa 6.5.3 s3v is unfinished; source-archaeology lane (lead decision 2026-11-25)",
+          "absent", D3D_NONE),
+      source=T(V + "s3virge/driver.c", "matches"), upstream="xf86-video-s3virge 1.10.4",
+      ids=[I("5333", "5631", "ViRGE"), I("5333", "883d", "ViRGE/VX"), I("5333", "8a01", "ViRGE/DX-GX"),
+           I("5333", "8a10", "ViRGE/GX2"), I("5333", "8c01", "ViRGE/MX"), I("5333", "8c03", "ViRGE/MX+"),
+           I("5333", "8904", "Trio3D"), I("5333", "8a13", "Trio3D/2X")]),
+    F("display.s3.trio64", "display", "S3 Trio64 / Trio64V+ / Trio64V2", "s3trio64",
+      gpu("partial", "native Trio64 engine on an eligible VBE mode; no whole DDX (fx-cxhwmatrix: base-display regression row)",
+          "not-applicable", "no 3D engine (Round 2 lead decision 2026-11-25)",
+          "not-applicable", D3D_NONE),
+      source=T(V + "s3trio64/engine.c", "matches"),
+      ids=[I("5333", "8811", "Trio32/64/64V+"), I("5333", "8814", "Trio64UV+"), I("5333", "8901", "Trio64V2/DX-GX")]),
+    # ---------------- display: ATI
+    F("display.ati.mach64-2d", "display", "ATI Mach64 GX / CX / CT / ET / VT / VT3 / VT4", "mach64",
+      gpu("implemented", "whole xf86-video-mach64 6.9.7 DDX (docs/design/mach64-ddx-port.md)",
+          "not-applicable", "no 3D engine (lead decision 2026-11-25: early Mach64 GX/CX/VT get no 3D)",
+          "not-applicable", "no 3D engine"),
+      source=MACH64, upstream="xf86-video-mach64 6.9.7",
+      ids=[I("1002", "4758", "Mach64 GX"), I("1002", "4358", "Mach64 CX"), I("1002", "4354", "Mach64 CT"),
+           I("1002", "4554", "Mach64 ET"), I("1002", "5654", "Mach64 VT"), I("1002", "5655", "Mach64 VT3"),
+           I("1002", "5656", "Mach64 VT4")]),
+    F("display.ati.rage-early", "display", "ATI 3D Rage / Rage II / Rage II+DVD / Rage IIC / Rage LT", "mach64",
+      gpu("implemented", "whole xf86-video-mach64 6.9.7 DDX",
+          "absent", "3D engine present, but upstream DRI starts at the 3D Rage Pro (xf86-video-mach64 atiscreen.c:401-407); source-archaeology lane",
+          "absent", D3D_NONE),
+      source=MACH64, upstream="xf86-video-mach64 6.9.7",
+      ids=[I("1002", "4754", "3D Rage I/II (GT)"), I("1002", "4755", "3D Rage II+DVD"), I("1002", "4756", "3D Rage IIC"),
+           I("1002", "4757", "3D Rage IIC AGP"), I("1002", "4759", "3D Rage IIC"), I("1002", "475a", "3D Rage IIC AGP"),
+           I("1002", "4c47", "3D Rage LT")]),
+    F("display.ati.rage-pro", "display", "ATI 3D Rage Pro / Rage LT Pro / Rage XL-XC / Rage Mobility", "mach64",
+      gpu("implemented", "whole xf86-video-mach64 6.9.7 DDX, firmware scanout kept, LCD stretch",
+          "partial", "complete Mesa 7.11.2 mach64 + drm.git libdrm-2.4.14 mach64 in MMIO pseudo-DMA mode; IRQ/bus-master DMA not admitted (docs/validation/fx-mesamach64.md)",
+          "partial", D3D_SHARED),
+      source=MACH64, upstream="M7 mach64/, drm.git ac71f0849928 shared-core/mach64_*, xf86-video-mach64 6.9.7",
+      ids=[I("1002", "4742", "3D Rage Pro AGP 2x (GB)"), I("1002", "4744", "3D Rage Pro AGP 1x (GD)"),
+           I("1002", "4749", "3D Rage Pro (GI)"), I("1002", "4750", "3D Rage Pro PCI (GP)"), I("1002", "4751", "3D Rage Pro (GQ)"),
+           I("1002", "4c42", "Rage LT Pro AGP 2x"), I("1002", "4c44", "Rage LT Pro AGP 1x"), I("1002", "4c49", "Rage LT Pro"),
+           I("1002", "4c50", "Rage LT Pro PCI"), I("1002", "4c51", "Rage LT Pro"), I("1002", "474c", "Rage XC"),
+           I("1002", "474d", "Rage XL AGP"), I("1002", "474e", "Rage XC AGP"), I("1002", "474f", "Rage XC"),
+           I("1002", "4752", "Rage XL"), I("1002", "4753", "Rage XC"), I("1002", "4c4d", "Rage Mobility P/M AGP 2x"),
+           I("1002", "4c4e", "Rage Mobility L AGP 2x"), I("1002", "4c52", "Rage Mobility P/M"),
+           I("1002", "4c53", "Rage Mobility L")]),
+    F("display.ati.rage128", "display", "ATI Rage 128 / Rage 128 Pro / Rage Mobility 128", "rage128",
+      gpu("partial", "native donor-based 2D; whole xf86-video-r128 DDX not ported",
+          "partial", "complete Mesa 7.11.2 r128 + Linux CCE/verifier/private PCI GART; AGP, IRQ/vblank, raw DMA and flips excluded (docs/validation/fx-mesar128.md)",
+          "partial", D3D_SHARED),
+      source=T(V + "rage128/driver.c", "matches"), vendor="1002", select=["0000-ffff"],
+      upstream="M7 r128/, Linux v6.1.100 drivers/gpu/drm/r128"),
+    F("display.ati.radeon-r100", "display", "ATI Radeon R100 / RV100 / RV200 (Radeon 7xxx, Mobility M6/M7)", "radeon2d",
+      gpu("partial", "native radeon2d engine; whole xf86-video-ati DDX absent",
+          "partial", "complete Mesa 7.11.2 radeon + Linux v4.4 DRI1 CP/PCI-GART port; no IGP GART/PCIe (docs/validation/fx-gap61-gpufam.md)",
+          "partial", D3D_SHARED),
+      source=RADEON, groups={"R100": "R100/RV100/RV200"}, vendor="1002",
+      upstream="M7 radeon/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)"),
+    F("display.ati.radeon-r200", "display", "ATI Radeon R200 / RV250 / RV280 (Radeon 8500-9200, Mobility M9)", "radeon2d",
+      gpu("partial", "native radeon2d engine; whole xf86-video-ati DDX absent",
+          "partial", "complete Mesa 7.11.2 r200 + the same Linux v4.4 DRI1 module",
+          "partial", D3D_SHARED),
+      source=RADEON, groups={"R200": "R200/RV250/RV280"}, vendor="1002",
+      upstream="M7 r200/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)"),
+    F("display.ati.radeon-r300", "display", "ATI Radeon R300 / R350 / RV350 / RV380 (Radeon 9500-9800, X300-X600)", "radeon2d",
+      gpu("partial", "native radeon2d engine; whole xf86-video-ati DDX absent",
+          "absent", "needs Mesa 21.3 Gallium r300 + Linux 6.1 radeon KMS/TTM/GEM (lane fx-r300-gallium)",
+          "absent", D3D_NONE),
+      source=RADEON, groups={"R300": "R300 class"}, vendor="1002", upstream="MG21 drivers/r300 (proposed)"),
+    F("display.ati.radeon-r4xx", "display", "ATI Radeon R420 / R423 / R430 (X800 family)", "radeon2d",
+      gpu("partial", "native radeon2d engine on selected IDs",
+          "absent", "same Gallium r300 route; post-2004 matched IDs retained beyond baseline (Round 2)",
+          "absent", D3D_NONE),
+      source=RADEON, groups={"R4XX": "R4xx"}, vendor="1002", upstream="MG21 drivers/r300 (proposed)"),
+    # ---------------- display: NVIDIA
+    F("display.nvidia.riva128", "display", "NVIDIA/SGS-Thomson RIVA 128 (NV03)", "riva128",
+      gpu("partial", "independent native PIO owner derived from X.Org nv",
+          "absent", "R3D_NOT_IMPLEMENTED; no viable Mesa/DRM NV03 pair; source-archaeology lane",
+          "absent", D3D_NONE),
+      source=T(V + "riva128/driver.c", "matches"), ids=[I("12d2", "0018", "RIVA 128/128ZX")]),
+    F("display.nvidia.nv04", "display", "NVIDIA RIVA TNT / TNT2 / Vanta / Aladdin TNT2 (NV04/NV05)", "nv2d",
+      gpu("partial", "native nv2d engine (X.Org nv donor); no whole nouveau DDX/KMS",
+          "partial", "complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33; Linux v3.3 3D units with TTM/GEM, VBIOS/KMS/PM/AGP excluded (docs/validation/fx-mesanv.md)",
+          "partial", D3D_SHARED),
+      source=NV2D, vendor="10de", select=["0020-002f", "00a0"], upstream="M7 nouveau/, Linux v3.3 drivers/gpu/drm/nouveau"),
+    F("display.nvidia.nv1x-nv2x", "display", "NVIDIA GeForce 256 / 2 / 4 MX / nForce IGP (NV1x), GeForce3 / 4 Ti (NV2x)", "nv2d",
+      gpu("partial", "native nv2d engine with generation-specific handoff",
+          "partial", "same nouveau_vieux client and partial v3.3 module; mobile backlight, clocks, BIOS scripts, DOS restore remain",
+          "partial", D3D_SHARED),
+      source=NV2D, vendor="10de", select=["0100-0103", "0110-0113", "0150-0153", "0170-018f", "01a0", "01f0", "0200-0203", "0250-028f"],
+      upstream="M7 nouveau/, Linux v3.3 drivers/gpu/drm/nouveau"),
+    F("display.nvidia.nv3x-nv4x", "display", "NVIDIA GeForce FX (NV3x), GeForce 6 (NV4x), C51 IGP", "nv2d",
+      gpu("partial", "native nv2d engine",
+          "absent", "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: retained beyond baseline (Round 2)",
+          "absent", D3D_NONE),
+      source=NV2D, vendor="10de", select=["0300-034f", "0040-004f", "00c0-00cf", "0140-014f", "0160-016f", "0210-024f"],
+      upstream="MG21 drivers/nouveau/nv30 (proposed)"),
+    # fx-nv30 round 5 (owner decision 2026-11-25: every graphics-card family): GeForce 7 and the
+    # nForce IGPs of xf86-video-nv's NVKnownChipsets join nv2d (f7-family-nvidia-nv30.md 17.5)
+    F("display.nvidia.g7x", "display", "NVIDIA GeForce 7 (G70, G71, G72, G73; desktop, Go and Quadro)", "nv2d",
+      gpu("partial", "native nv2d engine with the donor's GeForce 7 NVLoadStateExt branches (fx-nv30 round 5)",
+          "absent", "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau host-tested on NV4B/NV46 models (fx-nv30 round 5); kernel link pending",
+          "absent", D3D_NONE),
+      source=NV2D, vendor="10de", select=["0090-009f", "01d0-01df", "0290-029f", "0390-039f"],
+      upstream="MG21 drivers/nouveau/nv30 (proposed)"),
+    F("display.nvidia.nforce-igp-nv4x", "display", "NVIDIA nForce IGP C61, MCP67/68 (GeForce 6100/6150SE, 7025/7050/7150M)", "nv2d",
+      gpu("absent", "declined: uma_ownership_unproved (nv2d_uma; Linux nouveau has no ownership proof to port, f7-family-nvidia-nv30.md 17.5)",
+          "absent", "no 2D owner; Mesa 21.3.9 gives NV68 no 3D class",
+          "absent", D3D_NONE),
+      source=NV2D, vendor="10de", select=["03d0-03df", "0530-053f"]),
+    F("display.nvidia.pcx-bridged", "display", "NVIDIA PCI Express/AGP bridged boards (00f1-00ff, 02e0-02e4; architecture read from BAR0+1800)", "nv2d",
+      gpu("partial", "native nv2d engine after the runtime architecture probe (nv2d/matches.h comment)",
+          "runtime", "architecture is resolved at run time from BAR0+1800; never inferred from a PCX PCI ID",
+          "runtime", "follows the detected architecture; no architecture in manifest means unresolved"),
+      source=NV2D, vendor="10de", select=["00f0-00ff", "02e0-02ef"]),
+    # ---------------- display: 3dfx
+    F("display.3dfx.banshee", "display", "3dfx Voodoo Banshee / Velocity", "tdfx",
+      gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX (docs/validation/fx-gap61-tdfxddx.md)",
+          "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module through the tdfx 3D owner lifecycle (fx-tdfxold): "
+          "0003 Banshee as a one-TMU H3 chip (no TMU1 page), 0004 as Glide's two-TMU SST_DEVICE_ID_H4 with identity-only "
+          "Glide/Mesa hunks (docs/validation/fx-tdfxold.md)",
+          "partial", D3D_SHARED),
+      source=TDFX, ids=[I("121a", "0003", "Voodoo Banshee"), I("121a", "0004", "Velocity 100/200")],
+      upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx",
+      notes="Retail Velocity 100/200 boards also report 121a:0005 with subsystems 121a:004b/004c (pci.ids): Voodoo3 "
+            "silicon, both TMUs used as by Glide/Mesa on Linux (the Windows driver turned the second off)."),
+    # fx-tdfxold: the 3D-only pass-through add-in boards (no VGA/2D engine).
+    F("display.3dfx.voodoo-graphics", "display", "3dfx Voodoo Graphics / Voodoo2 (3D-only pass-through add-in boards)", "",
+      gpu("not-applicable", "3D-only add-in board, no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on "
+          "the primary adapter (directive fx-tdfxold)",
+          "absent", "upstream pair recorded (Mesa 7.7.1 drivers/glide + Glide3x sst1/cvg + Device3Dfx /dev/3dfx or Linux sstfb); "
+          "its integration needs owner decisions (docs/design/f7-family-3dfx-voodoo.md, fx-tdfxold)",
+          "absent", D3D_NONE),
+      source=UP("linux-6.1/drivers/video/fbdev/sstfb.c", "sstfb_id_tbl", LINUX61),
+      ids=[I("121a", "0001", "Voodoo Graphics"), I("121a", "0002", "Voodoo2")],
+      upstream="Mesa 7.7.1 src/mesa/drivers/glide, Glide3x sst1/cvg (proposed)"),
+    F("display.3dfx.voodoo3", "display", "3dfx Voodoo3", "tdfx",
+      gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX",
+          "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)",
+          "partial", D3D_SHARED),
+      source=TDFX, ids=[I("121a", "0005", "Voodoo3")], upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"),
+    F("display.3dfx.vsa100", "display", "3dfx Voodoo4 / Voodoo5 (VSA-100)", "tdfx",
+      gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX; slave dies hidden from the display selector",
+          "partial", "Voodoo4 0007 admitted (fx-tdfxall); multichip Voodoo5 driven master-die-only as Glide3x h5/the DDX do, boards left in SLI/AA refuse to VESA (docs/validation/fx-tdfxall.md)",
+          "partial", D3D_SHARED),
+      source=TDFX, ids=[I("121a", "0007", "Voodoo4 (VSA-100)"), I("121a", "0009", "Voodoo5 (VSA-100)")],
+      upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"),
+    # ---------------- display: Matrox
+    F("display.matrox.g200", "display", "Matrox G200 (PCI/AGP)", "matrox",
+      gpu("partial", "native 2D; whole xf86-video-mga DDX absent",
+          "partial", "complete Mesa 7.11.2 mga + Linux WARP/DMA/private GART (docs/validation/fx-mesamga.md)",
+          "partial", D3D_SHARED),
+      source=MATROX, ids=[I("102b", "0520", "G200 PCI"), I("102b", "0521", "G200 AGP")],
+      upstream="M7 mga/, Linux v6.1.100 drivers/gpu/drm/mga"),
+    F("display.matrox.g400-g550", "display", "Matrox G400 / G450 / G550", "matrox",
+      gpu("partial", "native 2D; later chips grouped behind G400 behaviour",
+          "partial", "same Mesa/MGA port; revisions, outputs, WARP and memory need board checks",
+          "partial", D3D_SHARED),
+      source=MATROX, ids=[I("102b", "0525", "G400", rev="00-7f"), I("102b", "0525", "G450", rev="80-ff"),
+                          I("102b", "2527", "G550")],
+      notes="G400 and G450 share 0525; X.Org mga treats revision 0x80 and above as G450.",
+      upstream="M7 mga/, Linux v6.1.100 drivers/gpu/drm/mga"),
+    # ---------------- display: Intel
+    F("display.intel.i740", "display", "Intel i740", "i740",
+      gpu("partial", "native LP_FIFO 2D, optional cursor",
+          "absent", "descriptor R3D_NOT_IMPLEMENTED; no classic Mesa/Gallium + Linux DRM pair; source-archaeology lane",
+          "absent", D3D_NONE),
+      source=T(V + "i740/driver.c", "matches"), ids=[I("8086", "7800", "i740 AGP"), I("8086", "00d1", "i740 PCI")]),
+    F("display.intel.i810", "display", "Intel i810 / i810-DC100 / i810E / i815", "i810",
+      gpu("partial", "native 2D; whole xf86-video-intel legacy/i810 DDX absent",
+          "partial", "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md)",
+          "partial", D3D_SHARED),
+      source=T(V + "i810/driver.c", "matches"),
+      ids=[I("8086", "7121", "i810"), I("8086", "7123", "i810-DC100"), I("8086", "7125", "i810E"), I("8086", "1132", "i815")],
+      upstream="M7 i810/, Linux v6.1.100 drivers/gpu/drm/i810"),
+    F("display.intel.gen2", "display", "Intel i830M / i845G / i855GM / i865G", "intel2d",
+      gpu("partial", "native intel2d with BIOS GTT/publication prerequisites; 3577/2572 publication refusals documented",
+          "partial", "pre-upstream gen2 backend, texturing in software; the mandated Mesa 7.11.2 i915 + Linux i915 stack is absent (lane fx-intel-i915-complete)",
+          "partial", D3D_SHARED),
+      source=T(V + "intel2d/driver.c", "gen2_matches"),
+      ids=[I("8086", "3577", "i830M"), I("8086", "2562", "i845G"), I("8086", "3582", "i852GM/i855GM"), I("8086", "2572", "i865G")]),
+    F("display.intel.i915g", "display", "Intel i915G (gen3)", "intel2d",
+      gpu("partial", "native intel2d 2D",
+          "absent", "gen3_family R3D_NOT_IMPLEMENTED; needs Mesa i915 + Linux i915 (lane fx-intel-i915-complete)",
+          "absent", D3D_NONE),
+      source=T(V + "intel2d/driver.c", "gen3_matches"), ids=[I("8086", "2582", "i915G")]),
+    # ---------------- display: SiS, VIA, Cirrus, Trident, VMware, others
+    F("display.sis.300", "display", "SiS 300 / 305 / 540 / 630 / 730", "sis300",
+      gpu("partial", "native 2D from SiS/fbdev/X.Org algorithms; whole SiS DDX absent",
+          "partial", "complete Mesa 7.11.2 sis + Linux allocator; AGP/queue/bump/palette not admitted; Ciuki verifier is local work (docs/validation/fx-mesasis.md)",
+          "partial", D3D_SHARED),
+      source=T(V + "sis/register.c", "matches300"),
+      ids=[I("1039", "0300", "SiS 300/305"), I("1039", "5300", "SiS 540"), I("1039", "6300", "SiS 630/730")],
+      upstream="M7 sis/, Linux v6.1.100 drivers/gpu/drm/sis"),
+    F("display.sis.315", "display", "SiS 315 / 330 / 650 / 661 / 740 / 741 / 760 family", "sis315",
+      gpu("partial", "native 2D, separate descriptor",
+          "absent", "Mesa sis is not sis315; no complete Mesa/DRM pair; source-archaeology lane",
+          "absent", D3D_NONE),
+      source=T(V + "sis/register.c", "matches315"),
+      ids=[I("1039", "0310", "SiS 315H"), I("1039", "0315", "SiS 315"), I("1039", "0325", "SiS 315PRO"),
+           I("1039", "5315", "SiS 550"), I("1039", "6325", "SiS 650/651/661/740/741/760"), I("1039", "0330", "SiS 330 (Xabre)"),
+           I("1039", "6330", "SiS 661/741/760 (Mirage)")]),
+    F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
+      gpu("partial", "native 2D; no complete OpenChrome DDX",
+          "partial", "complete Mesa 7.11.2 unichrome + verifier/PIO; AGP ring, IRQ/vblank, video DMA unported (docs/validation/fx-mesaunichrome.md)",
+          "partial", D3D_SHARED),
+      source=T(V + "unichrome/driver.c", "matches"),
+      ids=[I("1106", "3122", "UniChrome (CLE266)"), I("1106", "7205", "UniChrome (KM400/KN400)"),
+           I("1106", "3108", "UniChrome Pro (K8M800)"), I("1106", "3118", "UniChrome Pro (CN400/PM800)")],
+      upstream="M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via"),
+    F("display.cirrus.gd54xx", "display", "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446", "cirrus",
+      gpu("partial", "native blitter/cursor on an eligible VBE mode; whole Cirrus DDX absent",
+          "not-applicable", "no 3D engine (lead decision 2026-11-25)", "not-applicable", "no 3D engine"),
+      source=T(V + "cirrus/driver.c", "matches"),
+      ids=[I("1013", "00a0", "GD5430/5440"), I("1013", "00a4", "GD5434"), I("1013", "00ac", "GD5436"), I("1013", "00b8", "GD5446")]),
+    F("display.trident.blade", "display", "Trident Blade3D / CyberBlade", "trident_blade",
+      gpu("partial", "native 2D; no complete Trident DDX",
+          "absent", "R3D_NOT_IMPLEMENTED; Mesa 6.5.3 trident only historical; source-archaeology lane",
+          "absent", D3D_NONE),
+      source=T(V + "trident/driver.c", "matches"),
+      ids=[I("1023", "9880", "Blade3D"), I("1023", "8400", "CyberBlade/i7"), I("1023", "8420", "CyberBlade/DSTN/i7"),
+           I("1023", "8500", "CyberBlade/i1"), I("1023", "8520", "CyberBlade/i1"), I("1023", "8600", "CyberBlade/Ai1"),
+           I("1023", "8620", "CyberBlade/i1 (Ai1 DSTN)"), I("1023", "8820", "CyberBlade XPAi1")]),
+    F("display.vmware.svga", "display", "VMware SVGA II", "vmwaresvga",
+      gpu("partial", "whole xf86-video-vmware 13.4.0 DDX on the shared xddx layer: hardware cursor, CPU drawing presented by the device (docs/design/f7-family-vmware-svga3d.md S14.7)",
+          "partial", "whole Linux 6.1.100 vmwgfx on the shared linuxdrm layer + Mesa 21.3.9 Gallium svga, host-tested on an SVGA II model; needs an SVGA3D host (VirtualBox VMSVGA, VMware), stock QEMU refuses (no_pitchlock); no hypervisor evidence yet (S15)",
+          "partial", D3D_SHARED),
+      source=T(V + "vmwaresvga/driver.c", "matches"), ids=[I("15ad", "0405", "SVGA II")],
+      upstream="xf86-video-vmware 13.4.0, Linux v6.1.100 drivers/gpu/drm/vmwgfx, MG21 svga",
+      notes="R3-4 (lead 2026-11-25, recorded as it is): the DDX attaches only at its default mode or larger (vmware.c:630-643, VMW_MIN_INITIAL 800x600); a smaller firmware desktop gets no 2D owner (software renderer, no 3D)."),
+    F("display.neomagic", "display", "NeoMagic MagicGraph 128 / 128V / 128ZV / 128ZV+ / 128XD / 256AV / 256ZX / 256XL+", "neomagic",
+      gpu("partial", "native 2D on an eligible VBE mode",
+          "not-applicable", "no 3D engine (Round 2 lead decision 2026-11-25)", "not-applicable", D3D_NONE),
+      source=T(V + "neomagic/driver.c", "matches"), vendor="10c8", select=["0000-ffff"]),
+    F("display.chips.hiqv", "display", "Chips & Technologies 65550 / 65554 / 65555 (HiQV)", "chipshiqv",
+      gpu("partial", "native HiQV 2D", "not-applicable", "no 3D engine (Round 2 lead decision 2026-11-25)", "not-applicable", D3D_NONE),
+      source=T(V + "chipshiqv/chipshiqv.c", "hiqv_matches"), vendor="102c", select=["0000-ffff"]),
+    F("display.vesa", "display", "Any VBE 2.0+ adapter (generic framebuffer)", "vesa",
+      gpu("fallback", "VBE linear framebuffer + shared software renderer (docs/design/hardware-baseline.md)",
+          "fallback", "software rasterizer", "fallback", D3D_NONE),
+      ids=[C("0300", "VGA-compatible display controller")]),
+    # ---------------- audio
+    F("audio.intel.ich-ac97", "audio", "Intel ICH / ICH0 / ICH2 / ICH3 / ICH4 / ICH5 AC'97", "ac97",
+      {"audio_playback": fn("implemented", "bounded DMA/codec engine, Linux v6.12 sound/pci/intel8x0.c model"),
+       "audio_capture": fn("implemented", "capture and restore integrated (docs/validation/f4-31-audio-audit.md)")},
+      source=AC97, ids=[I("8086", "2415", "82801AA (ICH)"), I("8086", "2425", "82801AB (ICH0)"), I("8086", "2445", "82801BA (ICH2)"),
+                        I("8086", "2485", "82801CA (ICH3)"), I("8086", "24c5", "82801DB (ICH4)"), I("8086", "24d5", "82801EB (ICH5)")]),
+    F("audio.sis.7012", "audio", "SiS 7012 AC'97", "ac97",
+      {"audio_playback": fn("implemented", "intel8x0-derived engine with SiS layout"),
+       "audio_capture": fn("implemented", "shared AC'97 capture path")},
+      source=AC97, ids=[I("1039", "7012", "SiS7012")]),
+    F("audio.nvidia.nforce", "audio", "NVIDIA nForce / nForce2 / nForce3 audio", "ac97",
+      {"audio_playback": fn("implemented", "intel8x0-derived IDs with separate route/quirks (docs/validation/f4-audio-second-set.md)"),
+       "audio_capture": fn("implemented", "shared AC'97 capture path")},
+      source=AC97, ids=[I("10de", "01b1", "nForce"), I("10de", "006a", "nForce2"), I("10de", "00da", "nForce3"),
+                        I("10de", "00ea", "nForce3 250"), I("10de", "008a", "MCP2S/nForce2 400")],
+      notes="MCP04/CK804/MCP51 share the upstream DEVICE_NFORCE layout; separate row audio.nvidia.mcp."),
+    F("audio.nvidia.mcp", "audio", "NVIDIA MCP04 / CK804 (nForce4) / MCP51 audio", "ac97",
+      {"audio_playback": fn("implemented", "DEVICE_NFORCE transport and firmware pin/bitmap route proof (docs/validation/fx-audioroute.md)"),
+       "audio_capture": fn("implemented", "shared AC97 copied capture")},
+      source=AC97, ids=[I("10de", "003a", "MCP04"), I("10de", "0059", "CK804"), I("10de", "026b", "MCP51")],
+      notes="Host register models only; analogue/IRQ/firmware qualification requires real boards or tester logs."),
+    F("audio.intel.ich-esb-440mx", "audio", "Intel 6300ESB / ICH6 / ICH7 / ESB2 and 440MX AC'97", "ac97",
+      {"audio_playback": fn("implemented", "D30IP/D30IR firmware routing; 6300ESB D31:F5; 440MX UC DMA cache lease (docs/validation/fx-audioroute.md)"),
+       "audio_capture": fn("implemented", "copied capture, 440MX UC DMA cache lease")},
+      source=AC97, ids=[I("8086", "25a6", "6300ESB"), I("8086", "266e", "ICH6"), I("8086", "27de", "ICH7"), I("8086", "2698", "ESB2"),
+                        I("8086", "7195", "440MX")],
+      notes="Host register/cache models only; real 440MX erratum relief and firmware routes need boards/tester logs."),
+    F("audio.amd.amd768-8111", "audio", "AMD-768 / AMD-8111 AC'97", "ac97",
+      {"audio_playback": fn("implemented", "DEVICE_INTEL layout with amd756/8111 PIRQ readback (docs/validation/fx-audioroute.md)"),
+       "audio_capture": fn("implemented", "shared AC97 copied capture")},
+      source=AC97, ids=[I("1022", "7445", "AMD-768"), I("1022", "746d", "AMD-8111")],
+      notes="Host router/transport fixtures only; board/tester IRQ and analogue evidence outstanding."),
+    F("audio.ali.m5455", "audio", "ALi M5455 AC'97", "ac97",
+      {"audio_playback": fn("implemented", "intel8x0 ALi layout"), "audio_capture": fn("implemented", "shared AC'97 capture path")},
+      source=AC97, ids=[I("10b9", "5455", "M5455")]),
+    F("audio.ac97.codecs", "audio", "AC'97 codecs (AD188x/198x, ALC65x/85x, CMI9738/9, CS4297A/4299, VT1616, STAC97xx, WM97xx)", "ac97",
+      {"audio_playback": fn("implemented", "per-codec quirk tables + generic fallback (ac97_codec.c, Linux v6.12 ac97_patch.c)")},
+      source=Source("codec", DR + "ac97_codec.c"), bus="ac97",
+      notes="Codec IDs are AC'97 registers 7Ch/7Eh, not PCI IDs; the device inventory does not report them yet, so bundles cannot attribute evidence to a codec."),
+    F("audio.creative.sb16", "audio", "Creative Sound Blaster 16 (ISA)", "sb16",
+      {"audio_playback": fn("implemented", "physical ISA DSP/DMA engine; fixed fallback resources must match the board"),
+       "audio_capture": fn("implemented", "16-bit ADC on DMA5 with copied capture (sb16.c sb_input_*)")},
+      ids=[L("sb16", "Sound Blaster 16 (legacy ISA)")] + [L("sb16-pnp-"+x.lower(), "ISA PnP card " + x + " (logical IDs verified by upstream table)") for x in ['CTLXXXX', 'CTL0024', 'CTL0025', 'CTL0026', 'CTL0027', 'CTL0028', 'CTL0029', 'CTL002a', 'CTL002b', 'CTL002c', 'CTL0035', 'CTL0039', 'CTL0042', 'CTL0043', 'CTL0044', 'CTL0045', 'CTL0046', 'CTL0047', 'CTL0048', 'CTL0051', 'CTL0054', 'CTL0070', 'CTL0080', 'CTL0086', 'CTL009a', 'CTL009c', 'CTL009d', 'CTL009e', 'CTL009f', 'CTL00b2', 'CTL00c1', 'CTL00c3', 'CTL00c5', 'CTL00c7', 'CTL00e4', 'CTL00e9', 'CTL00ed', 'CTL00f0', 'tBA03b0']], bus="legacy",
+      notes="Jumpered fallback and complete Linux v6.12 ISA PnP/SB16 tables; PnP cards must permit the exclusively claimed 220h/IRQ5/DMA1/DMA5 tuple. EMU8000/EMUX native MIDI with optional user-owned SFNT bank; no AWE suspend support upstream. See fx-audiomore validation."),
+    F("audio.ess.maestro", "audio", "ESS Maestro-1 / Maestro-2 / Maestro-2E", "maestro",
+      {"audio_playback": fn("implemented", "codec/APU/WaveCache engine (Linux v6.12 es1968.c)"),
+       "audio_capture": fn("implemented", "recording and resume present")},
+      source=M(DR + "maestro.c", "maestro_match"),
+      ids=[I("1285", "0100", "Maestro-1"), I("125d", "1968", "Maestro-2"), I("125d", "1978", "Maestro-2E")],
+      notes="Maestro3/Allegro: audio.ess.maestro3; Solo-1: audio.ess.solo1; ISA AudioDrive chips have no driver."),
+    F("audio.ess.maestro3", "audio", "ESS Maestro3 / Allegro / Canyon3D-2", "maestro3",
+      {"audio_playback": fn("implemented", "unmodified Linux v6.12 sound/pci/maestro3.c + ASSP firmware over native glue (docs/design/fx-audioqual-maestro3.md)"),
+       "audio_capture": fn("implemented", "upstream ADC1 client, copied capture")},
+      source=M(DR + "maestro3/native.c", "maestro3_match", ops=("case",)),
+      ids=[I("125d", "1988", "Allegro-1 (ES1988)"), I("125d", "1989", "Allegro (ES1989)"), I("125d", "1990", "Canyon3D-2LE"),
+           I("125d", "1992", "Canyon3D-2"), I("125d", "1998", "Maestro3 (ES1998)"), I("125d", "1999", "Maestro3-1"),
+           I("125d", "199a", "Maestro3 HW"), I("125d", "199b", "Maestro3-2")],
+      upstream="Linux v6.12 sound/pci/maestro3.c (git blob f4d21197); linux-firmware 20241110 ess/maestro3_assp_*.fw",
+      notes="Hardware-volume buttons only reset their counters (no ALSA control table); MPU-401 is not enabled upstream either."),
+    F("audio.ess.solo1", "audio", "ESS Solo-1 (ES1938/ES1946/ES1969)", "audiomore",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 es1938.c with native cyclic DMA"),
+       "audio_capture": fn("implemented", "upstream ADC and one-byte-skew copy callback")},
+      source=T(DR + "audiomore/native.c", "audiomore_ids"), ids=[I("125d", "1969", "Solo-1")],
+      upstream="Linux v6.12 sound/pci/es1938.c",
+      notes="Upstream OPL3/MPU401/gameport and PM callbacks compiled; host evidence only, boards unqualified."),
+    F("audio.ensoniq.es1370", "audio", "Ensoniq AudioPCI ES1370", "es137x",
+      {"audio_playback": fn("implemented", "DAC/AK4531 cyclic DMA (Linux v6.12 ens1370.c)"),
+       "audio_capture": fn("implemented", "complete Linux v6.12 AudioPCI ADC over native glue (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/ens1370.c", "snd_audiopci_ids"), ids=[I("1274", "5000", "ES1370")]),
+    F("audio.ensoniq.es1371", "audio", "Ensoniq/Creative ES1371 / ES1373 / CT5880", "es137x",
+      {"audio_playback": fn("implemented", "SRC/AC'97 engine (Linux v6.12 ens1371.c)"),
+       "audio_capture": fn("implemented", "complete Linux v6.12 AudioPCI ADC over native glue (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/ens1370.c", "snd_audiopci_ids"), ids=[I("1274", "1371", "ES1371/ES1373"), I("1274", "5880", "CT5880")]),
+    F("audio.yamaha.ymfpci", "audio", "Yamaha DS-XG YMF724 / 740 / 744 / 754", "ymfpci",
+      {"audio_playback": fn("implemented", "YMFPCI engine with vendored microcode (third_party/yamaha)"),
+       "audio_capture": fn("implemented", "capture/restore/release present")},
+      source=M(DR + "ymfpci.c", "ymfpci_match", ops=("case",)),
+      ids=[I("1073", "0004", "YMF724"), I("1073", "000d", "YMF724F"), I("1073", "000a", "YMF740"), I("1073", "000c", "YMF740C"),
+           I("1073", "0010", "YMF744"), I("1073", "0012", "YMF754")]),
+    F("audio.via.82xx", "audio", "VIA VT82C686 / VT8233 / VT8233A / VT8235 / VT8237 AC'97", "via82xx",
+      {"audio_playback": fn("implemented", "VT82C686/VT8233-class engines (Linux v6.12 via82xx.c)"),
+       "audio_capture": fn("implemented", "capture present")},
+      source=M(DR + "via82xx.c", "via82xx_match"),
+      ids=[I("1106", "3058", "VT82C686"), I("1106", "3059", "VT8233-class (all revisions)")],
+      notes="Linux via823x_cards: 10h pre-8233, 20h VT8233C, 30h VT8233, 40h VT8233A, 50h VT8235, 60h VT8237, 70h VT8251; unknown revisions use VT8233. Host admission covers every revision byte; board/tester evidence remains required."),
+    F("audio.cmedia.cmipci", "audio", "C-Media CMI8338 / CMI8738", "cmipci",
+      {"audio_playback": fn("implemented", "PCI DMA + mixer (Linux v6.12 cmipci.c)"), "audio_capture": fn("implemented", "capture present")},
+      source=M(DR + "cmipci.c", "cmipci_match"),
+      ids=[I("13f6", "0100", "CMI8338A"), I("13f6", "0101", "CMI8338B"), I("13f6", "0111", "CMI8738"), I("13f6", "0112", "CMI8738B"),
+           I("10b9", "0111", "CMI8738 (ALi vendor ID)")]),
+    F("audio.crystal.cs46xx", "audio", "Cirrus Logic/Crystal CS4280 / CS4612 / CS4615 (SoundFusion)", "crystal",
+      {"audio_playback": fn("implemented", "Linux v6.12 cs46xx/ with NEW_DSP firmware over native glue (third_party/linux-crystal)"),
+       "audio_capture": fn("implemented", "upstream capture PCM, copied capture")},
+      source=M(DR + "crystal/native.c", "crystal_match"),
+      ids=[I("1013", "6001", "CS4280/CS4610"), I("1013", "6003", "CS4612/CS4614/CS4622/CS4624/CS4630"), I("1013", "6004", "CS4615")],
+      upstream="Linux v6.12 sound/pci/cs46xx"),
+    F("audio.crystal.cs4281", "audio", "Cirrus Logic/Crystal CS4281", "crystal",
+      {"audio_playback": fn("implemented", "Linux v6.12 sound/pci/cs4281.c over native glue (third_party/linux-crystal)"),
+       "audio_capture": fn("implemented", "upstream capture PCM, copied capture")},
+      source=M(DR + "crystal/native.c", "crystal_match"), ids=[I("1013", "6005", "CS4281")],
+      upstream="Linux v6.12 sound/pci/cs4281.c"),
+    F("audio.creative.emu10k1", "audio", "Creative SB Live! / Audigy / Audigy 2 and ZS", "emu10k1",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 EMU10K1 core, FX8010 default DSP patch and P16V 24-bit playback; host model"),
+       "audio_capture": fn("implemented", "upstream ADC PCM through native copied capture; host model")},
+      source=M(DR + "emu10k1/native.c", "emu10k1_match"), ids=[I("1102", "0002", "EMU10K1"), I("1102", "0004", "Audigy / Audigy 2 / ZS, ordered upstream subsystem/revision table")],
+      upstream="Linux v6.12 sound/pci/emu10k1/ (complete directory, third_party/linux-emu10k1)",
+      notes="Host evidence only; analog routing, shared INTx and power need boards/tester logs. Professional E-MU FPGA boards require separately supplied firmware; no hardware legacy SB emulation."),
+    F("audio.creative.audigy2-value", "audio", "Creative Audigy 2 Value / Audigy 4 (CA0108)", "emu10k1",
+      {"audio_playback": fn("implemented", "upstream CA0108/P17V initialization, DSP and PCM; host model"),
+       "audio_capture": fn("implemented", "upstream ADC PCM and mixer; copied capture host model")},
+      source=M(DR + "emu10k1/native.c", "emu10k1_match"), ids=[I("1102", "0008", "Audigy 2 Value SB0400 / CA0108")],
+      upstream="Linux v6.12 sound/pci/emu10k1/",
+      notes="Not CA0106 (1102:0007); no physical qualification claimed."),
+    F("audio.creative.emu10k1x", "audio", "Creative Dell Sound Blaster Live! (EMU10K1X)", "emu10k1",
+      {"audio_playback": fn("implemented", "complete upstream emu10k1x.c, native stereo PCM"),
+       "audio_capture": fn("implemented", "upstream capture PCM through native copied capture")},
+      source=M(DR + "emu10k1/native.c", "emu10k1_match"), ids=[I("1102", "0006", "EMU10K1X")],
+      upstream="Linux v6.12 sound/pci/emu10k1/emu10k1x.c",
+      notes="Separate engine with no FX8010 DSP; board/tester evidence still needed."),
+    F("audio.ectiva.ev1938", "audio", "Ectiva EV1938 (ES1371 clone)", "es137x",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 CHIP1371: EV_1938_CODEC_MAGIC and revision quirks (fx-audiotrident)"),
+       "audio_capture": fn("implemented", "complete upstream capture through copied native input (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/ens1370.c", "snd_audiopci_ids"), ids=[I("1102", "8938", "EV1938")],
+      upstream="Linux v6.12 sound/pci/ens1371.c (ens1370.c with CHIP1371)"),
+    F("audio.aureal.vortex1", "audio", "Aureal AU8820", "audiomore",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 au8820.c and shared au88x0 sources"),
+       "audio_capture": fn("implemented", "upstream ADC client over native capture service")},
+      source=T(DR + "audiomore/native.c", "audiomore_ids"), ids=[I("12eb", "0001", "AU8820")],
+      upstream="Linux v6.12 sound/pci/au88x0/",
+      notes="Host model only. Exact upstream VIA/AMD AGP bridge workaround uses a shared PCI CPU-access lease with masked restoration. No upstream PM callbacks; native resume rebuilds and proves DMA."),
+    F("audio.aureal.vortex2", "audio", "Aureal AU8830", "audiomore",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 au8830.c and shared au88x0 sources"),
+       "audio_capture": fn("implemented", "upstream ADC client over native capture service")},
+      source=T(DR + "audiomore/native.c", "audiomore_ids"), ids=[I("12eb", "0002", "AU8830")],
+      upstream="Linux v6.12 sound/pci/au88x0/",
+      notes="Host model only. Exact upstream VIA/AMD AGP bridge workaround uses a shared PCI CPU-access lease with masked restoration. No upstream PM callbacks; native resume rebuilds and proves DMA."),
+    F("audio.aureal.advantage", "audio", "Aureal AU8810", "audiomore",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 au8810.c and shared au88x0 sources"),
+       "audio_capture": fn("implemented", "upstream ADC client over native capture service")},
+      source=T(DR + "audiomore/native.c", "audiomore_ids"), ids=[I("12eb", "0003", "AU8810")],
+      upstream="Linux v6.12 sound/pci/au88x0/",
+      notes="Host model only. Exact upstream VIA/AMD AGP bridge workaround uses a shared PCI CPU-access lease with masked restoration. No upstream PM callbacks; native resume rebuilds and proves DMA."),
+    F("audio.trident.4dwave", "audio", "Trident 4DWave DX / NX", "trident",
+      {"audio_playback": fn("implemented", "Trident DX/NX engine (Linux v6.12 trident/)"), "audio_capture": fn("implemented", "capture present")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/trident/trident.c", "snd_trident_ids"), ids=[I("1023", "2000", "4DWave DX"), I("1023", "2001", "4DWave NX")],
+      notes="SiS 7018 (same upstream trident driver, SiS init path) is audio.sis.7018."),
+    F("audio.sis.7018", "audio", "SiS 7018 (Trident-derived) audio", "trident",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 Trident SI7018 reset, AC97 and PCM paths (fx-audiotrident)"),
+       "audio_capture": fn("implemented", "complete upstream capture through copied native input (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/trident/trident.c", "snd_trident_ids"), ids=[I("1039", "7018", "SI7018")],
+      upstream="Linux v6.12 sound/pci/trident/"),
+    F("audio.ali.m5451", "audio", "ALi M5451", "ali5451",
+      {"audio_playback": fn("implemented", "ALi5451 engine (Linux v6.12 ali5451/)"), "audio_capture": fn("implemented", "capture present")},
+      source=M(DR + "ali5451.c", "ali5451_match", ops=("ne",)), ids=[I("10b9", "5451", "M5451")]),
+    # ---------------- network
+    F("net.intel.e100", "network", "Intel PRO/100 (8255x)", "e100",
+      {"network": fn("implemented", "native e100 with firmware/rings/MII (Linux v6.12 e100.c)")},
+      source=M(DR + "net_e100.c", "e100_match"), vendor="8086", select=["0000-ffff"]),
+    F("net.intel.e1000", "network", "Intel PRO/1000 (8254x)", "e1000",
+      {"network": fn("implemented", "native e1000 (Linux v6.12 e1000/)")},
+      source=M(DR + "net_e1000.c", "e1_match"), vendor="8086", select=["0000-ffff"]),
+    F("net.realtek.8139", "network", "Realtek RTL8139 / 8139C / 8139D", "rtl8139",
+      {"network": fn("implemented", "native ring driver (Linux v6.12 8139too.c)")},
+      source=M(DR + "net_rtl8139.c", "rtl_match"), ids=[I("10ec", "8139", "RTL8139")]),
+    F("net.realtek.8169", "network", "Realtek RTL8169 / 8110 PCI and first RTL8168 PCIe MAC", "r8169",
+      {"network": fn("implemented", "Linux v6.12 MAC 02-06/11 plus historical MAC 01/TBI PHY/start/DMA path; exact XID and applicable PHY/TBI required")},
+      source=M(DR + "net_r8169.c", "r69_match"),
+      ids=[I("10ec", "8169", "RTL8169/8110S"), I("10ec", "8167", "RTL8169SC/8110SC"), I("10ec", "8129", "RTL8129 class"),
+           I("1186", "4300", "D-Link DGE-528T"), I("1186", "4302", "D-Link DGE-530T rev C"), I("1259", "c107", "Allied Telesyn"),
+           I("16ec", "0116", "USR997902"), I("1737", "1032", "Linksys EG1032 v3", sv="ffff", sd="0024"),
+           I("10ec", "8168", "RTL8168 XID 300 only"), I("10ff", "8168", "NCube XID 300 only"),
+           I("0001", "8168", "XID 300 only", sv="ffff", sd="2410")],
+      notes="Only first PCIe MAC 11 (XID 300/7c8) admitted on 8168 identities; other PCIe revisions remain absent. Original 2004 RTL8168/8111 part/XID correspondence remains unproved. Subsystem vendor ffff means any.",
+      upstream="Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c"),
+    F("net.3com.3c90x", "network", "3Com 3c905B / 3c905C / 3c920", "3c90x",
+      {"network": fn("implemented", "native 3c90x (Linux v6.12 3c59x.c)")},
+      source=M(DR + "net_3c90x.c", "xl_match"), ids=[I("10b7", "9050", "3c905 (Boomerang)"), I("10b7", "9055", "3c905B"),
+                                                     I("10b7", "9200", "3c905C")]),
+    F("net.dec.tulip", "network", "DEC 21140 / 21143 (Tulip)", "tulip",
+      {"network": fn("implemented", "native tulip, exact matches only (Linux v6.12 tulip/)")},
+      source=M(DR + "net_tulip.c", "tu_match"), ids=[I("1011", "0009", "21140"), I("1011", "0019", "21142/21143")]),
+    F("net.ne2000.pci", "network", "NE2000-compatible PCI (Realtek RTL8029)", "ne2000",
+      {"network": fn("implemented", "native NE2000 PCI path (Linux v6.12 ne2k-pci.c)")},
+      source=M(DR + "net_ne2000.c", "ne_match"), ids=[I("10ec", "8029", "RTL8029(AS)")]),
+    F("net.via.rhine", "network", "VIA Rhine / Rhine II / Rhine III", "rhine",
+      {"network": fn("implemented", "native Rhine (Linux v6.12 via-rhine.c)")},
+      source=M(DR + "net_rhine.c", "rh_match"), ids=[I("1106", "3043", "VT86C100A Rhine"), I("1106", "3065", "VT6102 Rhine II"),
+                                                     I("1106", "3106", "VT6105 Rhine III")]),
+    F("net.sis.900", "network", "SiS 900 / 7016", "sis900",
+      {"network": fn("implemented", "Linux v6.12 sis900 MAC/PHY/DMA platform port")},
+      source=M(DR + "net_sis900.c", "sis_match"),
+      ids=[I("1039", "0900", "SiS900"), I("1039", "7016", "SiS7016")], upstream="Linux v6.12 sis900.c"),
+    F("net.nvidia.forcedeth", "network", "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 Ethernet", "forcedeth",
+      {"network": fn("implemented", "Linux v6.12 forcedeth 0.64, all eleven MACs through MCP04, descriptor v1/v2/v3")},
+      source=M(DR + "net_forcedeth.c", "nf_match"),
+      ids=[I("10de", "01c3", "nForce"), I("10de", "0066", "nForce2"), I("10de", "00d6", "nForce2 (MCP2A)"), I("10de", "0086", "nForce3"),
+           I("10de", "008c", "nForce3 (MCP2S)"), I("10de", "00e6", "nForce3 250"), I("10de", "00df", "nForce3 250"),
+           I("10de", "0056", "CK804"), I("10de", "0057", "CK804"), I("10de", "0037", "MCP04"), I("10de", "0038", "MCP04")],
+      notes="MCP51 (0268) and later are after 2004 and outside this row.", upstream="Linux v6.12 forcedeth.c"),
+    F("net.nvidia.forcedeth-later", "network", "NVIDIA MCP51 and later Ethernet (outside baseline)", "",
+      {"network": fn("absent", "later silicon; no platform sequences ported")},
+      source=UP("third_party/linux-forcedeth/forcedeth.c", "pci_tbl", "Linux v6.12 forcedeth 0.64, pinned original"),
+      ids=[I("10de", "0268", "MCP51"),
+           I("10de", "0269", "MCP51"),
+           I("10de", "0372", "MCP55"),
+           I("10de", "0373", "MCP55"),
+           I("10de", "03e5", "MCP61"),
+           I("10de", "03e6", "MCP61"),
+           I("10de", "03ee", "MCP61"),
+           I("10de", "03ef", "MCP61"),
+           I("10de", "0450", "MCP65"),
+           I("10de", "0451", "MCP65"),
+           I("10de", "0452", "MCP65"),
+           I("10de", "0453", "MCP65"),
+           I("10de", "054c", "MCP67"),
+           I("10de", "054d", "MCP67"),
+           I("10de", "054e", "MCP67"),
+           I("10de", "054f", "MCP67"),
+           I("10de", "07dc", "MCP73"),
+           I("10de", "07dd", "MCP73"),
+           I("10de", "07de", "MCP73"),
+           I("10de", "07df", "MCP73"),
+           I("10de", "0760", "MCP77"),
+           I("10de", "0761", "MCP77"),
+           I("10de", "0762", "MCP77"),
+           I("10de", "0763", "MCP77"),
+           I("10de", "0ab0", "MCP79"),
+           I("10de", "0ab1", "MCP79"),
+           I("10de", "0ab2", "MCP79"),
+           I("10de", "0ab3", "MCP79"),
+           I("10de", "0d7d", "MCP89")],
+      upstream="Linux v6.12 drivers/net/ethernet/nvidia/forcedeth.c, complete pci_tbl",
+      notes="All remaining upstream pci_tbl entries. No 1998-2004 MAC is hidden here; no hardware qualification claimed."),
+    F("net.realtek.r8169-later", "network", "Realtek r8169 later PCIe families (unported)", "",
+      {"network": fn("absent", "Later PCIe paths and firmware sequences not ported; see docs/design/rtl8169-port.md")},
+      source=UP("third_party/linux-r8169-6.12/upstream/r8169_main.c", "rtl8169_pci_tbl", "Linux v6.12 pinned original"),
+      ids=[I("10ec", "2502"), I("10ec", "2600"), I("10ec", "8136"), I("10ec", "8161"), I("10ec", "8162"),
+           I("10ec", "8125"), I("10ec", "8126"), I("10ec", "3000")],
+      upstream="Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c, rtl_chip_infos and rtl8169_pci_tbl",
+      notes="Absent named rtl_chip_infos MAC records: 07,08,09,10,14,17,18,19,20,21,22,23,24,25,26,28,29,30,31,32,33,34,35,36,37,38,39,40,42,43,44,46,48,51,52,53,61,63,65,66. Exact names and firmware operands: docs/design/rtl8169-port.md#complete-named-chip-accounting. Later XIDs sharing implemented PCI identities remain absent. Historical MAC 01/TBI is adapted separately in the implemented row."),
+    F("net.amd.pcnet", "network", "AMD PCnet-PCI / PCnet-FAST (79C97x)", "pcnet",
+      {"network": fn("implemented", "native PCnet (Linux v6.12 pcnet32.c)")},
+      source=M(DR + "net_pcnet.c", "pc_match"), ids=[I("1022", "2000", "79C970/79C97x")]),
+    # ---------------- ATA
+    F("storage.intel.piix", "storage", "Intel PIIX / PIIX3 / PIIX4 / ICH0-ICH6 IDE", "ata (chipset: piix)",
+      {"ata_modes": fn("implemented", "PIO, bus-master DMA and chipset timings; PIIX3 no UDMA, 450NX erratum refused (ata_piix.c)")},
+      source=M(DR + "ata_piix.c", "ata_piix_detect", ops=("case",), vendor_lhs=None), vendor="8086", select=["0000-ffff"],
+      notes="UDMA ceiling per ID: see ata_piix_detect; 7010 (PIIX3) runs multiword DMA/PIO only."),
+    F("storage.via", "storage", "VIA VT82C586 / 596 / 686 / 8231 / 8233 / 8235 / 8237 IDE", "ata (chipset: via)",
+      {"ata_modes": fn("implemented", "bridge-keyed timings and UDMA ceilings (ata_via.c, Linux v6.12 pata_via.c)")},
+      source=M(DR + "ata_via.c", "ata_via_detect", lhs="s->pci->device", ops=("ne",), vendor_lhs=None),
+      ids=[I("1106", "0571", "VT82C586/686/823x IDE"), I("1106", "1571", "VT82C416/VT8235 IDE")]),
+    F("storage.sis", "storage", "SiS 5513 IDE (5513 through 965 bridges)", "ata (chipset: sis)",
+      {"ata_modes": fn("implemented", "bridge-keyed timings (ata_sis.c, Linux v6.12 pata_sis.c)")},
+      source=M(DR + "ata_sis.c", "ata_sis_detect", lhs="s->pci->device", ops=("ne",), vendor_lhs=None), ids=[I("1039", "5513", "SiS5513 IDE")]),
+    F("storage.ali", "storage", "ALi M5229 IDE", "ata (chipset: ali)",
+      {"ata_modes": fn("implemented", "timing/cable handling (ata_ali.c, Linux v6.12 pata_ali.c)")},
+      source=M(DR + "ata_ali.c", "ata_ali_detect", lhs="s->pci->device", ops=("ne",), vendor_lhs=None), ids=[I("10b9", "5229", "M5229")]),
+    F("storage.nvidia.nforce", "storage", "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 IDE", "ata (chipset: nv)",
+      {"ata_modes": fn("implemented", "NVIDIA-only pata_amd adaptation, UDMA limits (ata_nv.c)")},
+      source=M(DR + "ata_nv.c", "ata_nv_detect", lhs="s->pci->device", ops=("case",), vendor_lhs=None),
+      ids=[I("10de", "01bc", "nForce IDE"), I("10de", "0065", "nForce2 IDE"), I("10de", "0085", "nForce2-S IDE"),
+           I("10de", "00d5", "nForce3 IDE"), I("10de", "00e5", "nForce3-S IDE"), I("10de", "0053", "CK804 IDE"),
+           I("10de", "0035", "MCP04 IDE")]),
+    F("storage.amd", "storage", "AMD 755 / 756 / 766 / 768 / 8111 IDE", "ata (generic)",
+      {"ata_modes": fn("fallback", "generic compatible IDE PIO only; no AMD timing adapter (lane fx-ata-amd)")},
+      source=UP("linux-6.1/drivers/ata/pata_amd.c", "amd", LINUX61),
+      ids=[I("1022", "7401", "AMD-755 (Cobra)"), I("1022", "7409", "AMD-756 (Viper)"), I("1022", "7411", "AMD-766"),
+           I("1022", "7441", "AMD-768"), I("1022", "7469", "AMD-8111")], upstream="Linux v6.12 pata_amd.c (proposed)"),
+    F("storage.promise", "storage", "Promise Ultra33/66/100/133 and Ultra TX2/TX4 PATA", "ata (add-in: promise)",
+      {"ata_modes": fn("implemented", "old/new Promise PATA resources and timings; RAID personality not inferred (ata_addin.c)")},
+      source=Source("match", DR + "ata_addin.c", ("ata_addin_match", "pdc_new_id"), lhs=r"(?:p->device|\bid)", ops=("eq",), vendor_lhs="p->vendor"),
+      ids=[I("105a", "4d33", "Ultra33 (PDC20246)"), I("105a", "4d38", "Ultra66 (PDC20262)"), I("105a", "0d30", "Ultra100 (PDC20265)"),
+           I("105a", "4d30", "Ultra100 (PDC20267)"), I("105a", "4d68", "Ultra100 TX2 (PDC20268)"),
+           I("105a", "4d69", "Ultra133 TX2 (PDC20269)"), I("105a", "6269", "Ultra133 TX2 (PDC20271)"),
+           I("105a", "1275", "PDC20275"), I("105a", "5275", "PDC20276"), I("105a", "7275", "PDC20277")]),
+    F("storage.highpoint", "storage", "HighPoint HPT36x / HPT37x", "ata (add-in: highpoint)",
+      {"ata_modes": fn("implemented", "HPT36x/37x timings and PLL rules by revision (ata_addin.c, ata_highpoint.c)")},
+      source=Source("match", DR + "ata_addin.c", ("ata_addin_match", "pdc_new_id"), lhs=r"(?:p->device|\bid)", ops=("eq",), vendor_lhs="p->vendor"),
+      ids=[I("1103", "0004", "HPT366/368", rev="00-02"), I("1103", "0004", "HPT370", rev="03-04"),
+           I("1103", "0004", "HPT370A", rev="05-05"), I("1103", "0004", "HPT372N", rev="06-06"),
+           I("1103", "0005", "HPT372A/372N"), I("1103", "0008", "HPT374"), I("1103", "0009", "HPT372N")],
+      notes="0004 above revision 6 is refused (-EOPNOTSUPP, ata_addin.c:61); revisions per ata_addin.c:111-113."),
+    F("storage.ata.generic", "storage", "Any compatibility-mode IDE controller (PIO)", "ata-pio",
+      {"ata_modes": fn("fallback", "legacy 1F0h/170h task files, PIO only (docs/design/hardware-baseline.md)")},
+      ids=[C("0101", "IDE controller")]),
+    F("optical.atapi", "storage", "ATAPI CD-ROM / CD-RW / DVD-ROM drives", "optical",
+      {"optical": fn("implemented", "ATAPI transport, ISO9660/Joliet, tray/media; no UDF/CSS (src/kernel/drivers/optical*.c)")},
+      ids=[{"bus": "legacy", "kind": "cdrom", "label": "ATAPI optical drive"}], bus="legacy"),
+    # ---------------- USB
+    F("usb.uhci", "usb", "USB UHCI host controllers (Intel PIIX/ICH, VIA)", "uhci",
+      {"usb": fn("implemented", "enumeration/transfers/IRQ/BIOS handoff/suspend (UHCI 1.1, Linux v6.12 uhci-hcd)")},
+      ids=[C("0c0300", "UHCI")]),
+    F("usb.ohci", "usb", "USB OHCI host controllers (SiS, ALi, nVidia, NEC, OPTi)", "ohci",
+      {"usb": fn("implemented", "HCD/completion and suspend/resume (OHCI 1.0a)")}, ids=[C("0c0310", "OHCI")]),
+    F("usb.ehci", "usb", "USB 2.0 EHCI host controllers", "ehci",
+      {"usb": fn("implemented", "high-speed transfers, TT/companion routing, suspend (EHCI 1.0)")}, ids=[C("0c0320", "EHCI")]),
+    F("usb.hid", "usb", "USB HID keyboards, mice and game controllers", "usbhid",
+      {"input": fn("implemented", "Linux v6.12 hid-core/hid-input/hid-generic port (docs/validation/fx-usbhid.md)")},
+      ids=[C("03", "HID interface", bus="usb")], bus="usb"),
+    F("usb.storage", "usb", "USB mass storage (bulk-only, SCSI transparent)", "usb-storage",
+      {"usb": fn("implemented", "BOT/SCSI with Linux v6.12 unusual_devs quirks; no UAS")}, ids=[C("08", "Mass storage interface", bus="usb")],
+      bus="usb"),
+    # ---------------- input, power
+    F("input.ps2", "input", "PS/2 keyboard and mouse (i8042)", "i8042",
+      {"input": fn("implemented", "native i8042 with wheel/touchpad; firmware-first E500 rule")},
+      ids=[L("i8042", "native i8042"), L("firmware-input", "firmware-owned input (E500 rule)")], bus="legacy"),
+    F("input.serial-mouse", "input", "Serial mice (Microsoft / Logitech / Mouse Systems / wheel)", "serial",
+      {"input": fn("implemented", "native COM ownership/probe and decoders (serial_protocol.c)")}, ids=[], bus="legacy",
+      notes="The device inventory has no serial-mouse record; evidence can only come from host/QEMU/board records."),
+    F("power.apm", "power", "APM 1.2 BIOS", "apm",
+      {"power": fn("partial", "BIOS provider with fail-safe refusal; post-fix success not established (docs/validation/fx-apm2.md)")},
+      ids=[{"bus": "platform", "provider": "apm", "label": "APM BIOS"}], bus="platform"),
+    F("power.acpi", "power", "ACPI (ACPICA 20260930)", "acpi",
+      {"power": fn("partial", "ACPICA inventory/AML/EC/S5/S1/S3; sleep/resume not proven universally (docs/design/power-policy.md)")},
+      ids=[{"bus": "platform", "provider": "acpi", "label": "ACPI firmware"}], bus="platform"),
+]
+
+# ---------------------------------------------------------------- generation and source agreement
+def _ranges(select):
+    out = []
+    for r in select or ():
+        a, _, b = r.partition("-")
+        out.append((int(a, 16), int(b or a, 16)))
+    return out
+
+def _in(ranges, dev):
+    return any(a <= dev <= b for a, b in ranges)
+
+def entry_key(e):
+    """Stable key of one ledger ID entry (Windows most-specific-first order)."""
+    parts = [e.get("bus", "pci")]
+    for k in ("vendor", "device"):
+        if k in e:
+            parts.append(e[k])
+    if "subsystem_vendor" in e:
+        parts.append("sub" + e["subsystem_vendor"] + e["subsystem_device"])
+    if "revision" in e:
+        parts.append("rev" + e["revision"])
+    for k in ("class", "codec", "driver", "kind", "provider"):
+        if k in e:
+            parts.append(f"{k}={e[k]}")
+    return ":".join(parts)
+
+def beyond_baseline(entry):
+    """Known later refreshes retained from driver matches, without qualification."""
+    vendor, device = entry.get("vendor"), entry.get("device", "")
+    if vendor == "10de" and device:
+        n = int(device, 16)
+        if n in (0x0144, 0x0146, 0x0148, 0x0149, 0x0160, 0x0163, 0x0164, 0x0165,
+                 0x0166, 0x0167, 0x0168, 0x0169) or 0x0220 <= n <= 0x024f:
+            return "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
+        if (0x0090 <= n <= 0x009f or 0x01d0 <= n <= 0x01df or 0x0290 <= n <= 0x029f or 0x0390 <= n <= 0x039f
+                or 0x02e0 <= n <= 0x02ef or n == 0x016a):
+            return "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+        if 0x03d0 <= n <= 0x03df or 0x0530 <= n <= 0x053f:
+            return "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    if vendor == "8086" and device in ("27df", "269e", "2850"):
+        return "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
+    return None
+
+def build_families(root=ROOT, upstream_root=None):
+    """(families for the ledger, errors). Hand-listed IDs are checked against the
+    driver's own match site; selected IDs are taken from it."""
+    errors, families, coverage = [], [], {}
+    cache = {}
+    for spec in FAMILIES:
+        src = spec["source"]
+        ids = [dict(e) for e in spec["ids"]] if spec["ids"] is not None else None
+        extracted = None
+        if src is not None and not src.upstream:
+            if src.key() not in cache:
+                try:
+                    cache[src.key()] = src.extract(root)
+                except (OSError, ValueError) as exc:
+                    errors.append(f"{spec['id']}: cannot read {src.path}: {exc}")
+                    cache[src.key()] = None
+            extracted = cache[src.key()]
+        elif src is not None and upstream_root:
+            try:
+                extracted = src.extract(upstream_root)
+            except (OSError, ValueError, AttributeError) as exc:
+                errors.append(f"{spec['id']}: cannot read upstream {src.path}: {exc}")
+        if extracted is not None and src.kind == "xmacro":
+            table, _ = extracted
+            vendor = spec["vendor"]
+            want = spec["groups"] or {}
+            ids = [I(vendor, f"{dev:04x}", want[g]) for dev, g in table.items() if g in want]
+            v = int(vendor, 16)
+            coverage.setdefault(src.key(), [{(v, d) for d in table}, set()])[1].update((v, int(e["device"], 16)) for e in ids)
+        elif extracted is not None and src.kind == "codec":
+            codecs, _ = extracted
+            ids = [{"bus": "ac97", "codec": f"{c:08x}"} for c in sorted(codecs)]
+        elif extracted is not None and src.kind == "upstream-table":
+            pass  # verified in check_upstream
+        elif extracted is not None:
+            found, _ = extracted          # {(vendor or None, device)}
+            if spec["select"]:
+                rng, want = _ranges(spec["select"]), int(spec["vendor"], 16)
+                pick = sorted({d for v, d in found if v in (want, None) and _in(rng, d)})
+                ids = [I(spec["vendor"], f"{d:04x}") for d in pick]
+            for e in ids or ():
+                if e.get("bus") != "pci" or "vendor" not in e:
+                    continue
+                pair = (int(e["vendor"], 16), int(e["device"], 16))
+                if pair not in found and (None, pair[1]) not in found:
+                    errors.append(f"{spec['id']}: {e['vendor']}:{e['device']} is not matched by {src.path} {src.describe().get('symbol')}")
+            cov = coverage.setdefault(src.key(), [set(found), set()])
+            cov[1].update((int(e["vendor"], 16), int(e["device"], 16)) for e in ids or () if "device" in e)
+        if ids is None:
+            ids = []
+        fam = {"id": spec["id"], "class": spec["class"], "name": spec["name"], "bus": spec["bus"],
+               "owner": {"driver": spec["driver"] or None, "source": src.describe() if src else None},
+               "functions": spec["functions"], "ids": ids}
+        if spec["upstream"]:
+            fam["upstream"] = spec["upstream"]
+        if spec["notes"]:
+            fam["notes"] = spec["notes"]
+        if fam["id"] == "display.nvidia.pcx-bridged":
+            for name in ("opengl", "direct3d"):
+                fam["functions"][name] = dict(fam["functions"][name], runtime_families={
+                    "NV04-NV05": "display.nvidia.nv04", "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
+                    "NV3x-NV4x": "display.nvidia.nv3x-nv4x", "G7x": "display.nvidia.g7x"})
+        for entry in ids:
+            basis = beyond_baseline(entry)
+            if basis:
+                entry["scope"], entry["scope_basis"] = "beyond-baseline", basis
+        families.append(fam)
+    for key, (found, used) in sorted(coverage.items()):
+        used_devices = {d for v, d in used}
+        missing = sorted((v or 0, d) for v, d in found if (v, d) not in used and not (v is None and d in used_devices))
+        if missing:
+            errors.append(f"{key}: IDs matched by the driver but in no ledger family: " +
+                          " ".join(f"{v:04x}:{d:04x}" if v else f"????:{d:04x}" for v, d in missing))
+    errors += overlap_errors(families)
+    return families, errors
+
+def overlap_errors(families):
+    """Two families must never claim the same ID at the same specificity."""
+    seen, errors = {}, []
+    for fam in families:
+        for e in fam["ids"]:
+            k = entry_key(e)
+            if k in seen and seen[k] != fam["id"]:
+                errors.append(f"{k} claimed by {seen[k]} and {fam['id']}")
+            seen.setdefault(k, fam["id"])
+    return errors
+
+def check_upstream(families, upstream_root):
+    """Upstream-only families against an extracted upstream tree (optional)."""
+    errors, notes = [], []
+    pci_ids = Path(upstream_root) / "linux-6.1/include/linux/pci_ids.h"
+    macros = {}
+    if pci_ids.exists():
+        for name, value in re.findall(r"#define\s+(PCI_(?:VENDOR|DEVICE)_ID_\w+)\s+(0x[0-9a-fA-F]+)", pci_ids.read_text(errors="replace")):
+            macros[name] = int(value, 16)
+    vendor_short = {"REALTEK": 0x10ec, "NCUBE": 0x10ff, "DLINK": 0x1186, "AT": 0x1259, "USR": 0x16ec, "CIRRUS": 0x1013,
+                    "AMD": 0x1022, "NVIDIA": 0x10de}
+    for spec in FAMILIES:
+        src = spec["source"]
+        if not src or not src.upstream:
+            continue
+        path = Path(upstream_root) / src.path
+        if not path.exists():
+            notes.append(f"{spec['id']}: upstream {src.path} not present under {upstream_root}; not re-verified")
+            continue
+        pairs, _ = src.extract(upstream_root)
+        resolved = set()
+        for v, d in pairs:
+            vv = vendor_short.get(v, macros.get(v, macros.get("PCI_VENDOR_ID_" + v, None))) if not v.startswith("0x") else int(v, 16)
+            dd = int(d, 16) if d.startswith("0x") or d.startswith("0X") else macros.get(d)
+            if vv is not None and dd is not None:
+                resolved.add((vv, dd))
+        fam = next(f for f in families if f["id"] == spec["id"])
+        for e in fam["ids"]:
+            if (int(e["vendor"], 16), int(e["device"], 16)) not in resolved:
+                errors.append(f"{spec['id']}: {e['vendor']}:{e['device']} not in upstream {src.path} {src.name}")
+        notes.append(f"{spec['id']}: {len(fam['ids'])} IDs verified against {src.path}")
+    return errors, notes
+
+# ---------------------------------------------------------------- ledger I/O and schema
+def load(path=LEDGER):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+def dump(ledger):
+    return json.dumps(ledger, indent=1, ensure_ascii=True) + "\n"
+
+def save(ledger, path=LEDGER):
+    text = dump(ledger)
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+def new_ledger(families, previous=None):
+    previous = previous or {}
+    return {"schema": SCHEMA,
+            "generated_by": "scripts/hwledger.py generate (families: FAMILIES in that script, verified against the driver sources)",
+            "baseline": {"years": "1998-2004", "document": "docs/design/hardware-baseline.md#hardware-evidence",
+                         "matrix": "fx-cxhwmatrix audit 2026-11-25 (docs/validation/fx-hwevidence.md)"},
+            "families": families,
+            "evidence": previous.get("evidence", []),
+            "unknown_devices": previous.get("unknown_devices", [])}
+
+def validate_schema(value, schema, where="$", defs=None):
+    """The JSON Schema subset config/hardware-support.schema.json uses."""
+    defs = defs if defs is not None else schema.get("$defs", {})
+    errors = []
+    if "$ref" in schema:
+        return validate_schema(value, defs[schema["$ref"].split("/")[-1]], where, defs)
+    if "anyOf" in schema:
+        if all(validate_schema(value, s, where, defs) for s in schema["anyOf"]):
+            errors.append(f"{where}: matches no allowed form")
+        return errors
+    types = schema.get("type")
+    if types:
+        types = types if isinstance(types, list) else [types]
+        ok = any((t == "object" and isinstance(value, dict)) or (t == "array" and isinstance(value, list)) or
+                 (t == "string" and isinstance(value, str)) or (t == "null" and value is None) or
+                 (t == "boolean" and isinstance(value, bool)) or
+                 (t == "integer" and isinstance(value, int) and not isinstance(value, bool)) for t in types)
+        if not ok:
+            return [f"{where}: expected {'/'.join(types)}"]
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{where}: {value!r} not in {schema['enum']}")
+    if "const" in schema and value != schema["const"]:
+        errors.append(f"{where}: must be {schema['const']!r}")
+    if isinstance(value, str) and "pattern" in schema and not re.search(schema["pattern"], value):
+        errors.append(f"{where}: {value!r} does not match {schema['pattern']}")
+    if isinstance(value, dict):
+        for k in schema.get("required", []):
+            if k not in value:
+                errors.append(f"{where}: missing {k}")
+        props = schema.get("properties", {})
+        for k, v in value.items():
+            if k in props:
+                errors += validate_schema(v, props[k], f"{where}.{k}", defs)
+            elif schema.get("additionalProperties") is False:
+                errors.append(f"{where}: unexpected key {k}")
+            elif isinstance(schema.get("additionalProperties"), dict):
+                errors += validate_schema(v, schema["additionalProperties"], f"{where}.{k}", defs)
+    if isinstance(value, list) and "items" in schema:
+        for i, v in enumerate(value):
+            errors += validate_schema(v, schema["items"], f"{where}[{i}]", defs)
+    return errors
+
+# ---------------------------------------------------------------- privacy guard
+PERSONAL = [
+    ("ip_address", re.compile(r"(?<![\d.])(?!127\.)(?!0\.0\.0\.0)(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")),
+    ("mac_address", re.compile(r"\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\b")),
+    ("email", re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")),
+    ("url", re.compile(r"\b[a-z][a-z0-9+.-]*://", re.I)),
+    ("user_path", re.compile(r"(?i)(?:[/\\](?:users|home|documents[ ]and[ ]settings|prof[i]les)[/\\])")),
+]
+
+def personal(text):
+    for name, rx in PERSONAL:
+        if isinstance(text, str) and rx.search(text):
+            return name
+    return None
+
+def scrub_value(v, warnings, where):
+    if isinstance(v, str):
+        p = personal(v)
+        if p:
+            warnings.append(f"{where}: dropped a value that looks like {p}")
+            return None
+        return v
+    if isinstance(v, dict):
+        return {k: scrub_value(x, warnings, f"{where}.{k}") for k, x in v.items()}
+    if isinstance(v, list):
+        return [scrub_value(x, warnings, f"{where}[{i}]") for i, x in enumerate(v)]
+    return v
+
+def walk_strings(v, where="$"):
+    if isinstance(v, str):
+        yield where, v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from walk_strings(x, f"{where}.{k}")
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            yield from walk_strings(x, f"{where}[{i}]")
+
+# ---------------------------------------------------------------- matching observed devices
+def _rev_ok(spec, rev):
+    if rev is None:
+        return False
+    a, _, b = spec.partition("-")
+    return int(a, 16) <= int(rev, 16) <= int(b or a, 16)
+
+def specificity(entry, dev):
+    """Windows most-specific-first (VEN&DEV&SUBSYS&REV ... CC): higher is more
+    specific; -1 is no match. A field the observation lacks cannot match."""
+    bus = entry.get("bus", "pci")
+    if "provider" in entry:
+        return 0 if dev.get("provider") == entry["provider"] else -1
+    if bus in ("legacy", "platform"):
+        if dev.get("bus") not in ("legacy", "loader"):
+            return -1
+        if "driver" in entry and dev.get("driver") != entry["driver"]:
+            return -1
+        if "kind" in entry and dev.get("kind") != entry["kind"]:
+            return -1
+        return 0
+    if dev.get("bus") != bus:
+        return -1
+    if "class" in entry and "vendor" not in entry:
+        return 0 if (dev.get("class") or "").startswith(entry["class"]) else -1
+    if dev.get("vendor") != entry.get("vendor") or dev.get("device") != entry.get("device"):
+        return -1
+    score = 1
+    if "subsystem_vendor" in entry:
+        sv, sd = dev.get("subsystem_vendor"), dev.get("subsystem_device")
+        if sd != entry["subsystem_device"] or (entry["subsystem_vendor"] != "ffff" and sv != entry["subsystem_vendor"]):
+            return -1
+        score += 2
+    if "revision" in entry:
+        if not _rev_ok(entry["revision"], dev.get("revision")):
+            return -1
+        score += 1
+    return score
+
+def resolve(families, dev):
+    """(family, entry) of the most specific match, ("ambiguous", None) or (None, None)."""
+    best, hits = -1, []
+    for fam in families:
+        for e in fam["ids"]:
+            s = specificity(e, dev)
+            if s > best:
+                best, hits = s, [(fam, e)]
+            elif s == best and s >= 0:
+                hits.append((fam, e))
+    # An entry qualified by a revision or subsystem the observation does not
+    # carry (CIUKIREP.TXT has neither) is undecidable: never fall back to a
+    # less specific entry (VEN&DEV or the class) as if it had not matched.
+    for fam in families:
+        for e in fam["ids"]:
+            if e.get("bus", "pci") == dev.get("bus") and e.get("vendor") == dev.get("vendor") and \
+                    e.get("device") == dev.get("device") and \
+                    (("revision" in e and dev.get("revision") is None) or
+                     ("subsystem_device" in e and dev.get("subsystem_device") is None)):
+                return "ambiguous", None
+    if best < 0:
+        return None, None
+    if len({id(f) for f, _ in hits}) > 1 or len(hits) > 1:
+        return "ambiguous", None
+    return hits[0]
+
+# ---------------------------------------------------------------- bundles
+BUNDLE_LIMIT = 64 * 1024 * 1024
+ENTRY_LIMIT = 16 * 1024 * 1024
+CHECK_FUNCTIONS = [  # AREAREPORT check id prefix -> (function, device selector)
+    ("gfx.gl_", "opengl", "display"), ("kernel.display.gl_draw", "opengl", "display"),
+    ("kernel.display.3d_qualification", "opengl", "display"), ("games.q3.", "opengl", "display"),
+    ("gfx.d3d", "direct3d", "display"), ("kernel.display.2d_engine", "2d", "display"),
+    ("kernel.display.accel_after", "2d", "display"), ("kernel.display.info", "2d", "display"),
+    ("kernel.display.mode_", "2d", "display"), ("kernel.display.win32_mode", "2d", "display"),
+    ("kernel.audio.", "audio_playback", "sound"), ("acc.recorder", "audio_capture", "sound"),
+    ("kernel.network.", "network", "network"), ("kernel.storage.ata", "ata_modes", "ide"),
+    ("kernel.usb.", "usb", "usbhost"), ("kernel.optical.", "optical", "cdrom"),
+    ("kernel.power.apm", "power", "apm"), ("kernel.power.acpi", "power", "acpi"), ("hw.standby", "power", "power"),
+]
+
+def _read_member(z, name):
+    info = z.getinfo(name)
+    if info.file_size > ENTRY_LIMIT:
+        raise ValueError(f"{name}: {info.file_size} bytes exceeds the entry limit")
+    return z.read(name)
+
+def _hex(s, n):
+    return isinstance(s, str) and re.fullmatch(r"[0-9a-f]{%d}" % n, s) is not None
+
+def parse_manifest(data):
+    m = json.loads(data.decode("ascii"))
+    if not isinstance(m, dict) or m.get("schema") != MANIFEST_SCHEMA:
+        raise ValueError("not a ciukios-hwmanifest/1 document")
+    devices = m.get("devices")
+    if not isinstance(devices, list) or len(devices) > 256:
+        raise ValueError("devices must be a list of at most 256 records")
+    out = []
+    for d in devices:
+        if not isinstance(d, dict) or d.get("bus") not in ("legacy", "pci", "loader", "usb", "unknown"):
+            raise ValueError("invalid device record")
+        for k, n in (("vendor", 4), ("device", 4), ("subsystem_vendor", 4), ("subsystem_device", 4), ("revision", 2), ("class", 6)):
+            if not _hex(d.get(k), n):
+                raise ValueError(f"device field {k} is not {n} hex digits")
+        out.append({k: d.get(k) for k in ("bus", "location", "vendor", "device", "subsystem_vendor", "subsystem_device", "revision",
+                                          "class", "kind", "state", "driver", "binding", "name")})
+    m["devices"] = out
+    return m
+
+REP_DEVICE = re.compile(r"^id=(\d+) ([0-9a-f]{2}):([0-9a-f]{2})\.(\d) ([0-9a-f]{4}):([0-9a-f]{4}) class=([0-9a-f]{2}):([0-9a-f]{2}):([0-9a-f]{2}) state=(\d+)")
+
+def parse_ciukirep(text):
+    """Fallback for a bundle without HWMANIFEST.JSON: CIUKIREP.TXT has vendor,
+    device and class but no subsystem or revision (those entries stay unresolved)."""
+    states = {0: "ready", 1: "absent", 2: "quarantined", 3: "firmware_first"}
+    devices, section, current, display = [], None, None, None
+    smbios = {}
+    for line in text.splitlines():
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            current = None
+            continue
+        m = REP_DEVICE.match(line)
+        if m and section in ("PCI devices", "USB devices"):
+            current = {"bus": "pci" if section.startswith("PCI") else "usb", "location": f"{m[2]}:{m[3]}.{m[4]}",
+                       "vendor": m[5], "device": m[6], "subsystem_vendor": None, "subsystem_device": None, "revision": None,
+                       "class": m[7] + m[8] + m[9], "kind": None, "state": states.get(int(m[10]), f"state-{m[10]}"),
+                       "driver": None, "binding": None, "name": None}
+            devices.append(current)
+            continue
+        if current is not None and line.startswith("Driver: "):
+            v = line[8:].strip()
+            current["driver"] = None if v in ("unavailable", "") else v
+        if section == "SMBIOS":
+            for key, field in (("Vendor: ", "vendor"), ("Product: ", "product")):
+                if line.startswith(key):
+                    smbios[field] = line[len(key):].strip()
+        if section == "Display" and line.startswith("PCI "):
+            mm = re.match(r"PCI ([0-9a-f]{4}):([0-9a-f]{4})", line)
+            if mm:
+                display = {"pci_vendor": mm[1], "pci_device": mm[2]}
+    for d in devices:
+        if d["bus"] == "pci":
+            d["kind"] = {"03": "display", "04": "sound", "02": "network"}.get(d["class"][:2])
+    return {"schema": "ciukirep-fallback", "devices": devices, "display": display, "smbios": smbios or None,
+            "network": None, "power": None, "failures": [], "build": None}
+
+def parse_areareport(text):
+    checks = []
+    for line in text.splitlines():
+        m = re.match(r"^CHECK (PASS|FAIL|SKIP|KERNEL|PENDING) (\S+) ", line)
+        if m:
+            reason = re.search(r"\breason=(\S+)", line)
+            checks.append((m[1], m[2], reason[1] if reason else None))
+    return checks
+
+def _selector_devices(manifest, selector):
+    devs = manifest["devices"]
+    if selector == "display":
+        d = manifest.get("display") or {}
+        hits = [x for x in devs if x["bus"] == "pci" and x["vendor"] == d.get("pci_vendor") and x["device"] == d.get("pci_device")]
+        return hits
+    if selector == "sound":
+        return [x for x in devs if x["bus"] in ("pci", "legacy") and x.get("kind") == "sound" and x["state"] == "ready"
+                and x.get("driver")]
+    if selector == "network":
+        drv = (manifest.get("network") or {}).get("driver")
+        hits = [x for x in devs if x.get("kind") == "network" and x["state"] == "ready" and x.get("driver")]
+        named = [x for x in hits if drv and x.get("driver") == drv]
+        return named or hits
+    if selector == "ide":
+        return [x for x in devs if x["bus"] == "pci" and (x.get("class") or "").startswith("0101") and x["state"] == "ready"]
+    if selector == "usbhost":
+        return [x for x in devs if x["bus"] == "pci" and (x.get("class") or "").startswith("0c03") and x["state"] == "ready"]
+    if selector == "cdrom":
+        return [x for x in devs if x.get("kind") == "cdrom" and x["state"] == "ready"]
+    if selector in ("apm", "acpi", "power"):
+        prov = (manifest.get("power") or {}).get("provider")
+        if prov in ("apm", "acpi") and (selector == "power" or selector == prov):
+            return [{"bus": "platform", "provider": prov}]
+        return []
+    return []
+
+def _observed(dev):
+    keep = ("bus", "vendor", "device", "subsystem_vendor", "subsystem_device", "revision", "class", "driver", "kind", "provider")
+    return {k: dev[k] for k in keep if dev.get(k) is not None}
+
+def _evidence_id(e):
+    key = json.dumps([e["tier"], e["provenance"].get("bundle_sha256") or e["provenance"].get("case") or e["provenance"].get("test"),
+                      e["family"], e["entry"], e["observed"], e["function"], e["result"]], sort_keys=True)
+    return "ev-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+
+def ingest(ledger, bundle_path, report_id=None, board=None, date=None):
+    """New evidence entries and unknown devices from one tester bundle.
+    Returns (added evidence, added unknown, unattributed lines, warnings)."""
+    raw = Path(bundle_path).read_bytes()
+    if len(raw) > BUNDLE_LIMIT:
+        raise ValueError("bundle larger than 64 MiB")
+    bundle_sha = hashlib.sha256(raw).hexdigest()
+    warnings, unattributed = [], []
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        names = set(z.namelist())
+        if sum(i.file_size for i in z.infolist()) > BUNDLE_LIMIT:
+            raise ValueError("bundle expands beyond 64 MiB")
+        manifest_sha = None
+        if "HARDWARE/HWMANIFEST.JSON" in names:
+            data = _read_member(z, "HARDWARE/HWMANIFEST.JSON")
+            manifest_sha = hashlib.sha256(data).hexdigest()
+            manifest = parse_manifest(data)
+        elif "HARDWARE/CIUKIREP.TXT" in names:
+            manifest = parse_ciukirep(_read_member(z, "HARDWARE/CIUKIREP.TXT").decode("latin-1"))
+            warnings.append("no HWMANIFEST.JSON: devices taken from CIUKIREP.TXT (no subsystem/revision)")
+        else:
+            raise ValueError("bundle has neither HARDWARE/HWMANIFEST.JSON nor HARDWARE/CIUKIREP.TXT")
+        checks = []
+        for name in ("SELFTEST/AREAREPORT.TXT", "AREAREPORT.TXT"):
+            if name in names:
+                checks = parse_areareport(_read_member(z, name).decode("latin-1"))
+                break
+        boot = None
+        for name in ("BOOT/BOOT.LOG", "BOOT.LOG"):
+            if name in names:
+                boot = hashlib.sha256(_read_member(z, name)).hexdigest()
+                break
+    build = manifest.get("build") or {}
+    smb = manifest.get("smbios") or {}
+    tier = "hardware" if board else "tester"
+    prov = {"report_id": report_id or "TR-" + bundle_sha[:12], "bundle_sha256": bundle_sha, "manifest_sha256": manifest_sha,
+            "boot_log_sha256": boot,
+            "build": {k: build.get(k) for k in ("kernel_build", "source_commit", "kernel_elf_sha256", "build_manifest_id")
+                      if build.get(k)} or None,
+            "machine": {k: smb.get(k) for k in ("vendor", "product", "bios_version") if smb.get(k)} or None}
+    if board:
+        prov["board"] = board
+    prov = scrub_value(prov, warnings, "provenance")
+    date = date or datetime.date.today().isoformat()
+    families = ledger["families"]
+    existing = {e["id"] for e in ledger["evidence"]}
+    added, unknown_added = [], []
+
+    def add(fam, entry, dev, function, result, detail=None):
+        e = {"family": fam["id"], "entry": entry_key(entry), "observed": _observed(dev), "function": function,
+             "result": result, "tier": tier, "provenance": prov, "date": date}
+        if detail:
+            e["detail"] = detail
+        e["id"] = _evidence_id(e)
+        e = scrub_value(e, warnings, "evidence")
+        if e["id"] not in existing:
+            existing.add(e["id"])
+            ledger["evidence"].append(e)
+            added.append(e)
+
+    # Bindings and failures, one entry per observed device.
+    for dev in manifest["devices"]:
+        if dev["bus"] not in ("pci", "usb", "legacy"):
+            continue
+        fam, entry = resolve(families, dev)
+        if fam == "ambiguous":
+            unattributed.append(f"{dev['bus']} {dev.get('vendor')}:{dev.get('device')} matches several ledger entries; not attributed")
+            continue
+        if fam is None:
+            if dev["bus"] in ("pci", "usb"):
+                u = {k: dev.get(k) for k in ("bus", "vendor", "device", "subsystem_vendor", "subsystem_device", "revision", "class",
+                                             "driver", "state")}
+                u = scrub_value(u, warnings, "unknown_device")
+                key = json.dumps({k: u[k] for k in ("bus", "vendor", "device", "subsystem_vendor", "subsystem_device", "revision")},
+                                 sort_keys=True)
+                rec = next((x for x in ledger["unknown_devices"] if x["key"] == key), None)
+                if rec is None:
+                    rec = {"key": key, "device": u, "reports": []}
+                    ledger["unknown_devices"].append(rec)
+                    unknown_added.append(rec)
+                if prov["report_id"] not in rec["reports"]:
+                    rec["reports"].append(prov["report_id"])
+            continue
+        if dev["state"] in ("quarantined", "absent"):
+            add(fam, entry, dev, "binding", "fails", (dev.get("binding") or dev["state"])[:80])
+        elif dev.get("driver"):
+            add(fam, entry, dev, "binding", "bound")
+        else:
+            add(fam, entry, dev, "binding", "detected")
+    for f in manifest.get("failures") or ():
+        if isinstance(f, dict) and f.get("kind") == "display_engine":
+            for dev in _selector_devices(manifest, "display"):
+                fam, entry = resolve(families, dev)
+                if fam and fam != "ambiguous":
+                    add(fam, entry, dev, "2d", "fails", "display engine quarantined")
+    # Self-test checks.
+    for status, check, reason in checks:
+        if status not in ("PASS", "FAIL"):
+            continue
+        rule = next((r for r in CHECK_FUNCTIONS if check.startswith(r[0])), None)
+        if not rule:
+            continue
+        _, function, selector = rule
+        targets = _selector_devices(manifest, selector)
+        if len(targets) != 1:
+            unattributed.append(f"self-test {check} {status}: {len(targets)} candidate devices for {selector}; not attributed")
+            continue
+        dev = targets[0]
+        fam, entry = resolve(families, dev)
+        if not fam or fam == "ambiguous":
+            unattributed.append(f"self-test {check} {status}: device not resolved in the ledger")
+            continue
+        add(fam, entry, dev, function, "works" if status == "PASS" else "fails",
+            f"self-test {check}" + (f" reason={reason}" if reason else ""))
+    return added, unknown_added, unattributed, warnings
+
+# ---------------------------------------------------------------- evidence rules
+def evidence_errors(ledger):
+    errors = []
+    fams = {f["id"]: f for f in ledger["families"]}
+    ids = set()
+    for i, e in enumerate(ledger.get("evidence", [])):
+        where = f"evidence[{i}]"
+        if e.get("id") in ids:
+            errors.append(f"{where}: duplicate id {e.get('id')}")
+        ids.add(e.get("id"))
+        fam = fams.get(e.get("family"))
+        if not fam:
+            errors.append(f"{where}: unknown family {e.get('family')}")
+            continue
+        if e.get("entry") not in {entry_key(x) for x in fam["ids"]}:
+            errors.append(f"{where}: {e.get('entry')} is not an ID entry of {fam['id']}")
+        if e.get("function") != "binding" and e.get("function") not in fam["functions"]:
+            errors.append(f"{where}: function {e.get('function')} is not listed for {fam['id']}")
+        p, tier = e.get("provenance") or {}, e.get("tier")
+        need = {"host": ("test",), "qemu": ("case", "image_sha256"), "hardware": ("board",),
+                "tester": ("report_id", "bundle_sha256")}.get(tier, ())
+        for k in need:
+            if not p.get(k):
+                errors.append(f"{where}: {tier} evidence needs provenance.{k}")
+        if tier == "hardware" and not (p.get("boot_log_sha256") or p.get("image_sha256") or p.get("bundle_sha256")):
+            errors.append(f"{where}: hardware evidence needs a boot log, image or bundle hash")
+        for k in ("image_sha256", "bundle_sha256", "boot_log_sha256", "manifest_sha256"):
+            if p.get(k) is not None and not SHA.match(p[k]):
+                errors.append(f"{where}: provenance.{k} is not a SHA-256")
+        if e.get("result") in ("works", "partial") and tier in FIELD_TIERS and e.get("function") == "binding":
+            errors.append(f"{where}: a binding is 'bound', never 'works'")
+        if e.get("id") and e["id"] != _evidence_id(e):
+            errors.append(f"{where}: id does not match its content")
+    return errors
+
+def check(ledger, root=ROOT, upstream_root=None):
+    errors, notes = [], []
+    schema = json.loads(SCHEMA_FILE.read_text())
+    errors += validate_schema(ledger, schema)
+    if errors:
+        return errors, notes
+    families, gen_errors = build_families(root)
+    errors += gen_errors
+    if families != ledger["families"]:
+        errors.append("families differ from `hwledger.py generate`: the ledger is stale or was edited by hand")
+    errors += overlap_errors(ledger["families"])
+    errors += evidence_errors(ledger)
+    for where, s in walk_strings(ledger):
+        p = personal(s)
+        if p:
+            errors.append(f"{where}: looks like personal data ({p})")
+    for fam in ledger["families"]:
+        for name, f in fam["functions"].items():
+            if name not in FUNCTIONS:
+                errors.append(f"{fam['id']}: unknown function {name}")
+        if any(f["tier"] in ("implemented", "partial") for f in fam["functions"].values()) and not fam["owner"]["driver"]:
+            errors.append(f"{fam['id']}: a supported tier needs an owning driver")
+        if not fam["owner"]["driver"] and any(f["tier"] not in ("absent", "undecided", "not-applicable") for f in fam["functions"].values()):
+            errors.append(f"{fam['id']}: no driver, so every tier must be absent, undecided or not-applicable")
+        for name, function in fam["functions"].items():
+            targets = function.get("runtime_families", {})
+            if (function["tier"] == "runtime") != bool(targets):
+                errors.append(f"{fam['id']}.{name}: runtime tier needs runtime_families, other tiers forbid it")
+            for target in targets.values():
+                peer = next((f for f in ledger["families"] if f["id"] == target), None)
+                if not peer or name not in peer["functions"] or peer["functions"][name]["tier"] == "runtime":
+                    errors.append(f"{fam['id']}.{name}: invalid runtime family {target}")
+        for entry in fam["ids"]:
+            if (entry.get("scope") == "beyond-baseline") != bool(entry.get("scope_basis")):
+                errors.append(f"{fam['id']}: beyond-baseline needs scope_basis")
+    if upstream_root:
+        e2, n2 = check_upstream(ledger["families"], upstream_root)
+        errors += e2
+        notes += n2
+    else:
+        notes.append("upstream-only families (no CiukiOS driver yet) not re-verified: pass --upstream-root")
+    return errors, notes
+
+# ---------------------------------------------------------------- report
+STATUS_ORDER = ("works", "partial", "fails", "untested")
+
+def entry_status(fam, entry_k, evidence):
+    """works / partial / fails / untested for one ledger ID entry, from field
+    (hardware/tester) evidence only. Host and QEMU evidence never set it."""
+    field = [e for e in evidence if e["family"] == fam["id"] and e["entry"] == entry_k and e["tier"] in FIELD_TIERS]
+    wanted = [n for n, f in fam["functions"].items() if f["tier"] in ("implemented", "partial", "fallback")]
+    per = {}
+    for e in field:
+        per.setdefault(e["function"], set()).add(e["result"])
+    works = {n for n, r in per.items() if n != "binding" and ("works" in r or "partial" in r)}
+    fails = {n for n, r in per.items() if "fails" in r}
+    if not works and not fails:
+        return "untested", per
+    if fails and not works:
+        return "fails", per
+    unresolved = any(f["tier"] == "runtime" for f in fam["functions"].values())
+    if not fails and wanted and not unresolved and all(n in works for n in wanted) and not any("partial" in per[n] for n in works):
+        return "works", per
+    return "partial", per
+
+def report(ledger, fmt="md", all_entries=False):
+    ev = ledger.get("evidence", [])
+    rows = []
+    for fam in ledger["families"]:
+        for entry in fam["ids"]:
+            k = entry_key(entry)
+            status, per = entry_status(fam, k, ev)
+            lab = [e for e in ev if e["family"] == fam["id"] and e["entry"] == k and e["tier"] in ("host", "qemu")]
+            reports = sorted({e["provenance"].get("report_id") or e["provenance"].get("board") for e in ev
+                              if e["family"] == fam["id"] and e["entry"] == k and e["tier"] in FIELD_TIERS} - {None})
+            rows.append({"family": fam["id"], "class": fam["class"], "entry": k, "label": entry.get("label", ""),
+                         "driver": fam["owner"]["driver"], "status": status,
+                         "scope": entry.get("scope", "baseline"), "scope_basis": entry.get("scope_basis"),
+                         "functions": {n: sorted(r) for n, r in sorted(per.items())},
+                         "tiers": {n: f["tier"] for n, f in fam["functions"].items()},
+                         "lab_evidence": sorted({f"{e['tier']}:{e['function']}={e['result']}" for e in lab}),
+                         "reports": reports})
+    unknown = [u["device"] | {"reports": u["reports"]} for u in ledger.get("unknown_devices", [])]
+    if fmt == "json":
+        return json.dumps({"schema": "ciukios-hardware-report/1", "devices": rows, "unknown": unknown}, indent=1) + "\n"
+    titles = {"display": "Display", "audio": "Audio", "network": "Network", "storage": "Storage and optical", "usb": "USB",
+              "input": "Input", "power": "Power"}
+    out = ["# CiukiOS hardware support (from config/hardware-support.json)", "",
+           "Status comes only from hardware and tester reports: **works** (every supported function observed working), "
+           "**partial** (some functions work, others fail or are unobserved), **fails**, **untested** (no field report "
+           "exercised it; a bound driver alone is untested). Tiers say what the code provides, not what was observed; "
+           "an ID that is not listed is unknown, not supported.", ""]
+    totals = {st: sum(1 for r in rows if r["status"] == st) for st in STATUS_ORDER}
+    out.append("Totals (ID entries): " + ", ".join(f"{st} {totals[st]}" for st in STATUS_ORDER) +
+               f"; unknown devices reported {len(unknown)}.")
+    out += ["", "## Families", "", "| Family | Name | Driver | Tiers | IDs | works | partial | fails | untested |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for fam in ledger["families"]:
+        sel = [r for r in rows if r["family"] == fam["id"]]
+        tiers = ", ".join(f"{n} {f['tier']}" for n, f in fam["functions"].items())
+        counts = " | ".join(str(sum(1 for r in sel if r["status"] == st)) for st in STATUS_ORDER)
+        out.append(f"| {fam['id']} | {fam['name']} | {fam['owner']['driver'] or 'none'} | {tiers} | {len(sel)} | {counts} |")
+    for cls, title in titles.items():
+        sel = [r for r in rows if r["class"] == cls and (all_entries or r["reports"])]
+        if not sel:
+            continue
+        out += ["", f"## {title}: " + ("every ID entry" if all_entries else "devices with field reports"), "",
+                "| Family | ID entry | Device | Scope | Status | Field results | Lab evidence | Reports |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for r in sel:
+            res = "; ".join(f"{n}: {'/'.join(v)}" for n, v in r["functions"].items()) or "-"
+            out.append(f"| {r['family']} | `{r['entry']}` | {r['label'] or '-'} | {r['scope']} | {r['status']} | {res} | "
+                       f"{', '.join(r['lab_evidence']) or '-'} | {', '.join(r['reports']) or '-'} |")
+    out += ["", "## Unknown devices (seen in reports, not in the ledger: no support claim)", ""]
+    if unknown:
+        out += ["| Bus | Vendor:Device | Subsystem | Rev | Class | Driver | Reports |", "| --- | --- | --- | --- | --- | --- | --- |"]
+        for u in unknown:
+            out.append(f"| {u.get('bus')} | {u.get('vendor')}:{u.get('device')} | {u.get('subsystem_vendor')}:{u.get('subsystem_device')} | "
+                       f"{u.get('revision')} | {u.get('class')} | {u.get('driver') or 'none'} | {', '.join(u['reports'])} |")
+    else:
+        out.append("None reported.")
+    return "\n".join(out) + "\n"
+
+# ---------------------------------------------------------------- CLI
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--ledger", type=Path, default=LEDGER)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    g = sub.add_parser("generate")
+    g.add_argument("--check", action="store_true", help="exit 1 if the ledger's families are not what generate would write")
+    c = sub.add_parser("check")
+    c.add_argument("--upstream-root", type=Path)
+    i = sub.add_parser("ingest")
+    i.add_argument("bundle", type=Path)
+    i.add_argument("--report-id")
+    i.add_argument("--board", help="a lab board (hardware tier) instead of a tester report")
+    i.add_argument("--date")
+    i.add_argument("--dry-run", action="store_true")
+    r = sub.add_parser("record")
+    r.add_argument("--family", required=True)
+    r.add_argument("--entry", required=True, help="an ID entry key as `hwledger.py report` prints it")
+    r.add_argument("--function", required=True)
+    r.add_argument("--result", required=True, choices=RESULTS)
+    r.add_argument("--tier", required=True, choices=EVIDENCE_TIERS)
+    r.add_argument("--test")
+    r.add_argument("--case")
+    r.add_argument("--image-sha256")
+    r.add_argument("--board")
+    r.add_argument("--boot-log-sha256")
+    r.add_argument("--detail")
+    r.add_argument("--date")
+    p = sub.add_parser("report")
+    p.add_argument("--format", choices=("md", "json"), default="md")
+    p.add_argument("--output", type=Path)
+    p.add_argument("--all", action="store_true", help="list every ID entry, not only those with field reports")
+    a = ap.parse_args(argv)
+
+    if a.cmd == "generate":
+        previous = load(a.ledger) if a.ledger.exists() else None
+        families, errors = build_families()
+        for e in errors:
+            print("error:", e, file=sys.stderr)
+        if errors:
+            return 1
+        ledger = new_ledger(families, previous)
+        if a.check:
+            if not previous or previous.get("families") != families:
+                print("error: config/hardware-support.json is stale; run scripts/hwledger.py generate", file=sys.stderr)
+                return 1
+            print(f"hwledger: families current ({len(families)} families, {sum(len(f['ids']) for f in families)} ID entries)")
+            return 0
+        save(ledger, a.ledger)
+        print(f"hwledger: wrote {a.ledger} ({len(families)} families, {sum(len(f['ids']) for f in families)} ID entries, "
+              f"{len(ledger['evidence'])} evidence entries kept)")
+        return 0
+    ledger = load(a.ledger)
+    if a.cmd == "check":
+        errors, notes = check(ledger, upstream_root=a.upstream_root)
+        for n in notes:
+            print("note:", n)
+        for e in errors:
+            print("error:", e, file=sys.stderr)
+        if errors:
+            return 1
+        print(f"hwledger: check passed ({len(ledger['families'])} families, {len(ledger['evidence'])} evidence entries, "
+              f"{len(ledger['unknown_devices'])} unknown devices)")
+        return 0
+    if a.cmd == "ingest":
+        errors, _ = check(ledger)
+        if errors:
+            for e in errors:
+                print("error:", e, file=sys.stderr)
+            print("error: the ledger does not check; nothing ingested", file=sys.stderr)
+            return 1
+        try:
+            added, unknown, unattributed, warnings = ingest(ledger, a.bundle, a.report_id, a.board, a.date)
+        except (ValueError, KeyError, zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            print(f"error: {a.bundle}: {exc}; ledger unchanged", file=sys.stderr)
+            return 1
+        errors, _ = check(ledger)
+        if errors:
+            for e in errors:
+                print("error:", e, file=sys.stderr)
+            print("error: the result would not check; ledger unchanged", file=sys.stderr)
+            return 1
+        for w in warnings:
+            print("warning:", w)
+        for u in unattributed:
+            print("unattributed:", u)
+        print(f"hwledger: {len(added)} evidence entries and {len(unknown)} unknown devices from {a.bundle.name}"
+              + (" (dry run)" if a.dry_run else ""))
+        if not a.dry_run:
+            save(ledger, a.ledger)
+        return 0
+    if a.cmd == "record":
+        fam = next((f for f in ledger["families"] if f["id"] == a.family), None)
+        if not fam:
+            print(f"error: no family {a.family}", file=sys.stderr)
+            return 1
+        entry = next((x for x in fam["ids"] if entry_key(x) == a.entry), None)
+        if not entry:
+            print(f"error: {a.entry} is not an ID entry of {a.family}", file=sys.stderr)
+            return 1
+        prov = {k: v for k, v in (("test", a.test), ("case", a.case), ("image_sha256", a.image_sha256), ("board", a.board),
+                                  ("boot_log_sha256", a.boot_log_sha256)) if v}
+        e = {"family": fam["id"], "entry": a.entry, "observed": {k: v for k, v in entry.items() if k != "label"},
+             "function": a.function, "result": a.result, "tier": a.tier, "provenance": prov,
+             "date": a.date or datetime.date.today().isoformat()}
+        if a.detail:
+            e["detail"] = a.detail
+        e["id"] = _evidence_id(e)
+        if any(x["id"] == e["id"] for x in ledger["evidence"]):
+            print("hwledger: already recorded")
+            return 0
+        ledger["evidence"].append(e)
+        errors, _ = check(ledger)
+        if errors:
+            for x in errors:
+                print("error:", x, file=sys.stderr)
+            print("error: not recorded", file=sys.stderr)
+            return 1
+        save(ledger, a.ledger)
+        print(f"hwledger: recorded {e['id']}")
+        return 0
+    if a.cmd == "report":
+        text = report(ledger, a.format, a.all)
+        if a.output:
+            a.output.write_text(text)
+        else:
+            sys.stdout.write(text)
+        return 0
+    return 2
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -18,9 +18,21 @@ enum xddx_map_kind {
     XDDX_MAP_FRAMEBUFFER,/* video memory (a write-combined PCI range); see xddx_services.map */
     XDDX_MAP_VGA         /* legacy A0000h window (font planes), 64 KiB */
 };
+/* Read-only PCI catalogue for chipset/UMA discovery by upstream DDX code. */
+struct xddx_pci_function {
+    uint8_t bus, device, function, revision;
+    uint16_t vendor_id, device_id, subvendor_id, subdevice_id;
+    uint32_t device_class;
+};
 struct xddx_crtc_mode;
 struct xddx_vga;
 struct xddx_option { const char *name, *value; };
+/* AGP information is measured by the kernel provider, never inferred from
+ * framebuffer dimensions. Page counts use the AGP ABI's 4 KiB pages. */
+struct xddx_agp_info {
+    uint32_t bridge_id, mode, base, size;
+    uint32_t total_pages, system_pages, used_pages;
+};
 /* Platform services. Mappings and port access come from leases the caller
  * already owns; the port never creates a hardware owner of its own. */
 struct xddx_services {
@@ -60,10 +72,14 @@ struct xddx_services {
     /* Optional (fx-gap61 tdfxddx): one aligned dword of the driver's own PCI
      * function's configuration space (offset < 256), for drivers that read
      * their BARs and chip configuration registers there (xf86-video-tdfx
-     * TDFXInitChips). Negative errno: unavailable. Configuration writes are
-     * never offered: the PCI configuration belongs to the platform (BIOS
-     * assignment); the server refuses them (pci_device_cfg_write_u32). */
+     * TDFXInitChips). Negative errno: unavailable. The separate optional
+     * checked update below keeps write authorization with the platform;
+     * without it the server refuses configuration writes. */
     int (*config_read)(void *, unsigned offset, uint32_t *value);
+    /* Optional checked masked configuration update on the bound PCI function.
+     * The provider restricts offsets/masks and owns serialization. Negative
+     * errno latches config_write_failed and stops subsequent MMIO writes. */
+    int (*config_write)(void *, unsigned offset, uint32_t mask, uint32_t value);
     /* Optional. printf-style message and its arguments. Native services
      * consume floating conversions without formatting them; the firmware
      * profile's generated views use integer messages. Never use FPU printf. */
@@ -103,5 +119,54 @@ struct xddx_services {
      * the DRI page), for the driver's ShadowWait/ShadowWaitQueue. Negative
      * errno (latched): unavailable or the platform's wait bound expired. */
     int (*status_read)(void *, unsigned word, uint32_t *value);
+    /* Optional read-only PCI catalogue: index starts at 0; -ENOENT ends it.
+     * No BAR probing. Config reads require a catalogue
+     * entry supplied by this platform and an aligned offset below 256. */
+    int (*pci_at)(void *, unsigned index, struct xddx_pci_function *);
+    int (*pci_read)(void *, uint8_t bus, uint8_t device, uint8_t function,
+                    unsigned offset, uint32_t *value);
+    /* Optional chipset writes, only to a discovered catalogue function.
+     * Platform validates ownership, offset, width (8/32) and writable bits;
+     * failures latch a fault. This does not grant GPU BAR/decode writes. */
+    int (*pci_write)(void *, uint8_t bus, uint8_t device, uint8_t function,
+                     unsigned offset, unsigned width, uint32_t value);
+    /* Native multi-aperture profile. Each PCI map is tracked separately;
+     * accesses carry its validated physical address, including register
+     * windows in a framebuffer BAR. Both callbacks are required together.
+     * Negative errno latches a fault and suppresses further writes. */
+    int (*physical_read)(void *, uint64_t address, unsigned width, uint32_t *value);
+    int (*physical_write)(void *, uint64_t address, unsigned width, uint32_t value);
+    /* Optional native AGP transport (fx-ddxintel). All seven callbacks are
+     * required together. They borrow the display owner's kernel AGP context;
+     * no callback creates a second GTT owner. info is a read-only query.
+     * acquire/release are idempotent at the X service layer. alloc returns
+     * a nonnegative key or negative errno; physical is meaningful for the
+     * upstream memory type (i810: 0 normal, 1 dcache, 2 physical cursor).
+     * Failed bind/unbind/free retain the provider's allocation. The shared
+     * ledger retries cleanup and never frees a still-bound allocation. */
+    int (*agp_info)(void *, struct xddx_agp_info *);
+    int (*agp_acquire)(void *);
+    int (*agp_release)(void *);
+    int (*agp_alloc)(void *, uint32_t bytes, unsigned type, uint32_t *physical);
+    int (*agp_free)(void *, int key);
+    int (*agp_bind)(void *, int key, uint32_t offset);
+    int (*agp_unbind)(void *, int key);
+    /* Optional host bridge configuration (domain 0, bus 0, device 0,
+     * function 0). Same aligned dword/error contract as config_read. Intel
+     * i810 reads SMRAM_MISCC here to choose its aperture layout. */
+    int (*host_config_read)(void *, unsigned offset, uint32_t *value);
+    /* Optional base EDID notification to the platform's monitor catalogue.
+     * Called synchronously after checksum/header/version validation; provider
+     * must copy the 128 bytes and return 0 to install them. A refusal discards
+     * the optional metadata. mode_allowed/timing_allowed then apply that
+     * catalogue to native mode selection. Never retains the pointer. */
+    int (*monitor_edid)(void *, const uint8_t base[128]);
+    /* Optional bounded stop/idle proof after a DDX engine timeout or before
+     * handback/close from a serialized 3D borrow. Called before ring refresh,
+     * VT restore/unbind/free. Zero proves all GPU/3D accesses to the
+     * borrowed mappings/AGP objects stopped; failure retains every resource.
+     * The existing kernel display/DRM owner supplies this, never a new GTT
+     * publisher. Must keep leases valid for the driver's saved-state restore. */
+    int (*gpu_quiesce)(void *);
 };
 #endif

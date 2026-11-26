@@ -83,7 +83,7 @@ def main():
         (out / "qualified.json").write_text(json.dumps(dict(
             first=str(paths[0]), second=str(paths[1]), cpu_boot="PASS",
             behavioural_equivalence="pending-lead-f3-48"), indent=2) + "\n")
-        source = build.corresponding_source(out / "ciukidos-unified-source.zip")
+        source = build.corresponding_source(out / "ciukidos-unified-source.tar.xz")
         print("H55-02 host checks PASS: unmodified except patch 0001 (reproducible date); f3-48 runtime acceptance remains pending")
         print(json.dumps(source, sort_keys=True))
     return 0

@@ -155,4 +155,12 @@ void bootlog_snapshot(struct bootlog_stats *);
 bool bootlog_report_snapshot(uint32_t *position, uint32_t *dropped,
                              char *pending, size_t capacity, size_t *length);
 void bootlog_reset(void); /* quiescent, detached only; host reboot fixture */
+/* fx-testerlogs: Startup menu 2 "Logged (start with diagnostic logging)"
+ * (boot_info.h cbi_diagnostic_logging: the verbose producers are on). Every
+ * admitted record latches an immediate drain (no 10 s statistic coalescing),
+ * so the most verbose records reach the disk before a hang; eviction keeps
+ * its classes (under saturation the oldest diagnostics go first, the newest
+ * stay). Sizes stay bounded by the RAM queue, the ring and its segments. */
+void bootlog_set_diagnostic(bool on);
+bool bootlog_diagnostic(void);
 #endif

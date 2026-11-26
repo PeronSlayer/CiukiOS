@@ -6,11 +6,16 @@
 #include "generic_bus.h"
 #include "theatre.h"
 #include "theatre_reg.h"
-const char *const *xddx_driver_modules(void)
+#include "xddx.h"
+static const char *const *radeon_modules(void)
 {
-    static const char *const modules[] = {"theatre_detect", "theatre", "theatre200", NULL};
+    static const char *const modules[] = {"theatre_detect", "theatre", "theatre200",
+        "fi1236", "msp3430", "tda9885", "uda1380", NULL};
     return modules;
 }
+/* Future operational descriptor consumes these hooks after admission. They
+ * are localized with the source-stage driver, never a global server override. */
+const struct xddx_hooks ciuki_radeon_hooks = {.driver_modules = radeon_modules};
 #define DISPATCH(name, parameters, arguments) \
     void xddx_rt100_##name parameters; \
     void xddx_rt200_##name parameters; \

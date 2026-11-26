@@ -26,8 +26,10 @@ def build_and_run(folder, name, sources, includes=(), link_flags=()):
     binary = folder / name
     subprocess.run([*CLANG, '-I', str(ROOT / 'src/kernel/include'), *(f'-I{ROOT / i}' for i in includes),
                     *(str(ROOT / s) for s in sources), *link_flags, '-o', str(binary)], check=True)
-    return subprocess.run([str(binary), str(folder)], check=True, env=ENV,
-                          capture_output=True, text=True).stdout
+    result = subprocess.run([str(binary), str(folder)], env=ENV, capture_output=True, text=True)
+    if result.returncode:
+        raise AssertionError(result.stdout + result.stderr)
+    return result.stdout
 
 
 def check_table():

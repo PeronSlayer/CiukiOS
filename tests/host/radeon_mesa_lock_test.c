@@ -16,7 +16,20 @@
  * submitters), refused (a refused section touches nothing and costs no
  * quarantine), fault (a CP timeout inside a section quarantines and releases
  * the presenter), open (OPEN, whose heap clear yields the presenter, and
- * CLOSE each run in one section). No guest, no image. */
+ * CLOSE each run in one section). No guest, no image.
+ *
+ * fx-legacydrm round 5 (mesa-drm-port.md L.8.1, L.9): the asynchronous CP.
+ * The client's claim is retained between its requests (fbdev_render3d_park,
+ * the CP running); the model's fbdev refuses the desktop's 2D requests while
+ * the claim is held, resumes it for the next request, and the display
+ * worker's poll (drm_reap, its own thread) releases it after the hold. DRM
+ * requests and the poll take the service reservation, as the kernel
+ * (render3d_transport.c service_enter). The scratch registers (the ages
+ * CIUKI_DRM_AGES and IRQ_WAIT read without a section, as Mesa reads them
+ * from the register map in Linux) are not 2D state: their reads are counted
+ * apart. Scenarios parked (a parked claim refuses the desktop's 2D, the
+ * poll releases it, AGES reads only scratch) and parked_power (a suspend
+ * with the claim parked). */
 #undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
@@ -28,7 +41,9 @@
 #undef CLOCKS_PER_SEC
 #include <ciuki/kernel.h>
 #define CIUKI_CPU_H
-_Alignas(4096) static unsigned char physical_ram[2u*1024u*1024u];
+/* fx-legacydrm round 6 (R5-2): 8 MiB, the 5.25 MiB private GART of the
+ * ati 6.14.6 DDX's default texture heap and the PCI GART table. */
+_Alignas(4096) static unsigned char physical_ram[8u*1024u*1024u];
 #define V2P(p) ((uint32_t)((unsigned char *)(p)-physical_ram)+0x100000u)
 #define P2V(p) ((void *)(physical_ram+((p)-0x100000u)))
 static uint16_t pci_command=2;
@@ -57,12 +72,22 @@ static atomic_uint unlocked,overlaps,accesses,sections_entered;
 static pthread_mutex_t presenter=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t chip=PTHREAD_MUTEX_INITIALIZER;
 static int refuse,stuck;
+/* fx-legacydrm round 5: fbdev's 3D claim (accel_inflight) and its park. */
+static int claim_held,claim_parked;
+static atomic_uint refused_2d,resumes,polls_released,scratch_reads;
+static pthread_mutex_t reservation=PTHREAD_MUTEX_INITIALIZER;
 static unsigned next_pfn,held_pins;
 static atomic_uint allocations;
 
 static void access_check(void) { accesses++; if(holder!=me)unlocked++; }
 static uint32_t read_model(void *ctx,uint32_t reg) {
-    (void)ctx;access_check();
+    (void)ctx;
+    if(reg>=SCRATCH && reg<=SCRATCH+12u) {
+        scratch_reads++;
+        pthread_mutex_lock(&chip);uint32_t v=registers_model[reg/4];pthread_mutex_unlock(&chip);
+        return v;
+    }
+    access_check();
     pthread_mutex_lock(&chip);uint32_t v=registers_model[reg/4];pthread_mutex_unlock(&chip);
     return v;
 }
@@ -88,7 +113,7 @@ volatile uint8_t *radeon3d_owner_heap(uint32_t generation,struct render3d_extent
 void radeon3d_owner_bind_mesa(struct radeon_mesa_owner *o) { device3d.mesa_owner=o; }
 const struct pci_func *display_driver_owner(void) { return &pci_model; }
 uint32_t pmm_alloc_contig(uint32_t pages) {
-    if(next_pfn+pages>512)return 0;
+    if(next_pfn+pages>sizeof(physical_ram)/4096u)return 0;
     unsigned first=next_pfn;next_pfn+=pages;return 0x100000+first*4096;
 }
 void pmm_free(uint32_t phys) { (void)phys; }
@@ -106,20 +131,44 @@ int vfs_open(struct vfs_table *table,const char *path,unsigned flags,enum vfs_sh
 }
 int vfs_read(struct vfs_table *table,int fd,void *data,size_t bytes,size_t *done) { (void)table;(void)fd;memset(data,0,bytes);*done=bytes;return 0; }
 int vfs_close(struct vfs_table *table,int fd) { (void)table;(void)fd;return 0; }
-/* drivers/fbdev.c: the presenter mutex; refused sections return before it. */
+/* drivers/fbdev.c: the presenter mutex; refused sections return before it.
+ * fx-legacydrm round 5: a held claim (parked or not) refuses a new one. */
 int fbdev_render3d_enter(uint32_t generation) {
     if(refuse || generation!=engine_model.fb.generation)return -EBUSY;
-    pthread_mutex_lock(&presenter);holder=me;sections_entered++;return 0;
+    pthread_mutex_lock(&presenter);
+    if(claim_held){pthread_mutex_unlock(&presenter);return -EBUSY;}
+    claim_held=1;holder=me;sections_entered++;return 0;
 }
-void fbdev_render3d_leave(void) { assert(holder==me);holder=0;pthread_mutex_unlock(&presenter); }
+void fbdev_render3d_leave(void) { assert(holder==me && claim_held);claim_held=claim_parked=0;holder=0;pthread_mutex_unlock(&presenter); }
+void fbdev_render3d_park(void) { assert(holder==me && claim_held && !claim_parked);claim_parked=1;holder=0;pthread_mutex_unlock(&presenter); }
+void fbdev_render3d_park_screen(bool clear) { assert(holder==me && clear); }
+int fbdev_render3d_resume(uint32_t generation) {
+    pthread_mutex_lock(&presenter);
+    if(!claim_parked || generation!=engine_model.fb.generation){pthread_mutex_unlock(&presenter);return -EIO;}
+    claim_parked=0;holder=me;sections_entered++;resumes++;return 0;
+}
+int fbdev_render3d_sleep(void) {
+    assert(holder==me);holder=0;pthread_mutex_unlock(&presenter);sched_yield();
+    pthread_mutex_lock(&presenter);holder=me;return 0;
+}
+static int change_pending;
+bool fbdev_change_pending(void) { return change_pending; }
 void fbdev_render3d_yield(void) {
     assert(holder==me);holder=0;pthread_mutex_unlock(&presenter);sched_yield();
     pthread_mutex_lock(&presenter);holder=me;
 }
 bool fbdev_render3d_interrupted(void) { return false; }
+/* fx-legacydrm round 6 (R5-6): the display's record of the module's shown
+ * plane, written inside the claim (presenter held by this thread). */
+static uint32_t shown_offset_seen=UINT32_MAX;
+static int shown_settled_seen,pointer_owed_model;
+void fbdev_render3d_scanout(uint32_t offset,bool settled) {
+    assert(holder==me && claim_held);shown_offset_seen=offset;shown_settled_seen=settled;
+}
+bool fbdev_render3d_pointer_owed(void) { assert(holder==me);return pointer_owed_model && shown_offset_seen && !shown_settled_seen; }
 
 /* ---- the Linux v4.4 CP transport (mesa/transport.c), modelled ---- */
-struct radeon_mesa_cp { struct radeon_mesa_io io; void *gart; uint32_t gart_bus; uint32_t fence; bool running; };
+struct radeon_mesa_cp { struct radeon_mesa_io io; void *gart; uint32_t gart_bus; uint32_t fence; bool running, suspended; };
 struct radeon_mesa_cp *radeon_mesa_cp_create(const struct radeon_mesa_io *io,const struct radeon_mesa_chip *chip,const void *fw,size_t bytes) {
     (void)chip;(void)fw;(void)bytes;
     struct radeon_mesa_cp *c=io->alloc(io->ctx,sizeof(*c));if(!c)return NULL;
@@ -145,6 +194,31 @@ int radeon_mesa_cp_submit(struct radeon_mesa_cp *c,const uint32_t *w,unsigned n,
     c->io.write(c->io.ctx,SCRATCH,c->fence);
     return c->io.read(c->io.ctx,SCRATCH)==c->fence?0:-EIO;
 }
+/* fx-legacydrm round 5: the asynchronous CP (mesa/transport.c). queue
+ * starts the CP once and leaves it running; the model's CP completes the
+ * words at once (the scratch fence). release idles and stops it. */
+int radeon_mesa_cp_queue(struct radeon_mesa_cp *c,const uint32_t *w,unsigned n,const struct radeon_mesa_dma *d,unsigned nd) {
+    (void)d;(void)nd;
+    if(!c->running){c->io.write(c->io.ctx,0x0740,0x10000000u);c->running=true;}
+    c->io.write(c->io.ctx,0x16e0,0xd5d5d500u|(n&0xff));
+    c->io.write(c->io.ctx,0x142c,w && n?w[0]:0);
+    c->io.write(c->io.ctx,0x0714,++c->fence);
+    if(stuck)return -EBUSY;
+    pthread_mutex_lock(&chip);registers_model[SCRATCH/4+1]=c->fence;pthread_mutex_unlock(&chip);
+    return 0;
+}
+int radeon_mesa_cp_release(struct radeon_mesa_cp *c) {
+    if(!c->running)return 0;
+    if(stuck)return -EBUSY;
+    (void)c->io.read(c->io.ctx,0x0e40);
+    c->io.write(c->io.ctx,0x0740,0);c->running=false;return 0;
+}
+int radeon_mesa_cp_ages(struct radeon_mesa_cp *c,uint32_t *scratch) {
+    for(unsigned i=0;i<4;i++)scratch[i]=c->io.read(c->io.ctx,SCRATCH+4*i);
+    return 0;
+}
+int radeon_mesa_cp_wait_irq(struct radeon_mesa_cp *c,uint32_t seq) { (void)c;(void)seq;return -EOPNOTSUPP; }
+int radeon_mesa_cp_running(const struct radeon_mesa_cp *c) { return c->running; }
 int radeon_mesa_cp_gart_write(struct radeon_mesa_cp *c,uint32_t at,const void *data,uint32_t bytes) {
     memcpy((uint8_t *)c->gart+RADEON_MESA_HEAP_OFFSET+at,data,bytes);c->io.barrier(c->io.ctx);return 0;
 }
@@ -157,6 +231,34 @@ int radeon_mesa_cp_idle(struct radeon_mesa_cp *c) {
     if(stuck)return -EBUSY;
     return c->io.read(c->io.ctx,0x0e40)&0x80000000u?-EBUSY:0; /* RBBM_STATUS */
 }
+/* fx-legacydrm: never reached without a claimed line (below). */
+int radeon_mesa_cp_irq_init(struct radeon_mesa_cp *c,struct dri1_device *v,const struct dri1_platform *p,unsigned slot) {
+    (void)c;(void)v;(void)p;(void)slot;return -EOPNOTSUPP;
+}
+int radeon_mesa_cp_irq_install(struct radeon_mesa_cp *c,unsigned irq) { (void)c;(void)irq;return -EOPNOTSUPP; }
+int radeon_mesa_cp_wait_vblank(struct radeon_mesa_cp *c,struct dri1_wait_vblank *w) { (void)c;(void)w;return -EOPNOTSUPP; }
+unsigned radeon_mesa_cp_irq(const struct radeon_mesa_cp *c) { (void)c;return 0; }
+/* fx-legacydrm round 3: radeon_suspend masks every interrupt; the resume's
+ * radeon_do_resume_cp rewrites the ring base and, through its engine reset
+ * and ring initialisation, the 2D defaults (modelled as begin does). */
+int radeon_mesa_cp_suspend(struct radeon_mesa_cp *c) {
+    if(c->suspended)return -EINVAL;
+    if(c->running){c->io.write(c->io.ctx,0x0740,0);c->running=false;}   /* CP_STOP with idle */
+    c->io.write(c->io.ctx,0x0040,0);c->suspended=true;return 0;
+}
+int radeon_mesa_cp_resume(struct radeon_mesa_cp *c) {
+    if(!c->suspended)return -EINVAL;
+    c->io.write(c->io.ctx,0x0700,c->gart_bus);
+    c->io.write(c->io.ctx,0x16e0,0xc0ffee00u);
+    c->io.write(c->io.ctx,0x146c,0x12345678u);
+    c->suspended=false;return 0;
+}
+/* fx-legacydrm: the kernel IRQ glue (drm/dri1_irq_kernel.c): no firmware-
+ * proven route in this model, so the module keeps its no-IRQ path. */
+const struct dri1_platform dri1_kernel_platform;
+int dri1_kernel_claim(unsigned slot,const struct pci_func *f,const char *owner) { (void)slot;(void)f;(void)owner;return -ENODEV; }
+int dri1_kernel_bind(unsigned slot,struct dri1_device *d) { (void)slot;(void)d;return 0; }
+int dri1_kernel_release(unsigned slot) { (void)slot;return 0; }
 int radeon_mesa_cp_destroy(struct radeon_mesa_cp *c) {
     if(!c)return 0;
     c->io.write(c->io.ctx,0x0740,0);                      /* CP_CSQ_CNTL off */
@@ -166,17 +268,28 @@ int radeon_mesa_cp_destroy(struct radeon_mesa_cp *c) {
 }
 /* ---- the Linux v4.4 verifier (mesa/verifier.c), modelled through the host ---- */
 struct radeon_mesa { struct radeon_mesa_host h; struct radeon_mesa_config c; };
+static struct radeon_mesa_config last_config; /* fx-legacydrm round 5: the layout the owner planned */
 struct radeon_mesa *radeon_mesa_create(const struct radeon_mesa_host *h,const struct radeon_mesa_config *c) {
-    struct radeon_mesa *m=h->alloc(h->ctx,sizeof(*m));if(m){m->h=*h;m->c=*c;}return m;
+    struct radeon_mesa *m=h->alloc(h->ctx,sizeof(*m));if(m){m->h=*h;m->c=*c;}last_config=*c;return m;
 }
 void radeon_mesa_destroy(struct radeon_mesa *m) { if(m)m->h.free(m->h.ctx,m); }
 int radeon_mesa_control(struct radeon_mesa *m,unsigned cmd,const void *data,uint32_t bytes,struct radeon_mesa_result *r) {
     (void)cmd;(void)bytes;
-    uint32_t words[4]={0xc0001000u,1,2,3};
+    uint32_t words[4]={0xc0001000u,1,2,3},scratch[4];
+    memset(r,0,sizeof(*r));
+    /* IRQ_WAIT: the asynchronous verifier's wait on LAST_SWI only. */
+    if(cmd==0x17u && m->h.ages)return m->h.ages(m->h.ctx,scratch,3,0);
     int e=m->h.gart_write(m->h.ctx,0,data,4);
+    /* fx-legacydrm round 5: the asynchronous verifier queues and reads the
+     * hardware's ages instead of submitting and idling. */
+    if(m->h.queue) {
+        if(!e)e=m->h.queue(m->h.ctx,words,4,NULL,0);
+        if(!e)e=m->h.ages(m->h.ctx,scratch,RADEON_MESA_NO_WAIT,0);
+        return e;
+    }
     if(!e)e=m->h.submit(m->h.ctx,words,4,NULL,0);
     if(!e)e=m->h.idle(m->h.ctx);
-    memset(r,0,sizeof(*r));return e;
+    return e;
 }
 /* fx-q3cpu round 5: CONTROL_REF reaches the same modelled verifier. */
 int radeon_mesa_control_ref(struct radeon_mesa *m,unsigned cmd,const void *argument,uint32_t argument_bytes,
@@ -187,9 +300,31 @@ int radeon_mesa_transfer(struct radeon_mesa *m,uint32_t plane,uint32_t at,void *
     (void)plane;return m->h.memory(m->h.ctx,m->c.texture+at,data,bytes,write);
 }
 int radeon_mesa_present(struct radeon_mesa *m,uint32_t offset,uint32_t pitch) {
-    uint32_t words[3]={0xc0021c00u,offset,pitch};return m->h.submit(m->h.ctx,words,3,NULL,0);
+    uint32_t words[3]={0xc0021c00u,offset,pitch},scratch[4];
+    if(!m->h.queue)return m->h.submit(m->h.ctx,words,3,NULL,0);
+    /* The asynchronous swap, then the wait for it (LAST_FRAME). */
+    int e=m->h.queue(m->h.ctx,words,3,NULL,0);
+    return e?e:m->h.ages(m->h.ctx,scratch,0,0);
 }
 void radeon_mesa_get_stats(const struct radeon_mesa *m,struct radeon_mesa_stats *s) { (void)m;memset(s,0,sizeof(*s)); }
+/* fx-legacydrm round 5 (L.10): the verifier's flip state as a flag the
+ * flip scenario sets (the module's packets are mesa_radeon_test.c's); the
+ * cleanup ends with the owner's scanout_home, as verifier.c's does. */
+static int stub_flipped;
+int radeon_mesa_flipping(const struct radeon_mesa *m) { (void)m;return stub_flipped; }
+/* fx-legacydrm round 6 (R5-6): the plane the stub's last flip shows. */
+static uint32_t stub_shown_offset,stub_shown_frame;
+int radeon_mesa_shown(const struct radeon_mesa *m,uint32_t *offset,uint32_t *frame) {
+    (void)m;if(!stub_flipped || !stub_shown_offset)return 0;
+    *offset=stub_shown_offset;*frame=stub_shown_frame;return 1;
+}
+int radeon_mesa_flip_cleanup(struct radeon_mesa *m) {
+    if(!stub_flipped)return 0;
+    int e=m->h.scanout_home?m->h.scanout_home(m->h.ctx):-EOPNOTSUPP;
+    if(!e)stub_flipped=0;
+    return e;
+}
+void radeon_mesa_get_async_stats(const struct radeon_mesa *m,struct radeon_mesa_async_stats *s) { (void)m;memset(s,0,sizeof(*s)); }
 
 /* ---- the render3d backend of radeon3d_owner.c, reduced to the DRM path ---- */
 static bool qualification(void *d,uint32_t gen) { return d==&device3d && gen==GEN && device3d.mesa_owner && device3d.mesa_owner->ready; }
@@ -199,7 +334,11 @@ static const struct render3d_backend backend={.drm=&radeon_mesa_drm_driver,.qual
 
 /* ---- the desktop: one 2D request under the presenter (fbdev accel op) ---- */
 static void desktop_request(unsigned i) {
-    pthread_mutex_lock(&presenter);holder=me;
+    pthread_mutex_lock(&presenter);
+    /* fbdev refuses a 2D request while a 3D claim is held (parked or not):
+     * the desktop draws with the CPU instead, no register access. */
+    if(claim_held){refused_2d++;pthread_mutex_unlock(&presenter);sched_yield();return;}
+    holder=me;
     if(section_owner)overlaps++;
     section_owner=me;
     for(unsigned k=0;k<ARRAY_SIZE(saved_2d);k+=2) {
@@ -217,7 +356,27 @@ static struct fb_device fb;
 static struct ciuki_w32_render3d_args base={.action=CIUKI_R3D_DRM,.width=64,.height=64,.format=32,.levels=24,.generation=GEN,.token=4};
 static int dispatch(unsigned kind,unsigned plane,uint32_t at,void *data,uint32_t bytes,unsigned resource) {
     struct ciuki_w32_render3d_args a=base;a.kind=kind;a.format=plane;a.resource=kind==CIUKI_DRM_CONTROL?resource:at;a.bytes=bytes;
-    return drm_dispatch(service,10,&a,data,bytes,&fb,true);
+    pthread_mutex_lock(&reservation);
+    int e=drm_dispatch(service,10,&a,data,bytes,&fb,true);
+    pthread_mutex_unlock(&reservation);
+    return e;
+}
+/* fx-legacydrm round 5: the display worker's poll; the hold elapses between
+ * polls (the model clock jumps). */
+static bool lease_live(uint32_t p,uint32_t t,uint32_t g) { (void)p;(void)t;(void)g;return true; }
+static atomic_int mesa_running;
+static void *poller(void *arg) {
+    (void)arg;me=4;
+    while(mesa_running) {
+        pthread_mutex_lock(&reservation);
+        bool parked=platform.parked;
+        clock_model+=RADEON_MESA_HOLD_US;
+        drm_reap(service,lease_live);
+        if(parked && !platform.parked && !platform.retained)polls_released++;
+        pthread_mutex_unlock(&reservation);
+        sched_yield();
+    }
+    return NULL;
 }
 static void *mesa(void *arg) {
     me=(int)(intptr_t)arg;
@@ -229,6 +388,7 @@ static void *mesa(void *arg) {
         assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&command,4,1));
         assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0));
     }
+    mesa_running--;
     return NULL;
 }
 static bool presenter_free(void) {
@@ -263,20 +423,25 @@ static void setup(void) {
 static void teardown(void) {
     me=9;
     assert(!drm_close_service(service) && !service->drm && !platform.cp && !platform.master);
-    assert(!unlocked && presenter_free());
+    assert(!unlocked && presenter_free() && !claim_held && !platform.retained && !platform.parked);
     assert(!radeon_mesa_owner_stop());
     free(service);free(heap);
     assert(!allocations);
 }
 static void concurrent(void) {
-    pthread_t t[3];
+    pthread_t t[4];
+    mesa_running=2;
     assert(!pthread_create(&t[0],0,desktop,0));
     assert(!pthread_create(&t[1],0,mesa,(void *)(intptr_t)2));
     assert(!pthread_create(&t[2],0,mesa,(void *)(intptr_t)3));
-    for(unsigned i=0;i<3;i++)assert(!pthread_join(t[i],0));
-    fprintf(stderr,"concurrent: accesses=%u sections=%u unlocked=%u overlaps=%u\n",accesses,sections_entered,unlocked,overlaps);
+    assert(!pthread_create(&t[3],0,poller,0));
+    for(unsigned i=0;i<4;i++)assert(!pthread_join(t[i],0));
+    fprintf(stderr,"concurrent: accesses=%u sections=%u resumes=%u unlocked=%u overlaps=%u refused_2d=%u released_by_poll=%u\n",
+        accesses,sections_entered,resumes,unlocked,overlaps,refused_2d,polls_released);
     assert(!unlocked && !overlaps);
-    assert(sections_entered==2u*4u*ITERATIONS);
+    /* fx-legacydrm round 5: each Mesa operation is one section (entered,
+     * or a parked claim resumed); the poller's releases add theirs. */
+    assert(sections_entered>=2u*4u*ITERATIONS && resumes);
     assert(!service->quarantined && platform.owner.ready && !engine_model.quarantined && presenter_free());
 }
 static void refused(void) {
@@ -293,6 +458,81 @@ static void refused(void) {
     assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0));
     assert(sections_entered==1 && !unlocked && presenter_free());
 }
+/* fx-legacydrm round 3 (lead decision 6): the display's power transaction
+ * (the presenter held: no 3D section) suspends and resumes the module with
+ * the client kept; the 2D registers mesalock restores are given back after
+ * the resume's engine reset, and the client presents again afterwards. */
+static void power(void) {
+    me=9;holder=me;
+    uint32_t pitch=registers_model[0x16e0/4],master=registers_model[0x146c/4];
+    assert(radeon_mesa_owner_power(true)==-EINVAL);
+    assert(!radeon_mesa_owner_power(false) && platform.suspended && platform.cp && !registers_model[0x0040/4]);
+    assert(radeon_mesa_owner_power(false)==-EINVAL);
+    registers_model[0x0700/4]=0;pci_command&=~4u;           /* the power loss */
+    assert(!radeon_mesa_owner_power(true) && !platform.suspended && (pci_command&4u) && registers_model[0x0700/4]);
+    assert(registers_model[0x16e0/4]==pitch && registers_model[0x146c/4]==master);
+    holder=0;me=2;
+    assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0) && !service->quarantined && platform.owner.ready);
+    assert(!unlocked && presenter_free());
+}
+/* fx-legacydrm round 5 (L.8.1): the parked claim. */
+static void parked(void) {
+    me=2;
+    uint32_t desktop_pitch=registers_model[0x16e0/4],desktop_master=registers_model[0x146c/4];
+    assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0));
+    assert(sections_entered==1 && claim_parked && platform.parked && platform.retained && presenter_free() && !unlocked);
+    assert(registers_model[0x0740/4]);   /* the CP keeps running */
+    /* A desktop 2D request meanwhile is refused and touches no register. */
+    unsigned touched=accesses;me=1;desktop_request(0);
+    assert(refused_2d==1 && accesses==touched && !overlaps);
+    /* CIUKI_DRM_AGES and IRQ_WAIT: no section, only the scratch registers. */
+    me=5;unsigned scratch=scratch_reads;
+    struct ciuki_w32_render3d_args g=base;g.kind=CIUKI_DRM_AGES;g.bytes=sizeof(struct ciuki_drm_ages);
+    struct ciuki_drm_ages ages;
+    pthread_mutex_lock(&reservation);
+    assert(!drm_ages(service,10,&g,&ages) && ages.count==4 && ages.age[1]==registers_model[SCRATCH/4+1] && ages.age[1]);
+    g.token=5;assert(drm_ages(service,10,&g,&ages)==-EACCES && !ages.count);g.token=base.token;
+    assert(drm_ages(service,11,&g,&ages)==-EACCES);
+    pthread_mutex_unlock(&reservation);
+    uint32_t command=0;
+    assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&command,4,0x17u));
+    assert(accesses==touched && scratch_reads>=scratch+8 && sections_entered==1 && claim_parked && presenter_free());
+    /* The display worker's poll before the hold keeps the claim; after it,
+     * releases it: the CP stopped, the desktop's 2D registers back. */
+    me=4;
+    pthread_mutex_lock(&reservation);drm_reap(service,lease_live);pthread_mutex_unlock(&reservation);
+    assert(claim_parked && platform.retained);
+    clock_model+=RADEON_MESA_HOLD_US;
+    pthread_mutex_lock(&reservation);drm_reap(service,lease_live);pthread_mutex_unlock(&reservation);
+    assert(!claim_held && !platform.parked && !platform.retained && !registers_model[0x0740/4] && !unlocked);
+    assert(registers_model[0x16e0/4]==desktop_pitch && registers_model[0x146c/4]==desktop_master);
+    me=1;desktop_request(1);assert(refused_2d==1 && accesses>touched && !overlaps && !unlocked);
+    /* A pending mode change: the request's end releases instead of parking. */
+    me=2;assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0) && claim_parked);
+    change_pending=1;command=1;
+    assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&command,4,1));
+    assert(!claim_held && !platform.retained && !platform.parked && presenter_free() && !unlocked);
+    change_pending=0;
+    assert(!service->quarantined && platform.owner.ready && !engine_model.quarantined);
+}
+/* fx-legacydrm round 5: the display's power transaction with the claim
+ * parked (the CP retained): suspend stops the CP and keeps the desktop's 2D
+ * registers the first request saved; resume gives them back; the next
+ * request resumes the claim and starts the CP again. */
+static void parked_power(void) {
+    me=2;
+    uint32_t desktop_pitch=registers_model[0x16e0/4];
+    assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0) && claim_parked && platform.retained);
+    me=9;holder=me;
+    assert(!radeon_mesa_owner_power(false) && platform.suspended && !platform.retained && !registers_model[0x0740/4]);
+    registers_model[0x0700/4]=0;pci_command&=~4u;
+    assert(!radeon_mesa_owner_power(true) && !platform.suspended && registers_model[0x16e0/4]==desktop_pitch);
+    holder=0;me=2;
+    unsigned resumed=resumes;
+    uint32_t command=1;
+    assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&command,4,1) && resumes==resumed+1 && platform.retained);
+    assert(registers_model[0x0740/4] && !unlocked && presenter_free() && claim_parked);
+}
 static void fault(void) {
     me=2;stuck=1;uint32_t command=1;
     assert(dispatch(CIUKI_DRM_CONTROL,0,0,&command,4,1)==-EBUSY); /* the CP's own timeout */
@@ -300,6 +540,79 @@ static void fault(void) {
     assert(presenter_free() && !unlocked);
 }
 
+/* fx-legacydrm round 5 (mesa-drm-port.md L.10): the page-flip layout on the
+ * production platform, owner and dispatcher. Only a present lease's OPEN of
+ * the mode's size and format flips (drm_dispatch_lease), only while CRTC2 is
+ * off on a two-CRTC chip; from its OPEN to its release the 2D owner leaves
+ * CRTC_OFFSET/CNTL out of its scanout proof; PRESENT is refused before any
+ * section; the close writes the console's scanout (CRTC2's as read) back in
+ * its section, before the release. */
+static void flip(void) {
+    me=9;
+    assert(!drm_close_service(service) && !held_pins && !(next_pfn=0) && !service->drm && !platform.cp);
+    /* A 320x240x32 mode (the 4 MiB model heap holds its planes and a 1 MiB
+     * texture heap); the client is the mode's size and format. */
+    engine_model.fb.width=320;engine_model.fb.height=240;engine_model.fb.pitch=1280;engine_model.fb.size=320*240*4;
+    fb=engine_model.fb;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a=base;a.kind=CIUKI_DRM_OPEN;a.bytes=sizeof(info);a.width=320;a.height=240;a.context=0;
+    /* Not through the present lease (a window or the desktop's token): no flip. */
+    assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true) && !info.flags && !last_config.flip);
+    assert(!engine_model.scanout_lent && !drm_close_service(service) && !held_pins && !(next_pfn=0));
+    /* A two-CRTC chip with CRTC2 on: no flip (radeon_cp_dispatch_flip moves CRTC2 too). */
+    uint32_t single=platform.owner.chip.flags&0x00040000u;
+    platform.owner.chip.flags&=~0x00040000u;
+    registers_model[0x3f8/4]=1u<<25;registers_model[0x328/4]=0x100u;registers_model[0x324/4]=0x1234000u;
+    a.context=0;assert(!drm_dispatch_lease(service,10,&a,&info,sizeof(info),&fb) && !info.flags && !last_config.flip);
+    assert(!drm_close_service(service) && !held_pins && !(next_pfn=0));
+    /* CRTC2 off: the full-screen lease flips; CRTC2's values seed the module. */
+    registers_model[0x3f8/4]=0;
+    a.context=0;assert(!drm_dispatch_lease(service,10,&a,&info,sizeof(info),&fb) && info.flags==CIUKI_DRM_INFO_PAGE_FLIP);
+    assert(last_config.flip==1 && !last_config.crtc_offset_cntl && last_config.crtc2_offset_cntl==0x100u);
+    assert(engine_model.scanout_lent && info.color_pitch==fb.pitch);
+    base.context=a.context;
+    /* The module flipped: the CRTC shows the client's back plane. */
+    stub_flipped=1;
+    registers_model[0x224/4]=info.back;registers_model[0x228/4]=1u<<16;
+    registers_model[0x324/4]=info.back;registers_model[0x328/4]=0x100u|(1u<<16);
+    /* fx-legacydrm round 6 (R5-6): a flipping client's request tells the
+     * display the plane its last flip shows; LAST_FRAME (SCRATCH_REG0)
+     * behind that flip: unsettled; the lease's pointer owed: the claim parks
+     * only after the hardware reached it. */
+    uint32_t payload=0;
+    stub_shown_offset=info.back;stub_shown_frame=7;registers_model[SCRATCH/4]=6;
+    assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&payload,4,1) && shown_offset_seen==info.back && !shown_settled_seen);
+    assert(claim_parked && platform.retained && !platform.shown_settled);
+    registers_model[SCRATCH/4]=7;stub_shown_frame=8;pointer_owed_model=1;
+    stub_shown_offset=info.front;
+    registers_model[SCRATCH/4]=8;   /* the model's CP already ran the second flip: no sleep needed */
+    assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&payload,4,1) && shown_offset_seen==info.front && shown_settled_seen);
+    pointer_owed_model=0;
+    unsigned sections=sections_entered;
+    assert(dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0)==-EINVAL && sections_entered==sections && !service->quarantined);
+    /* L.11: the kept power cycle refuses a page-flipping client untouched. */
+    assert(radeon_mesa_owner_power(false)==-EBUSY && !platform.lost && !platform.suspended && platform.cp);
+    assert(!drm_close_service(service) && !held_pins && !(next_pfn=0) && !service->drm && !stub_flipped);
+    assert(shown_offset_seen==0 && shown_settled_seen && !platform.shown_offset);   /* R5-6: row 0 again */
+    assert(!registers_model[0x224/4] && !registers_model[0x228/4]);
+    assert(registers_model[0x324/4]==0x1234000u && registers_model[0x328/4]==0x100u);
+    assert(!engine_model.scanout_lent && !unlocked && presenter_free());
+    /* A single-CRTC chip (RADEON_SINGLE_CRTC) flips whatever 0x3f8 reads, and
+     * its console restore leaves CRTC2's registers alone. */
+    platform.owner.chip.flags|=0x00040000u;registers_model[0x3f8/4]=1u<<25;
+    a.context=0;assert(!drm_dispatch_lease(service,10,&a,&info,sizeof(info),&fb) && info.flags==CIUKI_DRM_INFO_PAGE_FLIP);
+    stub_flipped=1;registers_model[0x224/4]=info.front;registers_model[0x324/4]=0x5555000u;
+    assert(!drm_close_service(service) && !held_pins && !(next_pfn=0) && !registers_model[0x224/4] && registers_model[0x324/4]==0x5555000u);
+    platform.owner.chip.flags=(platform.owner.chip.flags&~0x00040000u)|single;registers_model[0x3f8/4]=0;
+    /* teardown() closes the client the setup opened: reopen one. */
+    engine_model.fb.width=640;engine_model.fb.height=480;engine_model.fb.pitch=2560;engine_model.fb.size=640*480*4;
+    fb=engine_model.fb;
+    a=base;a.kind=CIUKI_DRM_OPEN;a.bytes=sizeof(info);a.context=0;
+    assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true));
+    base.context=a.context;
+    fprintf(stderr,"flip: lease-only layout, CRTC2 rule, scanout lent to the module until the release, PRESENT refused, "
+        "console scanout restored at close, shown plane told to the display (R5-6)\n");
+}
 int main(int argc,char **argv) {
     assert(argc==2);
     setup();
@@ -307,6 +620,10 @@ int main(int argc,char **argv) {
     else if(!strcmp(argv[1],"refused"))refused();
     else if(!strcmp(argv[1],"fault")) { fault();fprintf(stderr,"radeon mesa lock %s: PASS\n",argv[1]);return 0; }
     else if(!strcmp(argv[1],"open")) { }
+    else if(!strcmp(argv[1],"power"))power();
+    else if(!strcmp(argv[1],"parked"))parked();
+    else if(!strcmp(argv[1],"parked_power"))parked_power();
+    else if(!strcmp(argv[1],"flip"))flip();
     else return 2;
     teardown();
     fprintf(stderr,"radeon mesa lock %s: PASS\n",argv[1]);

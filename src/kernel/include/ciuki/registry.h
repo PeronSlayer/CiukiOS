@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 #include "sync.h"
 
 enum res_type { RES_PORT, RES_IRQ, RES_DMA, RES_MMIO };
@@ -40,16 +41,41 @@ struct registry_inventory_copy {
 void registry_inventory(struct registry_inventory_copy *out);
 uint32_t registry_generation(void);
 void registry_init(void);
-int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share);
+CKM_EXPORT int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share);
 /* CLAIMED rollback asserts no hardware access/work and no surviving mappings.
  * No attached IRQ is permitted. ACTIVE resources need quiesce + idle proof. */
-int registry_release(int handle, uint32_t generation);
+CKM_EXPORT int registry_release(int handle, uint32_t generation);
 /* Diagnose live claims of an explicitly finished owner; does not reclaim. */
 unsigned registry_check_leaks(const char *finished_owner);
 unsigned registry_count(void);
-const struct resource *registry_get(unsigned i);
-unsigned pci_count(void);
-const struct pci_func *pci_get(unsigned i);
+CKM_EXPORT const struct resource *registry_get(unsigned i);
+CKM_EXPORT unsigned pci_count(void);
+CKM_EXPORT const struct pci_func *pci_get(unsigned i);
+/* fx-gpuplat round 5: the size in bytes of BAR `bar` of the function with
+ * f's bus/device/function (an entry of pci_get or a copy of it), measured
+ * once at enumeration (registry.c pci_size_bars, Linux __pci_read_base);
+ * 0 when the BAR is not implemented, could not be sized, lies above 4 GiB
+ * or is the upper half of a 64-bit BAR. Round 6 (lead decision 1): every
+ * function as Linux pci_read_bases sizes it: BARs 0-5 of a normal header,
+ * 0-1 of a PCI-PCI bridge, 0 of a CardBus bridge, and PCI_BAR_ROM, the
+ * expansion ROM (30h, or 38h of a bridge). The inventory's bar[] values
+ * stay those of normal-header functions. */
+#define PCI_BAR_ROM 6u
+#define PCI_BAR_SLOTS 7u
+uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
+/* Round 6: the resource flags __pci_read_base leaves for that BAR, with the
+ * values of Linux include/linux/ioport.h (so the shared DRM layer's struct
+ * resource takes them unchanged): 0 when it could not be sized. */
+#define PCI_RES_IO 0x00000100u
+#define PCI_RES_MEM 0x00000200u
+#define PCI_RES_PREFETCH 0x00002000u
+#define PCI_RES_READONLY 0x00004000u
+#define PCI_RES_SIZEALIGN 0x00040000u
+#define PCI_RES_MEM_64 0x00100000u
+#define PCI_RES_DISABLED 0x10000000u
+#define PCI_RES_UNSET 0x20000000u
+#define PCI_RES_ROM_ENABLE 0x00000001u
+uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar);
 /* Read-only firmware route qualification (PIRQ plus ELCR); never steers an
  * interrupt or assumes that Interrupt Line alone proves level routing. */
 bool pci_irq_routed(const struct pci_func *function);
@@ -73,10 +99,10 @@ struct registry_stats {
     uint64_t claims, releases, conflicts, quarantines;
     unsigned live;
 };
-bool registry_valid(int handle, gen_t generation);
+CKM_EXPORT bool registry_valid(int handle, gen_t generation);
 int registry_discover(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share);
 int registry_claim_reserved(int handle, gen_t generation, const char *owner);
-int registry_activate(int handle, gen_t generation);
+CKM_EXPORT int registry_activate(int handle, gen_t generation);
 typedef bool (*registry_idle_proof_fn)(int handle, gen_t generation);
 /* Thread context, IF=1. Publishes QUIESCING before calling proof outside the
  * registry irq lock. Proof must stop sources, drain callbacks, establish
@@ -84,8 +110,8 @@ typedef bool (*registry_idle_proof_fn)(int handle, gen_t generation);
  * or while the claim still has an attached IRQ handler.
  * A false proof quarantines; ordinary release/reclaim cannot bypass it.
  * A stopped access lease needs a separate explicit takeover proof below. */
-int registry_quiesce(int handle, gen_t generation, registry_idle_proof_fn proof);
-int registry_quarantine(int handle, gen_t generation);
+CKM_EXPORT int registry_quiesce(int handle, gen_t generation, registry_idle_proof_fn proof);
+CKM_EXPORT int registry_quarantine(int handle, gen_t generation);
 /* Explicit handoff of a stopped CPU access lease. The proof runs in thread
  * context, IF=1, after quarantine. Only an exact PORT/MMIO claim by the named
  * successor may consume the offer, with a fresh generation. Ordinary
@@ -112,7 +138,11 @@ struct irq_chain_stats {
  * add/remove run in thread context; removal retains peers and invalidates
  * pending callbacks before returning. Removal during a callback returns
  * -EINVAL (including self-removal); retry after it finishes. Driver context
- * stays pinned until successful removal.
+ * stays pinned until successful removal. A handler/owner pair that is not a
+ * member returns -ENOENT (fx-legacydrm round 3): never added, already
+ * removed, or detached by the chain itself (quarantined line or claim, see
+ * below); its callback can no longer run, so a caller whose earlier removal
+ * was refused may treat -ENOENT as removed.
  *
  * trap.c retains spurious detection and exactly one EOI after this chain's
  * handler returns. A complete bounded pass leaves the PIC mask untouched.
@@ -121,8 +151,8 @@ struct irq_chain_stats {
  * retain the masked line and quarantine all its claims (usb-contract.md).
  * A stale/released/quarantined member alone is detached and logged; peers
  * survive, including a queued rearm. Per-member overruns use irq_budget.h. */
-int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner);
-int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owner);
+CKM_EXPORT_RETAINS(irq_chain, irq_chain_remove) int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner);
+CKM_EXPORT int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owner);
 /* ND14 asynchronous delivery. Only the currently executing member can publish
  * pending, after masking its qualified source. It is neither handled nor
  * not-mine. Completion must match the exact claim generation and token. */

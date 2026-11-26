@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MIT
  * Real Mesa 7.11.2 mach64 driver -> copied wire -> the unmodified drm.git
- * mach64 module (pseudo-DMA) -> independent register/VRAM decoder. */
+ * mach64 module (pseudo-DMA) -> independent register/VRAM decoder.
+ * fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.4): the same
+ * session again in the DDX's default bus-master mode (DMAMode "async")
+ * against the mock's descriptor engine running late, the module's DMA test
+ * and its fallback, and the port's whole-run vertex check. */
 #define USE_MGL_NAMESPACE 1
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -73,6 +77,13 @@ static void hostile(struct mock *m)
     v[0] = (v[0] & 0xffff0000u) | 0x01c1u; reject(m, DRM_MACH64_VERTEX, w, n, -13);
     AGAIN; v[0] = (v[0] & 0xffff0000u) | 0x0028u; /* DMA index of BUS_CNTL */ reject(m, DRM_MACH64_VERTEX, w, n, -13);
     AGAIN; v[0] = (0xffffu << 16) | (v[0] & 0xffffu); reject(m, DRM_MACH64_VERTEX, w, n, -22);           /* count overrun */
+    /* fx-legacydrm round 6 (L.12.4-S1): a run whose first register is in
+     * the setup engine (0x1c0, ONE_OVER_AREA_UC) but whose second is
+     * SETUP_CNTL (0x1c1): upstream checks only the first; the port checks
+     * every register before the module runs (the chip would execute it). */
+    AGAIN; v[0] = (1u << 16) | 0x01c0u; reject(m, DRM_MACH64_VERTEX, w, n, -13);
+    AGAIN; v[0] = ((words - 2u < 0x3fu ? words - 2u : 0x3fu) << 16) | 0x01c0u;                         /* 0x1c0 onwards */
+    reject(m, DRM_MACH64_VERTEX, w, n, -13);
     free(w);
     /* Blits must land inside the texture extent. */
     unsigned bytes = sizeof(struct cm_mach64_wire) + 64 * 4;
@@ -80,7 +91,8 @@ static void hostile(struct mock *m)
     b->version = CM_MACH64_WIRE_VERSION; b->payload_bytes = 64 * 4;
     b->argument[0] = 8; b->argument[1] = c->texture; b->argument[2] = 6; b->argument[5] = 64; b->argument[6] = 1;
     uint32_t r = 0; unsigned blits = m->blits;
-    assert(!mach64_mesa_control(m->drm, DRM_MACH64_BLIT, b, bytes, &r) && m->blits == blits + 1);
+    assert(!mach64_mesa_control(m->drm, DRM_MACH64_BLIT, b, bytes, &r));
+    assert(!mach64_mesa_release(m->drm) && m->blits == blits + 1);   /* a bus-master run: ended first */
     b->argument[1] = c->texture - 64; reject(m, DRM_MACH64_BLIT, b, bytes, -22);
     b->argument[1] = c->texture + c->texture_bytes - 128; reject(m, DRM_MACH64_BLIT, b, bytes, -22);
     b->argument[1] = c->front; reject(m, DRM_MACH64_BLIT, b, bytes, -22);
@@ -148,6 +160,14 @@ static void lifecycle(void)
     unsigned writes = m.writes;
     assert(!mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) && !r && m.writes == writes);
     w.argument[0] = 3; assert(mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) == -22);
+    /* fx-legacydrm: MACH64_PARAM_IRQ_NR is the original mach64_getparam's
+     * dev->irq: the device instance's installed line, 0 when irq-free. */
+    w.argument[0] = MACH64_PARAM_IRQ_NR;
+    assert(!mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) && !r);
+    mach64_mesa_set_irq(m.drm, 10);
+    assert(!mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) && r == 10 && m.writes == writes);
+    mach64_mesa_set_irq(m.drm, 0);
+    assert(!mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) && !r);
     mach64_mesa_destroy(m.drm); assert(!m.allocations);
     /* Initialization failure (the engine's first write refused) frees all. */
     m.fail_write = 1; assert(!mach64_mesa_create(&h, &m.config) && !m.allocations); m.fail_write = 0;
@@ -162,16 +182,63 @@ static void lifecycle(void)
     assert(mach64_mesa_resident_bytes() <= MACH64_MESA_RESIDENT_BYTES);
     puts("mach64 module lifecycle: DRM_MACH64_INIT_DMA (PCI, pseudo-DMA) log lines, FIFO 128, bounded idle, restore failure, GETPARAM, init failure, layout PASS");
 }
-int main(void)
+/* fx-legacydrm round 6 (L.12.4): the bus-master instance's life. */
+static void bus_master_lifecycle(void)
 {
-    setbuf(stdout, NULL);
-    transfers();
-    lifecycle();
+    struct mock m = {0};
+    m.vram = calloc(1, MOCK_VRAM); assert(m.vram);
+    assert(!mach64_mesa_layout(0x4c4d, 0x96000, 0x7fe000, 640, 480, 16, &m.config));
+    struct mach64_mesa_host h = mock_bus_master(&m, 3);
+    m.drm = mach64_mesa_create(&h, &m.config); assert(m.drm);
+    /* mach64_bm_dma_test on the engine: PAT_REG0/1 written by the bus
+     * master, then restored; the DDX's default asynchronous mode kept. */
+    assert(mock_logged(&m, "DMA test succeeded, using asynchronous DMA mode") && mach64_mesa_bus_master(m.drm));
+    assert(m.bm_kicks == 1 && m.bm_descriptors == 1 && m.bm_writes == 2u * 340u + 1u);
+    assert(m.reg[R_PAT_REG0 / 4] == 0 && m.reg[R_PAT_REG1 / 4] == 0 && !m.bm_running);
+    assert(m.reg[R_BUS_CNTL / 4] & (1u << 6));   /* the first idle stopped the bus master */
+    /* A swap queued: the request returns with the engine late, no restore. */
+    unsigned restores = m.restores, swaps = m.swaps;
+    struct cm_mach64_wire w = {.version = CM_MACH64_WIRE_VERSION, .state = {.nbox = 1, .boxes = {{0, 0, 640, 480}}}};
+    uint32_t r = 0;
+    assert(!mach64_mesa_control(m.drm, DRM_MACH64_SWAP, &w, sizeof(w), &r) && m.restores == restores && m.bm_running);
+    assert(mach64_mesa_busy(m.drm) && m.swaps == swaps);
+    /* The owner's release: the module's idle drains the ring, stops the
+     * bus master, then the 2D context is restored. */
+    assert(!mach64_mesa_release(m.drm) && !m.bm_running && m.swaps == swaps + 1 && m.restores == restores + 1);
+    assert(!mach64_mesa_busy(m.drm) && (m.reg[R_BUS_CNTL / 4] & (1u << 6)) && !(m.reg[R_SRC_CNTL / 4] & (1u << 8)));
+    /* A bus master that never finishes: the release fails bounded (the
+     * module's usec_timeout through the port's call budget), upstream's
+     * reset kills the transfer, the owner would quarantine. */
+    assert(!mach64_mesa_control(m.drm, DRM_MACH64_SWAP, &w, sizeof(w), &r));
+    m.lag = 0x7fffffffu;   /* the engine stops advancing */
+    struct mach64_mesa_stats stats; mach64_mesa_get_stats(m.drm, &stats);
+    assert(mach64_mesa_release(m.drm) < 0 && !m.bm_running);
+    struct mach64_mesa_stats after; mach64_mesa_get_stats(m.drm, &after); assert(after.faults == stats.faults + 1);
+    m.lag = 3;
+    mach64_mesa_destroy(m.drm); assert(!m.allocations);
+    /* The DMA test fails (the bus master never runs): the module falls back
+     * to pseudo-DMA by itself and the instance runs synchronously. */
+    struct mock f = {0};
+    f.vram = m.vram; f.config = m.config; f.bm_broken = 1;
+    h = mock_bus_master(&f, 0);
+    f.drm = mach64_mesa_create(&h, &f.config); assert(f.drm && !mach64_mesa_bus_master(f.drm));
+    assert(mock_logged(&f, "using pseudo-DMA mode") && f.reg[R_PAT_REG0 / 4] == 0);
+    restores = f.restores;
+    assert(!mach64_mesa_control(f.drm, DRM_MACH64_SWAP, &w, sizeof(w), &r) && f.swaps == 1 && f.restores == restores + 1);
+    assert(!mach64_mesa_release(f.drm) && !mach64_mesa_busy(f.drm));
+    mach64_mesa_destroy(f.drm); assert(!f.allocations);
+    free(m.vram);
+    puts("mach64 bus master (fx-legacydrm round 6): DMA test on the engine and asynchronous mode kept, requests returning with the engine late, release drains/stops/restores, a stalled engine's bounded failure and reset, DMA-test fallback to pseudo-DMA PASS");
+}
+static void session(int bus_master, unsigned lag)
+{
     struct mock *m = &gpu;
+    memset(m, 0, sizeof(*m));
     m->vram = calloc(1, MOCK_VRAM); assert(m->vram);
     assert(!mach64_mesa_layout(0x4c4d, 0x96000, 0x7fe000, 640, 480, 16, &m->config));
-    struct mach64_mesa_host h = mock_host(m);
+    struct mach64_mesa_host h = bus_master ? mock_bus_master(m, lag) : mock_host(m);
     m->drm = mach64_mesa_create(&h, &m->config); assert(m->drm);
+    assert(mach64_mesa_bus_master(m->drm) == bus_master);
     unsigned char *fb = calloc(1, 0x800000); assert(fb);
     const struct mach64_mesa_config *c = &m->config;
     struct cm_display d = {.driver = 8, .chipset = 0x4c4d, .width = 640, .height = 480, .color_bits = 16, .depth_bits = 16,
@@ -207,6 +274,9 @@ int main(void)
         assert(!cm_swap(ctx));
         assert(glGetError() == GL_NO_ERROR);
     }
+    /* fx-legacydrm round 6: a bus-master run ends at the owner's release
+     * (here directly); pseudo-DMA: nothing to do. */
+    assert(!mach64_mesa_release(m->drm));
     struct cm_cost cost; cm_get_cost(ctx, &cost);
     printf("Mesa mach64 draws=%u textured=%u multi=%u depth=%u clears=%u depth_clears=%u swaps=%u blits=%u upload=%llu restores=%u\n",
         m->draws, m->textured, m->multitextured, m->depth_tests, m->clears, m->depth_clears, m->swaps, m->blits,
@@ -218,9 +288,15 @@ int main(void)
      * once. */
     assert(m->uploaded == 256u * 256u * 2u + 64u * 2u);
     uint64_t uploaded = m->uploaded; triangle(); assert(!cm_finish(ctx) && m->uploaded == uploaded);
+    assert(!mach64_mesa_release(m->drm));
     hostile(m);
-    printf("Mesa mach64 Q3 states: %u draws, %u texture blits, %llu upload bytes, zero software spans/fallback PASS\n",
-        m->draws, m->blits, (unsigned long long)m->uploaded);
+    if (bus_master)
+        printf("Mesa mach64 bus-master DMA (engine %u status reads per descriptor): %u draws, %u texture blits, %llu upload bytes, %llu descriptors (%llu hostdata bytes), %llu register writes executed by the bus master, all inside the client's allow-list, %llu kicks, zero software spans/fallback PASS\n",
+            lag, m->draws, m->blits, (unsigned long long)m->uploaded, (unsigned long long)m->bm_descriptors,
+            (unsigned long long)m->bm_hostdata, (unsigned long long)m->bm_writes, (unsigned long long)m->bm_kicks);
+    else
+        printf("Mesa mach64 Q3 states: %u draws, %u texture blits, %llu upload bytes, zero software spans/fallback PASS\n",
+            m->draws, m->blits, (unsigned long long)m->uploaded);
     struct cm_context *shared = cm_create(&d, ctx); assert(shared && cm_share(shared, ctx));
     GLuint partner; glGenTextures(1, &partner);
     glActiveTextureARB(GL_TEXTURE1_ARB); glDisable(GL_TEXTURE_2D); glActiveTextureARB(GL_TEXTURE0_ARB);
@@ -232,12 +308,22 @@ int main(void)
     cm_destroy(shared); assert(cm_make_current(ctx));
     glActiveTextureARB(GL_TEXTURE1_ARB); glDisable(GL_TEXTURE_2D); glActiveTextureARB(GL_TEXTURE0_ARB);
     glBindTexture(GL_TEXTURE_2D, partner);
-    triangle(); assert(!cm_finish(ctx) && m->uploaded > partner_upload);
+    triangle(); assert(!cm_finish(ctx) && !mach64_mesa_release(m->drm) && m->uploaded > partner_upload);
     cm_get_cost(ctx, &cost); assert(!cost.software_spans && !cost.fallback_mask && !cost.error);
     assert(glGetError() == GL_NO_ERROR);
     puts("Mesa mach64 share group: partner heap retired, shared texture uploaded again by survivor PASS");
     glDeleteTextures(1, &partner); glDeleteTextures(2, textures); cm_destroy(ctx); cm_platform_shutdown();
+    assert(!mach64_mesa_release(m->drm));
     mach64_mesa_destroy(m->drm); assert(!m->allocations);
     free(m->saved); free(pixels); free(fb); free(m->vram);
+}
+int main(void)
+{
+    setbuf(stdout, NULL);
+    transfers();
+    lifecycle();
+    bus_master_lifecycle();
+    session(0, 0);
+    session(1, 2);
     return 0;
 }

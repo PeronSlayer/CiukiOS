@@ -1,0 +1,294 @@
+/* fx-r300 round 5: host glue for radeon2d's KMS render3d backend
+ * (src/kernel/drivers/video/radeon2d/kms_owner.c). Built with the kernel
+ * headers (as tests/host/test_linuxdrm.py builds adapter.c): the kernel
+ * names the backend imports are stubbed here, radeon2d's engine is a struct
+ * radeon_engine whose register accessors are the test model's, and plain-C
+ * wrappers (radeon_kms_backend_glue.h) let radeon_kms_cp_test.c drive the
+ * backend against the real handover owner, module and model.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/kernel.h>
+#include <ciuki/abi.h>
+#include <ciuki/fbdev.h>
+#include <ciuki/mm.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "src/kernel/drivers/video/render3d.h"
+#include "src/kernel/drivers/video/drm/drm.h"
+#include "src/kernel/drivers/video/linuxdrm/adapter.h"
+#include "src/kernel/drivers/video/radeon2d/engine.h"
+#include "src/kernel/drivers/video/radeon2d/kms_owner.h"
+#include "src/kernel/drivers/video/radeon2d/kms_vram.h"
+#include "radeon_kms_backend_glue.h"
+
+static const struct rkb_env *env;
+static struct radeon_engine engine;
+static struct render3d_service service;
+static const struct linuxdrm_ciuki_owner *registered;
+static struct rkb_counts counts;
+
+/* ---- kernel names the backend imports -------------------------------------- */
+void klog(const char *fmt, ...)
+{
+    if (!env || !env->verbose) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+void *(kmalloc)(size_t size) { return malloc(size); }
+void kfree(void *p) { free(p); }
+
+const struct drm_driver linuxdrm_ciuki_driver = {.id = 0};
+int linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *o)
+{
+    if (!o || !o->service || !o->layout) return -EINVAL;
+    if (registered && registered != o) return -EBUSY;
+    registered = o;
+    counts.registers++;
+    return 0;
+}
+void linuxdrm_ciuki_unregister(const struct linuxdrm_ciuki_owner *o) { if (registered == o) registered = NULL; }
+int linuxdrm_kernel_init(void) { counts.kernel_inits++; return 0; }
+
+void render3d_init(struct render3d_service *s, const struct render3d_host *host, uint32_t generation,
+                   const struct render3d_backend *backend, void *device, struct render3d_extent heap)
+{
+    (void)host; (void)heap;
+    memset(s, 0, sizeof(*s));
+    s->backend = backend;
+    s->device = device;
+    s->generation = generation;
+    s->admission = true;
+}
+void render3d_device_lost(struct render3d_service *s) { s->quarantined = true; s->admission = false; counts.lost++; }
+int render3d_close(struct render3d_service *s) { (void)s; counts.closes++; return 0; }
+bool render3d_close_retained(const struct render3d_service *s, int error) { (void)s; (void)error; return false; }
+
+int fbdev_render3d_enter(uint32_t generation)
+{
+    if (generation != engine.fb.generation || env->refuse_section) return -EACCES;
+    if (counts.section_open) counts.nested++;
+    counts.section_open++;
+    counts.sections++;
+    return 0;
+}
+void fbdev_render3d_leave(void) { if (counts.section_open) counts.section_open--; else counts.nested++; }
+/* Round 7: the parked claim (drivers/fbdev.c fbdev_render3d_park_screen,
+ * fbdev_render3d_park, fbdev_render3d_resume) and fbdev_change_pending. */
+void fbdev_render3d_park_screen(bool clear) { counts.park_screen_clear += clear; }
+void fbdev_render3d_park(void)
+{
+    if (counts.section_open) counts.section_open--;
+    else counts.nested++;
+    counts.parked++;
+    counts.parks++;
+}
+int fbdev_render3d_resume(uint32_t generation)
+{
+    if (!counts.parked || generation != engine.fb.generation || env->refuse_resume) return -EIO;
+    counts.parked--;
+    counts.section_open++;
+    counts.resumes++;
+    return 0;
+}
+bool fbdev_change_pending(void) { return env && env->change_pending; }
+
+/* radeon2d/engine.c's idle proof as the model reports it (env->idle) and its
+ * quarantine (the engine is lost, CPU drawing excluded). */
+int radeon_engine_idle(struct radeon_engine *s)
+{
+    int e = env->idle(env->ctx);
+    if (e) radeon_engine_quarantine(s, "engine_wait_failed");
+    else s->cpu_safe = true;
+    return e;
+}
+void radeon_engine_quarantine(struct radeon_engine *s, const char *reason)
+{
+    s->active = false;
+    s->quarantined = true;
+    s->reason = reason;
+    counts.engine_quarantines++;
+}
+
+/* ---- round 6: radeon2d's VRAM hold (kms_vram.c) over fake kernel ops ------------ */
+static struct radeon_kms_vram_hold hold = {.handle = -1};
+static struct { unsigned claims, releases, maps, revokes, live; } vc;
+static unsigned v_busy(void *ctx, uint32_t phys, uint32_t vram, struct radeon_kms_vram_busy *out, unsigned max)
+{
+    (void)ctx; (void)phys; (void)vram;
+    unsigned n = env->busy_count < max ? env->busy_count : max;
+    for (unsigned i = 0; i < n; i++) out[i] = (struct radeon_kms_vram_busy){env->busy_first[i], env->busy_end[i]};
+    return n;
+}
+static int v_claim(void *ctx, uint32_t start, uint32_t end, int *handle, uint32_t *generation)
+{
+    (void)ctx;
+    if (env->fail_claim || start >= end) return -EINVAL;
+    vc.claims++;
+    vc.live++;
+    *handle = 3;
+    *generation = 9;
+    return 0;
+}
+static int v_release(void *ctx, int handle, uint32_t generation)
+{
+    (void)ctx;
+    if (handle != 3 || generation != 9 || !vc.live || hold.held || hold.io.live) return -EIO;   /* never while mapped */
+    vc.releases++;
+    vc.live--;
+    return 0;
+}
+/* Round 8 (D24): the kernel's freeable ioremap (kms_host.c io_remap over
+ * core/vmm.c vmm_ioremap), the test's io_map/io_unmap. */
+static void *v_ioremap(void *ctx, uint32_t phys, uint32_t bytes, bool uncached, bool *wc)
+{
+    (void)ctx;
+    int w = 0;
+    if (env->fail_map || !env->io_map) return NULL;
+    void *v = env->io_map(phys, bytes, uncached, &w);
+    if (v) vc.maps++;
+    *wc = w != 0;
+    return v;
+}
+static void v_iounmap(void *ctx, void *mapped, uint32_t bytes)
+{
+    (void)ctx;
+    vc.revokes++;
+    if (env->io_unmap) env->io_unmap(mapped, bytes);
+}
+static const struct radeon_kms_vram_ops vops = {NULL, v_busy, v_claim, v_release, v_ioremap, v_iounmap};
+/* Round 7: the module's ioremaps (kms_host.c io_map/io_unmap, the same calls). */
+static void *g_io_map(void *ctx, unsigned int offset, unsigned int bytes, int caching)
+{
+    (void)ctx;
+    bool wc = false;
+    return radeon_kms_io_map(&hold, &vops, offset, bytes, caching, &wc);
+}
+static void g_io_unmap(void *ctx, void *address, unsigned int bytes)
+{
+    (void)ctx;
+    radeon_kms_io_unmap(&hold, &vops, address, bytes);
+}
+static int g_marker(void *ctx, bool clear, bool *previous)
+{
+    (void)ctx;
+    int p = 0, e = env->marker(env->ctx, clear, &p);
+    if (previous) *previous = p != 0;
+    return e;
+}
+static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
+{
+    (void)ctx;
+    const struct radeon_kms_vram_in in = {.vram = env->vram_bytes, .scanout = env->scanout_bytes,
+        .cursor = env->cursor_offset, .width = env->width, .height = env->height, .pitch = env->pitch,
+        .cpp = env->bpp / 8, .gart_mib = RADEON_KMS_VRAM_GART_MIB};
+    int e = radeon_kms_vram_take(&hold, &vops, &in, (uint32_t)env->aperture_base);
+    if (e) return e;
+    *out = (struct radeon_kms_vram_grant){.aperture_window = NULL, .aperture_bytes = hold.vram,
+                                          .heap_first = hold.plan.first, .heap_end = hold.plan.end,
+                                          .io_map = g_io_map, .io_unmap = g_io_unmap};
+    return 0;
+}
+static void vram_release(void *ctx) { (void)ctx; (void)radeon_kms_vram_give(&hold, &vops); }
+void rkb_vram(struct rkb_vram *out)
+{
+    *out = (struct rkb_vram){hold.held, hold.plan.first, hold.plan.end, vc.claims, vc.releases, vc.maps, vc.revokes,
+                             vc.live, hold.io.live, hold.io.total, hold.io.wc, hold.io.refusals, hold.io.peak_pages,
+                             hold.reason};
+}
+
+/* ---- radeon2d's engine over the model ----------------------------------------- */
+static uint32_t io_read(void *ctx, uint32_t reg) { (void)ctx; return env->read(env->ctx, reg); }
+static void io_write(void *ctx, uint32_t reg, uint32_t value) { (void)ctx; env->write(env->ctx, reg, value); }
+static uint64_t io_now(void *ctx) { (void)ctx; return env->now_us ? env->now_us(env->ctx) : 0; }
+
+void rkb_configure(const struct rkb_env *e)
+{
+    env = e;
+    memset(&engine, 0, sizeof(engine));
+    memset(&counts, 0, sizeof(counts));
+    engine.io = (struct radeon_io){.ctx = NULL, .read = io_read, .write = io_write, .now = io_now};
+    engine.fb = (struct fb_device){.width = e->width, .height = e->height, .pitch = e->pitch, .bpp = (uint8_t)e->bpp,
+                                   .mapped = e->scanout, .present = true, .generation = e->generation};
+    engine.active = true;
+    engine.cpu_safe = true;
+    const struct radeon_kms_backend_host host = {
+        .ctx = e->ctx, .engine = &engine, .generation = e->generation, .vendor = 0x1002, .device = e->device,
+        .irq = e->irq, .aperture_base = e->aperture_base, .aperture_bytes = e->aperture_bytes,
+        .register_base = e->register_base, .aperture_window = e->aperture_window,
+        .register_window = e->register_window, .register_bytes = e->register_bytes, .heap_first = e->heap_first,
+        .heap_end = e->heap_end, .config = e->config, .rom = e->rom, .rom_release = e->rom_release,
+        .write8 = e->write8, .copy_from_user = e->copy_from_user, .copy_to_user = e->copy_to_user,
+        .services = e->services, .vram_hold = e->vram_hold ? vram_hold : NULL,
+        .vram_release = e->vram_hold ? vram_release : NULL, .marker = e->marker ? g_marker : NULL};
+    if (!hold.held) {   /* a new boot of the test: the window is reserved again */
+        hold = (struct radeon_kms_vram_hold){.handle = -1};
+        memset(&vc, 0, sizeof(vc));
+    }
+    radeon_kms_backend_configure(&host);
+}
+
+int rkb_selected(void) { return radeon_kms_backend_selected(); }
+int rkb_attach(void)
+{
+    static const struct render3d_host host;
+    return radeon_kms_backend()->attach(&service, &host, env->generation);
+}
+int rkb_drm_is_adapter(void) { return radeon_kms_backend()->drm == &linuxdrm_ciuki_driver; }
+int rkb_layout(int query, unsigned width, unsigned height, unsigned format, unsigned levels, struct rkb_info *out)
+{
+    if (!registered) return -ENODEV;
+    struct ciuki_w32_render3d_args a;
+    memset(&a, 0, sizeof(a));
+    a.kind = query ? CIUKI_DRM_QUERY : CIUKI_DRM_OPEN;
+    a.width = width;
+    a.height = height;
+    a.format = format;
+    a.levels = levels;
+    struct ciuki_drm_info info;
+    memset(&info, 0, sizeof(info));
+    int r = registered->layout(registered->ctx, &service, &a, &info);
+    if (!r && out) *out = (struct rkb_info){info.driver, info.chipset, info.width, info.height, info.color_bits,
+                                            info.depth_bits, info.front, info.color_pitch};
+    return r;
+}
+int rkb_reserve(void) { return radeon_kms_backend()->reserve(service.device); }
+void rkb_unreserve(void) { radeon_kms_backend()->unreserve(service.device); }
+int rkb_stop(void) { return radeon_kms_backend_stop(); }
+void rkb_forget(void) { radeon_kms_backend_forget(); }
+void *rkb_registered_device(void) { return registered ? (void *)registered->device : NULL; }
+int rkb_registered(void) { return registered != NULL; }
+int rkb_present_hook(void) { return registered && registered->present_bo != NULL; }
+/* Round 7: the adapter's side of the owner's hooks, as adapter.c calls them:
+ * ld_poll (the owner's poll), ld_present_bo (shape checked, then
+ * present_bo with the client's layer file and lease) and a client's OPEN
+ * layout. */
+int rkb_attempt_retained(void) { return radeon_kms_backend_attempt_retained(); }
+void radeon_kms_backend_reset_for_test(void);
+void rkb_reset_boot(void) { radeon_kms_backend_reset_for_test(); }
+int rkb_poll(void) { return registered && registered->poll ? registered->poll(registered->ctx) : 0; }
+int rkb_present_bo(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
+                   unsigned cpp)
+{
+    const struct ciuki_drm_present r = {handle, offset, pitch, width, height, cpp};
+    const struct ciuki_drm_info lease = {0};
+    if (!registered || !registered->present_bo) return -ENOTTY;
+    if ((cpp != 2 && cpp != 4) || !width || !height || width > 8192 || height > 8192 ||
+        (uint64_t)pitch < (uint64_t)width * cpp) return -EINVAL;
+    return registered->present_bo(registered->ctx, file, &r, &lease);
+}
+int rkb_service_lost(void) { return service.quarantined; }
+int rkb_engine_quarantined(void) { return engine.quarantined; }
+void rkb_engine_invalidate(void) { engine.active = false; }
+void rkb_counts(struct rkb_counts *out) { *out = counts; }
+void rkb_stats(struct rkb_stats *out)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    *out = (struct rkb_stats){st.configured, st.selected, st.loaded, st.lost, st.last_error, st.reason, st.marker, st.loads,
+                              st.load_failures, st.unloads, st.layouts, st.presents, st.scanout_offers,
+                              st.present_failures};
+}
+void rkb_detach(void) { if (service.backend) radeon_kms_backend()->detach(&service, service.device); }

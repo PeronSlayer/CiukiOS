@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx.h"
 #include "shadow.h"
+#include "xddx_region_transaction.h"
 #include <limits.h>
 #include <stdint.h>
 

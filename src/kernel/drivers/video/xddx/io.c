@@ -112,7 +112,7 @@ unsigned long xddx_strtoul(const char *text, char **end, int base)
 }
 /* Exact Radeon consumers use only %d and %u with literal separators.
  * Refuse unsupported formats and numeric overflow instead of writing UB. */
-int xddx_sscanf(const char *input, const char *format, ...)
+int xddx_scan_integers(const char *input, const char *format, ...)
 {
     if (!input || !format) return -1;
     int count = 0, input_failure = 0; va_list args; va_start(args, format);

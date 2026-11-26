@@ -28,7 +28,7 @@ static unsigned attempts, refuse, live, moves, destroys, waits, engine_inits, dr
 static Bool create_fail, is_offscreen;
 static PixmapRec pixel;
 static unsigned char fb[16];
-int xf86CrtcConfigPrivateIndex;
+extern int xf86CrtcConfigPrivateIndex;
 static void *allocate(void *ctx, unsigned long bytes)
 { (void)ctx; if (++attempts == refuse) return NULL; void *p = calloc(1, bytes); if (p) live++; return p; }
 static void release(void *ctx, void *ptr, unsigned long bytes)
@@ -39,12 +39,12 @@ static PixmapPtr create_pixmap(ScreenPtr screen, int w, int h, int d, unsigned u
 static Bool destroy_pixmap(PixmapPtr p) { assert(p == &pixel); destroys++; return TRUE; }
 void exaMoveInPixmap(PixmapPtr p) { assert(p == &pixel); moves++; }
 Bool exaDrawableIsOffscreen(DrawablePtr p) { assert(p == &pixel.drawable); return is_offscreen; }
-unsigned long exaGetPixmapOffset(PixmapPtr p) { assert(p == &pixel); return 4; }
+unsigned long __wrap_exaGetPixmapOffset(PixmapPtr p) { assert(p == &pixel); return 4; }
 static void wait_marker(ScreenPtr screen, int marker) { assert(screen == pixel.drawable.pScreen && marker == 0); waits++; }
 __attribute__((noreturn)) void forbidden_drm(void) { abort(); }
 __asm__(".globl RADEONDRIAllocatePCIGARTTable\n.set RADEONDRIAllocatePCIGARTTable, forbidden_drm\n");
 /* This is an explicit failure-injection endpoint, never an EXA success. */
-Bool exaDriverInit(ScreenPtr screen, ExaDriverPtr exa)
+Bool __wrap_exaDriverInit(ScreenPtr screen, ExaDriverPtr exa)
 {
     assert(screen && exa && exa->PrepareSolid && exa->PrepareCopy && exa->CheckComposite);
     driver_refusals++; return FALSE;
@@ -52,7 +52,8 @@ Bool exaDriverInit(ScreenPtr screen, ExaDriverPtr exa)
 void RADEONEngineInit(ScrnInfoPtr scrn) { assert(scrn); engine_inits++; }
 #define FORBID(name) __asm__(".globl " #name "\n.set " #name ", forbidden_drm\n")
 FORBID(RADEONCPFlushIndirect); FORBID(RADEONWaitForIdleMMIO); FORBID(RADEONWaitForFifoFunction);
-FORBID(RADEONInit3DEngine); FORBID(exaMarkSync); FORBID(exaWaitSync);
+FORBID(RADEONInit3DEngine); FORBID(__wrap_exaMarkSync); FORBID(__wrap_exaWaitSync);
+
 FORBID(PictureTransformPoint); FORBID(radeonGetPixmapOffset);
 FORBID(radeon_pick_best_crtc); FORBID(RADEONWaitForVLineMMIO);
 static void predicates(ScreenPtr screen, RADEONInfoPtr info)
@@ -96,6 +97,7 @@ static void predicates(ScreenPtr screen, RADEONInfoPtr info)
 }
 int main(void)
 {
+    xf86CrtcConfigPrivateIndex = 0;
     instance.sv = &sv; xddx_current = &instance;
     ScreenRec screen = {.myNum = 0, .CreatePixmap = create_pixmap, .DestroyPixmap = destroy_pixmap};
     xf86CrtcConfigRec config = {0}; DevUnion privates[] = {{.ptr = &config}};

@@ -133,6 +133,18 @@ int sb16_restore(struct audio_dma_device *d)
     for (unsigned i=0; !e && i<6; i++) e=sb_mix_write(d,0x30+i,d->saved_mixer[i]);
     d->codec_changed=e!=0; return e;
 }
+/* CT1745 Synth Playback Volume (Linux v6.12 sb_mixer.c). AWE is
+ * physically mixed beside the DAC, so the software MIDI gain alone cannot
+ * control it. The original values remain in saved_mixer[4..5]. */
+int sb16_midi_prepare(struct audio_dma_device *d)
+{
+ bool awe=audiomore_awe_ready(d);
+ const struct ciuki_mixer_line *line=&audio.lines[CIUKI_MIXER_MIDI];
+ unsigned left=audio.lines_initialized ? line->left : 100,right=audio.lines_initialized ? line->right : 100;
+ bool mute=!awe || (audio.lines_initialized && line->mute);
+ int e=sb_mix_write(d,0x34,mute ? 0 : (left*31/100)<<3);
+ return e ? e : sb_mix_write(d,0x35,mute ? 0 : (right*31/100)<<3);
+}
 static int sb_prepare(struct audio_dma_device *d)
 {
     if (!d->phys || d->phys>=0x1000000 || (d->phys & 0x7fff) ||
@@ -152,7 +164,7 @@ static int sb_prepare(struct audio_dma_device *d)
     d->codec_changed=true;
     d->state.codec_id=(uint32_t)d->dsp_major<<8 | d->dsp_minor;
     d->state.rate=44100;
-    e=sb_mix_write(d,0x34,0); if (!e) e=sb_mix_write(d,0x35,0); /* no physical MIDI */
+    e=sb16_midi_prepare(d);
     if (!e) e=sb_mute(d,audio.master.mute);
     /* Establish a readable DMA count for rollback even before the proof. */
     uint32_t f=irq_save(); d->io.write(d->io.cookie,0xd8,0,1);

@@ -16,7 +16,22 @@
  * until it ends. Scenarios: concurrent (one presenter user and two Mesa
  * submitters), refused (a refused section touches nothing: no quarantine, a
  * refused poll is skipped), probe (the probe's hand-off, load, swap and
- * unload run in one section and the take-back after it). No guest, no image. */
+ * unload run in one section and the take-back after it).
+ *
+ * fx-nv30 round 6 (the DOS hand-off adopted by this port, design
+ * f7-family-nvidia-nv30.md 18.1): nv2d's stop under the presenter, while the
+ * engines are lent, runs the port's owner stop (nv2d_mesa_owner_stop) as
+ * engine.c does (the real engine.c lent stop is tested in nv2d_test.c
+ * lent_stop). The real render3d.c serves the service close. Scenarios:
+ * handoff (a mode change against two live Mesa submitters: refused while a
+ * request is at work, then the client closed and the port unloaded under the
+ * stop's presenter with no re-entry and no take-back; pages, bus mastering
+ * and the heap claim released; the qualification ended; a fresh probe in the
+ * new generation qualifies, claims the heap of the new mode and serves a new
+ * client), handoff_refused (a request or a teardown at work: refusal,
+ * nothing touched), handoff_lost (a lost port: the engines given back with
+ * nothing of the port called, its memory and claims retained, the client
+ * quarantined and retained). No guest, no image. */
 #undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
@@ -38,7 +53,11 @@ static void irq_restore(uint32_t flags) { (void)flags; }
 static void outl(uint16_t port,uint32_t value) { (void)port;(void)value; }
 static uint16_t cpu_inw(uint16_t port) { (void)port;return pci_command; }
 static void cpu_outw(uint16_t port,uint16_t value) { (void)port;pci_command=value; }
-#include "src/kernel/drivers/video/nv2d/mesa_platform.c"
+/* round 6: test_mesa_lock.py's mutants compile a changed scratch copy */
+#ifndef NV2D_MESA_PLATFORM_SOURCE
+#define NV2D_MESA_PLATFORM_SOURCE "src/kernel/drivers/video/nv2d/mesa_platform.c"
+#endif
+#include NV2D_MESA_PLATFORM_SOURCE
 
 #define GEN 7u
 #define ITERATIONS 200u
@@ -57,6 +76,8 @@ static pthread_mutex_t presenter=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t chip=PTHREAD_MUTEX_INITIALIZER;
 static int refuse;
 static unsigned next_pfn;
+static unsigned heap_claims,heap_releases,port_live;
+static bool heap_live;
 
 static void access_check(void) { accesses++; if(holder!=me)unlocked++; }
 static uint32_t read_model(void *ctx,uint32_t reg) {
@@ -83,15 +104,18 @@ int nv2d_mesa_view(struct nv2d_mesa_view *v) {
         .bar1_bytes=VRAM,.vram_bytes=VRAM,.device=0x0110};
     return 0;
 }
-/* engine.c stop: cursor hide, idle, PFIFO caches off; then lent. */
-int nv2d_mesa_stop(void) {
+/* engine.c stop: cursor hide, idle, PFIFO caches off; then lent with the
+ * port's owner stop (adapter.c nv2d_mesa_lend, round 6). */
+int nv2d_mesa_lend(int (*port_stop)(void *),void *ctx) {
+    assert(port_stop);
     write_model(NULL,PFIFO_PUSH0,0);write_model(NULL,PFIFO_CACHES,0);
-    engine_model.active=false;engine_model.cpu_safe=true;engine_model.lent=true;return 0;
+    engine_model.active=false;engine_model.cpu_safe=true;engine_model.lent=true;
+    engine_model.port_stop=port_stop;engine_model.port_ctx=ctx;return 0;
 }
-void nv2d_mesa_unlend(void) { engine_model.lent=false; }
+void nv2d_mesa_unlend(void) { engine_model.lent=false;engine_model.port_stop=NULL;engine_model.port_ctx=NULL; }
 /* fbdev_accel_probe: the take-back probes under the presenter itself. */
 int nv2d_mesa_restart(void) {
-    engine_model.lent=false;
+    engine_model.lent=false;engine_model.port_stop=NULL;engine_model.port_ctx=NULL;
     assert(holder!=me); /* never from inside a section: the presenter is not recursive */
     pthread_mutex_lock(&presenter);holder=me;
     write_model(NULL,PFIFO_CACHES,1);write_model(NULL,PFIFO_PUSH0,1);
@@ -99,7 +123,14 @@ int nv2d_mesa_restart(void) {
     holder=0;pthread_mutex_unlock(&presenter);
     return 0;
 }
-volatile uint8_t *nv2d_mesa_heap(uint32_t first,uint32_t bytes) { (void)first;(void)bytes;return heap_model; }
+/* adapter.c: the heap claim lives from a begin to its clean end (round 6). */
+volatile uint8_t *nv2d_mesa_heap(uint32_t first,uint32_t bytes) {
+    (void)first;(void)bytes;assert(!heap_live);heap_live=true;heap_claims++;return heap_model;
+}
+int nv2d_mesa_heap_release(void) {
+    assert(heap_live && !port_live); /* only once nouveau is unloaded */
+    heap_live=false;heap_releases++;return 0;
+}
 unsigned nv2d_architecture(uint16_t device) { (void)device;return 0x10; }
 const struct pci_func *display_driver_owner(void) { return &pci_model; }
 static unsigned live_pages;
@@ -117,10 +148,9 @@ static char cookie[16];
 void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;return cookie; }
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner) { (void)owner;return malloc(bytes); }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner) { (void)bytes;(void)owner;free(p); }
-void render3d_init(struct render3d_service *s,const struct render3d_host *h,uint32_t gen,const struct render3d_backend *b,void *d,struct render3d_extent heap) {
-    memset(s,0,sizeof(*s));s->host=*h;s->generation=gen;s->backend=b;s->device=d;
-    s->heap_first=heap.first;s->heap_end=heap.first+heap.bytes;s->admission=true;
-}
+/* render3d.c is linked (round 6); the DRM-only service runs no software job. */
+int render3d_scalar_slice(const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS],
+                          struct render3d_job *j,const struct render3d_host *h) { (void)q;(void)r;(void)j;(void)h;abort(); }
 /* drivers/fbdev.c: the presenter mutex; refused sections return before it. */
 int fbdev_render3d_enter(uint32_t generation) {
     if(refuse || generation!=engine_model.fb.generation)return -EBUSY;
@@ -137,11 +167,12 @@ int nv_mesa_create(const struct nv_mesa_io *io,const struct nv_mesa_config *c,st
     /* nouveau_load: PFIFO reinitialised with its own channels, PGRAPH reset. */
     io->write(io->ctx,PFIFO_CACHES,0x11);io->write(io->ctx,PFIFO_PUSH0,0x11);
     (void)io->bus_master(io->ctx,1);
+    port_live++;
     *out=m;return 0;
 }
 int nv_mesa_destroy(struct nv_mesa *m) {
     m->io->write(m->io->ctx,PFIFO_CACHES,0);m->io->write(m->io->ctx,PFIFO_PUSH0,0);
-    m->io->free(m->io->ctx,m);return 0;
+    m->io->free(m->io->ctx,m);assert(port_live);port_live--;return 0;
 }
 static int submit(struct nv_mesa *m,uint32_t word) {
     /* A pushbuf through the port's channel: the DMA put, then the fence. */
@@ -205,6 +236,7 @@ static bool presenter_free(void) {
 }
 static void *host_alloc(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
 static void host_free(void *ctx,void *p) { (void)ctx;free(p); }
+static uint64_t host_now(void *ctx) { (void)ctx;return ++clock_model; }
 static void setup(void) {
     heap_model=calloc(1,VRAM);assert(heap_model);
     engine_model=(struct nv2d){.active=true,.cpu_safe=true,.touched=true,.device=0x0110,.architecture=0x10};
@@ -216,7 +248,7 @@ static void setup(void) {
     assert(!nv2d_mesa_probe(GEN) && platform.qualified && restarts==1 && !engine_model.lent);
     assert(sections_entered==1 && !unlocked && presenter_free());
     service=calloc(1,sizeof(*service));assert(service);
-    struct render3d_host h={.alloc=host_alloc,.free=host_free};
+    struct render3d_host h={.alloc=host_alloc,.free=host_free,.now_us=host_now};
     assert(!render3d_nouveau_backend()->attach(service,&h,GEN));
     unlocked=overlaps=accesses=sections_entered=0;
     struct ciuki_drm_info info;
@@ -230,6 +262,9 @@ static void teardown(void) {
     me=9;unsigned before=restarts;
     assert(!drm_close_service(service) && !service->drm && !platform.loaded && !engine_model.lent);
     assert(restarts==before+1 && !unlocked && presenter_free());
+    /* round 6: the clean close released the heap claim, the pages and bus mastering */
+    assert(!heap_live && heap_releases==heap_claims && !live_pages && !held_pins && !(pci_command&4u));
+    assert(!engine_model.port_stop);
     free(service);free(heap_model);
 }
 static void concurrent(void) {
@@ -258,12 +293,150 @@ static void refused(void) {
     assert(sections_entered==1 && !unlocked && presenter_free());
 }
 
+/* ---- round 6: the DOS hand-off ---- */
+/* engine.c stop while lent (nv2d_test.c lent_stop runs the real one): the
+ * port's owner stop under the presenter, then the PFIFO-off proof. */
+static int mode_change_stop(void) {
+    pthread_mutex_lock(&presenter);holder=me;
+    int e=0;
+    if(engine_model.lent) {
+        if(!engine_model.port_stop || engine_model.port_stop(engine_model.port_ctx) || engine_model.lent) e=-EBUSY;
+        else {
+            engine_model.port_stop=NULL;engine_model.port_ctx=NULL;
+            write_model(NULL,PFIFO_PUSH0,0);write_model(NULL,PFIFO_CACHES,0);
+            if(read_model(NULL,PFIFO_PUSH0) || read_model(NULL,PFIFO_CACHES) || read_model(NULL,PGRAPH_STATUS)) e=-EIO;
+        }
+    }
+    holder=0;pthread_mutex_unlock(&presenter);
+    return e;
+}
+/* The mode set's 2D start in the new generation (nv2d_engine_init, DM9). */
+static void mode_set(uint32_t generation) {
+    pthread_mutex_lock(&presenter);holder=me;
+    assert(!engine_model.lent && !engine_model.active);
+    engine_model.fb.generation=generation;fb.generation=generation;
+    write_model(NULL,PFIFO_CACHES,1);write_model(NULL,PFIFO_PUSH0,1);
+    engine_model.active=true;
+    holder=0;pthread_mutex_unlock(&presenter);
+}
+static atomic_int stop_done;
+static atomic_uint mesa_ok,mesa_refused;
+static void *mesa_until_stopped(void *arg) {
+    me=(int)(intptr_t)arg;
+    for(unsigned i=0;i<4u*ITERATIONS;i++) {
+        uint32_t record[4]={i,(unsigned)me,0,0};
+        int a=dispatch(CIUKI_DRM_CONTROL,record,sizeof(record)),b=dispatch(CIUKI_DRM_PRESENT,NULL,0);
+        drm_reap(service,alive);
+        if(!a && !b) mesa_ok++; else mesa_refused++;
+        assert(!service->quarantined);
+        if(stop_done && i>=ITERATIONS) break;
+    }
+    return NULL;
+}
+static void *mode_changer(void *arg) {
+    (void)arg;me=4;
+    unsigned refusals=0;
+    while(mesa_ok<ITERATIONS/4u) sched_yield();   /* the clients are drawing */
+    for(;;) {
+        int e=mode_change_stop();
+        if(!e) break;
+        assert(e==-EBUSY);refusals++;               /* a request at work: the mode set retries */
+        if(refusals>100000u) { fprintf(stderr,"handoff: the stop never succeeded\n"); abort(); }
+        assert(engine_model.lent && platform.loaded && heap_live && service->drm);
+        sched_yield();
+    }
+    stop_done=1;
+    fprintf(stderr,"handoff: stop refused %u times while a request was at work\n",refusals);
+    return NULL;
+}
+static void handoff(void) {
+    unsigned restarts_before=restarts;
+    pthread_t t[3];
+    assert(!pthread_create(&t[0],0,mesa_until_stopped,(void *)(intptr_t)2));
+    assert(!pthread_create(&t[1],0,mesa_until_stopped,(void *)(intptr_t)3));
+    assert(!pthread_create(&t[2],0,mode_changer,0));
+    for(unsigned i=0;i<3;i++)assert(!pthread_join(t[i],0));
+    fprintf(stderr,"handoff: accesses=%u sections=%u unlocked=%u overlaps=%u ok=%u refused=%u\n",accesses,
+            sections_entered,unlocked,overlaps,mesa_ok,mesa_refused);
+    /* No register access outside the presenter, no presenter re-entry (the
+     * model's presenter asserts it), no take-back inside the stop. */
+    assert(!unlocked && !overlaps && restarts==restarts_before && presenter_free());
+    /* The client closed, the port unloaded, everything of it released. */
+    assert(!service->drm && !service->admission && !service->quarantined && !platform.consumer);
+    assert(!platform.loaded && !port_live && !engine_model.lent && !engine_model.port_stop);
+    assert(!heap_live && heap_releases==heap_claims && !live_pages && !held_pins && !(pci_command&4u));
+    assert(!platform.qualified && platform.ended && !platform.owner.ready && !platform.lost);
+    /* PFIFO off as the 2D stop's proof left it. */
+    assert(!registers_model[PFIFO_PUSH0/4] && !registers_model[PFIFO_CACHES/4]);
+    /* Restore: nothing of the old generation is reused. */
+    struct render3d_host h={.alloc=host_alloc,.free=host_free,.now_us=host_now};
+    me=9;
+    assert(render3d_nouveau_backend()->attach(service,&h,GEN)==-ENODEV);
+    mode_set(GEN+1u);
+    assert(render3d_nouveau_backend()->attach(service,&h,GEN+1u)==-ENODEV);  /* owner_stopped: not qualified */
+    unsigned claims_before=heap_claims;
+    assert(!nv2d_mesa_probe(GEN+1u) && platform.qualified && !platform.ended && engine_model.active);
+    assert(heap_claims==claims_before+1 && !heap_live);   /* the probe claimed and released the new mode's heap */
+    assert(!render3d_nouveau_backend()->attach(service,&h,GEN+1u) && platform.consumer==service);
+    base.generation=GEN+1u;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a=base;a.kind=CIUKI_DRM_OPEN;a.bytes=sizeof(info);
+    assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true) && service->drm && a.context);
+    base.context=a.context;
+    assert(platform.loaded && heap_live && engine_model.lent && engine_model.port_stop);
+    me=2;assert(!dispatch(CIUKI_DRM_PRESENT,NULL,0));
+    assert(!unlocked && presenter_free());
+}
+static void handoff_refused(void) {
+    me=4;unsigned before=accesses;
+    /* A request at work (drm.c drm_use passed, its section not entered). */
+    __atomic_add_fetch(&service->drm_users,1,__ATOMIC_SEQ_CST);
+    assert(mode_change_stop()==-EBUSY);
+    __atomic_sub_fetch(&service->drm_users,1,__ATOMIC_SEQ_CST);
+    /* A CLOSE, an OPEN or a teardown holds the service's exclusion. */
+    assert(render3d_drm_exclude(service));
+    assert(mode_change_stop()==-EBUSY);
+    render3d_drm_unexclude(service);
+    /* The probe at work. */
+    platform.probing=true;assert(mode_change_stop()==-EBUSY);platform.probing=false;
+    /* Nothing touched: the client and the port live, lent, the heap held. */
+    assert(accesses==before && service->drm && service->admission && platform.loaded && port_live && heap_live);
+    assert(engine_model.lent && engine_model.port_stop && (pci_command&4u) && !platform.lost && presenter_free());
+    /* The qualification of the generation ended with the first stop. */
+    assert(!platform.qualified && platform.ended && !platform.owner.ready);
+    /* The retry once nothing is at work succeeds. */
+    assert(!mode_change_stop() && !service->drm && !platform.loaded && !heap_live && !engine_model.lent);
+}
+static void handoff_lost(void) {
+    me=2;
+    /* The poll finds the device gone: quarantine, the port is lost. */
+    registers_model[0x100u/4]=UINT32_MAX;
+    drm_reap(service,alive);
+    registers_model[0x100u/4]=0;
+    assert(service->quarantined && platform.lost && service->drm && platform.loaded && engine_model.lent);
+    me=4;unsigned before=accesses,pages=live_pages;
+    assert(!mode_change_stop());
+    /* The engines back to the 2D owner, nothing of the port called: only
+     * the 2D stop's PFIFO-off proof touched registers. */
+    assert(accesses==before+5u && !engine_model.lent && !(pci_command&4u));
+    /* Retained for the boot: the client, the port's memory, the heap claim. */
+    assert(service->drm && service->quarantined && !service->admission && platform.loaded && port_live);
+    assert(heap_live && live_pages==pages && held_pins && !platform.qualified);
+    struct render3d_host h={.alloc=host_alloc,.free=host_free,.now_us=host_now};
+    me=9;mode_set(GEN+1u);
+    assert(nv2d_mesa_probe(GEN+1u)==-EACCES && render3d_nouveau_backend()->attach(service,&h,GEN+1u)==-ENODEV);
+    assert(!unlocked && presenter_free());
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);
     setup();
     if(!strcmp(argv[1],"concurrent"))concurrent();
     else if(!strcmp(argv[1],"refused"))refused();
     else if(!strcmp(argv[1],"probe")) { }
+    else if(!strcmp(argv[1],"handoff"))handoff();
+    else if(!strcmp(argv[1],"handoff_refused")) { handoff_refused(); fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]); return 0; }
+    else if(!strcmp(argv[1],"handoff_lost")) { handoff_lost(); fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]); return 0; }
     else return 2;
     teardown();
     fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);

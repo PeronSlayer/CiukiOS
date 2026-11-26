@@ -11,8 +11,7 @@ from pathlib import Path
 CATALOG = "/system/SETUP.LST"
 NATIVE_CATALOG = "/System/Assets/native-layout/SETUP.LST"
 # fx-cdfit: ISO records share these files' blocks inside CIUKBOOT.IMG.
-SHARED_BOOT_PATHS = ("/System/dos/UNIFIED.IMG",
-                     "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe")
+SHARED_BOOT_PATHS = ("/System/dos/UNIFIED.IMG",)
 
 
 def native_catalogue(data, payload_map, optional_records=()):

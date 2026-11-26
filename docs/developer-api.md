@@ -1588,6 +1588,15 @@ of the Win32 file service over the VFS watch registry (vfs.h).
 
 ```c
 CIUKI_SYS_MAILSLOT = 105,
+```
+
+fx-kmod K1 (docs/design/kernel-modules.md KM13): the driver control
+request. ebx = struct ciuki_driver_control *, ecx = its size. The call
+number was free on `main` (ends at 101) and on every local branch
+(the integration head ends at 105) when K1 landed.
+
+```c
+CIUKI_SYS_DRIVER_CONTROL = 106,
 };
 ```
 
@@ -2400,6 +2409,244 @@ struct ciuki_devices_info {
 };
 ```
 
+fx-kmod K1 (KM13): the driver catalogue, a size-dispatched query of call
+76 beside ciuki_devices_info (which stays at version 3, offsets
+unchanged). The caller sets version and size in the header of a
+sizeof(struct ciuki_driver_catalog) buffer; the kernel fills it whole.
+One row per built-in driver and one per provider of every module in the
+kernel's manifest, in that order; more than CIUKI_DRIVER_CATALOG_MAX rows
+set CIUKI_DRIVER_CATALOG_TRUNCATED. generation advances on every module
+load, unload, refusal and control request completion. A later version
+appends fields only.
+
+```c
+#define CIUKI_DRIVER_CATALOG_VERSION 1u
+#define CIUKI_DRIVER_CATALOG_MAX 96u
+#define CIUKI_DRIVER_KIND_BUILTIN 0u
+#define CIUKI_DRIVER_KIND_MODULE 1u
+#define CIUKI_DRIVER_LIVE 0u
+```
+
+built in, or a module loaded and bound
+
+```c
+#define CIUKI_DRIVER_AVAILABLE 1u
+```
+
+a module in the manifest, not loaded
+
+```c
+#define CIUKI_DRIVER_LOADED 2u
+```
+
+a module loaded with no binding (transient)
+
+```c
+#define CIUKI_DRIVER_FAILED 3u
+```
+
+the last load or unload was refused: see reason
+
+```c
+#define CIUKI_DRIVER_SKIPPED 4u
+```
+
+its device-keyed ASD record holds it off
+
+```c
+#define CIUKI_DRIVER_DEFUNCT 5u
+```
+
+KM10.8: memory kept until restart
+
+```c
+#define CIUKI_DRIVER_CATALOG_TRUNCATED 1u
+struct ciuki_driver_entry {
+    char name[32];
+```
+
+provider ID or built-in name
+
+```c
+char build[32];
+```
+
+kernel build ID; a module adds "+" and its SHA-256 prefix
+
+```c
+char policy[64];
+    char file[16];
+```
+
+"SAVAGE.CKM"; empty for a built-in driver
+
+```c
+char reason[48];
+```
+
+last refusal, e.g. "hash" or "busy_stream"
+
+```c
+uint32_t kind;
+```
+
+CIUKI_DRIVER_KIND_*
+
+```c
+uint32_t class_id;
+```
+
+CIUKI_DEVICE_*
+
+```c
+uint32_t state;
+```
+
+CIUKI_DRIVER_*
+
+```c
+uint32_t bound_devices;
+    uint32_t loads;
+```
+
+this boot
+
+```c
+uint32_t unloads;
+```
+
+this boot
+
+```c
+uint32_t ro_bytes;
+    uint32_t rw_bytes;
+};
+struct ciuki_driver_catalog {
+    uint32_t version;
+    uint32_t size;
+    uint32_t count;
+    uint32_t flags;
+```
+
+CIUKI_DRIVER_CATALOG_TRUNCATED
+
+```c
+uint32_t generation;
+    uint32_t reserved[3];
+    struct ciuki_driver_entry entries[96];
+};
+```
+
+fx-kmod K1 (KM13): the privileged driver control request, system call 106.
+Administrators and SYSTEM only (as call 99 SETTING). The kernel owns a
+request from submission to completion: it keeps no pointer into the
+caller, a caller that exits leaves it to run, and the call returns
+-EINPROGRESS (status QUEUED or RUNNING, request_id set) when wait_ms ends
+first. Return values: 0 with status DONE (result, step and reason final),
+or CANCELLED / EXPIRED for the QUERY and CANCEL actions; -EINPROGRESS;
+-EBUSY (a conflicting request on the same target; request_id is the
+running one); -EAGAIN (all eight request slots busy, nothing persisted);
+-EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
+found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+on every return that carries a request. UNBIND_DEVICE persists
+`disabled=1` for device_id before it queues, BIND_DEVICE persists
+`disabled=0` and, when name holds a provider ID ("-" for none), the driver
+override (KM10.2, "persist first").
+
+```c
+#define CIUKI_DRIVER_CONTROL_VERSION 1u
+#define CIUKI_DRIVER_UNLOAD_MODULE   1u
+#define CIUKI_DRIVER_LOAD_MODULE     2u
+#define CIUKI_DRIVER_UNBIND_DEVICE   3u
+#define CIUKI_DRIVER_BIND_DEVICE     4u
+#define CIUKI_DRIVER_QUERY_REQUEST   5u
+```
+
+read a request by request_id
+
+```c
+#define CIUKI_DRIVER_CANCEL_REQUEST  6u
+```
+
+only while QUEUED
+
+```c
+#define CIUKI_DRIVER_REQ_QUEUED      1u
+#define CIUKI_DRIVER_REQ_RUNNING     2u
+#define CIUKI_DRIVER_REQ_DONE        3u
+```
+
+result, step and reason are final
+
+```c
+#define CIUKI_DRIVER_REQ_CANCELLED   4u
+#define CIUKI_DRIVER_REQ_EXPIRED     5u
+```
+
+the id is no longer held
+
+```c
+#define CIUKI_DRIVER_WAIT_MAX_MS 10000u
+struct ciuki_driver_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+```
+
+CIUKI_DRIVER_*_MODULE .. CIUKI_DRIVER_CANCEL_REQUEST
+
+```c
+uint32_t device_id;
+```
+
+the Device Manager id, for the device actions
+
+```c
+char name[16];
+```
+
+NAME.CKM for the module actions; provider ID for BIND_DEVICE
+
+```c
+uint32_t wait_ms;
+```
+
+in: 0..CIUKI_DRIVER_WAIT_MAX_MS
+
+```c
+uint32_t request_id;
+```
+
+in: QUERY and CANCEL; out: the request's id
+
+```c
+uint32_t status;
+```
+
+out: CIUKI_DRIVER_REQ_*
+
+```c
+int32_t result;
+```
+
+out: final when status is DONE
+
+```c
+uint32_t step;
+```
+
+out: the KM10 step reached
+
+```c
+char reason[48];
+```
+
+out: the KM10.8 reason
+
+```c
+};
+```
+
 fx-lowres: read-only call 76, exact size; header version/size on input.
 Normal-zone watermarks and reclaim counters come from the memory ledger.
 interactive is true only for the caller owning the visible user console.
@@ -2780,6 +3027,11 @@ refuses PAP, "Require encrypted password"), and after each call hangs up
 is connected the state stays DIALING ("Monitoring"). Administrators only.
 DISCONNECT with CIUKI_DUN_CALLER ends the current call only ("Disconnect
 User") and keeps the server answering.
+fx-pppqual round 2: for the two PPP server roles (ANSWER, CABLE_HOST) the
+user field is the computer name (0-15 characters 0x21-0x7e, empty: the
+default CIUKIOS) sent as the Name of the CHAP/MS-CHAP Challenge; the
+Dial-Up Server reports DIALING (monitoring) as soon as a call leaves the
+PPP Network phase (Terminate-Request, Disconnect User).
 
 ```c
 #define CIUKI_DUN_ANSWER 128u
@@ -10629,7 +10881,32 @@ its pages (CIUKI_DRM_AGP_TEXTURE). It grants no CPU mapping.
 ```c
 uint32_t agp_texture;
     uint32_t agp_texture_bytes;
+```
+
+fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10):
+CIUKI_DRM_INFO_* bits. QUERY and OPEN also take the
+CIUKI_DRM_INFO_V1_BYTES record of earlier SDKs (the members above
+only); such a caller gets the same layout and no flag.
+
+```c
+uint32_t flags;
 };
+
+#define CIUKI_DRM_INFO_V1_BYTES 80u
+```
+
+fx-legacydrm round 5: an OPEN through the present lease (not a window
+drawable, not the desktop's token) whose client is the leased mode's
+size and pixel format, on a DRI1 family whose module flips: its front and
+back planes are laid out as scanouts (the mode's pitch, the CRTC's offset
+alignment) and the module's page flip is admitted (Linux r128_cce_flip:
+the client's back plane becomes the CRTC scanout, the module's ring
+programs CRTC_OFFSET). A client that flipped presents only by flipping
+(PRESENT is refused); its close restores the console's scanout before its
+heap is freed.
+
+```c
+#define CIUKI_DRM_INFO_PAGE_FLIP 1u
 ```
 
 CONTROL command streams: header, command_bytes, vertex_bytes, box_count
@@ -10677,6 +10954,130 @@ struct ciuki_drm_ioctl_ref {
     uint32_t data_bytes;
 };
 #define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
+```
+
+fx-gpuplat round 4, unified with fx-svga round 4 in round 5: the private
+requests of a whole Linux DRM module's client
+(docs/design/gpu-platform-complete.md 4.3, 4.8 and 13;
+f7-family-vmware-svga3d.md S14.4). They travel as CIUKI_DRM_CONTROL_REF:
+resource is the request below, the ciuki_drm_ioctl_ref names the record
+as its argument (argument_bytes = the record's size, data 0). Their type
+is 'C' (Linux DRM's own requests are type 'd', so the two never collide);
+the encoding is Linux _IOC. They are answered by the kernel adapter and
+never reach the module; an unknown 'C' request is ENOTTY, as Linux
+drm_ioctl answers a foreign ioctl.
+MAP maps the pages of the GEM object whose fake mmap offset is `offset`
+(drm_vma_node_offset_addr, from the module's own MAP_BO/MMAP ioctl) into
+the caller, as mmap(2) of the DRM descriptor maps it on Linux: `bytes`
+from the object's first page, page-aligned offset, prot PROT_READ or
+PROT_READ | PROT_WRITE (never PROT_EXEC: such a mapping is never made
+executable), pad 0; `address` (out) is the mapping in the caller. Only
+system/GTT pages of the object are mapped (lead decision D2); an object
+in VRAM answers EOPNOTSUPP (the RAM shadow of 4.3 serves it). The kernel
+revokes the mapping when the object moves, at the handle's close, at the
+client's close and at the lease's end; an access after a revoke faults
+the page in again from the object's new place while the client is open.
+UNMAP removes a MAP mapping [address, address + bytes) (whole mappings).
+PRESENT shows the caller's linear colour buffer object `handle` on its
+lease: width x height pixels of cpp bytes (2 or 4), pitch bytes apart,
+from byte offset. The destination is the kernel owner's (origin 0,0 of
+the client's lease), never the caller's: the owner shows it with the
+device (vmwgfx) or copies the rows into its scanout. Without an owner
+implementation the answer is ENOTTY and the client presents with the
+CPU. Nothing is copied back.
+
+64-bit members at the i686 alignment on every compiler (the host oracles
+compile abi.h natively): pack(4) as the other records with uint64_t.
+
+```c
+#pragma pack(push, 4)
+struct ciuki_drm_map {
+    uint64_t offset;
+    uint64_t bytes;
+    uint32_t prot;
+    uint32_t pad;
+    uint64_t address;
+};
+struct ciuki_drm_unmap {
+    uint64_t address;
+    uint64_t bytes;
+};
+#pragma pack(pop)
+struct ciuki_drm_present {
+    uint32_t handle;
+    uint32_t offset;
+    uint32_t pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t cpp;
+};
+#define CIUKI_DRM_IOCTL_TYPE 0x43u
+```
+
+'C'
+
+```c
+#define CIUKI_DRM_IOCTL_MAP 0xC0204301u
+```
+
+_IOWR('C', 1, struct ciuki_drm_map)
+
+```c
+#define CIUKI_DRM_IOCTL_UNMAP 0x40104302u
+```
+
+_IOW('C', 2, struct ciuki_drm_unmap)
+
+```c
+#define CIUKI_DRM_IOCTL_PRESENT 0x40184303u
+```
+
+_IOW('C', 3, struct ciuki_drm_present)
+
+fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the Linux DRM core (v6.1.100
+drm_vblank.c drm_wait_vblank_ioctl, a DRM_UNLOCKED ioctl) for a client
+whose DRI1 family installed its module's interrupt (docs/design/
+mesa-drm-port.md, fx-legacydrm). address/bytes name one
+ciuki_drm_wait_vblank, copied in and copied back after the wait as an
+_IOWR argument (also after EBUSY). Request: type is _DRM_VBLANK_ABSOLUTE
+or _RELATIVE with NEXTONMISS, SECONDARY or high-CRTC bits (EVENT, FLIP and
+SIGNAL are refused, EINVAL), sequence the vblank count. Reply: sequence
+the count reached, tval_sec/tval_usec its time on the kernel's monotonic
+clock. It runs in the calling thread without the service reservation;
+EOPNOTSUPP when the family has no installed interrupt (Mesa's
+VBLANK_FLAG_NO_IRQ path), EBUSY after 3 s without the vblank.
+
+```c
+#define CIUKI_DRM_WAIT_VBLANK 12u
+struct ciuki_drm_wait_vblank {
+    uint32_t type;
+    uint32_t sequence;
+    uint32_t tval_sec;
+    uint32_t tval_usec;
+};
+```
+
+fx-legacydrm round 5 (lead decision R4-1 (b)): the family's completion
+ages, pointer-free. address/bytes name one ciuki_drm_ages, which the
+kernel fills and copies back (_IOR; the caller's bytes are not read).
+A DRI1 client reads these values from the device's registers directly in
+Linux (Mesa 7.11.2 radeon_bo_legacy.c legacy_get_current_age: MMIO
+GUI_SCRATCH_REG3; r128WaitForFrameCompletion: LAST_FRAME_REG); a CiukiOS
+client has no register mapping and refreshes its copy with this control
+while it waits. count: the ages filled, in the family's order (Radeon
+R100/R200: 4, SCRATCH_REG0-3 = LAST_FRAME, LAST_DISPATCH, LAST_CLEAR,
+LAST_SWI, as GET_SCRATCH reads them); unused entries 0. It never waits
+and never enters the engine's 3D section. EOPNOTSUPP for a family without
+ages.
+
+```c
+#define CIUKI_DRM_AGES 13u
+#define CIUKI_DRM_AGES_MAX 7u
+struct ciuki_drm_ages {
+    uint32_t count;
+    uint32_t age[CIUKI_DRM_AGES_MAX];
+};
+
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u
@@ -12155,6 +12556,12 @@ token, before the RESULT (0) of an accepted DESK_V3_WARP: the window at the
 pointer's new position, found in the turn that applies the warp. USER
 queues the warp's WM_MOUSEMOVE for that window, as Wine's set_cursor
 request moves the cursor and picks the receiver in one operation.
+fx-wormsmouse round 7: the request may carry 12 bytes: x, y and the HWND of
+a window USER passed over at the point (disabled, HTTRANSPARENT, nothing of
+its tree there); the answer is then the topmost window holding the point
+below that one in the desktop's order (the shell's areas still answer 0), as
+Wine 10.0 window_from_point walks the server's ordered list of the windows
+at the point. A window the desktop does not know (gone): from the top.
 
 ```c
 #define DESK_V3_WINDOW_AT 132u
@@ -13472,6 +13879,28 @@ a bounded boot-log snapshot. No firmware evaluation or device activation.
 
 ```c
 int ciuki_hardware_inventory(struct ciuki_hardware_info *info);
+```
+
+fx-kmod K1 (docs/design/kernel-modules.md KM13). Version 1, exact
+sizeof(*catalog); same call 76: one row per built-in driver and per
+provider of every loadable module, more than the sixteen rows of
+ciuki_devices. Set version=CIUKI_DRIVER_CATALOG_VERSION and
+size=sizeof(*catalog) first. Returns 0, or -1 with errno.
+
+```c
+int ciuki_driver_catalog(struct ciuki_driver_catalog *catalog);
+```
+
+Call 106: a driver control request (administrators and SYSTEM). Set
+version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
+when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the
+record is valid also when errno is EINPROGRESS (the wait ended first: the
+request continues, ask again with CIUKI_DRIVER_QUERY_REQUEST), EBUSY (a
+conflicting request runs: its id is in request_id) or EALREADY (cancel came
+too late).
+
+```c
+int ciuki_driver_control(struct ciuki_driver_control *control);
 #endif
 ```
 
@@ -15627,6 +16056,35 @@ struct ciuki_w32_compat_args {
 };
 ```
 
+fx-peimage round 2: W32_COMPAT action 3 (W32_COMPAT_ATTRIBUTES) fills a
+struct ciuki_w32_compat_attributes at `settings` (bytes = its size) with
+the attributes Windows' application compatibility matching identifies a
+program by (apphelp SdbGetFileAttributes: SIZE, LINK_DATE, PE_CHECKSUM and
+the version resource fields), read from the PE headers and the version
+resource only, never the whole file. Its source is action 1's: the
+retained spawn entry, the spawn snapshot, or `source`/`source_bytes`.
+version: the first version_bytes bytes (at most W32_COMPAT_VERSION_BYTES)
+of the RT_VERSION resource data (VS_VERSIONINFO) the image's resource
+directory names (ID 1, else the first name; language neutral, else
+English (US), else the first). Action 1's SHA-256 is empty for a
+demand-paged image (its view is never read whole).
+
+```c
+#define W32_COMPAT_ATTRIBUTES 3u
+#define W32_COMPAT_VERSION_BYTES 2048u
+#define W32_COMPAT_HAS_VERSION 1u
+#define W32_COMPAT_VERSION_TRUNCATED 2u
+struct ciuki_w32_compat_attributes {
+    uint32_t flags;
+    uint32_t file_size;
+    uint32_t link_date;
+    uint32_t image_size;
+    uint32_t pe_checksum;
+    uint32_t version_bytes;
+    uint8_t version[W32_COMPAT_VERSION_BYTES];
+};
+```
+
 W32_REPORT_NATIVE_FAULT (G13) is only ever the `kind` of a W32_REPORT_NEXT
 record, never an action: a native (ELF) program was shut down by a
 processor fault.
@@ -15634,7 +16092,32 @@ processor fault.
 ```c
 enum w32_report_action { W32_REPORT_CRASH=1, W32_REPORT_REFUSE,
     W32_REPORT_NEXT, W32_REPORT_CLOSE, W32_REPORT_REASON, W32_REPORT_NATIVE_FAULT,
-    W32_REPORT_WIN16_FAULT };
+    W32_REPORT_WIN16_FAULT, W32_REPORT_HARD_ERROR, W32_REPORT_ANSWER };
+```
+
+fx-peimage round 2: W32_REPORT_HARD_ERROR (8) is only the `kind` of a
+W32_REPORT_NEXT record, never an action: the system's "insert the disk"
+prompt (Windows 9x volume tracking, Windows NT's {No Disk} / {Wrong
+Volume} hard errors), raised when a page of a running program's image must
+be read again from a removable medium that was removed or changed. code =
+the NTSTATUS (W32_HARD_ERROR_NO_DISK 0xC0000013 STATUS_NO_MEDIA_IN_DEVICE:
+the drive is empty; W32_HARD_ERROR_WRONG_VOLUME 0xC0000012
+STATUS_WRONG_VOLUME: another disk is in it), eip = the prompt's id,
+offset = the drive (0 = A:), valid = the volume serial number of the disk
+wanted, registers[0] = 1 when that serial is known, exe = the program,
+module = the disk's volume label (may be empty). The faulting thread waits
+for the desktop's W32_REPORT_ANSWER (desktop only: code = the prompt's id,
+base = W32_HARD_ERROR_RETRY or W32_HARD_ERROR_CANCEL): Retry reads the
+page from the reinserted disk (the prompt returns while it is still the
+wrong one), Cancel raises STATUS_IN_PAGE_ERROR in the program. No prompt
+while the process's error mode has SEM_FAILCRITICALERRORS
+(w32_core.h W32_S_ERROR_MODE) or without a desktop: Cancel.
+
+```c
+#define W32_HARD_ERROR_NO_DISK 0xC0000013u
+#define W32_HARD_ERROR_WRONG_VOLUME 0xC0000012u
+#define W32_HARD_ERROR_RETRY 1u
+#define W32_HARD_ERROR_CANCEL 2u
 ```
 
 W32_REPORT_WIN16_FAULT (f5-19b P6/f5-16) is both an action and a kind.
@@ -15677,6 +16160,7 @@ struct ciuki_w32_fault {
     uint32_t registers[9], stack[8];
     char exe[64], module[64];
 };
+
 
 
 

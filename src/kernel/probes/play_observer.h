@@ -66,6 +66,7 @@ void play_publish_exit(struct play_observation *, const char *, play_emit, uint6
 /* Hooks only update resident, bounded state. No formatting, allocation, waits
  * or serial I/O; caller owns its existing serialization (UP kernel). */
 struct process;
+struct play_observation *play_runtime_get(void);
 bool play_runtime_diagnostic(struct process *, const char *, uint32_t *enabled);
 void play_runtime_exit(struct process *);
 void play_runtime_stopping(struct process *);

@@ -5,6 +5,7 @@
 #include <string.h>
 #define CIUKI_CPU_H
 #define KERNEL_VBASE 0xc0000000u
+#include <ciuki/task.h>
 uint8_t inb(uint16_t p) { (void)p; assert(!"unexpected device I/O"); return 0; }
 void outb(uint16_t p,uint8_t v) { (void)p; (void)v; assert(!"unexpected device I/O"); }
 volatile uint64_t g_ticks;

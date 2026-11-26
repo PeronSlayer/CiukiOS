@@ -52,6 +52,8 @@ struct radeon_mesa {
     uint32_t gart_base;         /* GPU address of the GART start */
     struct { int value; drm_radeon_tex_image_t image; } out;
     int loaded, opened, mastered, initialized;
+    struct radeon_mesa_async_stats async_stats; /* fx-legacydrm round 5 */
+    int scanout_owed; /* fx-legacydrm round 5 (L.10): a FLIP reached the module */
 };
 
 uint32_t radeon_mesa_resident_bytes(void)
@@ -80,7 +82,7 @@ static int config_valid(const struct radeon_mesa_config *c)
         (uint64_t)c->heap_first + c->heap_bytes > 256u * 1024u * 1024u ||
         c->color_pitch < c->width * (c->color_bits / 8) || (c->color_pitch & 63u) || c->color_pitch > 16384 ||
         c->depth_pitch < c->width * (c->depth_bits == 16 ? 2u : 4u) || (c->depth_pitch & 63u) ||
-        c->depth_pitch > 16384 || c->texture_bytes < 65536) return 0;
+        c->depth_pitch > 16384 || c->texture_bytes < 65536 || c->irq > 15 || c->flip > 1) return 0;
     uint32_t rows = (c->height + 15u) & ~15u;
     uint32_t at[4] = {c->front, c->back, c->depth, c->texture};
     uint64_t n[4] = {(uint64_t)c->color_pitch * rows, (uint64_t)c->color_pitch * rows,
@@ -130,7 +132,8 @@ void radeon_mesa_destroy(struct radeon_mesa *m)
 
 struct radeon_mesa *radeon_mesa_create(const struct radeon_mesa_host *h, const struct radeon_mesa_config *c)
 {
-    if (!h || !h->alloc || !h->free || !h->submit || !h->idle || !h->gart_write || !config_valid(c)) return NULL;
+    if (!h || !h->alloc || !h->free || !h->submit || !h->idle || !h->gart_write || !config_valid(c) ||
+        !h->queue != !h->ages) return NULL;
     struct radeon_mesa *m = h->alloc(h->ctx, sizeof(*m));
     if (!m) return NULL;
     memset(m, 0, sizeof(*m));
@@ -150,12 +153,18 @@ struct radeon_mesa *radeon_mesa_create(const struct radeon_mesa_host *h, const s
     m->regs[RADEON_MC_FB_LOCATION / 4] = c->chip.mc_fb_location;
     m->regs[RADEON_CONFIG_APER_SIZE / 4] = c->chip.config_aper_size;
     m->regs[RADEON_RBBM_STATUS / 4] = 64u;
+    /* fx-legacydrm round 5 (L.10): what radeon_do_init_pageflip reads. */
+    m->regs[RADEON_CRTC_OFFSET_CNTL / 4] = c->crtc_offset_cntl;
+    m->regs[RADEON_CRTC2_OFFSET_CNTL / 4] = c->crtc2_offset_cntl;
 
     struct drm_device *dev = &m->dev;
     dev->port = &m->port;
     dev->pdev = &m->pci;
     m->pci.vendor = 0x1002;
     m->pci.device = (unsigned short)c->chip.pci_id;
+    /* fx-legacydrm: GETPARAM RADEON_PARAM_IRQ_NR answers pdev->irq; it is
+     * the transport's installed line (0: none, Mesa's no-IRQ path). */
+    m->pci.irq = (int)c->irq;
     dev->master = &m->master;
     m->file.master = &m->master;
     /* Private scatter/gather image of the transport's GART: same offsets,
@@ -398,24 +407,74 @@ static int preflight(const struct radeon_mesa *m, unsigned cmd, const struct cm_
         if (w->nbox || !payload || a[0] > RADEON_MESA_HEAP_BYTES || payload > RADEON_MESA_HEAP_BYTES - a[0])
             return -EINVAL;
         break;
+    case DRM_RADEON_FLIP:
+        /* fx-legacydrm round 5 (L.10): only a client laid out for it;
+         * radeonPageFlip names its drawable's box, which the flip ignores. */
+        if (!m->config.flip) return -EOPNOTSUPP;
+        if (w->nbox > 1 || payload) return -EINVAL;
+        break;
     default:
-        return -EOPNOTSUPP; /* FLIP, INDIRECT, VERTEX(2), INDICES, CP_* lifecycle, surfaces */
+        return -EOPNOTSUPP; /* INDIRECT, VERTEX(2), INDICES, CP_* lifecycle, surfaces */
     }
     for (unsigned i = used; i < 10; i++) if (a[i]) return -EINVAL;
     return 0;
+}
+
+/* fx-legacydrm round 5 (design L.9): the asynchronous transport (host
+ * queue/ages). Its scratch registers are the hardware's: the verifier's
+ * register file holds a snapshot of SCRATCH_REG0-3 (GET_SCRATCH reads it:
+ * the writeback test fails on the private file), refreshed outside the port
+ * section before a command, while a command waits, and for the reply. */
+static int async_transport(const struct radeon_mesa *m) { return m->host.queue && m->host.ages; }
+
+static int snapshot(struct radeon_mesa *m, unsigned reg, uint32_t target)
+{
+    uint32_t s[4];
+    int e = m->host.ages(m->host.ctx, s, reg, target);
+    if (e) return e;
+    for (unsigned i = 0; i < 4; i++) m->regs[RADEON_SCRATCH_REG0 / 4 + i] = s[i];
+    return 0;
+}
+
+/* radeon_freelist_get (radeon_cp.c) takes a buffer never handed out, or a
+ * pending one whose age the hardware's LAST_DISPATCH passed, in one pass
+ * here (the verifier's usec_timeout is 1, and it runs inside the port
+ * section, where nothing may wait). Its loop of usec_timeout passes is this
+ * wait, before the section: for the oldest pending age, bounded by the
+ * host. The original pass then picks the buffer. */
+static int buffer_wait(struct radeon_mesa *m)
+{
+    for (;;) {
+        uint32_t done = m->regs[RADEON_LAST_DISPATCH_REG / 4], oldest = 0;
+        int pending = 0;
+        for (unsigned i = 0; i < RADEON_MESA_BUFFERS; i++) {
+            struct drm_buf *b = &m->buffers[i];
+            if (!b->file_priv || (b->pending && m->buf_priv[i].age <= done)) return 0;
+            if (b->pending && (!pending || m->buf_priv[i].age < oldest)) { oldest = m->buf_priv[i].age; pending = 1; }
+        }
+        if (!pending) return 0;   /* the original pass answers (-EAGAIN) */
+        m->async_stats.buffer_waits++;
+        int e = snapshot(m, 1, oldest);
+        if (e) return e;
+    }
 }
 
 static void scratch_after(struct radeon_mesa *m, struct radeon_mesa_result *r)
 {
     drm_radeon_private_t *p = m->dev.dev_private;
     struct drm_radeon_master_private *mp = m->master.driver_priv;
-    /* Synchronous transport: everything staged has completed, so the
-     * scratch registers hold what the original ages wrote. */
-    m->regs[RADEON_LAST_FRAME_REG / 4] = mp->sarea_priv->last_frame;
-    m->regs[RADEON_LAST_DISPATCH_REG / 4] = mp->sarea_priv->last_dispatch;
-    m->regs[RADEON_LAST_CLEAR_REG / 4] = mp->sarea_priv->last_clear;
-    m->regs[RADEON_LAST_SWI_REG / 4] = (uint32_t)atomic_read(&p->swi_emitted);
+    if (!async_transport(m)) {
+        /* Synchronous transport: everything staged has completed, so the
+         * scratch registers hold what the original ages wrote. */
+        m->regs[RADEON_LAST_FRAME_REG / 4] = mp->sarea_priv->last_frame;
+        m->regs[RADEON_LAST_DISPATCH_REG / 4] = mp->sarea_priv->last_dispatch;
+        m->regs[RADEON_LAST_CLEAR_REG / 4] = mp->sarea_priv->last_clear;
+        m->regs[RADEON_LAST_SWI_REG / 4] = (uint32_t)atomic_read(&p->swi_emitted);
+    } else (void)snapshot(m, RADEON_MESA_NO_WAIT, 0);   /* a failed read keeps the last snapshot */
     for (unsigned i = 0; i < 4; i++) r->scratch[i] = m->regs[RADEON_SCRATCH_REG0 / 4 + i];
+    r->sarea[0] = mp->sarea_priv->last_frame;
+    r->sarea[1] = mp->sarea_priv->last_dispatch;
+    r->sarea[2] = mp->sarea_priv->last_clear;
 }
 
 static void ages_before(const struct radeon_mesa *m, uint32_t *ages)
@@ -442,6 +501,10 @@ static int submit_staged(struct radeon_mesa *m, const uint32_t *ages)
     if (!words && !ndma) return 0;
     m->stats.submissions++;
     m->stats.words += words;
+    if (async_transport(m)) {
+        m->async_stats.queued++;
+        return m->host.queue(m->host.ctx, m->staging, words, dma, ndma);
+    }
     return m->host.submit(m->host.ctx, m->staging, words, dma, ndma);
 }
 
@@ -495,6 +558,16 @@ static int control_run(struct radeon_mesa *m, unsigned cmd, const struct cm_rade
     drm_radeon_sarea_t *sarea = mp->sarea_priv;
     uint32_t ages[RADEON_MESA_BUFFERS];
     ages_before(m, ages);
+    if (async_transport(m)) {
+        /* fx-legacydrm round 5: the hardware's ages for this command
+         * (GETPARAM LAST_*), a free DMA buffer for TEXTURE, and IRQ_WAIT's
+         * sleep on the transport (the original radeon_irq_wait then runs on
+         * the snapshot, condition met, or -EBUSY as upstream after 3 s). */
+        e = snapshot(m, RADEON_MESA_NO_WAIT, 0);
+        if (!e && cmd == DRM_RADEON_TEXTURE) e = buffer_wait(m);
+        if (!e && cmd == DRM_RADEON_IRQ_WAIT) { m->async_stats.irq_waits++; e = snapshot(m, 3, a[0]); }
+        if (e) { m->stats.rejected++; return e; }
+    }
     if (cmd == CM_RADEON_GART_WRITE) {
         /* fx-q3cpu round 6: CONTROL_REF without a staged copy reads the
          * caller's range straight into the heap (the one copy). */
@@ -522,7 +595,9 @@ static int control_run(struct radeon_mesa *m, unsigned cmd, const struct cm_rade
     sarea->nbox = w->nbox;
     for (unsigned i = 0; i < w->nbox; i++)
         sarea->boxes[i] = (struct drm_clip_rect){w->boxes[i].x1, w->boxes[i].y1, w->boxes[i].x2, w->boxes[i].y2};
-    sarea->pfCurrentPage = 0;
+    /* fx-legacydrm round 5 (L.10): a flip client's page is the module's own
+     * (radeon_cp_dispatch_flip toggles it; clear and swap read it). */
+    if (!m->config.flip) sarea->pfCurrentPage = 0;
     switch (cmd) {
     case DRM_RADEON_CMDBUF: {
         struct drm_clip_rect drawable = {0, 0, (unsigned short)m->config.width, (unsigned short)m->config.height};
@@ -548,6 +623,14 @@ static int control_run(struct radeon_mesa *m, unsigned cmd, const struct cm_rade
     }
     case DRM_RADEON_SWAP:
         e = radeon_cp_swap(dev, NULL, &m->file);
+        break;
+    case DRM_RADEON_FLIP:
+        /* The original radeon_cp_flip: radeon_do_init_pageflip at the first
+         * (the flip latch added to CRTC_OFFSET_CNTL in the ring), then
+         * radeon_cp_dispatch_flip (CRTC_OFFSET of the other plane after
+         * WAIT_UNTIL_3D_IDLE, the frame age). */
+        m->scanout_owed = 1;
+        e = radeon_cp_flip(dev, NULL, &m->file);
         break;
     case DRM_RADEON_TEXTURE: {
         m->out.image = (drm_radeon_tex_image_t){.x = a[5], .y = a[6], .width = a[7], .height = a[8], .data = payload};
@@ -647,7 +730,8 @@ int radeon_mesa_control_ref(struct radeon_mesa *m, unsigned cmd, const void *arg
 
 int radeon_mesa_present(struct radeon_mesa *m, uint32_t scanout, uint32_t pitch)
 {
-    if (!m || (pitch & 63u) || !pitch || pitch > 16384 || (scanout & 1023u)) return -EINVAL;
+    /* fx-legacydrm round 5: a flipping client presents by flipping. */
+    if (!m || m->scanout_owed || (pitch & 63u) || !pitch || pitch > 16384 || (scanout & 1023u)) return -EINVAL;
     drm_radeon_private_t *p = m->dev.dev_private;
     struct drm_radeon_master_private *mp = m->master.driver_priv;
     drm_radeon_sarea_t *sarea = mp->sarea_priv;
@@ -674,7 +758,67 @@ int radeon_mesa_present(struct radeon_mesa *m, uint32_t scanout, uint32_t pitch)
     int e = m->port.wrapped ? -ENOSPC : 0;
     ciuki_radeon_leave();
     if (!e) e = submit_staged(m, ages);
+    /* fx-legacydrm round 5 (L.8.1): PRESENT waits for its own swap (the
+     * hardware's LAST_FRAME reaches the frame it dispatched), so nothing a
+     * parked claim queued writes the scanout. */
+    if (!e && async_transport(m)) {
+        m->async_stats.frame_waits++;
+        e = snapshot(m, 0, sarea->last_frame);
+    }
     return e;
+}
+
+int radeon_mesa_flipping(const struct radeon_mesa *m) { return m && m->scanout_owed; }
+
+int radeon_mesa_shown(const struct radeon_mesa *m, uint32_t *offset, uint32_t *frame)
+{
+    if (!m || !offset || !frame || !m->scanout_owed) return 0;
+    const drm_radeon_private_t *p = m->dev.dev_private;
+    const struct drm_radeon_master_private *mp = m->master.driver_priv;
+    if (!p || !p->page_flipping || !mp || !mp->sarea_priv) return 0;
+    *offset = mp->sarea_priv->pfCurrentPage ? p->back_offset : p->front_offset;
+    *frame = mp->sarea_priv->last_frame;
+    return 1;
+}
+
+/* fx-legacydrm round 5 (L.10; round 3 decision 2: the revoke restores the
+ * console offset before the heap returns). Linux v4.4 flips back to page 0
+ * in radeon_master_destroy (radeon_cp.c 2159-2161: radeon_cp_dispatch_flip
+ * when pfCurrentPage != 0) and clears page_flipping in
+ * radeon_driver_preclose (radeon_state.c 3185-3189); X's front buffer, which
+ * page 0 shows, is the console there. Here page 0 is the client's private
+ * front plane: after the flip-back ran and the engine is idle, the owner
+ * writes the console's scanout back (host.scanout_home), also when an
+ * earlier step failed (best effort; the error stands, the caller keeps the
+ * heap). A later call retries what remains. */
+int radeon_mesa_flip_cleanup(struct radeon_mesa *m)
+{
+    if (!m) return -EINVAL;
+    if (!m->scanout_owed) return 0;
+    drm_radeon_private_t *p = m->dev.dev_private;
+    struct drm_radeon_master_private *mp = m->master.driver_priv;
+    int e = 0;
+    if (mp->sarea_priv->pfCurrentPage != 0) {
+        uint32_t ages[RADEON_MESA_BUFFERS];
+        ages_before(m, ages);
+        reset_staging(m);
+        ciuki_radeon_enter(&m->port);
+        radeon_cp_dispatch_flip(&m->dev, &m->master);
+        {
+            drm_radeon_private_t *dev_priv = p;
+            COMMIT_RING();
+        }
+        e = m->port.wrapped ? -ENOSPC : 0;
+        ciuki_radeon_leave();
+        if (!e) e = submit_staged(m, ages);
+    }
+    if (!e) e = m->host.idle(m->host.ctx);
+    int home = m->host.scanout_home ? m->host.scanout_home(m->host.ctx) : -EOPNOTSUPP;
+    if (!e) e = home;
+    if (e) { m->stats.rejected++; return e; }
+    p->page_flipping = 0;
+    m->scanout_owed = 0;
+    return 0;
 }
 
 int radeon_mesa_transfer(struct radeon_mesa *m, uint32_t plane, uint32_t at, void *data, uint32_t bytes, int write)
@@ -692,6 +836,11 @@ int radeon_mesa_transfer(struct radeon_mesa *m, uint32_t plane, uint32_t at, voi
     if (bytes > limit || at > limit - bytes) return -EINVAL;
     int e = m->host.idle(m->host.ctx);
     return e ? e : m->host.memory(m->host.ctx, base + at, data, bytes, write);
+}
+
+void radeon_mesa_get_async_stats(const struct radeon_mesa *m, struct radeon_mesa_async_stats *s)
+{
+    *s = m->async_stats;
 }
 
 void radeon_mesa_get_stats(const struct radeon_mesa *m, struct radeon_mesa_stats *s)

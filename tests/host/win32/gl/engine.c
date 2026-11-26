@@ -301,6 +301,9 @@ static uint64_t now(void) {
   return (uint64_t)t.tv_sec * 1000000000ull + t.tv_nsec;
 }
 int main(int argc, char **argv) {
+  if(argc>1 && !strcmp(argv[1],"--swap-control")) {
+    extern void gl_swap_control_tests(void); gl_swap_control_tests(); test_reset(); return 0;
+  }
   setvbuf(stdout,0,_IONBF,0); /* Keep evidence even if a sanitizer exit scan fails. */
 #ifdef W32_WINE_D3D_NATIVE
   if (argc > 1 && !strncmp(argv[1], "--wined3d-native-", 17)) {
@@ -340,17 +343,12 @@ int main(int argc, char **argv) {
     extern void gl_quake3_i810(void); gl_quake3_i810(); test_reset(); return 0;
   }
 #endif
-#ifdef GL_KERNEL_FAMILY_I830
-  if (argc > 1 && (!strcmp(argv[1], "--i830-unqualified") || !strcmp(argv[1], "--i830-synthetic"))) {
-    extern void gl_i830_replay(int); gl_i830_replay(!strcmp(argv[1], "--i830-synthetic")); test_reset(); return 0;
-  }
-#endif
 #ifdef GL_KERNEL_FAMILY_RAGE128
   if (argc > 1 && !strcmp(argv[1], "--rage128-fallback")) {
     extern void gl_quake3_rage128(void); gl_quake3_rage128(); test_reset(); return 0;
   }
 #endif
-#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_UNICHROME) && !defined(GL_KERNEL_FAMILY_I810) && !defined(GL_KERNEL_FAMILY_RAGE128)
+#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_UNICHROME) && !defined(GL_KERNEL_FAMILY_I810) && !defined(GL_KERNEL_FAMILY_RAGE128)
   if (argc > 1 && !strcmp(argv[1], "--hardware-mixed")) {
     extern void gl_quake3_mixed(void); gl_quake3_mixed(); test_reset(); return 0;
   }

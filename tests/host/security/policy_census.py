@@ -257,6 +257,8 @@ MAP = {
         # fx-gap61 w32r3: one global \\.\mailslot\ namespace as in Windows; each end is
         # bound to the subject that opened it (reader: server end, writers: client ends).
         'CIUKI_SYS_MAILSLOT': ('live process; global mailslot names; own ends only', 'tests/host/proc/mailslot_test.c::mailslot_security'),
+        # fx-kmod K1 (KM13): the driver control request; the kernel owns the request after submission.
+        'CIUKI_SYS_DRIVER_CONTROL': ('administrator or SYSTEM (as call99 SETTING); QUERY/CANCEL the same', 'tests/host/kmod_request_test.c::kmod_request_call'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),

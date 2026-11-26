@@ -355,7 +355,8 @@ int32_t surface_map(struct process *p, int32_t fd, uint32_t prot)
     if (!ua_map_shared) return -ENOMEM; /* no private copy/unsafe lifetime fallback */
     struct surface *s = d->u.surface;
     if (s->managed) return -EACCES;
-    const struct ua_shared shared = { s, surface_mapping_retain, surface_mapping_release, surface_page };
+    const struct ua_shared shared = { .object = s, .retain = surface_mapping_retain,
+                                      .release = surface_mapping_release, .page = surface_page };
     return ua_map_shared(p->memory, s->info.allocation_bytes, prot, d->maximum, &shared);
 }
 

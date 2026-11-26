@@ -268,7 +268,7 @@ static void RADEONAddScreenModes(xf86OutputPtr output, DisplayModePtr *modeList)
      */
     for (i = 0; ppModeName[i] != NULL; i++) {
 
-	if (xddx_sscanf(ppModeName[i], "%dx%d", &width, &height) != 2) continue;
+	if (xddx_scan_integers(ppModeName[i], "%dx%d", &width, &height) != 2) continue;
 
 	if (radeon_output->active_device & (ATOM_DEVICE_LCD_SUPPORT)) {
 	    /* already added the native mode */

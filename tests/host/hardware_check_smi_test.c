@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production timing, registry reads and H experiment. Only CPU/PCI/PM and
  * PIT boundaries are simulated; durations here are synthetic host evidence. */
 #include <assert.h>
@@ -83,6 +84,8 @@ static uint32_t inl(uint16_t port)
     if (port==0x1034) return status;
     assert(0); return 0;
 }
+/* registry.c pci_write16 (BAR sizing at enumeration): never reached here. */
+static void cpu_outw(uint16_t port, uint16_t v) { (void)port; (void)v; assert(0); }
 static uint16_t cpu_inw(uint16_t port)
 {
     assert(decode && (pm_raw & 0xff80)==0x1000); pm_reads++;

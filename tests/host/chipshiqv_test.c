@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Independent HiQV register executor plus real registry/adapter lifecycle.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>

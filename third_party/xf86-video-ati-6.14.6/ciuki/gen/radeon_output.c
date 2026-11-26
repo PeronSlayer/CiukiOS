@@ -3042,7 +3042,7 @@ Bool RADEONSetupConnectors(ScrnInfoPtr pScrn)
 	    info->BiosConnector[i].valid = FALSE;
 	}
 
-	if (xddx_sscanf(optstr, "%u,%u,%u,%u,%u,%u,%u,%u",
+	if (xddx_scan_integers(optstr, "%u,%u,%u,%u,%u,%u,%u,%u",
 		   &ddc_line[0],
 		   &DACType[0],
 		   &TMDSType[0],

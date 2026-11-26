@@ -2189,6 +2189,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         else:
             accept_session=acceptance.Session(case,run_id,directory,root,read_ppm=read_ppm,observe_screen=observe_normal_boot_screen)
         parser=accept_session.parser
+    serial_cap=case.get('serial_log_bytes',res.LOG_CAP) if accept else res.LOG_CAP
     pending=b'';panic_start=None;armed_stats=None;terminal_time=None
     screen_before = directory/'desktop-before.ppm'
     screen_after = directory/'desktop-after.ppm'
@@ -2311,7 +2312,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     except EvidenceError:
                         # Retain the first malformed controller line for
                         # diagnosis too; never silently repair its bytes.
-                        serial.write(line[:max(0,res.LOG_CAP-serial.tell())]);serial.flush()
+                        serial.write(line[:max(0,serial_cap-serial.tell())]);serial.flush()
                         raise
                     actions.observe(line,record)
                     if session:session.observe(line,record,host_ms())
@@ -2319,14 +2320,17 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     # retained as bounded head/tail in result.json. The
                     # serial log budget is reserved for controller evidence.
                     if not record or record.get('group') not in ('app','app_digest'):
-                        if serial.tell()+len(line)>res.LOG_CAP:raise EvidenceError('serial/stderr log cap reached')
+                        if serial.tell()+len(line)>serial_cap:raise EvidenceError('serial log cap reached')
                         serial.write(line);serial.flush()
                     if observe_qmp and write_gate and qmp:write_gate.synchronize(record,qmp)
                     if observe_qmp and parser.records and parser.records[-1]['event']=='ARM' and armed_stats is None and qmp:
                         armed_stats=writes(qmp.command('query-blockstats'));result['observed_blockstats_armed']=armed_stats
-                if serial.tell()+len(pending)>res.LOG_CAP:
-                    serial.write(pending[:max(0,res.LOG_CAP-serial.tell())]);serial.flush()
+                if len(pending)>res.LOG_CAP:
+                    serial.write(pending[:max(0,serial_cap-serial.tell())]);serial.flush()
                     raise EvidenceError('unterminated serial line exceeds cap')
+                if serial.tell()+len(pending)>serial_cap:
+                    serial.write(pending[:max(0,serial_cap-serial.tell())]);serial.flush()
+                    raise EvidenceError('serial log cap reached')
             else:
                 remaining=res.LOG_CAP-target.tell()
                 target.write(chunk[:remaining]);target.flush()
@@ -2462,7 +2466,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 elif qmp:
                     accept_session.tick(now,qmp)
                     if accept_session.failed:
-                        if any(s.get('failure_kind')=='timeout' for s in accept_session.state):
+                        # DOS InstallSession has no per-step state list (as with timeout_dump)
+                        if any(s.get('failure_kind')=='timeout' for s in (getattr(accept_session,'state',None) or [])):
                             result['timeout']['occurred']=True
                         raise EvidenceError('acceptance: '+accept_session.failed)
                     if accept_session.done:

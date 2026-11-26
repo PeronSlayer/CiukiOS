@@ -72,6 +72,57 @@ libdrm implementation or a hardware-support declaration.
 
 ## Admission gates
 
+### Continuation on the unified server
+
+The incoming fx-xddxinteg server is authoritative. Radeon uses its one
+`server_sources()` inventory, default RENDER/PANORAMIX configuration and
+newlib-xddx-math import. The former Radeon recipe's `extended.c`, private
+pixman instantiation and second newlib composition must not be linked beside
+that server. Additional consumed services belong in shared xddx units, with
+one definition per symbol; they may not replace another port's server through
+link-time interposition. Raw `nm` checks precede localization, and a real
+`link_ports` link checks the common-server boundary before garbage collection.
+
+The [X.Org driver lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and pinned ATI `src/Makefile.am`, `radeon_probe.c` and `radeon_driver.c`
+remain the source of truth for the driver inventory and entry points. The
+[KMS object/lifetime model](https://docs.kernel.org/6.1/gpu/drm-kms.html)
+still requires the actual fx-r300 primary-device, BO and scanout provider;
+the integrated kernel's render-only Radeon service is not that provider.
+Failure to supply a service remains a reported dependency and must not be
+turned into a successful display-owner registration. Compile and native
+fake-MMIO evidence are reported separately from operational owner admission.
+
+Measure the target driver's own object, the uncollected server composition
+and the collected exported entry points separately. An inventory-only export
+can make collection discard the driver; its small size is not a prediction
+of the eventual operational module's footprint.
+
+The unified CRTC cursor multiplexer needs retained mono/ARGB uploads and VT
+reloads for Radeon. Extend that one multiplexer with the already reviewed,
+checked 1.7.7 `xf86Cursors.c` selection; do not link two implementations.
+Keep the unified CursorBits/CursorRec vocabulary. Detach before CRTC destroy
+and before owner heap reclamation. Upstream's absent UseHWCursorARGB hook
+accepts an image when LoadCursorARGB exists, matching the mono hook default.
+XvMC keeps its original allocator/destructor and refuses screen registration
+while its protocol provider is absent. Neither utility grants DRM ownership.
+
+Native output properties and gamma records also use the earlier checked
+RandR selections, now attached to the unified CRTC objects. Preserve the
+unified mode transaction; add one registry with failure-atomic publication,
+property/resource callbacks and teardown before any CRTC/output is freed.
+This adds native records, not an X protocol endpoint or hotplug/rotation
+provider. Allocation refusal must leave the preceding screen hooks intact.
+
+Damage/packed-shadow registration uses the earlier checked native bindings,
+attached to the unified CPU pixmaps. Replace the shared refusal placeholders,
+not the shared MI/pixman algorithm: transactional region wrappers call that
+one existing region core and latch allocation refusal. Detach registrations
+before a scratch/CPU pixmap is destroyed and before bulk owner reclamation.
+EXA driver-private payloads remain borrowed, stored through the unified DIX
+private subsystem and accepted only for tracked native pixmaps. No wrapper
+creates a BO, migrates a pixmap or grants a hardware owner lease.
+
 Complete lifecycle tests must exercise the upstream driver's own sequences:
 PCI matching for all declared baseline IDs, mode/panel/DDC/EDID discovery, mode
 sets, DPMS, hardware cursor, XAA/EXA operations and overlap, repeated VT cycles,
@@ -623,3 +674,66 @@ Compile and audit the full UMS+DRI1+EXA source composition without discarding
 unused sections, require one exact unresolved inventory, and keep the old
 UMS/DRI1 gates. Source constants and consumed records are checked against the
 retained picture.h/picturestr.h inputs, not handwritten GPU programming.
+
+## Result of the unified-server continuation
+
+The 26 unconditional ATI units, complete DRI1 unit and all 12 EXA units compile
+against the one native server. Raw imports beyond the unchanged kernel C set
+are zero for UMS, 44 for DRI1 and 47 for EXA. Their exact names and object sizes
+are emitted by tests/host/test_radeon_ddx.py into build/codex. Four KMS units
+still require the real primary/scanout libdrm provider and are not compiled.
+No operational Radeon descriptor or canonical replacement is admitted.
+
+The unified native helpers retain the checked cursor/RandR/damage/shadow
+algorithms. Mono-only cursors no longer reserve two ARGB buffers: the fixed
+256 KiB Rage 128 arena first exposed allocation refusal, then passed with
+255616/262144 bytes peak after format-specific allocation (H24). No memory
+limit was raised. ARGB/mixed-head capacity, allocation-failure cleanup and
+mono-to-ARGB conversion remain tested. No physical-memory qualification is
+claimed by this host arena measurement.
+
+Standalone server recipe cleanup must bind the actual stream/timer units,
+not relax the kernel import allowlist. Native RENDER-dependent cursor copying
+uses server-owned records allocated with the default larger configuration;
+xf86CrtcFuncsRec and the unified CursorBits/Rec fields remain independent of
+that configuration. The shared configuration audit names the added cursor
+routines explicitly and the existing ports retain their native profiles.
+
+Earlier standalone initial/mode/video service fixtures do not qualify the
+unified implementation. The active Radeon gate runs the unified CRTC/EXA,
+Intel-owned CPU pixmap/MI-region fixtures, native cursor/RandR/damage/shadow
+fixtures and the original Radeon source models. Full initial placement policy,
+hotplug/transforms/panning, DGA/XVideo dispatch, EXA migration/Render, DRI/GLX,
+KMS, complete device lifecycle, DOS/firmware and Mesa recovery remain admission
+obligations. An inventory-only export and a clean source link satisfy none of
+those runtime obligations.
+
+### Coordination with integrated fx-r300 D4
+
+The integrated f7-family-radeon-r300.md decision D4 explicitly keeps display
+modes in the ATI DDX and never calls radeon_modeset_init; its connector/encoder
+paths remain not admitted. ciuki_radeon_kms.h likewise documents
+radeon_kms_load as loading without the display path. Opening a primary minor
+for render/AGP operations is not a complete DRM mode-object provider.
+
+The earlier Radeon-port contract above asks for the conditional DDX KMS
+consumer ABI (xf86drmMode, Radeon BO/CS/surface and mode/master/event lifetimes).
+The lead must reconcile that operational branch with D4 and freeze the actual
+provider interface with fx-r300/fx-gpuplat. Source-stage UMS/DRI1/EXA builds
+make neither an architectural choice nor an admission here. Do not turn the
+existing not-admitted mode paths into successful stubs or race a second
+scanout owner to complete a link. The current source-level call inventory is
+build/codex/radeon-kms-interface.txt; the operational owner remains unchanged.
+
+
+A source-only KMS header-closure check against the retained libdrm 2.4.110
+archive identified additional pristine input requirements before compilation:
+xf86drmMode.h, radeon_bo.h/radeon_bo_gem.h and radeon_cs.h/radeon_cs_gem.h
+are present in that exact archive but are not yet in the shared selection.
+The exact server 1.7.7 DRI2 header reports DRI2INFOREC_VERSION 3; its matching
+DRI2 protocol tokens input is not retained. Do not upgrade that ABI merely to
+select the newer scheduling branch, and do not replace the missing constants
+with invented native values. radeon_dri2.c also unconditionally includes
+sys/stat.h and fcntl.h; their use must be checked when its source view is
+admitted. The source-only probe supplied no implementations, changed no
+tracked files and qualified none of the four KMS units.

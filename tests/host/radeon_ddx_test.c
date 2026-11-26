@@ -116,6 +116,7 @@ static void begin(unsigned family, unsigned bytes)
     hung = pll_busy = frozen_clock = false; pll_reads = 0;
     bpp = bytes; writes = launches = 0; clock_us = 0; pll_index = 0; mm_index = 0;
     port.driver = &descriptor; port.sv = &services; port.reg_map = (unsigned char *)regs; port.reg_bytes = sizeof(regs);
+    port.alloc_owner = 1;
     port.current = &port.screens[0]; port.current->scrn = &scrn;
     scrn.scrnIndex = 0; scrn.driverPrivate = &info; scrn.bitsPerPixel = (int)bytes * 8;
     scrn.depth = bytes == 4 ? 24 : (int)bytes * 8; scrn.displayWidth = scrn.virtualX = 640; scrn.virtualY = 64;
@@ -137,7 +138,7 @@ static void begin(unsigned family, unsigned bytes)
 }
 static void end(void)
 {
-    xddx_free_all(); assert(!live); xddx_current = NULL; xf86Screens[0] = NULL; screenInfo.screens[0] = NULL;
+    xddx_free_all(); assert(!live); xddx_reset_server(); xddx_current = NULL; xf86Screens[0] = NULL; screenInfo.screens[0] = NULL;
 }
 static void fill_copy(void)
 {

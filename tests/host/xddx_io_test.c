@@ -1,6 +1,7 @@
 /* Native read-only handles, owner teardown and Radeon option parsing.
  * SPDX-License-Identifier: MIT */
 #include "xddx.h"
+#include "xddx_io.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -29,14 +30,14 @@ static void scanner_tests(void)
     const char *cases[] = {"640x480", "  +1024x-768suffix", "-2147483648x2147483647", "bad", "123z456", "", "-2x0"};
     for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
         int a = 99, b = 88, c = 99, d = 88;
-        int got = xddx_sscanf(cases[i], "%dx%d", &a, &b), want = sscanf(cases[i], "%dx%d", &c, &d);
+        int got = xddx_scan_integers(cases[i], "%dx%d", &a, &b), want = sscanf(cases[i], "%dx%d", &c, &d);
         assert(got == want && a == c && b == d);
     }
     unsigned a[8], b[8]; const char *values = "0,1,2,3,4,5,6,4294967295";
-    assert(xddx_sscanf(values, "%u,%u,%u,%u,%u,%u,%u,%u", a,a+1,a+2,a+3,a+4,a+5,a+6,a+7) == 8);
+    assert(xddx_scan_integers(values, "%u,%u,%u,%u,%u,%u,%u,%u", a,a+1,a+2,a+3,a+4,a+5,a+6,a+7) == 8);
     assert(sscanf(values, "%u,%u,%u,%u,%u,%u,%u,%u", b,b+1,b+2,b+3,b+4,b+5,b+6,b+7) == 8);
     assert(!memcmp(a,b,sizeof(a)));
-    a[0] = 5; assert(xddx_sscanf("4294967296", "%u", a) == 0 && a[0] == 5);
+    a[0] = 5; assert(xddx_scan_integers("4294967296", "%u", a) == 0 && a[0] == 5);
     const char *numbers[] = {"0x123tail", "010", "-5", "184467440737095516160", "+0", "nonsense", "0x"};
     for (unsigned i = 0; i < sizeof(numbers) / sizeof(*numbers); i++) {
         char *x, *y; unsigned long got = xddx_strtoul(numbers[i], &x, 0), want = strtoul(numbers[i], &y, 0);

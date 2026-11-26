@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx.h"
 #include "damage.h"
+#include "xddx_region_transaction.h"
 #include <limits.h>
 
-struct _Damage {
-    struct _Damage *next;
+struct _damage {
+    struct _damage *next;
     struct xddx *instance;
     unsigned long owner;
     ScreenPtr pScreen;

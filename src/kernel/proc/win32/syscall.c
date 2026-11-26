@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* One multiplexed call; copies and pins are complete before effects.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
@@ -228,14 +230,20 @@ struct w32_activity_record {
     uint32_t fpu_ms, fpu_state;   /* fx-hlnew: task->fpu_unmask_*, once */
     uint32_t repair_ms, repair_state, repair_count; /* fx-hlnew round 2: task->fpu_repair_*, once */
 };
-static struct w32_activity_record w32_activity_queue[W32_ACTIVITY_CAPACITY];
+static struct w32_activity_record *w32_activity_queue;
+int win32_activity_reserve(void)
+{
+    if (w32_activity_queue) return 0;
+    w32_activity_queue=kpages_alloc(W32_ACTIVITY_CAPACITY*sizeof(*w32_activity_queue));
+    return w32_activity_queue ? 0 : -ENOMEM;
+}
 static unsigned w32_activity_head, w32_activity_count, w32_activity_dropped;
 void w32_activity_tick(struct task *task)
 {
     uint64_t now=g_ticks;
     if (!task->w32_activity_valid || !task->w32_activity_pid ||
         now-task->w32_activity_start<1000) return;
-    if (w32_activity_count==W32_ACTIVITY_CAPACITY) {
+    if (!w32_activity_queue || w32_activity_count==W32_ACTIVITY_CAPACITY) {
         /* Keep the old baseline so a later sample exposes the missing
          * coverage as a long interval; never invent shorter intervals. */
         if (w32_activity_dropped!=UINT32_MAX) w32_activity_dropped++;

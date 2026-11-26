@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <thread> of the i686 profiles' C++ subset (README.md).
+// util/u_qsort.cpp includes it only for thread_local (a keyword); no
+// std::thread is used.

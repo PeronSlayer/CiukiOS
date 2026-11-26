@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* fx-dinputdirect: mouse input of the merged native queue routed to the
  * full-screen lease holder, through the production i8042 queue (PS/2 packets,
  * USB events, secure attention) and proc/lease_input.c. The i8042 harness
@@ -629,8 +630,8 @@ static bool asked_prefix_ok(void)
     if (lease.asked > lease.count) return false;
     for (unsigned k = 0; k < lease.count; k++) {
         unsigned i = (lease.head + k) % LEASE_RING;
-        if (k < lease.asked && lease.asked_at[i] < lease.queued_at[i]) return false;
-        if (k && lease.queued_at[i] < lease.queued_at[(lease.head + k - 1) % LEASE_RING]) return false;
+        if (k < lease.asked && lease_buffers->asked_at[i] < lease_buffers->queued_at[i]) return false;
+        if (k && lease_buffers->queued_at[i] < lease_buffers->queued_at[(lease.head + k - 1) % LEASE_RING]) return false;
     }
     return true;
 }
@@ -701,7 +702,7 @@ static void test_sclat_split(void)
     g_ticks = t2 + 1; call_end(main_tid);
     CHECK(lease.asked == 0);                       /* that call may have begun before the record */
     g_ticks = t2 + 2; call_end(main_tid);
-    CHECK(lease.asked == 1 && lease.asked_at[lease.head] == t2 + 2);
+    CHECK(lease.asked == 1 && lease_buffers->asked_at[lease.head] == t2 + 2);
     lease_input_message_call(&other_proc, main_tid, LEASE_CALL_END);   /* another process: ignored */
     g_ticks = t2 + 32; CHECK(read_cover_all() == 1 && lease.asked == 0);
     CHECK(lat_total.reading - c0.reading == 1 && lat_total.ours_max_us == 30000 && lat_total.ours_over4 == 1);
@@ -709,7 +710,7 @@ static void test_sclat_split(void)
      * meanwhile is asked for at once: the 5 ms to the read are ours. */
     g_ticks += 50; lease_input_message_call(&game_proc, main_tid, LEASE_CALL_WAIT);
     uint64_t t3 = g_ticks + 5; g_ticks = t3; packet(1, 0, false);
-    CHECK(lease.asked == 1 && lease.asked_at[lease.head] == t3);
+    CHECK(lease.asked == 1 && lease_buffers->asked_at[lease.head] == t3);
     g_ticks = t3 + 4; lease_input_message_call(&game_proc, main_tid, LEASE_CALL_WOKEN);
     g_ticks = t3 + 5; CHECK(read_cover_all() == 1);
     CHECK(lat_total.ours_over4 == 2 && lat_total.ours_max_us == 30000);
@@ -943,19 +944,19 @@ static void test_wormsmouse(void)
           user_cursor.x == 22 && lease.pos.x == 144);                  /* another window's origin: nothing changes */
     CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 10, 10, 9) == 0 && user_cursor.x == 10 && user_cursor.y == 10 &&
           lease.pos.x == 120 && lease.pos.y == 70 && lease.count == 2);
-    CHECK(lease.ring[lease.head].code == 1 && lease.ring[lease.head].value == 4);   /* the raw delta stays */
-    CHECK(lease.ring[(lease.head + 1) % LEASE_RING].code == 0 && lease.ring[(lease.head + 1) % LEASE_RING].value == 10);
+    CHECK(lease_buffers->ring[lease.head].code == 1 && lease_buffers->ring[lease.head].value == 4);   /* the raw delta stays */
+    CHECK(lease_buffers->ring[(lease.head + 1) % LEASE_RING].code == 0 && lease_buffers->ring[(lease.head + 1) % LEASE_RING].value == 10);
     CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 900, -5, 9) == 0 &&
           lease.pos.x == 499 && lease.pos.y == 50 && user_cursor.x == 199 && user_cursor.y == 0);   /* clip */
     packet(0, 0, true);                                                /* a press: the merge stops at it */
     CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 50, 60, 9) == 0 && lease.count == 4);
-    CHECK(lease.ring[(lease.head + 1) % LEASE_RING].value == 199);    /* before the press: history */
-    CHECK(lease.ring[(lease.head + 3) % LEASE_RING].type == CIUKI_INPUT_MOTION &&
-          lease.ring[(lease.head + 3) % LEASE_RING].value == 50 && lease.ring[(lease.head + 3) % LEASE_RING].value2 == 60);
+    CHECK(lease_buffers->ring[(lease.head + 1) % LEASE_RING].value == 199);    /* before the press: history */
+    CHECK(lease_buffers->ring[(lease.head + 3) % LEASE_RING].type == CIUKI_INPUT_MOTION &&
+          lease_buffers->ring[(lease.head + 3) % LEASE_RING].value == 50 && lease_buffers->ring[(lease.head + 3) % LEASE_RING].value2 == 60);
     /* A second SetCursorPos before the game read the first one's record:
      * that record takes the new position; no race, no second record. */
     CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 60, 70, 9) == 0 && lease.count == 4 &&
-          lease.ring[(lease.head + 3) % LEASE_RING].value == 60 && lease.ring[(lease.head + 3) % LEASE_RING].value2 == 70);
+          lease_buffers->ring[(lease.head + 3) % LEASE_RING].value == 60 && lease_buffers->ring[(lease.head + 3) % LEASE_RING].value2 == 70);
     user_cursor.size = 4;
     CHECK(lease_input_cursor(&game_proc, CURSOR_BASE, sizeof(user_cursor)) == -EINVAL);
     CHECK(cursor_call(4u, 0, 0, 9) == -EINVAL);
@@ -1005,7 +1006,7 @@ static void test_wormsmouse_sclat(void)
     const uint32_t tid = 4601, waiter = 4602;
     /* 1. Trial upd12t's recentre race, with the program's message calls. */
     wa_arm(&g, true, 8);                       /* captured route, window 5: the start's warp queued one record */
-    CHECK(lease.count == 1 && lease.queued_at[lease.head] == g_ticks && !lease.asked);
+    CHECK(lease.count == 1 && lease_buffers->queued_at[lease.head] == g_ticks && !lease.asked);
     g_ticks++; CHECK(read_lease(&game_proc) == 1); call_end(tid);
     struct lease_latency l0 = lat_total;
     /* A motion queued at t0, passed by two message calls that did not take
@@ -1014,12 +1015,12 @@ static void test_wormsmouse_sclat(void)
     uint64_t t0 = ++g_ticks; packet(3, 0, false);
     g_ticks = t0 + 1; call_end(tid);
     g_ticks = t0 + 2; call_end(tid);
-    CHECK(lease.count == 1 && lease.asked == 1 && lease.asked_at[lease.head] == t0 + 2);
+    CHECK(lease.count == 1 && lease.asked == 1 && lease_buffers->asked_at[lease.head] == t0 + 2);
     g_ticks = t0 + 150;
     CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 320, 240, 5));
-    CHECK(lease.count == 1 && !lease.asked && lease.queued_at[lease.head] == t0 + 150 &&
-          lease.ring[lease.head].code == 0 && lease.ring[lease.head].value == 320 &&
-          lease.ring[lease.head].value2 == 240 && asked_prefix_ok());
+    CHECK(lease.count == 1 && !lease.asked && lease_buffers->queued_at[lease.head] == t0 + 150 &&
+          lease_buffers->ring[lease.head].code == 0 && lease_buffers->ring[lease.head].value == 320 &&
+          lease_buffers->ring[lease.head].value2 == 240 && asked_prefix_ok());
     CHECK(cur_total.races == 1 && cur_total.superseded == 1 && cur_total.appended == 1);
     g_ticks = t0 + 151; CHECK(read_lease(&game_proc) == 1); call_end(tid);
     if (lat_total.max_us != 1000 || lat_total.ours_max_us)
@@ -1046,14 +1047,14 @@ static void test_wormsmouse_sclat(void)
     g_ticks = t1 + 50;
     CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 100, 90, 5));
     CHECK(lease.count == 4 && lease.asked == 2 && asked_prefix_ok());
-    for (unsigned k = 0; k < 3; k++) CHECK(lease.ring[(lease.head + k) % LEASE_RING].code == 1);
-    CHECK(lease.ring[lease.head].value == 3 && lease.ring[(lease.head + 1) % LEASE_RING].value2 == 2 &&
-          lease.ring[(lease.head + 2) % LEASE_RING].value == 1);
-    CHECK(lease.queued_at[lease.head] == t1 && lease.queued_at[(lease.head + 1) % LEASE_RING] == t1 &&
-          lease.queued_at[(lease.head + 2) % LEASE_RING] == t1 + 3 && lease.asked_at[lease.head] == t1 + 2 &&
-          lease.asked_at[(lease.head + 1) % LEASE_RING] == t1 + 2);
-    CHECK(lease.ring[(lease.head + 3) % LEASE_RING].code == 0 && lease.ring[(lease.head + 3) % LEASE_RING].value == 100 &&
-          lease.ring[(lease.head + 3) % LEASE_RING].value2 == 90 && lease.queued_at[(lease.head + 3) % LEASE_RING] == t1 + 50);
+    for (unsigned k = 0; k < 3; k++) CHECK(lease_buffers->ring[(lease.head + k) % LEASE_RING].code == 1);
+    CHECK(lease_buffers->ring[lease.head].value == 3 && lease_buffers->ring[(lease.head + 1) % LEASE_RING].value2 == 2 &&
+          lease_buffers->ring[(lease.head + 2) % LEASE_RING].value == 1);
+    CHECK(lease_buffers->queued_at[lease.head] == t1 && lease_buffers->queued_at[(lease.head + 1) % LEASE_RING] == t1 &&
+          lease_buffers->queued_at[(lease.head + 2) % LEASE_RING] == t1 + 3 && lease_buffers->asked_at[lease.head] == t1 + 2 &&
+          lease_buffers->asked_at[(lease.head + 1) % LEASE_RING] == t1 + 2);
+    CHECK(lease_buffers->ring[(lease.head + 3) % LEASE_RING].code == 0 && lease_buffers->ring[(lease.head + 3) % LEASE_RING].value == 100 &&
+          lease_buffers->ring[(lease.head + 3) % LEASE_RING].value2 == 90 && lease_buffers->queued_at[(lease.head + 3) % LEASE_RING] == t1 + 50);
     CHECK(cur_total.races == 1 && cur_total.superseded == 3 && !cur_total.appended);
     g_ticks = t1 + 51; CHECK(read_lease(&game_proc) == 4 && !lease.count && !lease.asked);
     /* The raw records waited for real (51, 51, 48 ms; 49 ms of it ours for
@@ -1068,15 +1069,15 @@ static void test_wormsmouse_sclat(void)
     unsigned wakes = w32_wakes;
     uint64_t t2 = g_ticks + 10; g_ticks = t2;
     CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 200, 150, 5));
-    CHECK(lease.count == 1 && lease.asked == 1 && lease.queued_at[lease.head] == t2 &&
-          lease.asked_at[lease.head] == t2 && w32_wakes == wakes + 1);
+    CHECK(lease.count == 1 && lease.asked == 1 && lease_buffers->queued_at[lease.head] == t2 &&
+          lease_buffers->asked_at[lease.head] == t2 && w32_wakes == wakes + 1);
     g_ticks = t2 + 1; packet(2, 0, false);                     /* raw, position: asked at once */
     CHECK(lease.count == 3 && lease.asked == 3);
     g_ticks = t2 + 2;
     CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 200, 150, 5));
-    CHECK(lease.count == 2 && lease.asked == 2 && asked_prefix_ok() && lease.ring[lease.head].code == 1 &&
-          lease.queued_at[lease.head] == t2 + 1 && lease.asked_at[(lease.head + 1) % LEASE_RING] == t2 + 2 &&
-          lease.queued_at[(lease.head + 1) % LEASE_RING] == t2 + 2);
+    CHECK(lease.count == 2 && lease.asked == 2 && asked_prefix_ok() && lease_buffers->ring[lease.head].code == 1 &&
+          lease_buffers->queued_at[lease.head] == t2 + 1 && lease_buffers->asked_at[(lease.head + 1) % LEASE_RING] == t2 + 2 &&
+          lease_buffers->queued_at[(lease.head + 1) % LEASE_RING] == t2 + 2);
     CHECK(cur_total.warps == 3 && cur_total.races == 2 && cur_total.superseded == 4 && cur_total.appended == 1);
     g_ticks = t2 + 3; lease_input_message_call(&game_proc, waiter, LEASE_CALL_WOKEN);
     g_ticks = t2 + 4; CHECK(read_lease(&game_proc) == 2);
@@ -1111,7 +1112,7 @@ static void test_wormsmouse_copy_stats(void)
     CHECK(records == 1 && !cur_total.msg_dx && !cur_total.msg_dy);
     /* A fast hand (40 counts), its copy refused: nothing reached the game. */
     packet(40, 0, false);
-    CHECK(lease.count == 1 && lease.ring[lease.head].value == 360);
+    CHECK(lease.count == 1 && lease_buffers->ring[lease.head].value == 360);
     copy_fail = true;
     CHECK(read_lease(&game_proc) == -EFAULT && lease.count == 1);
     copy_fail = false;
@@ -1122,7 +1123,7 @@ static void test_wormsmouse_copy_stats(void)
     /* The game recentres before it reads again: the warp supersedes the
      * unread record, which never reaches the game; no maximum of 40. */
     CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 320, 240, 5));
-    CHECK(lease.count == 1 && lease.ring[lease.head].value == 320);
+    CHECK(lease.count == 1 && lease_buffers->ring[lease.head].value == 320);
     CHECK(read_lease(&game_proc) == 1);
     CHECK(cur_total.records == records + 1 && !cur_total.msg_dx && !cur_total.msg_dy);
     /* A failed copy, then the retry: the packet's two position records (its

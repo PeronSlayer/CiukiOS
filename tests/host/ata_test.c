@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production ATA/partition views with scripted task-file, IRQ and clock.
  * The real sync/registry services execute against a fake scheduler/PIC.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -5,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 #include <ciuki/ata.h>
 #include <ciuki/blkpart.h>
 #include <ciuki/registry.h>
@@ -99,6 +101,7 @@ static void outb(uint16_t port, uint8_t v) {
 static void outl(uint16_t port, uint32_t v) { if (port == 0xcf8) native_dma_config_address = v; }
 static uint32_t inl(uint16_t port) { (void)port; return UINT32_MAX; }
 static uint16_t cpu_inw(uint16_t port) { (void)port; return UINT16_MAX; }
+static void cpu_outw(uint16_t port, uint16_t v) { (void)port; (void)v; }   /* registry.c pci_write16 (BAR sizing) */
 static bool capture_logs;
 static char captured_logs[4096];
 void klog(const char *fmt, ...)
@@ -245,6 +248,7 @@ bool pci_irq_routed(const struct pci_func *p) { (void)p; return ata_test_route; 
 #include "../../src/kernel/drivers/ata_sis.c"
 #include "../../src/kernel/drivers/ata_ali.c"
 #include "../../src/kernel/drivers/ata_nv.c"
+#include "../../src/kernel/drivers/ata_amd.c"
 #include "../../src/kernel/drivers/ata_addin.c"
 #include "../../src/kernel/drivers/ata_promise.c"
 #include "../../src/kernel/drivers/ata_highpoint.c"
@@ -1506,6 +1510,11 @@ static void test_profile_optical_binding(void)
 }
 int main(int argc, char **argv)
 {
+    struct ata_buffers *bootmap_backing=ata_storage;
+    ata_storage=NULL;
+    CHECK(ata_init()==-ENOMEM && !ata_device_get(0,0) && !ata_command_count());
+    CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
+    ata_storage=bootmap_backing;
     if (argc == 2) {
         if(!strcmp(argv[1],"power-device"))test_standby_timer();
         else if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);

@@ -20,7 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 class DisplayDriverTests(unittest.TestCase):
     def test_virge_functional_admission(self):
         self.run_host(['tests/host/s3virge_admission_test.c', 'src/kernel/drivers/video/swdib.c'],
-                      extra=['-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections'])
+                      functions=[('src/kernel/drivers/video/s3virge/driver.c',
+                                  'static int probe_pixels(void *ctx)\n',
+                                  'static const struct accel_ops *start(',
+                                  'virge_admission_fixture.inc')])
 
     def test_savage_fullscreen_stop(self):
         folder = ROOT / 'build/host'
@@ -110,7 +113,13 @@ class DisplayDriverTests(unittest.TestCase):
                     for p in (ROOT/'src/kernel/drivers/video').rglob('*.c')
                     if 'xddx' not in p.parts}
         self.assertIn('drivers/video/s3virge/build.py', (ROOT/'scripts'/'build_kernel.py').read_text())
-        self.assertEqual(set(sources), expected)
+        # fx-kmod K1: a family with a module.c is linked as a loadable module (scripts/kmod_build.py MODULES),
+        # not into VMM.ELF: its units are accounted for as module sources.
+        module_sources = {p.relative_to(ROOT/'src/kernel').as_posix()
+                          for m in (ROOT/'src/kernel/drivers/video').rglob('module.c')
+                          for p in m.parent.glob('*.c')}
+        self.assertTrue(module_sources)
+        self.assertEqual(set(sources) | module_sources, expected)
         self.assertEqual(len(sources), len(set(sources)))
         # Recipe units are linked into their recipe's own combined object
         # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.
@@ -118,10 +127,11 @@ class DisplayDriverTests(unittest.TestCase):
         objects = [Path(p).parent.name+'_'+Path(p).stem for p in direct]
         self.assertEqual(len(objects), len(set(objects)))
         registry = (ROOT/'src/kernel/drivers/video/registry.c').read_text()
-        body = re.search(r'const drivers\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]
-        order = re.findall(r'&(\w+)', body)
+        body = re.search(r'entries\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]
+        # fx-kmod K1: built-in entries and stubs (a stub's driver symbol is <id>_driver, in its module's sources).
+        order = [a or b + '_driver' for a, b in re.findall(r'\.builtin=&(\w+)|\.stub_id="(\w+)"', body)]
         entries, owners = {}, {}
-        for path in sources:
+        for path in list(dict.fromkeys([*sources, *sorted(module_sources)])):
             source = ROOT/'src/kernel'/path
             if not re.search(r'const struct display_driver\s+\w+\s*=|S3_ADAPTER\(', source.read_text()):
                 continue
@@ -161,7 +171,11 @@ class DisplayDriverTests(unittest.TestCase):
                   'i740': ['native.c'], 'i810': ['native.c']}
         video = ROOT/'src/kernel/drivers/video'
         registry = (video/'registry.c').read_text()
-        order = re.findall(r'&(\w+)', re.search(r'const drivers\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1])
+        # fx-kmod K1: the table is built-in entries and stubs (a manifest provider named by its id;
+        # its driver symbol is <id>_driver, declared by the family's module.c as well).
+        entries = re.search(r'entries\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]
+        order = [a or b + '_driver' for a, b in re.findall(r'\.builtin=&(\w+)|\.stub_id="(\w+)"', entries)]
+        stubs = re.findall(r'\.stub_id="(\w+)"', entries)
         # fx-folderids: a declaration and every marker file a driver names is a leaf of
         # the SETTINGS folder (system_settings_path places it by its folder ID).
         literal = re.compile(r'"([A-Za-z0-9_-]*(?:%04x)?[A-Za-z0-9_-]*\.cfg)"')
@@ -183,6 +197,26 @@ class DisplayDriverTests(unittest.TestCase):
                     # nv2d/mesa selects the Linux (not BSD) DRM headers with the
                     # recipe's -D__linux__, as the kernel build does.
                     if 'nv2d' in source.parts: extra += ['-D__linux__=1', '-D__KERNEL__']
+            elif source.parent == video / 'linuxdrm':
+                # fx-svga round 4: the shared Linux DRM layer is a recipe-built
+                # library one level down; its own units (not adapter.c or
+                # kernel.c, plain kernel files) use the recipe's include path,
+                # exactly as scripts/build_kernel.py compiles them.
+                recipe = runpy.run_path(str(source.parent / 'build.py'))
+                if source in recipe['sources']():
+                    extra = [str(f) for f in recipe['includes']()]
+            elif source.parent == video / 'radeon_kms':
+                # fx-r300 round 6: the R300/R4xx whole module is staged one
+                # level down (scripts/build_kernel.py stage_radeon_kms): its
+                # units use the recipe's flags and include path (with the
+                # generated register tables), owner.c the owner's include
+                # path, exactly as the stage compiles them.
+                recipe = runpy.run_path(str(source.parent / 'build.py'))
+                if source in recipe['sources']():
+                    generated = recipe['generate'](ROOT / 'build/host/display-model-radeon-kms-gen')
+                    extra = [*recipe['base_flags'](), *[str(f) for f in recipe['includes'](generated)]]
+                else:
+                    extra = [str(f) for f in recipe['owner_includes']()]
             text = subprocess.check_output(['clang', '--target=i686-unknown-elf', '-ffreestanding',
                 '-I', str(ROOT/'src/kernel/include'), *extra, '-E', '-P', str(source)], text=True)
             for name, body in re.findall(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};', text, re.S):
@@ -196,9 +230,8 @@ class DisplayDriverTests(unittest.TestCase):
                     self.assertLess(value, 1 << len(declared[name]), name + ': mask outside declared paths')
                     for i, path in enumerate(declared[name]):
                         if value & (1 << i):
-                            # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*,
-                            # or the Intel owner's accel-intel3d-*).
-                            self.assertTrue(path.startswith(('accel-3d-', 'accel-intel3d-')),
+                            # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*).
+                            self.assertTrue(path.startswith('accel-3d-'),
                                             name + ': recovery exemption must guard only 3D')
                 folder = source.parent.name
                 key = tuple(sorted([folder, *shared.get(folder, [])]))
@@ -222,13 +255,32 @@ class DisplayDriverTests(unittest.TestCase):
             for name in names:
                 if not declared[name]:
                     self.assertIn('display_attempt_marker(', sources, f'{name}: no attempt file and no keyed marker')
+        for stub in stubs:   # the module's declarations are the driver's (KM9 step 11 compares them with the manifest)
+            module = (video/stub/'module.c').read_text()
+            leaves = re.search(r'\.attempt_files\s*=\s*\{([^}]*)\}', module)
+            self.assertEqual(re.findall(r'"([^"]*)"', leaves[1]) if leaves else [], declared[stub + '_driver'], stub)
+            mask = re.search(r'\.attempt_3d_mask\s*=\s*([^,)\s]+)', module)
+            self.assertEqual(int(mask[1], 0) if mask else 0, 0, stub)   # K1: no 3D mask yet
         print(f'Attempt files: {len(order)} registered drivers, {sum(map(len, declared.values()))} declarations PASS')
 
-    def run_host(self, sources, extra=(), wrapper=False, arguments=()):
+    def run_host(self, sources, extra=(), wrapper=False, arguments=(), functions=()):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='display-model-',dir=folder) as tmp:
             tmp = Path(tmp)
+            # These unit fixtures exercise one production function. Including
+            # the entire driver also roots its registration tables under ASan,
+            # so --gc-sections cannot isolate the unrelated hardware owner.
+            # Copy the exact source range, keep its original diagnostics, and
+            # instrument it normally; no sanitizer or linker check is disabled.
+            for path, first, following, name in functions:
+                source = (ROOT/path).read_text()
+                self.assertEqual(source.count(first), 1)
+                self.assertEqual(source.count(following), 1)
+                begin = source.index(first)
+                end = source.index(following, begin)
+                line = source.count('\n', 0, begin) + 1
+                (tmp/name).write_text(f'#line {line} "{ROOT/path}"\n'+source[begin:end])
             if wrapper:
                 source = (ROOT/'sdk/libciuki/posix.c').read_text()
                 first = source.index('int ciuki_display_engine_info(')
@@ -261,7 +313,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/chipshiqv/chipshiqv.c',
             'drivers/video/chipshiqv/hiqv_engine.c',
             'drivers/video/cirrus/driver.c',
-            'drivers/video/cirrus/engine.c',
+            'drivers/video/cirrus/ddx.c',
             'drivers/video/i740/driver.c',
             'drivers/video/i810/driver.c',
             'drivers/video/i810/memory.c',
@@ -311,7 +363,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/tdfx/driver.c',
             'drivers/video/tdfx/ddx.c',
             'drivers/video/trident/driver.c',
-            'drivers/video/trident/engine.c',
+            'drivers/video/trident/ddx.c',
             'drivers/video/unichrome/driver.c',
             'drivers/video/unichrome/engine.c',
             'drivers/video/vmwaresvga/driver.c',
@@ -449,7 +501,10 @@ class DisplayDriverTests(unittest.TestCase):
 
     def test_adapter_cursor_evidence(self):
         self.run_host(['tests/host/display_adapter_test.c'],
-            ['-ffunction-sections','-fdata-sections','-Wl,--gc-sections'])
+            functions=[('src/kernel/drivers/video/s3savage/register.c',
+                        'static int cursor_test(',
+                        'extern void savage3d_desktop_presented(',
+                        'display_cursor_fixture.inc')])
 
     def test_sdk_protocol(self):
         self.run_host(['tests/host/display_query_test.c','apps/desktop/protocol.c'],wrapper=True)

@@ -52,7 +52,7 @@ struct xddx_mode {
     unsigned width, height;
     unsigned refresh; /* Hz; 0 selects the 60 Hz entry (or the nearest above) */
 };
-enum xddx_state { XDDX_CLOSED, XDDX_ACTIVE, XDDX_AWAY };
+enum xddx_state { XDDX_CLOSED, XDDX_ACTIVE, XDDX_AWAY, XDDX_BORROWED_3D };
 #define XDDX_MAX_SCREENS 6u
 struct xddx;
 struct xddx_driver;
@@ -64,14 +64,27 @@ int xddx_open(const struct xddx_driver *, const struct xddx_pci *, const struct 
 int xddx_enter(struct xddx *, const struct xddx_layout *, const struct xddx_mode *);
 int xddx_leave(struct xddx *);
 int xddx_close(struct xddx *);
-void xddx_destroy(struct xddx *);
+/* Checked destruction: a close/release failure (checked profile, owner
+ * stop proof, AGP objects still bound) retains the instance, its mappings
+ * and outstanding resources for a retry; the platform keeps their leases
+ * and backing. Success invalidates p. (fx-ddxriva, fx-ddxintel) */
+int xddx_destroy(struct xddx *);
 enum xddx_state xddx_state(const struct xddx *);
 /* 2D. -EOPNOTSUPP: the driver does not offer the primitive on this chip or
  * depth (nothing was written). -ETIMEDOUT: the engine did not answer; the
  * fault is latched and the caller must stop using the engine. */
 int xddx_sync(struct xddx *);
+/* Serialized by the single display/DRM owner. Handoff flushes 2D; handback
+ * requires gpu_quiesce's bounded stop proof and the driver's original ring
+ * refresh. Refusal retains ownership/backing; never call Mesa concurrently.
+ * Ports without the driver hook/proof capability return EOPNOTSUPP. */
+int xddx_handoff_3d(struct xddx *);
+int xddx_handback_2d(struct xddx *);
 int xddx_fill(struct xddx *, int x, int y, int w, int h, uint32_t pixel);
 int xddx_copy(struct xddx *, int sx, int sy, int dx, int dy, int w, int h);
+/* XAA CopyArea dispatch for one clipped rectangle (xaaCpyArea.c), with
+ * independently selected horizontal/vertical overlap directions. */
+int xddx_copy_area(struct xddx *, int sx, int sy, int dx, int dy, int w, int h);
 int xddx_pattern(struct xddx *, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg);
 /* bits: w x h, MSB first, each row padded to 32 bits (stride in bytes). */
 int xddx_expand(struct xddx *, int x, int y, int w, int h, const uint8_t *bits, unsigned stride, uint32_t fg, uint32_t bg);
@@ -80,6 +93,22 @@ int xddx_image(struct xddx *, int x, int y, int w, int h, const void *rows, unsi
 /* Hardware cursor. source/mask: X bitmap format, 64 rows of 8 bytes, least
  * significant bit of each byte leftmost, as xf86SetCursor receives them. */
 int xddx_cursor_image(struct xddx *, const uint8_t source[64 * 8], const uint8_t mask[64 * 8]);
+/* fx-svga round 2. xf86CursorSetCursor's decision for the next image
+ * (ramdac/xf86Cursor.c:337-345): a core cursor of the driver's maximum size
+ * with this hotspot is shown to the driver's UseHWCursor, when it registered
+ * one. 0: hardware cursor; -EOPNOTSUPP: the driver declines (the caller keeps
+ * its software cursor). Ports whose glue never calls it are unchanged: their
+ * UseHWCursor is not consulted, as before. */
+int xddx_cursor_use(struct xddx *, unsigned hot_x, unsigned hot_y);
+/* fx-svga round 2. An ARGB cursor (premultiplied 32-bit A,R,G,B words,
+ * rows top to bottom) shown to the driver's UseHWCursorARGB and loaded with
+ * its LoadCursorARGB, as xf86CursorSetCursor/xf86SetCursor do for a cursor
+ * with an argb image (xorg-server 1.7.7 ramdac/xf86Cursor.c:338-340,
+ * xf86HWCurs.c:131-145). Visibility stays as xddx_cursor_show left it.
+ * -EOPNOTSUPP: no ARGB entry points (driver, or a server built without
+ * RENDER) or the driver declines (the caller keeps a software cursor). */
+int xddx_cursor_argb(struct xddx *, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
+                     const uint32_t *argb);
 int xddx_cursor_colors(struct xddx *, uint32_t bg, uint32_t fg);
 int xddx_cursor_move(struct xddx *, int x, int y);
 int xddx_cursor_show(struct xddx *, bool);
@@ -89,6 +118,14 @@ int xddx_blank(struct xddx *, bool);
 /* rgb: count * 3 bytes, 8 bits per gun; loaded with the DAC width the driver
  * gave xf86HandleColormaps. */
 int xddx_palette(struct xddx *, unsigned first, unsigned count, const uint8_t *rgb);
+/* fx-svga round 2. ShadowFB's damage callbacks of a driver that draws
+ * nothing itself and is told which screen rectangles changed (ShadowFBInit2:
+ * xf86-video-vmware sends SVGA_CMD_UPDATE from its postRefresh). begin: the
+ * preRefresh callback, before the CPU writes the rectangle; end: the
+ * postRefresh callback, after it. -EOPNOTSUPP: the driver registered none.
+ * The rectangle must lie inside the screen. */
+int xddx_damage_begin(struct xddx *, int x, int y, int w, int h);
+int xddx_damage_end(struct xddx *, int x, int y, int w, int h);
 /* Last latched fault (NULL: none) and clear. */
 const char *xddx_fault(const struct xddx *);
 void xddx_fault_clear(struct xddx *);

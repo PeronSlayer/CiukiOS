@@ -50,7 +50,7 @@ static uint64_t host_rdmsr(uint32_t reg)
 static void host_wrmsr(uint32_t reg, uint64_t value)
 {
     CHECK(!(host_flags & 0x200) && (host_cr0 & CR0_CD) && !(host_cr0 & CR0_NW));
-    CHECK(reg == 0x2FF || (reg >= 0x200 && reg < 0x210));
+    CHECK(reg == 0x2FF || reg == 0x277 || (reg >= 0x200 && reg < 0x210));
     for (unsigned i = 0; i < ARRAY_SIZE(revoked_aliases); i++)
         if (revoked_aliases[i]) CHECK(!vmm_kernel_pte(revoked_aliases[i]));
     event('M', reg, value); msr_writes++;
@@ -120,6 +120,7 @@ static void fresh(void)
     g_boot.e820[0] = (struct ciuki_e820){.base = 0, .length = 128u << 20, .type = 1};
     g_boot.e820[1] = (struct ciuki_e820){.base = 0xE0000000, .length = 256u << 20, .type = 2};
     memset(ram, 0, sizeof(ram)); kpd_phys = 0x1000; kpd = P2V(kpd_phys); mmio_next = MMIO_REGION;
+    mmio_released_count = 0;
     for (unsigned i = 768; i < 1023; i++) kpd[i] = (0x10000u + (i - 768) * PAGE_SIZE) | PTE_P | PTE_W;
 }
 static struct mtrr_state snapshot(void)
@@ -550,8 +551,90 @@ static void offscreen_extend_tests(void)
     CHECK(strstr(log_line, "owned-range-changed"));
     puts("MTRR fx-animfluid off-screen rows: live superset extension, WC alias, refusals change nothing PASS");
 }
+/* fx-gpuplat round 4: PAT index 1 write-combining (Linux v6.1.100 pat_init's
+ * errata-safe layout under prepare_set/post_set), once, with its refusals. */
+static void sequence_of(char *out, size_t n)
+{
+    size_t k = 0;
+    for (unsigned i = 0; i < event_count && k + 1 < n; i++) out[k++] = events[i].kind;
+    out[k] = 0;
+}
+static void pat_tests(void)
+{
+    char seq[64];
+    fresh(); pat_state = 0;
+    msrs[PAT_MSR] = PAT_POWER_ON; msrs[MTRR_DEF] = MTRR_ENABLE | MTRR_FIXED | TYPE_WB;
+    uint32_t cr0 = host_cr0, cr4 = host_cr4;
+    CHECK(mtrr_pat_write_combining());
+    sequence_of(seq, sizeof(seq));
+    CHECK(!strcmp(seq, "I0B43MBM3M04i"));                 /* the SDM 12.11.8 order of Linux's prepare/post_set */
+    CHECK(events[1].value == (cr0 | CR0_CD) && events[3].value == (cr4 & ~CR4_PGE));
+    CHECK(events[5].reg == MTRR_DEF && events[5].value == ((MTRR_ENABLE | MTRR_FIXED | TYPE_WB) & ~0xCFFull));
+    CHECK(events[7].reg == PAT_MSR && events[7].value == 0x0007010600070106ull);
+    CHECK(msrs[PAT_MSR] == PAT_CIUKI && msrs[MTRR_DEF] == (MTRR_ENABLE | MTRR_FIXED | TYPE_WB));
+    CHECK(host_cr0 == cr0 && host_cr4 == cr4 && (host_flags & 0x200) && strstr(log_line, "result=ok"));
+    CHECK(vmm_cache_pte(VMM_CACHE_WC) == PTE_PWT);
+    unsigned writes = msr_writes, reads = cpuid_reads;
+    CHECK(mtrr_pat_write_combining() && msr_writes == writes && cpuid_reads == reads);   /* once */
+    /* Already this layout (a resume restored it): accepted, nothing written. */
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_CIUKI;
+    CHECK(mtrr_pat_write_combining() && !msr_writes);
+    /* Refusals, nothing written, and they stay. */
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON; leaf_features &= ~(1u << 16);
+    CHECK(!mtrr_pat_write_combining() && !msr_writes && strstr(log_line, "result=no-pat"));
+    CHECK(!mtrr_pat_write_combining() && vmm_cache_pte(VMM_CACHE_WC) == PTE_PCD);
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON ^ (5ull << 40);   /* another owner's layout */
+    CHECK(!mtrr_pat_write_combining() && !msr_writes && strstr(log_line, "result=pat-layout"));
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON; host_cr0 |= CR0_CD;
+    CHECK(!mtrr_pat_write_combining() && !msr_writes && strstr(log_line, "result=caches-disabled"));
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON; ignored_writes = true;
+    CHECK(!mtrr_pat_write_combining() && strstr(log_line, "result=readback-failed") && host_cr0 == (CR0_PE | CR0_PG | CR0_WP));
+    /* PAT without MTRRs: no MTRRdefType access; PGE off: a CR3 reload flushes. */
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON; leaf_features &= ~(1u << 12); host_cr4 = CR4_PSE;
+    CHECK(mtrr_pat_write_combining());
+    sequence_of(seq, sizeof(seq));
+    CHECK(!strcmp(seq, "I0B3BM30i"));
+    pat_state = 0;
+}
+
+/* fx-xddxinteg round 4 (kernel-modules.md KM10.5): a loadable module gives
+ * the windows of its load back (CIRRUS.CKM's exit); a reload reuses them, so
+ * load/unload cycles do not grow the MMIO region. */
+static void window_release_tests(void)
+{
+    fresh();
+    void *a = vmm_reserve_mmio(4u << 20), *b = vmm_reserve_mmio(0x1000), *c = vmm_reserve_mmio(0x10000);
+    uint32_t next = mmio_next;
+    CHECK(a && b && c && next == MMIO_REGION + (4u << 20) + 0x1000 + 0x10000 + 3 * PAGE_SIZE);
+    CHECK(vmm_replace_mmio(b, 0x1000, 0xE1000000, 0x1000) == b && vmm_kernel_pte((uint32_t)(uintptr_t)b));
+    vmm_release_mmio(b, 0x1000);
+    CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)b) && mmio_released_count == 1 && mmio_next == next);
+    vmm_release_mmio(b, 0x1000);                                   /* twice: ignored */
+    CHECK(mmio_released_count == 1);
+    vmm_release_mmio(c, 0x10000);                                  /* the top window returns to the bump pointer */
+    CHECK(mmio_next == (uint32_t)(uintptr_t)c && mmio_released_count == 1);
+    CHECK(vmm_reserve_mmio(0x1000) == b && !mmio_released_count);   /* same span: reused */
+    CHECK(vmm_reserve_mmio(0x10000) == c && mmio_next == next);
+    vmm_release_mmio(0, 0x1000); vmm_release_mmio((char *)a + 1, 4u << 20);
+    vmm_release_mmio((void *)(uintptr_t)(MMIO_REGION - PAGE_SIZE), PAGE_SIZE);
+    vmm_release_mmio((void *)(uintptr_t)next, PAGE_SIZE);          /* never reserved */
+    vmm_release_mmio(a, 0);
+    CHECK(!mmio_released_count && mmio_next == next);
+    /* Thirty-two unload/reload cycles of a three-window module: the region does not grow. */
+    vmm_release_mmio(a, 4u << 20); vmm_release_mmio(b, 0x1000); vmm_release_mmio(c, 0x10000);
+    uint32_t settled = mmio_next;
+    for (unsigned i = 0; i < 32; i++) {
+        void *x = vmm_reserve_mmio(4u << 20), *y = vmm_reserve_mmio(0x1000), *z = vmm_reserve_mmio(0x10000);
+        CHECK(x && y && z && mmio_next <= next);
+        vmm_release_mmio(x, 4u << 20); vmm_release_mmio(y, 0x1000); vmm_release_mmio(z, 0x10000);
+    }
+    CHECK(mmio_next == settled && mmio_next <= next);
+}
+
 int main(void)
 {
+    window_release_tests();
+    pat_tests();
     arithmetic_tests();
     for (unsigned g = 0; g < 2; g++) for (unsigned i = 0; i < 2; i++) for (unsigned s = 0; s < 2; s++)
         sequence_tests(g, i, s);

@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT. Transport adapter, clipboard policy is production. */
 #include "../../../../apps/libdeskui/clipstore.h"
 static struct clip_store fixture_clip_store;
+/* fx-cxstackrec: keep an RPC unanswered until the caller is terminated. */
+static int clip_wait_hold;
+static DWORD clip_wait_serial;
 static int clip_temp[HARNESS_SURFACES];
 static struct desk_clip_wire delayed_get;
 static uint32_t delayed_client;
@@ -20,6 +23,7 @@ static void fixture_clipboard(struct ciuki_message *sent)
 {
     if (!fixture_clip_store.locale) clip_init(&fixture_clip_store);
     struct desk_packet p; CHECK(desk_parse(sent,1,NULL,&p));
+    if (clip_wait_hold) { clip_wait_serial=p.clip.serial; return; }
     void *data=NULL,*out=NULL;
     if (sent->fd_count) for (unsigned i=0;i<HARNESS_SURFACES;i++) if (surfaces[i].fd==sent->fds[0]) data=surfaces[i].s.pixels;
     struct desk_clip_wire r;

@@ -12,9 +12,16 @@
  * Nothing here programs hardware. */
 #ifndef XDDX_DIX_H
 #define XDDX_DIX_H
+/* Native DDX viewport/cursor interaction (mi/mipointer.c). */
+extern struct xddx_input_info { void *pointer; } inputInfo;
+void miPointerGetPosition(void *, int *, int *);
 #include <stddef.h>
 #include <stdint.h>
 #include <stdarg.h>
+double fabs(double);
+void xddx_i2c_forget(int);
+int xddx_scan_gamma(const char *, double *, int *);
+#include <stdio.h>
 
 /* ---- configuration of the X server the drivers are built for ----
  * (a driver port's own config.h supplies its PACKAGE_VERSION macros) */
@@ -24,13 +31,25 @@
 #define HAVE_XEXTPROTO_71 1
 #define XORG_VERSION_CURRENT 10707000
 #define XvExtension 1
+/* include/cursor.h:58-60: alpha cursors exist in a server built with Render.
+ * A port whose driver's config.h takes RENDER from xorg-server.h passes
+ * -DRENDER to every source of its combined object (its build.py), so that
+ * xf86CursorInfoRec has one layout in the driver and in the server role. */
+#ifdef RENDER
+#define ARGB_CURSOR
+#endif
 #define XFreeXDGA 1
 #define DPMSExtension 1
-#define _X_EXPORT
 #define _X_INLINE inline
+#define _X_EXPORT
 #define _X_ATTRIBUTE_PRINTF(a, b) __attribute__((format(printf, a, b)))
 #define _X_DEPRECATED
 #define _X_INTERNAL
+#define fabs(x) __builtin_fabs(x) /* identical in libc/math.h */
+/* rint: newlib fdlibm s_rint.c under this private name (xddx/math/rint.c,
+ * in every port's shared sources; fx-xddxinteg round 2). */
+double xddx_rint(double);
+#define rint xddx_rint
 #define _X_UNUSED __attribute__((unused))
 #define _XFUNCPROTOBEGIN
 #define _XFUNCPROTOEND
@@ -44,7 +63,6 @@
 #define MAXFORMATS 8
 
 /* ---- Xmd.h / X.h / misc.h ---- */
-typedef unsigned short Rotation;
 typedef uint8_t CARD8;
 typedef uint16_t CARD16;
 typedef uint32_t CARD32;
@@ -63,6 +81,10 @@ typedef CARD32 Time;
 typedef CARD32 Pixel;
 typedef CARD32 VisualID;
 typedef CARD32 Mask;
+typedef unsigned short Rotation;
+#define SubPixelUnknown 0
+#define SubPixelHorizontalRGB 1
+#define SubPixelNone 5
 typedef XID Window, Drawable, Font, Pixmap, Cursor, Colormap, GContext, KeySym;
 typedef unsigned char KeyCode;
 #ifndef TRUE
@@ -135,6 +157,9 @@ typedef unsigned char KeyCode;
 #define XvPlanar 1
 #define XvTopToBottom 0
 #define XvBottomToTop 1
+#define XvBadAlloc 5 /* Xv.h */
+#define DRAWABLE_WINDOW 0 /* pixmap.h */
+#define DRAWABLE_PIXMAP 1
 #define min(a, b) (((a) < (b)) ? (a) : (b))
 #define max(a, b) (((a) > (b)) ? (a) : (b))
 #define MAXSHORT 32767
@@ -148,7 +173,10 @@ typedef enum {
     X_PROBED, X_CONFIG, X_DEFAULT, X_CMDLINE, X_NOTICE, X_ERROR, X_WARNING,
     X_INFO, X_NONE, X_NOT_IMPLEMENTED, X_UNKNOWN = -1
 } MessageType; /* os.h */
-typedef void *DevPrivateKey;
+typedef int *DevPrivateKey;
+typedef struct _Private PrivateRec;
+typedef struct _CallbackList *CallbackListPtr;
+typedef void (*CallbackProcPtr)(CallbackListPtr *, pointer, pointer);
 typedef struct { int numerator, denominator; } XvRationalRec;
 #define _printf_attribute(a, b) __attribute__((format(printf, a, b)))
 #define _X_ATTRIBUTE_MALLOC
@@ -159,25 +187,122 @@ typedef struct _Screen *ScreenPtr;
 typedef struct _Visual *VisualPtr;
 typedef struct _DrawableStub *DrawablePtr;
 typedef struct _PixmapStub *PixmapPtr;
-typedef struct _GCStub { int unused; } GC, *GCPtr;
-typedef void (*GetImageProcPtr)(void);
+struct _ScrnInfoRec;
+typedef struct _GCStub GC, *GCPtr; /* the X GC vocabulary below (fx-ddxmga) */
 typedef void (*GetSpansProcPtr)(void);
 typedef void (*BackingStoreSaveAreasProcPtr)(void);
 typedef void (*BackingStoreRestoreAreasProcPtr)(void);
 typedef struct _WindowStub *WindowPtr;
-typedef struct _ClientStub *ClientPtr;
+/* dixstruct.h ClientRec and cursorstr.h CursorBits/CursorRec (xorg-server
+ * 1.7.7 member order; only the members a port reads). One definition for
+ * every port: fx-svga round 2 (xf86-video-vmware vmwarecurs.c, vmwarectrl.c)
+ * and fx-ddxsis (xf86-video-sis sis_cursor.c, sis_utility.c), unified in
+ * fx-svga round 4. `argb` is unconditional (upstream: under ARGB_CURSOR)
+ * because sis_cursor.c reads it outside that guard; it stays the last
+ * member, so a port's layout is the same with or without RENDER. */
+typedef struct _ClientStub {
+    int index;
+    pointer requestBuffer;
+    Bool swapped;
+    XID errorValue;
+    int sequence;
+    int noClientException;
+    unsigned int req_len;
+} ClientRec, *ClientPtr;
 typedef struct _ColormapStub *ColormapPtr;
-typedef struct _CursorStub *CursorPtr;
-/* Borrowed native upload view, the consumed cursorstr.h members only. No X
- * cursor resource/refcount API is implemented at this private boundary. */
-typedef struct { unsigned short width, height; CARD32 *argb; } XddxCursorBits;
-struct _CursorStub { XddxCursorBits *bits; };
+typedef struct _CursorBits {
+    unsigned char *source, *mask;
+    Bool emptyMask;
+    unsigned short width, height, xhot, yhot;
+    int refcnt;
+    CARD32 *argb;
+} CursorBits, *CursorBitsPtr;
+typedef CursorBits XddxCursorBits; /* retained-upload views use the one layout */
+typedef struct _CursorStub {
+    CursorBitsPtr bits;
+    unsigned short foreRed, foreGreen, foreBlue, backRed, backGreen, backBlue;
+    int refcnt;
+} CursorRec, *CursorPtr;
 typedef struct _PictureStub *PicturePtr;
+typedef struct _XvPort *XvPortPtr;
+typedef struct _XvAdaptor *XvAdaptorPtr;
+typedef struct _XvImage *XvImagePtr;
+pointer exaGetPixmapDriverPrivate(PixmapPtr);
 typedef struct _FontStub *FontPtr;
 typedef struct _CharInfoStub *CharInfoPtr;
 typedef struct _GlyphStub *GlyphPtr;
 typedef struct _GlyphListStub *GlyphListPtr;
 typedef struct _PictFormatStub *PictFormatPtr;
+/* Render protocol operations and packed pixman format codes (picture.h). */
+#define PICT_FORMAT(bpp,type,a,r,g,b) (((bpp)<<24)|((type)<<16)|((a)<<12)|((r)<<8)|((g)<<4)|(b))
+#define PICT_TYPE_A 1
+#define PICT_TYPE_ARGB 2
+#define PICT_TYPE_ABGR 3
+#define PICT_FORMAT_TYPE(f) (((f)>>16)&255)
+#define PICT_FORMAT_BPP(f) ((f)>>24)
+#define PICT_FORMAT_A(f) (((f)>>12)&15)
+#define PICT_FORMAT_R(f) (((f)>>8)&15)
+#define PICT_FORMAT_G(f) (((f)>>4)&15)
+#define PICT_FORMAT_B(f) ((f)&15)
+#define RepeatNormal 1
+#define RepeatPad 2
+#define RepeatReflect 3
+#define PictOpDisjointClear 16
+#define PictOpDisjointSrc 17
+#define PictOpDisjointDst 18
+#define PictOpConjointClear 32
+#define PictOpConjointSrc 33
+#define PictOpConjointDst 34
+#define PictOpClear 0
+#define PictOpSrc 1
+#define PictOpDst 2
+#define PictOpOver 3
+#define PictOpOverReverse 4
+#define PictOpIn 5
+#define PictOpInReverse 6
+#define PictOpOut 7
+#define PictOpOutReverse 8
+#define PictOpAtop 9
+#define PictOpAtopReverse 10
+#define PictOpXor 11
+#define PictOpAdd 12
+#define PictOpSaturate 13
+#define PICT_a8r8g8b8 PICT_FORMAT(32,2,8,8,8,8)
+#define PICT_x8r8g8b8 PICT_FORMAT(32,2,0,8,8,8)
+#define PICT_a8b8g8r8 PICT_FORMAT(32,3,8,8,8,8)
+#define PICT_x8b8g8r8 PICT_FORMAT(32,3,0,8,8,8)
+#define PICT_r5g6b5 PICT_FORMAT(16,2,0,5,6,5)
+#define PICT_b5g6r5 PICT_FORMAT(16,3,0,5,6,5)
+#define PICT_a1r5g5b5 PICT_FORMAT(16,2,1,5,5,5)
+#define PICT_x1r5g5b5 PICT_FORMAT(16,2,0,5,5,5)
+#define PICT_a1b5g5r5 PICT_FORMAT(16,3,1,5,5,5)
+#define PICT_x1b5g5r5 PICT_FORMAT(16,3,0,5,5,5)
+#define PICT_a4r4g4b4 PICT_FORMAT(16,2,4,4,4,4)
+#define PICT_a4b4g4r4 PICT_FORMAT(16,3,4,4,4,4)
+#define PICT_x4r4g4b4 PICT_FORMAT(16,2,0,4,4,4)
+#define PICT_x4b4g4r4 PICT_FORMAT(16,3,0,4,4,4)
+#define PICT_a8 PICT_FORMAT(8,1,8,0,0,0)
+#define PICT_a4 PICT_FORMAT(4,1,4,0,0,0)
+#define PICT_a1 PICT_FORMAT(1,1,1,0,0,0)
+#define PICT_r8g8b8 PICT_FORMAT(24,2,0,8,8,8)
+#define PICT_b8g8r8 PICT_FORMAT(24,3,0,8,8,8)
+typedef uint32_t PictFormatShort;
+typedef int32_t xFixed;
+typedef struct { xFixed matrix[3][3]; } PictTransform, *PictTransformPtr;
+struct pict_f_transform { double m[3][3]; };
+typedef void *PictFilterPtr;
+typedef struct _damage *DamagePtr; /* miext/damage/damage.h (opaque here) */
+/* Private compilation vocabulary for RandR/EXA drivers. Native EXA screen
+ * dispatch exists; RandR and family admission remain separate services.
+ * struct _DrawableStub is the pinned DrawableRec below (fx-ddxintel). */
+struct _PictureStub {
+    DrawablePtr pDrawable;
+    PictFormatShort format;
+    PictTransform *transform;
+    int repeat, repeatType, filter, componentAlpha;
+    PictFormatPtr pFormat;
+    union _XddxSourcePict *pSourcePict;
+};
 typedef struct _DeviceIntStub *DeviceIntPtr;
 typedef struct _InputInfoStub *InputInfoPtr;
 typedef struct _PropertyStub *PropertyPtr;
@@ -187,7 +312,7 @@ typedef struct _NewClientInfoStub NewClientInfoRec;
 typedef struct _SpriteStub *SpritePtr;
 typedef union _DevUnion { pointer ptr; long val; unsigned long uval; pointer (*fptr)(void); } DevUnion;
 typedef struct { short x, y; } DDXPointRec, *DDXPointPtr;
-typedef struct { short x, y; unsigned short width, height; } xRectangle;
+typedef struct { short x, y; unsigned short width, height; } xRectangle, *xRectanglePtr;
 typedef struct { short x1, y1, x2, y2; } xSegment;
 typedef struct { short x, y; unsigned short width, height; short angle1, angle2; } xArc;
 typedef struct { short x, y; } xPoint;
@@ -200,39 +325,49 @@ typedef struct { INT16 x, y; CARD16 width, height; } xGlyphInfoStub;
 typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
 typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
 typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
-typedef void (*CopyWindowProcPtr)(WindowPtr, DDXPointRec, RegionPtr);
-#ifdef XDDX_EXTENDED_I2C
-RegionPtr xddx_region_create(const BoxRec *, int);
-void xddx_region_destroy(RegionPtr);
-#define REGION_CREATE(screen, box, count) xddx_region_create((box), (count))
-#define REGION_DESTROY(screen, region) xddx_region_destroy(region)
-void xddx_region_init(RegionPtr, const BoxRec *);
-void xddx_region_uninit(RegionPtr);
-Bool xddx_region_copy(RegionPtr, const RegionRec *);
-Bool xddx_region_union(RegionPtr, const RegionRec *, const RegionRec *);
-Bool xddx_region_subtract(RegionPtr, const RegionRec *, const RegionRec *);
-void xddx_region_translate(RegionPtr, int, int);
-#define REGION_NULL(screen, region) xddx_region_init((region), NULL)
-#define REGION_EMPTY(screen, region) xddx_region_uninit(region)
-#define REGION_COPY(screen, dst, src) xddx_region_copy((dst), (src))
-#define REGION_UNINIT(screen, region) xddx_region_uninit(region)
-#define REGION_UNION(screen, dst, a, b) xddx_region_union((dst), (a), (b))
-#define REGION_SUBTRACT(screen, dst, a, b) xddx_region_subtract((dst), (a), (b))
-#define REGION_TRANSLATE(screen, region, x, y) xddx_region_translate((region), (x), (y))
-#define REGION_NOTEMPTY(screen, region) (REGION_NUM_RECTS(region) != 0)
-#define REGION_EXTENTS(screen, region) (&(region)->extents)
-#else
-#define REGION_NULL(screen, region) do { (region)->extents = (BoxRec){0, 0, 0, 0}; (region)->data = NULL; } while (0)
-#define REGION_EMPTY(screen, region) REGION_NULL(screen, region)
-#define REGION_COPY(screen, dst, src) (*(dst) = *(src), TRUE)
-#define REGION_UNINIT(screen, region) ((void)(region)) /* no allocated rectangle data */
-#endif
-#define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
-#define REGION_NUM_RECTS(region) ((region)->data ? (int)(region)->data->numRects : 1)
-#define REGION_RECTS(region) ((region)->data ? (BoxPtr)((region)->data + 1) : &(region)->extents)
-int xddx_region_equal(RegionPtr, RegionPtr);
+#define NullBox ((BoxPtr)0)
+void DamageDamageRegion(DrawablePtr, RegionPtr);
+/* scrnintstr.h (fx-svga round 2): the two screen functions a driver wraps
+ * to exclude its hardware cursor from framebuffer reads (xf86-video-vmware
+ * vmwarecurs.c vmwareCursorHookWrappers). */
+typedef void (*GetImageProcPtr)(DrawablePtr, int sx, int sy, int w, int h, unsigned int format,
+                                unsigned long planeMask, char *pdstLine);
+typedef void (*CopyWindowProcPtr)(WindowPtr, DDXPointRec ptOldOrg, RegionPtr prgnSrc);
+/* The pinned MI region API (mi/miregion.c over the vendored pixman 16-bit
+ * algorithm, fx-ddxintel) replaces the earlier extent-only REGION_* macros
+ * (also fx-svga round 2's xddx_region_equal). */
+#include "native_regions.h"
 CARD32 xddx_time(void);
 TimeStamp xddx_timestamp(void);
+
+/* X GC vocabulary used by MGA's XAA registration. CiukiOS dispatches
+ * drawing through the native port; no X protocol client creates a GC. */
+#define GCFunction (1u << 0)
+#define GCPlaneMask (1u << 1)
+#define GCLineWidth (1u << 4)
+#define GCLineStyle (1u << 5)
+#define GCFillStyle (1u << 8)
+#define FillSolid 0
+#define LineSolid 0
+#define CoordModeOrigin 0
+#define CoordModePrevious 1
+/* rgnIN/rgnOUT/rgnPART, REGION_INIT and RECT_IN_REGION: native_regions.h. */
+typedef struct {
+    void (*PolyArc)(DrawablePtr, GCPtr, int, xArc *);
+    void (*PolyPoint)(DrawablePtr, GCPtr, int, int, xPoint *);
+} GCOps;
+struct _GCStub {
+    ScreenPtr pScreen;
+    unsigned long fgPixel, planemask;
+    int alu, lineWidth, fillStyle, lineStyle;
+    RegionPtr pCompositeClip;
+    GCOps *ops;
+};
+void miZeroPolyArc(DrawablePtr,GCPtr,int,xArc *);
+void miPolyPoint(DrawablePtr,GCPtr,int,int,xPoint *);
+void miPolyArc(DrawablePtr,GCPtr,int,xArc *);
+void XAAMoveDWORDS(CARD32 *,const CARD32 *,int);
+GCOps *XAAGetFallbackOps(void);
 
 typedef struct _Visual {
     VisualID vid;
@@ -245,22 +380,26 @@ typedef Bool (*SaveScreenProcPtr)(ScreenPtr, int);
 typedef void (*ScreenBlockHandlerProcPtr)(int, pointer, pointer, pointer);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
-/* pixmapstr.h: the members a driver touches on the screen pixmap
- * (xf86-video-mach64 aticonsole.c ATIEnterVT, before xorg-server 1.9.99). */
-struct _DrawableStub {
-    ScreenPtr pScreen;
-    unsigned short width, height;
-    unsigned char depth, bitsPerPixel, type;
+/* Pinned pixmapstr.h layout, with COMPOSITE disabled in this profile. */
+typedef struct _DrawableStub {
+    unsigned char type, class, depth, bitsPerPixel;
+    XID id;
     short x, y;
-};
+    unsigned short width, height;
+    ScreenPtr pScreen;
+    unsigned long serialNumber;
+} DrawableRec;
 struct _PixmapStub {
-    struct _DrawableStub drawable;
+    DrawableRec drawable;
+    PrivateRec *devPrivates;
+    int refcnt;
     int devKind;
     DevUnion devPrivate;
-    pointer exa_driver_private; /* borrowed payload; no EXA allocation/migration */
-    struct xddx *exa_instance;
+    unsigned usage_hint;
 };
 typedef struct _PixmapStub PixmapRec;
+typedef PixmapPtr (*CreatePixmapProcPtr)(ScreenPtr, int, int, int, unsigned);
+typedef Bool (*DestroyPixmapProcPtr)(PixmapPtr);
 typedef PixmapPtr (*GetScreenPixmapProcPtr)(ScreenPtr);
 typedef Bool (*ModifyPixmapHeaderProcPtr)(PixmapPtr, int width, int height, int depth, int bitsPerPixel,
                                           int devKind, pointer pPixData);
@@ -278,14 +417,22 @@ typedef struct _Screen {
     ScreenBlockHandlerProcPtr BlockHandler;
     ScreenWakeupHandlerProcPtr WakeupHandler;
     GetScreenPixmapProcPtr GetScreenPixmap;
-    PixmapPtr (*GetWindowPixmap)(WindowPtr);
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
-    PixmapPtr (*CreatePixmap)(ScreenPtr, int, int, int, unsigned);
-    Bool (*DestroyPixmap)(PixmapPtr);
+    CreatePixmapProcPtr CreatePixmap;
+    DestroyPixmapProcPtr DestroyPixmap;
+    PrivateRec *devPrivates;
+    PixmapPtr pScratchPixmap;
+    unsigned int totalPixmapSize;
     pointer devPrivate;
     PixmapRec pixmap; /* fb's screen pixmap (fbScreenInit) */
-    pointer randr_private; /* optional native record registry; no X endpoint */
-    pointer shadow_private; /* optional native packed-shadow registration */
+    /* fb's fbGetImage and fbCopyWindow (fbScreenInit): registrations a
+     * driver may wrap (fx-svga round 2). Last members. */
+    GetImageProcPtr GetImage;
+    CopyWindowProcPtr CopyWindow;
+    PixmapPtr (*GetWindowPixmap)(WindowPtr);
+    pointer randr_private;
+    pointer shadow_private;
+    int subpixel_order; /* native display metadata, no Render protocol object */
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
@@ -302,6 +449,22 @@ void TimerCancel(OsTimerPtr);
 void TimerFree(OsTimerPtr);
 void TimerCheck(void);
 OsTimerPtr TimerSet(OsTimerPtr, int, CARD32, OsTimerCallback, pointer);
+
+/* X server 1.7.7 os-support/xf86_OSproc.h AGP ABI. */
+typedef struct _AgpInfo {
+    CARD32 bridgeId, agpMode;
+    unsigned long base, size, totalPages, systemPages, usedPages;
+} AgpInfo, *AgpInfoPtr;
+Bool xf86AgpGARTSupported(void);
+AgpInfoPtr xf86GetAGPInfo(int);
+Bool xf86AcquireGART(int);
+Bool xf86ReleaseGART(int);
+int xf86AllocateGARTMemory(int, unsigned long, int, unsigned long *);
+Bool xf86DeallocateGARTMemory(int, int);
+Bool xf86BindGARTMemory(int, int, unsigned long);
+Bool xf86UnbindGARTMemory(int, int);
+Bool xf86GARTCloseScreen(int);
+void dixFreePrivates(PrivateRec *);
 
 /* ---- libpciaccess ---- */
 typedef uint64_t pciaddr_t;
@@ -332,22 +495,34 @@ struct pci_id_match {
     uint32_t device_class, device_class_mask;
     intptr_t match_data;
 };
+struct pci_device *pci_device_get_parent_bridge(struct pci_device *);
+struct pci_device *pci_device_find_by_slot(uint32_t, uint32_t, uint32_t, uint32_t);
 int pci_device_map_range(struct pci_device *, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr);
 int pci_device_map_legacy(struct pci_device *, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr);
 int pci_device_unmap_legacy(struct pci_device *, void *memory, pciaddr_t size);
 int pci_device_unmap_range(struct pci_device *, void *memory, pciaddr_t size);
 int pci_device_read_rom(struct pci_device *, void *buffer);
+int pci_device_has_kernel_driver(struct pci_device *);
 /* xddx.md "Video BIOS image" (fx-gap61 mach64ddx2): the initialised video
  * BIOS image a driver copies from the int10 view (BIOSseg << 4) when the vbe
  * module is loaded. Native profile: the platform rom service supplies it;
  * validated as the drivers validate the int10 copy (55h AAh, nonzero size
  * byte); returns the image size (byte 2 * 512, at most max) or 0. */
 unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max);
+int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
 int pci_device_cfg_read(struct pci_device *, void *, pciaddr_t, pciaddr_t, pciaddr_t *);
 int pci_device_cfg_write(struct pci_device *, const void *, pciaddr_t, pciaddr_t, pciaddr_t *);
-int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
+struct pci_device *xddx_host_bridge(void);
 int pci_device_cfg_read_u32(struct pci_device *, uint32_t *, pciaddr_t);
 int pci_device_cfg_write_u32(struct pci_device *, uint32_t, pciaddr_t);
+int pci_device_cfg_write_bits(struct pci_device *, uint32_t mask, uint32_t value, pciaddr_t);
+int pci_device_has_kernel_driver(struct pci_device *);
+/* dixLookupPrivate and friends: the pinned dix/privates.c (native_privates.h). */
+struct timeval;
+int xddx_gettimeofday(struct timeval *);
+#define X_GETTIMEOFDAY(t) xddx_gettimeofday(t)
+int xddx_scan_float(const char *,float *);
+int strcmp(const char *,const char *);
 
 /* ---- compiler.h: every device access is one platform service call ----
  * xf86 compiler.h implements these as inline port instructions and direct
@@ -402,6 +577,17 @@ void xddx_free(void *);
 void *xddx_malloc(size_t bytes);
 void *xddx_calloc(size_t count, size_t bytes);
 void *xddx_realloc_c(void *old, size_t bytes);
+/* os.h xstrdup/xnfstrdup (os/utils.c Xstrdup, XNFstrdup): a copy on the X
+ * server heap, NULL for NULL (fx-svga round 2). */
+char *xddx_strdup(const char *);
+#define xstrdup(s) xddx_strdup(s)
+#define xnfstrdup(s) xddx_strdup(s)
+/* xf86_OSproc.h: drivers bracket an index/value register pair against the
+ * SIGIO input handler (xf86-video-vmware vmwareReadReg/vmwareWriteReg).
+ * CiukiOS delivers no input from a signal handler: every entry into a port
+ * runs under the presenter's lock, so there is nothing to block. */
+int xf86BlockSIGIO(void);
+void xf86UnblockSIGIO(int);
 /* xf86_OSproc.h */
 #define VIDMEM_FRAMEBUFFER 0x01
 #define VIDMEM_MMIO 0x02
@@ -411,28 +597,12 @@ void *xddx_realloc_c(void *old, size_t bytes);
 #define VIDMEM_READONLY 0x20
 void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size);
 void ErrorF(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
-typedef struct _XvPort *XvPortPtr;
-typedef struct _XvAdaptor *XvAdaptorPtr;
-typedef struct _XvImage *XvImagePtr;
-#define DRAWABLE_WINDOW 0
-#define DRAWABLE_PIXMAP 1
-pointer exaGetPixmapDriverPrivate(PixmapPtr);
-Bool xddx_region_intersect(RegionPtr, RegionPtr, RegionPtr);
-#ifdef XDDX_EXTENDED_I2C
-#define REGION_INIT(screen, region, box, size) xddx_region_init((region), (box))
-#else
-#define REGION_INIT(screen, region, box, size) ((region)->extents = *(box), (region)->data = NULL)
-#endif
-#define REGION_INTERSECT(screen, dst, a, b) xddx_region_intersect((dst), (a), (b))
-char *xstrdup(const char *);
-char *XNFprintf(const char *, ...) _X_ATTRIBUTE_PRINTF(1, 2);
-#define xnfstrdup(s) xstrdup(s)
-PixmapPtr GetScratchPixmapHeader(ScreenPtr, int, int, int, int, int, pointer);
-void FreeScratchPixmapHeader(PixmapPtr);
 void FatalError(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 Atom MakeAtom(const char *string, unsigned length, Bool makeit);
 void NoopDDA(void); /* dix.h */
 void UpdateCurrentTime(void); /* dix.h */
+PixmapPtr GetScratchPixmapHeader(ScreenPtr,int,int,int,int,int,void *);
+void FreeScratchPixmapHeader(PixmapPtr);
 void SetTimeSinceLastInputEvent(void); /* os.h: the screen saver timer */
 /* servermd.h PixmapBytePad with the server's 32-bit scanline pad and its
  * default pixmap formats (depth 1 -> 1 bpp, 4 and 8 -> 8, 15 and 16 -> 16,
@@ -458,6 +628,7 @@ void miInitializeBackingStore(ScreenPtr);
 Bool miDCInitialize(ScreenPtr, miPointerScreenFuncPtr);
 Bool fbScreenInit(ScreenPtr, pointer bits, int xsize, int ysize, int dpix, int dpiy, int width, int bpp);
 Bool fbPictureInit(ScreenPtr, PictFormatPtr, int);
+Bool fbCreateDefColormap(ScreenPtr); /* fb.h: miCreateDefColormap */
 #define DEGREES_0 0
 #define DEGREES_90 1
 #define DEGREES_180 2
@@ -468,4 +639,45 @@ Bool fbPictureInit(ScreenPtr, PictFormatPtr, int);
 struct _XAAInfoRec;
 struct _ScrnInfoRec;
 struct _XAAInfoRec *xddx_xaa_info(struct _ScrnInfoRec *);
+
+/* X protocol requests are never dispatched by the native profile: these
+ * records compile a driver's extension sources, whose registrations the dix
+ * registry in xserver.c records (AddExtension; no dispatch). xorg-server
+ * 1.7.7 dix.h, misc.h, os.h and the core protocol Xproto.h. */
+typedef struct { CARD8 reqType, data; CARD16 length; } xReq;
+typedef struct {
+    BYTE type, data1;
+    CARD16 sequenceNumber;
+    CARD32 length, data00, data01, data02, data03, data04, data05;
+} xGenericReply;
+#define X_Reply 1
+#define BadRequest 1
+#define BadWindow 3
+#define BadLength 16
+#define DixGetAttrAccess (1 << 4)
+#define REQUEST(type) type *stuff = (type *)client->requestBuffer
+#define REQUEST_SIZE_MATCH(req) if ((sizeof(req) >> 2) != client->req_len) return (BadLength)
+#define REQUEST_AT_LEAST_SIZE(req) if ((sizeof(req) >> 2) > client->req_len) return (BadLength)
+#define REQUEST_FIXED_SIZE(req, n) \
+    if (((sizeof(req) >> 2) > client->req_len) || (((sizeof(req) + (n) + 3) >> 2) != client->req_len)) return (BadLength)
+#define swapl(x, n) { \
+    n = ((char *)(x))[0]; ((char *)(x))[0] = ((char *)(x))[3]; ((char *)(x))[3] = n; \
+    n = ((char *)(x))[1]; ((char *)(x))[1] = ((char *)(x))[2]; ((char *)(x))[2] = n; }
+#define swaps(x, n) { n = ((char *)(x))[0]; ((char *)(x))[0] = ((char *)(x))[1]; ((char *)(x))[1] = n; }
+int WriteToClient(ClientPtr, int count, char *buf);
+struct pci_slot_match { uint32_t domain, bus, dev, func; intptr_t match_data; };
+struct pci_device_iterator;
+struct pci_device_iterator *pci_slot_match_iterator_create(const struct pci_slot_match *);
+struct pci_device *pci_device_next(struct pci_device_iterator *);
+void pci_iterator_destroy(struct pci_device_iterator *);
+int pci_device_cfg_write_u8(struct pci_device *, uint8_t, pciaddr_t);
+
+int xddx_no_file_open(const char *, int, ...);
+int xddx_no_file_close(int);
+int xddx_no_file_ioctl(int, unsigned long, ...);
+int xddx_sscanf(const char *, const char *, ...);
+struct pci_device_iterator *pci_id_match_iterator_create(const struct pci_id_match *);
+/* The pinned dix/privates.c API (dixLookupPrivate, dixSetPrivate, ...),
+ * for XF86SCRNINFO and every DDX private (fx-ddxintel, fx-xddxinteg). */
+#include "native_privates.h"
 #endif

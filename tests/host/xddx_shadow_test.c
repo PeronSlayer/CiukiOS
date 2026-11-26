@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx.h"
 #include "shadow.h"
+#include "xddx_objects.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,7 +56,12 @@ static unsigned rectangles(DamagePtr damage) { return REGION_NUM_RECTS(DamageReg
 int main(void)
 {
     instance.sv = &sv; xddx_current = &instance; instance.alloc_owner = 7;
-    ScreenRec screen = {.BlockHandler = parent_block, .CloseScreen = parent_close};
+    ScreenPtr native_screen = &instance.screens[0].screen;
+#define screen (*native_screen)
+    screen = (ScreenRec){.BlockHandler = parent_block, .CloseScreen = parent_close,
+        .totalPixmapSize = sizeof(PixmapRec), .CreatePixmap = fbCreatePixmap,
+        .DestroyPixmap = fbDestroyPixmap, .ModifyPixmapHeader = miModifyPixmapHeader};
+    screenInfo.screens[0] = &screen;
     ScrnInfoRec scrn = {.pScreen = &screen, .vtSema = TRUE}; xf86Screens[0] = &scrn;
     PixmapRec pixmap = {.drawable = {.pScreen = &screen, .type = DRAWABLE_PIXMAP, .width = 19, .height = 7, .depth = 24, .bitsPerPixel = 32},
                         .devKind = 76, .devPrivate.ptr = source};
@@ -159,7 +165,7 @@ int main(void)
     scratch->drawable.type = DRAWABLE_PIXMAP;
     assert(shadowAdd(&screen, scratch, shadowUpdatePackedWeak(), window, 0, target));
     FreeScratchPixmapHeader(scratch); assert(!shadowGetBuf(&screen)->pPixmap);
-    xddx_shadow_detach(&screen); assert(!live);
+    xddx_shadow_detach(&screen); FreeScratchPixmapsForScreen(0); assert(!live);
     /* Raw release must detach borrowed screen hooks before reclaiming storage. */
     instance.alloc_owner = 7; assert(shadowSetup(&screen));
     assert(shadowAdd(&screen, &pixmap, shadowUpdatePackedWeak(), window, 0, target));

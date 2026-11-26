@@ -32,6 +32,14 @@ int main(void) {
     struct task task={.id=56,.win32=true,.w32_activity_pid=12,.w32_activity_tid=23};
     struct process process={.pid=12,.state=PROC_LIVE};
     struct proc_thread thread={.tid=23,.process=&process,.task=&task};
+    /* Missing permanent backing is safe even on the IRQ capture path. */
+    struct w32_activity_record *saved_queue=w32_activity_queue;
+    w32_activity_queue=NULL;
+    task.w32_activity_valid=true;g_ticks=1000;irq_off=true;
+    w32_activity_tick(&task);irq_off=false;
+    CHECK(w32_activity_dropped==1 && !w32_activity_count && !task.w32_activity_start);
+    w32_activity_queue=saved_queue;w32_activity_dropped=0;
+    task.w32_activity_valid=false;g_ticks=0;
     w32_latency_begin(&task,0);
     w32_latency_record(&task,&thread,0,250,0,W32_FILE,W32_F_READ); CHECK(!slow);
     task.w32_wait_kind=4; task.blocked_ticks=251;

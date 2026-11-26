@@ -1,11 +1,13 @@
-/* Errno values used by X.Org DDXs. SPDX-License-Identifier: MIT */
+/* errno vocabulary of the imported DDX sources (fx-ddxmga/fx-ddxchrome). */
 #ifndef XDDX_ERRNO_H
 #define XDDX_ERRNO_H
+#define EIO 5
+#define ENXIO 6
+#define EAGAIN 11
+#define ENOMEM 12
+#define EBUSY 16
+#define EINVAL 22
+#define ENOSYS 38
 int *xddx_errno_location(void);
 #define errno (*xddx_errno_location())
-#define EINVAL 22
-#define ENOMEM 12
-#define EIO 5
-#define ENOSYS 38
-#define EBUSY 16
 #endif

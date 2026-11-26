@@ -39,7 +39,11 @@ static int src_read(const struct src *s,uint64_t at,void *buf,size_t n)
 }
 static const char ids[9][5]={"phdr","pbag","pmod","pgen","inst","ibag","imod","igen","shdr"};
 static const unsigned widths[9]={38,4,10,4,22,4,10,4,46};
-struct layout { uint64_t pdta_at,pdta_len; uint32_t samples,table_at[9],table_len[9]; };
+struct layout {
+    uint64_t pdta_at,pdta_len;
+    uint32_t samples,table_at[9],table_len[9];
+    uint32_t version,ifil_at,sdta_at,smpl_at,smpl_bytes,expanded;
+};
 /* RIFF levels 0-2 (spec section 4): only headers, ifil and INAM are read. */
 static int walk(const struct src *s,struct layout *l,struct sf_info *info)
 {
@@ -65,7 +69,8 @@ static int walk(const struct src *s,struct layout *l,struct sf_info *info)
             if(list==0 && !memcmp(c,"ifil",4)) {
                 uint8_t v[4];
                 if(ifil++ || len!=4 || (e=src_read(s,body,v,4)))return e ? e : -EINVAL;
-                if(u16(v)!=2)return -EINVAL; /* a SoundFont 2.x bank */
+                l->version=u16(v);l->ifil_at=(uint32_t)body;
+                if(l->version!=2 && l->version!=3)return -EINVAL;
             }else if(list==0 && !memcmp(c,"INAM",4)) {
                 uint8_t v[256];
                 if(len && len<=sizeof(v) && !(e=src_read(s,body,v,len)) && memchr(v,0,len)) {
@@ -75,7 +80,10 @@ static int walk(const struct src *s,struct layout *l,struct sf_info *info)
                 }else if(e)return e;
                 /* Missing/unterminated/overlong INAM: ignored (section 5.3). */
             }else if(list==1) {
-                if(!memcmp(c,"smpl",4)){if(smpl++ || !len)return -EINVAL;l->samples=len/2;}
+                if(!memcmp(c,"smpl",4)) {
+                    if(smpl++ || !len || (l->version==2 && (len&1)))return -EINVAL;
+                    l->samples=len/2;l->smpl_at=(uint32_t)body;l->smpl_bytes=len;l->sdta_at=(uint32_t)at;
+                }
                 else if(memcmp(c,"sm24",4))return -EINVAL; /* sm24: 2.04 low bytes, unused */
             }else if(list==2) {
                 /* Nine mandatory sub-chunks in fixed order (section 7.1). */
@@ -97,7 +105,37 @@ static int monotone(const uint8_t *p,unsigned n,unsigned stride,unsigned offset,
     return last==limit ? 0 : -EINVAL;
 }
 /* Hydra (section 7) on the pdta body. */
-static int hydra(const uint8_t *pdta,const struct layout *l,struct sf_info *info)
+/* Ogg framing (Xiph): single mono Vorbis stream per SF3 sample. Count frames
+ * from EOS, never a compressed-byte heuristic. Bounds precede every read. */
+static int ogg_info(const struct src *src,uint32_t start,uint32_t end,uint32_t rate,uint32_t *frames)
+{
+    uint32_t seq=0,serial=0,last=0;int continued=0,eos=0;
+    while(start<end) {
+        uint8_t h[282];int e;
+        if(end-start<27 || (e=src_read(src,start,h,27)))return -EINVAL;
+        unsigned segments=h[26];
+        if(memcmp(h,"OggS",4) || h[4] || h[5]&~7u || end-start<27u+segments ||
+           (e=src_read(src,start+27,h+27,segments)))return -EINVAL;
+        unsigned payload=0;for(unsigned i=0;i<segments;i++)payload+=h[27+i];
+        unsigned page=27+segments+payload;
+        if(page>end-start || !segments || u32(h+18)!=seq || !!(h[5]&1)!=continued || eos)return -EINVAL;
+        if(!seq) {
+            uint8_t id[30];serial=u32(h+14);
+            if(h[5]!=2 || h[27]!=30 || payload<30 ||
+               src_read(src,start+27+segments,id,30) || memcmp(id,"\1vorbis",7) ||
+               u32(id+7) || id[11]!=1 || u32(id+12)!=rate || !(id[29]&1))return -EINVAL;
+        }else if(h[5]&2 || u32(h+14)!=serial)return -EINVAL;
+        continued=h[26+segments]==255;
+        if(h[5]&4) {
+            if(continued || u32(h+10) || !u32(h+6) || start+page!=end)return -EINVAL;
+            last=u32(h+6);eos=1;
+        }
+        start+=page;seq++;
+    }
+    if(!eos || !last)return -EINVAL;
+    *frames=last;return 0;
+}
+static int hydra(const struct src *src,const uint8_t *pdta,struct layout *l,struct sf_info *info)
 {
     const uint8_t *t[9];unsigned n[9];
     for(unsigned i=0;i<9;i++){t[i]=pdta+l->table_at[i];n[i]=l->table_len[i]/widths[i];}
@@ -126,20 +164,35 @@ static int hydra(const uint8_t *pdta,const struct layout *l,struct sf_info *info
         if(regions>SF_MAX_REGIONS){expansion_error=-EFBIG;break;}
     }
     free(samples);if(expansion_error)return expansion_error;
+    uint64_t expanded=0;
     for(unsigned i=0;i+1<n[8];i++) {
         const uint8_t *s=t[8]+i*46;uint32_t start=u32(s+20),end=u32(s+24),lo=u32(s+28),hi=u32(s+32),rate=u32(s+36);
         unsigned type=u16(s+44);
         /* ROM samples (bit 15) need a sound ROM that does not exist here;
          * a zero rate is illegal and the borrowed bank cannot be patched. */
-        if(start>=end || end>l->samples || lo>l->samples || hi>l->samples || !rate ||
-           (type!=1 && type!=2 && type!=4 && type!=8) || (type!=1 && u16(s+42)+1u>=n[8]))return -EINVAL;
+        unsigned base=type&~0x10u;
+        if(!rate || (base!=1 && base!=2 && base!=4 && base!=8) ||
+           (base!=1 && u16(s+42)+1u>=n[8]) || start>=end)return -EINVAL;
+        if(type&0x10u) {
+            uint32_t frames;
+            if(l->version!=3 || end>l->smpl_bytes ||
+               ogg_info(src,l->smpl_at+start,l->smpl_at+end,rate,&frames) ||
+               lo>hi || hi>frames)return -EINVAL;
+            expanded+=(uint64_t)frames+46;
+        }else {
+            if(end>l->samples || lo>l->samples || hi>l->samples)return -EINVAL;
+            if(l->version==3 && (lo<start || lo>hi || hi>end))return -EINVAL;
+            expanded+=(uint64_t)(end-start)+46;
+        }
+        if(expanded>SF_MAX_BYTES/2)return -EFBIG;
     }
+    if(l->version==3)l->expanded=(uint32_t)expanded;
     info->presets=n[0]-1;info->regions=(uint32_t)regions;
     return 0;
 }
 static int admit(struct sf_info *info,uint64_t available)
 {
-    info->need=(uint64_t)info->bytes+(uint64_t)info->regions*SF_REGION_BYTES+(uint64_t)info->presets*SF_PRESET_BYTES+SF_HEADROOM;
+    info->need+=(uint64_t)info->bytes+(uint64_t)info->regions*SF_REGION_BYTES+(uint64_t)info->presets*SF_PRESET_BYTES+SF_HEADROOM;
     return available<info->need ? -ENOMEM : 0;
 }
 static int check(const struct src *s,const uint8_t *pdta_mem,uint64_t available,struct sf_info *out)
@@ -152,7 +205,12 @@ static int check(const struct src *s,const uint8_t *pdta_mem,uint64_t available,
         if((e=src_read(s,l.pdta_at,copy,l.pdta_len))){free(copy);return e;}
         pdta=copy;
     }else pdta+=l.pdta_at;
-    e=hydra(pdta,&l,&info);free(copy);
+    e=hydra(s,pdta,&l,&info);free(copy);
+    if(!e && l.version==3) {
+        uint64_t expanded=s->size-l.smpl_bytes-(l.smpl_bytes&1u)+(uint64_t)l.expanded*2;
+        if(expanded>SF_MAX_BYTES)return -EFBIG;
+        info.need=expanded+l.pdta_len; /* peak: normalized bank plus TSF's hydra copy */
+    }
     if(!e)e=admit(&info,available);
     if(!e && out)*out=info;
     return e;
@@ -190,14 +248,56 @@ int sf_read(const char *path,uint64_t available,void **out,struct sf_info *info)
     if(e)free(p);else *out=p;
     return e;
 }
-static int is_sf(const char *s) { size_t n=strlen(s);return n>4 && !strcasecmp(s+n-4,".sf2"); }
+static void put32(uint8_t *p,uint32_t n)
+{p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8);p[2]=(uint8_t)(n>>16);p[3]=(uint8_t)(n>>24);}
+int sf_expand(const void *data,size_t size,void **out,unsigned *bytes,
+              int (*decode)(const uint8_t *,unsigned,unsigned,int16_t *,unsigned))
+{
+    if(!out || !bytes || !decode)return -EINVAL;
+    *out=NULL;*bytes=0;
+    struct sf_info info;int e=sf_validate(data,size,UINT64_MAX,&info);if(e)return e;
+    struct src src={data,-1,size};struct layout l={0};
+    if((e=walk(&src,&l,&info)))return e;
+    if(l.version==2)return 0;
+    if((e=hydra(&src,(const uint8_t *)data+l.pdta_at,&l,&info)))return e;
+    uint32_t pcm=l.expanded*2,oldtail=l.smpl_at+l.smpl_bytes+(l.smpl_bytes&1u);
+    uint32_t newtail=l.smpl_at+pcm,total=newtail+(uint32_t)size-oldtail;
+    if(total>SF_MAX_BYTES)return -EFBIG;
+    uint8_t *next=calloc(1,total);if(!next)return -ENOMEM;
+    memcpy(next,data,l.smpl_at);memcpy(next+newtail,(const uint8_t *)data+oldtail,size-oldtail);
+    put32(next+4,total-8);next[l.ifil_at]=2;next[l.ifil_at+1]=0;
+    put32(next+l.sdta_at+4,u32(next+l.sdta_at+4)-l.smpl_bytes-(l.smpl_bytes&1u)+pcm);
+    put32(next+l.smpl_at-4,pcm);
+    uint8_t *sh=next+newtail+(l.pdta_at-oldtail)+l.table_at[8];
+    unsigned count=l.table_len[8]/46,at=0;
+    for(unsigned i=0;i+1<count;i++) {
+        uint8_t *s=sh+i*46;uint32_t start=u32(s+20),end=u32(s+24),lo=u32(s+28),hi=u32(s+32),frames;
+        unsigned type=u16(s+44);
+        if(type&0x10) {
+            e=ogg_info(&src,l.smpl_at+start,l.smpl_at+end,u32(s+36),&frames);
+            if(!e)e=decode((const uint8_t *)data+l.smpl_at+start,end-start,u32(s+36),
+                            (int16_t *)(void *)(next+l.smpl_at)+at,frames);
+        }else {
+            frames=end-start;
+            if(lo<start || hi>end)e=-EINVAL;
+            else {memcpy(next+l.smpl_at+at*2,(const uint8_t *)data+l.smpl_at+start*2,frames*2);lo-=start;hi-=start;}
+        }
+        if(e){free(next);return e;}
+        put32(s+20,at);put32(s+24,at+frames);put32(s+28,at+lo);put32(s+32,at+hi);
+        s[44]=(uint8_t)(type&~0x10u);at+=frames+46;
+    }
+    memset(sh+(count-1)*46,0,46);memcpy(sh+(count-1)*46,"EOS",3);
+    *out=next;*bytes=total;return 0;
+}
+static int is_sf(const char *s)
+{size_t n=strlen(s);return n>4 && (!strcasecmp(s+n-4,".sf2") || !strcasecmp(s+n-4,".sf3"));}
 static int child(const char *dir,const char *path)
 { size_t n=dir ? strlen(dir) : 0;return n && !strncmp(dir,path,n) && path[n]=='/' && path[n+1] && !strchr(path+n+1,'/') && !strstr(path+n+1,".."); }
 int sf_builtin(const struct sf_store *s,const char *path)
 {
     if(!child(s->system_dir,path))return 0;
     const char *leaf=strrchr(path,'/')+1;
-    return !strcasecmp(leaf,"FluidR3_GM.sf2") || !strcasecmp(leaf,"FluidR3_Ciuki.sf2");
+    return !strcasecmp(leaf,"FluidR3_GM.sf3") || !strcasecmp(leaf,"FluidR3_GM.sf2") || !strcasecmp(leaf,"FluidR3_Ciuki.sf2");
 }
 void sf_session_store(struct sf_store *s,char user[200],char settings[260],int admin)
 {
@@ -224,6 +324,8 @@ int sf_catalog(const struct sf_store *s,struct sf_entry *out,unsigned capacity)
             if(snprintf(next.path,sizeof(next.path),"%s/%s",dirs[d],entry->d_name)>=(int)sizeof(next.path))continue;
             next.builtin=where[d]==SF_SYSTEM && sf_builtin(s,next.path);
             if(sf_probe(next.path,UINT64_MAX,&next.info))continue;
+            if(next.builtin && !strcasecmp(entry->d_name,"FluidR3_GM.sf3"))
+                snprintf(next.info.name,sizeof(next.info.name),"FluidR3_GM.sf3");
             if(!next.info.name[0]) {
                 size_t n=strlen(entry->d_name)-4;if(n>=sizeof(next.info.name))n=sizeof(next.info.name)-1;
                 memcpy(next.info.name,entry->d_name,n);next.info.name[n]=0;

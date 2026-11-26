@@ -1,0 +1,27 @@
+--- a/drivers/char/agp/intel-gtt.c
++++ b/drivers/char/agp/intel-gtt.c
+@@ -550,12 +550,24 @@
+ 
+ static void intel_gtt_teardown_scratch_page(void)
+ {
++	/*
++	 * CiukiOS: intel_private outlives a probe (the module's static state)
++	 * and intel_gmch_remove leaves scratch_page set after freeing it, so a
++	 * later probe whose intel_gtt_setup_scratch_page fails tears the freed
++	 * page down again through intel_gtt_cleanup (and a first probe whose
++	 * allocation fails tears down a NULL page). The port binds and unbinds
++	 * the module at every 3D hand-over; only a page this probe holds is
++	 * torn down, once.
++	 */
++	if (!intel_private.scratch_page)
++		return;
+ 	set_pages_wb(intel_private.scratch_page, 1);
+ 	if (intel_private.needs_dmar)
+ 		dma_unmap_page(&intel_private.pcidev->dev,
+ 			       intel_private.scratch_page_dma, PAGE_SIZE,
+ 			       DMA_BIDIRECTIONAL);
+ 	__free_page(intel_private.scratch_page);
++	intel_private.scratch_page = NULL;
+ }
+ 
+ static void intel_gtt_cleanup(void)

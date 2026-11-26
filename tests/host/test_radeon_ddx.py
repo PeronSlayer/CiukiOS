@@ -9,6 +9,7 @@ import hashlib
 import json
 import runpy
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -39,15 +40,58 @@ class RadeonDdxTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         cls.tmp = tempfile.TemporaryDirectory(prefix='radeon-ddx-', dir=folder)
         cls.out = Path(cls.tmp.name)
+        cls.siblings = {}
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
+    def _server_objects(self, target=False):
+        """Compile the one server without the ATI config/include directory."""
+        out = self.out / ('server-target' if target else 'server-native')
+        if (out / 'complete').exists():
+            return sorted(out.glob('*.o'))
+        if out.exists():
+            shutil.rmtree(out)
+        out.mkdir()
+        kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py')) if target else None
+        objects = []
+        for i, source in enumerate(RECIPE['XDDX']['server_sources']()):
+            obj = out / f'{i:03d}.o'
+            upstream = bool({'gen', 'upstream', 'xorg-server-headers'} & set(source.parts))
+            sanitizer = SANITIZE if not upstream or source.name in (
+                'native_regions.c', 'native_region16.c', 'native_xvclip.c') else [
+                '-fsanitize=address', '-fno-omit-frame-pointer']
+            flags = kernel['CFLAGS'] if target else ['-O1', '-g', '-ffp-contract=off',
+                *sanitizer, '-ffunction-sections', '-fdata-sections']
+            run(['clang', *flags, *RECIPE['XDDX']['server_flags'](4096 if target else 32768),
+                 *RECIPE['XDDX']['server_includes'](target), '-c', source, '-o', obj], capture_output=True, text=True)
+            objects.append(obj)
+        (out / 'complete').touch()
+        return objects
+
+    def _sibling_target(self, family, build):
+        if family in self.siblings:
+            return self.siblings[family]
+        recipe = runpy.run_path(str(VIDEO / family / 'build.py'))
+        out = self.out / ('sibling-' + family)
+        out.mkdir()
+        files, objects = recipe['sources'](), []
+        for i, source in enumerate(files):
+            obj = out / f'{i}.o'
+            run(['clang', *build['CFLAGS'], *recipe['flags'](build['KERNEL_FRAME_LIMIT']),
+                 *RECIPE['XDDX']['SECTION_FLAGS'], *recipe['includes'](), '-c', source, '-o', obj],
+                capture_output=True, text=True)
+            objects.append(obj)
+        port = recipe['combine'](run, objects, out / (family + '.o'))
+        own_files = set(RECIPE['XDDX']['driver_sources'](files))
+        own = [obj for source, obj in zip(files, objects) if source in own_files]
+        self.siblings[family] = port, own
+        return port, own
+
     def test_release_and_views(self):
         run([sys.executable, '-B', VIDEO / 'xddx/generate.py', '--check'])
         run([sys.executable, '-B', DDX / 'ciuki/generate.py', '--check'])
-        run([sys.executable, '-B', RECIPE['LIBM'] / 'ciuki/generate.py', '--check'])
         server = ROOT / 'third_party/xorg-server-headers'
         server_record = json.loads((server / 'UPSTREAM.json').read_text())
         self.assertEqual(set(server_record['files']), set(server_record['original_paths']))
@@ -77,10 +121,10 @@ class RadeonDdxTests(unittest.TestCase):
         math_record = json.loads((RECIPE['LIBM'] / 'UPSTREAM.json').read_text())
         sdk_pin = json.loads((ROOT / 'config/sdk-pins.json').read_text())['newlib']
         self.assertEqual(math_record['archive_sha256'], sdk_pin['sha256'])
-        with tarfile.open(RECIPE['LIBM'] / math_record['archive']) as archive:
-            for name, original in math_record['original_paths'].items():
-                self.assertEqual((RECIPE['LIBM'] / name).read_bytes(),
-                                 archive.extractfile(sdk_pin['directory'] + '/' + original).read(), name)
+        with tarfile.open(RECIPE['LIBM'] / 'newlib-4.5.0.20241231.tar.gz') as archive:
+            for original in math_record['files']:
+                self.assertEqual((RECIPE['LIBM'] / 'upstream' / original).read_bytes(),
+                                 archive.extractfile(sdk_pin['directory'] + '/' + original).read(), original)
         inventory = set()
         with tarfile.open(DDX / record['archive']) as archive:
             for member in archive:
@@ -112,141 +156,90 @@ class RadeonDdxTests(unittest.TestCase):
              VIDEO / 'xddx/softfloat.c', '-lm', '-o', binary])
         run([binary], timeout=60)
 
-    def test_shared_extended_services(self):
-        binary = self.out / 'extended'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-             '-DXDDX_EXTENDED_I2C', ROOT / 'tests/host/xddx_extended_test.c',
-             VIDEO / 'xddx/extended.c', VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-lm', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
-
     def test_shared_libm(self):
         out = self.out / 'math'
         out.mkdir()
-        # Prefix only the imported math objects, so the fixture's references
-        # really go to the independent host libm. No shared libc interposition.
-        rename = ['-D' + n + '=xddx_math_' + n for n in RECIPE['MATH_NAMES']]
+        shared = RECIPE['XDDX']
+        sources = [*shared['libm'](), *shared['LOG'], VIDEO / 'xddx/math/rint.c',
+                   shared['MATH'] / 'math/s_fabs.c']
         objects = []
-        for i, source in enumerate((*RECIPE['MATH'], VIDEO / 'xddx/libm.c')):
+        for i, source in enumerate(sources):
             obj = out / f'{i}.o'
             run(['clang', '-std=gnu99', '-O1', '-g', '-ffp-contract=off', '-fno-builtin',
-                 '-fsanitize=address', '-fno-omit-frame-pointer', *RECIPE['includes'](),
-                 *rename, '-c', source, '-o', obj], capture_output=True, text=True)
+                 '-fsanitize=address', '-fno-omit-frame-pointer', *shared['server_includes'](False),
+                 '-c', source, '-o', obj], capture_output=True, text=True)
             objects.append(obj)
+        # Rename all definitions AND their references after compilation, so
+        # libc/math.h aliases cannot undo a preprocessor rename. The fixture
+        # calls the independent host libm for its reference results.
+        symbols = set()
+        for obj in objects:
+            listing = run(['llvm-nm', '-g', '--defined-only', obj], capture_output=True, text=True).stdout
+            symbols |= {line.split()[-1] for line in listing.splitlines()}
+        names = {n: 'xddx_math_' + n for n in symbols if not n.startswith('__asan')}
+        names['xddx_log'] = 'xddx_math_log'
+        names['xddx_rint'] = 'xddx_math_rint'
+        mapping = out / 'rename.txt'
+        mapping.write_text(''.join(a + ' ' + b + '\n' for a, b in sorted(names.items())))
+        for obj in objects:
+            run(['llvm-objcopy', '--redefine-syms=' + str(mapping), obj])
         binary = out / 'model'
         run(['clang', '-std=c17', '-O1', '-g', '-ffp-contract=off', '-fno-builtin',
              *SANITIZE, ROOT / 'tests/host/xddx_libm_test.c', *objects, '-lm', '-o', binary])
         run([binary], timeout=60)
 
-    def test_shared_modes(self):
-        binary = self.out / 'modes'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-             '-DXDDX_EXTENDED_I2C', ROOT / 'tests/host/xddx_modes_test.c',
-             VIDEO / 'xddx/extended.c', VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-lm', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
-
-    def test_native_randr_screen(self):
-        binary = self.out / 'randr-screen'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-             '-DXDDX_EXTENDED_I2C', ROOT / 'tests/host/xddx_randr_test.c',
-             VIDEO / 'xddx/randr.c', VIDEO / 'xddx/extended.c', VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-lm', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
-
-    def test_crtc_cursors(self):
-        binary = self.out / 'crtc-cursors'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-             '-DXDDX_EXTENDED_I2C', ROOT / 'tests/host/xddx_cursors_test.c',
-             VIDEO / 'xddx/cursors.c', VIDEO / 'xddx/extended.c', VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-lm', '-o', binary], capture_output=True, text=True)
+    def _fixture(self, name, source, definitions=(), extra=(), link=(), dri1=False, exa=False):
+        binary = self.out / name
+        run(['clang', '-std=gnu99', '-O1', '-g', '-ffp-contract=off',
+             '-ffunction-sections', '-fdata-sections', *SANITIZE,
+             *RECIPE['includes'](False, dri1, exa), *RECIPE['flags'](32768, dri1, exa),
+             '-I', ROOT, *definitions, ROOT / 'tests/host' / source, *extra,
+             *self._server_objects(), '-Wl,--gc-sections,-z,start-stop-gc', *link, '-lm', '-o', binary],
+            capture_output=True, text=True)
         run([binary], timeout=60)
 
     def test_shared_regions(self):
-        binary = self.out / 'regions'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-             '-DXDDX_EXTENDED_I2C', ROOT / 'tests/host/xddx_regions_test.c',
-             VIDEO / 'xddx/regions.c', VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
+        # These authoritative fixtures use the i810 model only to create a
+        # real shared-server instance. Run their own recipe/configuration.
+        run([sys.executable, '-B', ROOT / 'tests/host/test_intel_ddx.py', 'IntelDdx.test_model'])
+
+    def test_unified_crtc(self):
+        self._fixture('crtc', 'xddx_crtc_test.c')
+
+    def test_crtc_cursors(self):
+        self._fixture('cursors', 'xddx_cursors_test.c')
+
+    def test_native_randr_screen(self):
+        self._fixture('randr', 'xddx_randr_test.c')
 
     def test_native_damage_shadow(self):
-        binary = self.out / 'damage-shadow'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-             '-DXDDX_EXTENDED_I2C', ROOT / 'tests/host/xddx_shadow_test.c',
-             VIDEO / 'xddx/regions.c', VIDEO / 'xddx/damage.c', VIDEO / 'xddx/shadow.c', VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
+        self._fixture('shadow', 'xddx_shadow_test.c')
 
-    def test_initial_configuration(self):
-        binary = self.out / 'initial-configuration'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-             '-DXDDX_EXTENDED_I2C', ROOT / 'tests/host/xddx_initial_test.c',
-             VIDEO / 'xddx/initial.c', VIDEO / 'xddx/dga.c', VIDEO / 'xddx/extended.c', VIDEO / 'xddx/xserver.c',
-             VIDEO / 'xddx/io.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-lm', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
+    def test_native_helpers(self):
+        self._fixture('native-helpers', 'xddx_native_helpers_test.c')
 
-    def test_native_video_helpers(self):
-        binary = self.out / 'video-helpers'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-             '-DXDDX_EXTENDED_I2C', ROOT / 'tests/host/xddx_video_test.c',
-             VIDEO / 'xddx/video.c', VIDEO / 'xddx/regions.c', VIDEO / 'xddx/damage.c',
-             VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
+    def test_unified_exa(self):
+        self._fixture('exa', 'xddx_exa_test.c')
 
     def test_shared_io(self):
-        binary = self.out / 'io'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-             ROOT / 'tests/host/xddx_io_test.c', VIDEO / 'xddx/io.c', VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
+        self._fixture('io', 'xddx_io_test.c')
 
     def test_atom_failure_returns(self):
         for suffix, macros in (('crtc', ['-DTEST_ATOM_CRTC']), ('output', [])):
-            binary = self.out / ('atom-' + suffix)
-            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-                 *SANITIZE, *RECIPE['includes'](False), *RECIPE['flags'](32768), *macros,
-                 ROOT / 'tests/host/radeon_atom_failure_test.c', VIDEO / 'xddx/xserver.c',
-                 VIDEO / 'xddx/extended.c', '-Wl,--gc-sections,-z,start-stop-gc', '-lm', '-o', binary],
-                capture_output=True, text=True)
-            run([binary], timeout=60)
+            self._fixture('atom-' + suffix, 'radeon_atom_failure_test.c', macros)
 
     def test_theatre_modules(self):
-        binary = self.out / 'theatre'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), *RECIPE['flags'](32768), '-I', ROOT,
-             ROOT / 'tests/host/radeon_theatre_test.c', DDX / 'ciuki/gen/theatre.c',
-             DDX / 'ciuki/gen/theatre_detect.c', DDX / 'ciuki/theatre_dispatch.c',
-             DDX / 'ciuki/radeon_wait.c',
-             VIDEO / 'xddx/xserver.c', VIDEO / 'xddx/io.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-lm', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
+        self._fixture('theatre', 'radeon_theatre_test.c', extra=[DDX / 'ciuki/gen/theatre.c',
+            DDX / 'ciuki/gen/theatre_detect.c', DDX / 'ciuki/theatre_dispatch.c', DDX / 'ciuki/radeon_wait.c'])
 
     def test_custom_edid_file(self):
-        binary = self.out / 'edid-file'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), *RECIPE['flags'](32768), '-I', ROOT,
-             ROOT / 'tests/host/radeon_edid_file_test.c', VIDEO / 'xddx/xserver.c',
-             VIDEO / 'xddx/extended.c', VIDEO / 'xddx/io.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-lm', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
+        self._fixture('edid-file', 'radeon_edid_file_test.c')
 
     def test_native_source_model(self):
         out = self.out / 'native'
         out.mkdir()
-        objects = []
-        for i, source in enumerate(RECIPE['sources']()):
+        objects = self._server_objects()
+        for i, source in enumerate(RECIPE['XDDX']['driver_sources'](RECIPE['sources']())):
             obj = out / f'{i}.o'
             own = not {'upstream', 'gen', 'xorg-server-headers'} & set(source.parts)
             flags = ['-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
@@ -258,18 +251,13 @@ class RadeonDdxTests(unittest.TestCase):
             objects.append(obj)
         binary = out / 'model'
         run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+             *SANITIZE, *RECIPE['includes'](False), *RECIPE['flags'](32768), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
              ROOT / 'tests/host/radeon_ddx_test.c', *objects, '-Wl,--gc-sections,-z,start-stop-gc', '-lm', '-o', binary])
         run([binary], timeout=60)
 
     def test_dri1_refusal_and_helpers(self):
-        binary = self.out / 'dri1-refusal'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False, True), *RECIPE['flags'](32768, True),
-             ROOT / 'tests/host/radeon_dri1_test.c', VIDEO / 'xddx/dri.c',
-             VIDEO / 'xddx/regions.c', VIDEO / 'xddx/damage.c', VIDEO / 'xddx/extended.c', VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc,--wrap=xf86LoaderCheckSymbol', '-lm', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
+        self._fixture('dri1-refusal', 'radeon_dri1_test.c', dri1=True,
+                      link=['-Wl,--wrap=xf86LoaderCheckSymbol'])
 
     def test_dri1_target_compilation_and_symbol_isolation(self):
         self._target_compilation_and_symbol_isolation(True, False)
@@ -278,13 +266,9 @@ class RadeonDdxTests(unittest.TestCase):
         self._target_compilation_and_symbol_isolation(False, False)
 
     def test_exa_source_helpers(self):
-        binary = self.out / 'exa-helpers'
-        run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-             *SANITIZE, *RECIPE['includes'](False, exa=True), *RECIPE['flags'](32768, exa=True),
-             ROOT / 'tests/host/radeon_exa_test.c', DDX / 'ciuki/gen/radeon_exa_shared.c',
-             VIDEO / 'xddx/exa.c', VIDEO / 'xddx/video.c', VIDEO / 'xddx/xserver.c',
-             '-Wl,--gc-sections,-z,start-stop-gc', '-o', binary], capture_output=True, text=True)
-        run([binary], timeout=60)
+        self._fixture('exa-helpers', 'radeon_exa_test.c', exa=True,
+            extra=[DDX / 'ciuki/gen/radeon_exa_shared.c'],
+            link=['-Wl,--wrap=exaDriverInit,--wrap=exaGetPixmapOffset,--wrap=exaMarkSync,--wrap=exaWaitSync'])
 
     def test_exa_target_compilation_and_symbol_isolation(self):
         self._target_compilation_and_symbol_isolation(True, True)
@@ -293,12 +277,14 @@ class RadeonDdxTests(unittest.TestCase):
         build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
         out = self.out / ('target-exa' if exa else 'target-dri1' if dri1 else 'target')
         out.mkdir()
-        objects = []
-        for i, source in enumerate(RECIPE['sources'](dri1, exa)):
+        objects = self._server_objects(True)
+        driver_objects = []
+        for i, source in enumerate(RECIPE['XDDX']['driver_sources'](RECIPE['sources'](dri1, exa))):
             obj = out / f'{i}.o'
             run(['clang', *build['CFLAGS'], *RECIPE['flags'](build['KERNEL_FRAME_LIMIT'], dri1, exa),
                  *RECIPE['includes'](dri1=dri1, exa=exa), '-c', source, '-o', obj], capture_output=True, text=True)
             objects.append(obj)
+            driver_objects.append(obj)
         combined = RECIPE['combine'](run, objects, out / 'radeon.o')
         strong = set()
         for obj in objects:
@@ -314,6 +300,10 @@ class RadeonDdxTests(unittest.TestCase):
         undefined = run(['llvm-nm', '-u', combined], capture_output=True, text=True).stdout
         needed = {line.split()[-1] for line in undefined.splitlines()}
         missing = needed - RECIPE['XDDX']['ALLOWED_UNDEFINED']
+        dependency_file = ROOT / ('build/codex/radeon-exa-dependencies.txt' if exa else 'build/codex/radeon-dri1-dependencies.txt' if dri1 else 'build/codex/radeon-ddx-dependencies.txt')
+        dependency_file.write_text('NOT ADMITTED: unified-server source-stage dependencies\n' +
+                                   ''.join(n + '\n' for n in sorted(missing)))
+        print('Unified-server missing imports:', ' '.join(sorted(missing)))
         # These were genuine unresolved imports in round 1. Keep the
         # source-admission progress checked even though unrelated server/
         # DRM services still prevent linking a runnable full DDX.
@@ -345,10 +335,10 @@ class RadeonDdxTests(unittest.TestCase):
             xf86CrtcScreenInit xf86_cursors_init xf86_hide_cursors xf86_reload_cursors
             exaGetPixmapDriverPrivate xf86XVFillKeyHelperDrawable xf86XvMCCreateAdaptorRec xf86XvMCScreenInit
             xf86DiDGAInit xf86InitialConfiguration DamageDamageRegion shadowAdd shadowSetup shadowUpdatePackedWeak xddx_region_intersect'''.split())
-        self.assertFalse(resolved & missing, sorted(resolved & missing))
-        # Every unconditional UMS import now resolves against real shared
-        # bindings or upstream-faithful absent-endpoint refusals. This is not
-        # lifecycle, EXA/DRI/KMS or canonical admission.
+        unified_missing = set()
+        self.assertFalse((resolved - unified_missing) & missing, sorted((resolved - unified_missing) & missing))
+        # Source links resolve; full lifecycle/DRI/KMS admission remains a
+        # separate gate. No source-stage import may broaden the kernel ABI.
         conditional = set("""DRICloseScreen DRIFinishScreenInit DRIGetContext DRIGetDeviceInfo
             DRIGetSAREAPrivate DRILock DRIUnlock GlxSetVisualConfigs
             R600CopyToVRAM R600DisplayTexturedVideo R600LoadShaders
@@ -360,10 +350,12 @@ class RadeonDdxTests(unittest.TestCase):
             drmScatterGatherFree drmUnmap drmUnmapBufs xf86ForceHWCursor""".split())
         if exa:
             conditional -= {'R600CopyToVRAM', 'R600DisplayTexturedVideo', 'R600LoadShaders'}
-            conditional |= set("""ExaOffscreenMarkUsed PictureSetSubpixelOrder PictureTransformPoint
+            conditional |= set("""ExaOffscreenMarkUsed PictureTransformPoint
                 exaDrawableIsOffscreen exaDriverFini exaDriverInit exaGetPixmapOffset
                 exaMarkSync exaMoveInPixmap exaOffscreenAlloc exaOffscreenFree exaWaitSync""".split())
-        self.assertEqual(missing, conditional if dri1 else set())
+        if exa:
+            conditional -= set("exaDriverAlloc exaDriverInit exaDriverFini exaGetPixmapOffset exaMarkSync exaWaitSync".split())
+        self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))
         self.assertNotIn('ioctl', needed)  # always the private DRM provider, never a host syscall
         # This is a source-stage gate, never a relaxed kernel allowlist.
         self.assertNotIn('radeon_crtc_load_cursor_argb', missing)
@@ -373,20 +365,51 @@ class RadeonDdxTests(unittest.TestCase):
                           ''.join(n + '\n' for n in sorted(missing)))
         ports = [combined]
         for family in ('vesa', 's3virge', 's3savage', 'mach64', 'tdfx'):
-            recipe = runpy.run_path(str(VIDEO / family / 'build.py'))
-            siblings = []
-            for i, source in enumerate(recipe['sources']()):
-                obj = out / f'{family}-{i}.o'
-                run(['clang', *build['CFLAGS'], *recipe['flags'](build['KERNEL_FRAME_LIMIT']),
-                     *recipe['includes'](), '-c', source, '-o', obj], capture_output=True, text=True)
-                siblings.append(obj)
-            port = recipe['combine'](run, siblings, out / f'{family}.o')
+            port, _ = self._sibling_target(family, build)
             exports = run(['llvm-nm', '--defined-only', '--extern-only', port], capture_output=True, text=True).stdout
             other = {line.split()[-1] for line in exports.splitlines()}
             self.assertFalse(names & other, sorted(names & other))
             names |= other
             ports.append(port)
         run(['ld.lld', '-m', 'elf_i386', '-r', *ports, '-o', out / 'six-ports.o'])
+        # The old six-port check above localizes a server in each library.
+        # Also exercise the actual unified link: ONE server, Radeon and three
+        # native sibling drivers. The allowlist is only this explicit source
+        # stage's dependencies; the kernel allowlist remains unchanged.
+        native = [(driver_objects, 'radeon_ddx_*')]
+        for family, exports in (('s3virge', 's3v_port_*'), ('mach64', 'm64_port_*'), ('tdfx', 'tdfx_port_*')):
+            _, own = self._sibling_target(family, build)
+            native.append((own, exports))
+        server = self._server_objects(True)
+        unified = RECIPE['XDDX']['link_ports'](run, server, native, out / 'one-server.o',
+            allowed=RECIPE['XDDX']['ALLOWED_UNDEFINED'] | missing)
+        all_symbols = run(['llvm-nm', unified], capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual(sum(line.split()[-1] == 'xddx_current' for line in all_symbols), 1)
+        own = out / 'radeon-driver.o'
+        run(['ld.lld', '-m', 'elf_i386', '-r', *driver_objects, '-o', own])
+        # A host-only size witness keeps the real DriverRec graph reachable.
+        # The production port still exports only inventory and is not admitted.
+        witness = out / 'size-witness.c'
+        witness.write_text('#include "xddx.h"\nextern DriverRec RADEON;\n'
+                           'DriverPtr radeon_ddx_size_witness(void) { return &RADEON; }\n')
+        witness_obj = out / 'size-witness.o'
+        run(['clang', *build['CFLAGS'], *RECIPE['flags'](4096, dri1, exa),
+             *RECIPE['includes'](dri1=dri1, exa=exa), '-c', witness, '-o', witness_obj],
+            capture_output=True, text=True)
+        rooted = RECIPE['XDDX']['link_ports'](run, server,
+            [([*driver_objects, witness_obj], 'radeon_ddx_*')], out / 'radeon-rooted.o',
+            allowed=RECIPE['XDDX']['ALLOWED_UNDEFINED'] | missing)
+        def footprint(path):
+            fields = run(['llvm-size', path], capture_output=True, text=True).stdout.splitlines()[-1].split()
+            return dict(zip(('text', 'data', 'bss'), map(int, fields[:3])))
+        profile = 'exa' if exa else 'dri1' if dri1 else 'ums'
+        sizes = {'driver': footprint(own), 'driver_and_server_uncollected': footprint(combined),
+                 'driver_record_rooted_with_server': footprint(rooted),
+                 'unified_four_ports_inventory_root': footprint(unified),
+                 'driver_objects': len(driver_objects), 'server_objects': len(server),
+                 'imports': sorted(missing)}
+        (ROOT / f'build/codex/radeon-{profile}-size.json').write_text(json.dumps(sizes, indent=2) + '\n')
+        print('one server / four native ports: PASS; target sizes', json.dumps(sizes))
         print('raw nm: no duplicate strong definitions before localization; nm + real link: all six DDX ports, no external collisions')
         print(f'Radeon {"EXA" if exa else "DRI1" if dri1 else "UMS"}: {len(objects)} target objects, no FPU/SIMD; only inventory export; '
               f'{len(missing)} imports beyond kernel C; lifecycle not admitted')

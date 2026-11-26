@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'build/host/agpgart'
 LINUX = ROOT / 'third_party/linux-agpgart'
 # Upstream files carrying a documented CiukiOS hunk (docs/validation/fx-agpport.md).
-MODIFIED = {'drivers/char/agp/nvidia-agp.c'}
+MODIFIED = {'drivers/char/agp/nvidia-agp.c', 'drivers/char/agp/intel-gtt.c'}   # fx-legacydrm round 6: i81x S1/S2
 
 
 def kernel_cflags():

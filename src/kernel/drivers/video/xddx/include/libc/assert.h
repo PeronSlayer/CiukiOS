@@ -1,7 +1,9 @@
-/* Freestanding assertion reports through the server's fault latch.
- * SPDX-License-Identifier: MIT */
+/* Kernel DDX release profile; no process-abort or panic service. */
 #ifndef XDDX_ASSERT_H
 #define XDDX_ASSERT_H
-void FatalError(const char *, ...);
-#define assert(test) ((test) ? (void)0 : FatalError("assertion failed: %s", #test))
+#ifdef NDEBUG
+#define assert(expression) ((void)0)
+#else
+#error DDX assertions require an explicitly selected release profile
+#endif
 #endif

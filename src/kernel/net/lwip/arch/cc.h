@@ -34,6 +34,9 @@ int ciuki_lwip_strcmp(const char *, const char *);
 #define LWIP_PLATFORM_DIAG(x) ((void)0)
 #define LWIP_PLATFORM_ASSERT(message) ciuki_lwip_assert_fail(message)
 void ciuki_dns_servers_changed(void);
+/* fx-resolvqual (patch 0016): the outcome of a failed DNS lookup for the
+ * callbacks that follow (sockets.c); weak for harnesses without sockets.c. */
+void ciuki_dns_found_status(unsigned) __attribute__((weak));
 void ciuki_lwip_assert_fail(const char *);
 void ciuki_lwip_assert_core(void);
 void ciuki_lwip_mark_core(void);
@@ -49,6 +52,9 @@ struct pbuf;
 int ciuki_nbt_input(struct pbuf *, struct netif *) __attribute__((weak));
 struct ip4_addr;
 struct netif *ciuki_ip4_route(const struct ip4_addr *) __attribute__((weak));
+/* fx-pppqual round 2: the name a CiukiOS PPP server (Dial-Up Server, Direct
+ * Cable Connection host) sends in its CHAP/MS-CHAP Challenge (dialup.c). */
+const char *ciuki_ppp_our_name(const void *) __attribute__((weak));
 struct pbuf;
 void ciuki_stack_dhcp_begin(struct netif *);
 void ciuki_stack_dhcp_commit(struct netif *);

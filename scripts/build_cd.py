@@ -29,8 +29,9 @@ import shutil
 import struct
 import subprocess
 import sys
-import zipfile
 import zlib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_archive
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -232,12 +233,11 @@ def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True).stdout
 
 
-def source_tree_zip(config, output, epoch):
-    """Deterministic zip of the tracked files of the listed paths, as they are
+def source_tree_archive(config, output, epoch):
+    """Deterministic tar.xz of the tracked files of the listed paths, as they are
     in the working tree that built the binaries (sorted, fixed dates/modes)."""
     include = config["source_tree"]["include"]
     tracked = git("ls-files", "-z", "-s", "--", *include).split(b"\0")
-    date = datetime.datetime.fromtimestamp(max(epoch, 315532800), datetime.timezone.utc).timetuple()[:6]
     entries = []
     for line in tracked:
         if not line:
@@ -248,13 +248,8 @@ def source_tree_zip(config, output, epoch):
         require(mode in (b"100644", b"100755"), f"unsupported tracked mode {mode.decode()} for {path}")
         entries.append((path, mode == b"100755"))
     require(entries, "empty source tree")
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for path, executable in sorted(entries):
-            info = zipfile.ZipInfo("ciukios/" + path, date_time=date)
-            info.create_system = 3
-            info.external_attr = (0o100755 if executable else 0o100644) << 16
-            info.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(info, (ROOT / path).read_bytes(), compresslevel=9)
+    source_archive.write(output, (("ciukios/" + path, (ROOT / path).read_bytes(), executable)
+                                 for path, executable in sorted(entries)), epoch)
     return len(entries)
 
 
@@ -273,7 +268,7 @@ def build_archives(config, required, directory, epoch, image_dir=None, manifest=
         spec = config["archives"][name]
         target = directory / name
         if spec["kind"] == "source-tree":
-            files = source_tree_zip(config, target, epoch)
+            files = source_tree_archive(config, target, epoch)
             records[name] = {"kind": "source-tree", "files": files}
         elif spec["kind"] == "pinned":
             source = ROOT / spec["file"]
@@ -853,7 +848,7 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
     head = git_head()
     source_matches = head == manifest["git_revision"]
     require(source_matches or allow_source_mismatch,
-            f"CIUKIOS.ZIP must hold the built revision {manifest['git_revision']}; the tree is at {head}")
+            f"CIUKIOS.TXZ must hold the built revision {manifest['git_revision']}; the tree is at {head}")
     payloads = manifest["payloads"]
     by_path = {p["path"]: p for p in payloads}
     native_layout = manifest.get("native_layout", {})

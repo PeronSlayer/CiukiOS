@@ -4,6 +4,7 @@
 #include "config.h"
 #include "generic_bus.h"
 #include "theatre_reg.h"
+#include "radeon_inventory.h"
 /* Include the real module to exercise its private firmware parser and wait. */
 #include "third_party/xf86-video-ati-6.14.6/ciuki/gen/theatre200.c"
 #include "theatre_detect.h"
@@ -97,6 +98,12 @@ int main(void)
 {
     struct xddx_services sv = {.alloc=allocate,.free=release,.delay_us=delay,.file_open=file_open,.file_read=file_read,.file_close=file_close};
     struct xddx p = {.sv=&sv}; xddx_current = &p;
+    static const struct xddx_driver descriptor = {.hooks = &ciuki_radeon_hooks};
+    static const struct xddx_driver other = {0};
+    p.driver = &descriptor;
+    assert(xf86LoadSubModule(NULL, "theatre200") && xf86LoadSubModule(NULL, "fi1236"));
+    p.driver = &other; assert(!xf86LoadSubModule(NULL, "theatre200") && !xf86LoadSubModule(NULL, "fi1236"));
+    p.driver = &descriptor;
     ScrnInfoRec scrn = {0}; GENERIC_BUS_Rec bus = {.pScrn=&scrn,.ioctl=bus_ioctl,.read=bus_read,.write=bus_write};
     wrong_bus=TRUE; assert(!DetectTheatre(&bus)); wrong_bus=FALSE;
     chip=0; assert(!DetectTheatre(&bus) && !live);

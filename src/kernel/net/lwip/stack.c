@@ -34,6 +34,10 @@ struct ethernet_port {
     uint32_t pending_wins[12];
     char pending_scope[64];
     char acquired_scope[64];
+    /* fx-resolvqual: DHCP option 15 (patch 0015), the DNS suffix of short
+     * names when no domain is configured (Windows 98 Resource Kit, "To set
+     * the DNS domain name"; KB 121005). */
+    char pending_domain[128], acquired_domain[128];
     bool released;
     int dhcp_error;
     uint64_t dhcp_retry;
@@ -104,6 +108,7 @@ void ciuki_stack_dhcp_begin(struct netif *n)
 {
     if(!n || n->name[0]!='e' || n->name[1]!='n' || !n->state)return;
     struct ethernet_port *p=n->state;p->pending_wins_count=0;p->pending_node=0;memset(p->pending_wins,0,sizeof(p->pending_wins));memset(p->pending_scope,0,64);
+    memset(p->pending_domain,0,sizeof(p->pending_domain));
 }
 void ciuki_stack_dhcp_commit(struct netif *n)
 {
@@ -111,7 +116,7 @@ void ciuki_stack_dhcp_commit(struct netif *n)
     struct ethernet_port *p=n->state;
     sys_prot_t f=sys_arch_protect();
     memcpy(p->acquired_wins,p->pending_wins,sizeof(p->pending_wins));p->acquired_wins_count=p->pending_wins_count;p->acquired_node=p->pending_node;
-    memcpy(p->acquired_scope,p->pending_scope,64);sys_arch_unprotect(f);
+    memcpy(p->acquired_scope,p->pending_scope,64);memcpy(p->acquired_domain,p->pending_domain,sizeof(p->acquired_domain));sys_arch_unprotect(f);
 }
 void ciuki_stack_dhcp_option(struct netif *n,unsigned type,unsigned option,unsigned bytes,const struct pbuf *packet,unsigned offset)
 {
@@ -128,6 +133,14 @@ void ciuki_stack_dhcp_option(struct netif *n,unsigned type,unsigned option,unsig
         char scope[64]={0};if(pbuf_copy_partial(packet,scope,(u16_t)bytes,(u16_t)offset)!=bytes)return;
         for(unsigned i=0;i<bytes;i++)if(!((scope[i]>='A' && scope[i]<='Z') || (scope[i]>='a' && scope[i]<='z') || (scope[i]>='0' && scope[i]<='9') || scope[i]=='-' || scope[i]=='.'))return;
         sys_prot_t f=sys_arch_protect();memcpy(p->pending_scope,scope,64);sys_arch_unprotect(f);
+    } else if(option==15 && bytes>0 && bytes<128) {
+        /* RFC 2132 3.17: an RFC 1035 name, optionally NUL-terminated or
+         * ending in the root dot; anything else is ignored. */
+        char domain[128]={0};if(pbuf_copy_partial(packet,domain,(u16_t)bytes,(u16_t)offset)!=bytes)return;
+        unsigned n=bytes;while(n && (!domain[n-1] || domain[n-1]=='.'))domain[--n]=0;
+        if(!n || domain[0]=='.')return;
+        for(unsigned i=0;i<n;i++)if(!((domain[i]>='A' && domain[i]<='Z') || (domain[i]>='a' && domain[i]<='z') || (domain[i]>='0' && domain[i]<='9') || domain[i]=='-' || (domain[i]=='.' && domain[i+1]!='.')))return;
+        sys_prot_t f=sys_arch_protect();memcpy(p->pending_domain,domain,sizeof(domain));sys_arch_unprotect(f);
     }
 }
 /* fx-bc-nw6: the DHCP-supplied NetBIOS settings of the first leased port:
@@ -502,11 +515,14 @@ int net_stack_config(unsigned index, unsigned operation, struct ciuki_net_contro
     err_t e = tcpip_callback_wait(config_core, &r);
     return e == ERR_OK ? r.error : -ENOMEM;
 }
+/* The configured domain, else the leased DHCP option 15 (fx-resolvqual). */
 void net_stack_search_domain(char out[128])
 {
     out[0] = 0; sys_prot_t f = sys_arch_protect();
     for (unsigned i = 0; i < 2; i++) if (ports[i].attached && ports[i].primary) {
-        memcpy(out, ports[i].config.domain, 128); break;
+        const struct ethernet_port *p = &ports[i];
+        bool leased = p->config.dhcp && p->address && !p->released;
+        memcpy(out, p->config.domain[0] || !leased ? p->config.domain : p->acquired_domain, 128); break;
     }
     sys_arch_unprotect(f);
 }

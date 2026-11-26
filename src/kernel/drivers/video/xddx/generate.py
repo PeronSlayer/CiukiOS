@@ -28,498 +28,356 @@ XSERVER = HEADERS
 INCLUDE = re.compile(r'(?m)^([ \t]*#[ \t]*include\b[^\n]*)$')
 
 SOURCES = {
-    'pixman-region.c': (ROOT / 'third_party/pixman/pixman-region.c', 'pixman-0.46.4/pixman/pixman-region.c'),
-    'shpacked.c': (HEADERS / 'src/shpacked.c', 'xorg-server-1.7.7/miext/shadow/shpacked.c'),
-    'damage.c': (HEADERS / 'src/damage.c', 'xorg-server-1.7.7/miext/damage/damage.c'),
-    'xf86Cursors.c': (HEADERS / 'src/xf86Cursors.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c'),
-    'rrtransform.c': (HEADERS / 'src/rrtransform.c', 'xorg-server-1.7.7/randr/rrtransform.c'),
-    'randr.c': (HEADERS / 'src/randr.c', 'xorg-server-1.7.7/randr/randr.c'),
-    'rrcrtc.c': (HEADERS / 'src/rrcrtc.c', 'xorg-server-1.7.7/randr/rrcrtc.c'),
-    'xf86RandR12.c': (HEADERS / 'src/xf86RandR12.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86RandR12.c'),
-    'xf86Mode.c': (HEADERS / 'src/xf86Mode.c', 'xorg-server-1.7.7/hw/xfree86/common/xf86Mode.c'),
-    'rrproperty.c': (HEADERS / 'src/rrproperty.c', 'xorg-server-1.7.7/randr/rrproperty.c'),
-    'xf86EdidModes.c': (HEADERS / 'src/xf86EdidModes.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86EdidModes.c'),
-    'xf86gtf.c': (HEADERS / 'src/xf86gtf.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86gtf.c'),
-    'WaitFor.c': (HEADERS / 'src/WaitFor.c', 'xorg-server-1.7.7/os/WaitFor.c'),
-    'fi1236.c': (HEADERS / 'src/fi1236.c', 'xorg-server-1.7.7/hw/xfree86/i2c/fi1236.c'),
-    'msp3430.c': (HEADERS / 'src/msp3430.c', 'xorg-server-1.7.7/hw/xfree86/i2c/msp3430.c'),
-    'tda9885.c': (HEADERS / 'src/tda9885.c', 'xorg-server-1.7.7/hw/xfree86/i2c/tda9885.c'),
-    'uda1380.c': (HEADERS / 'src/uda1380.c', 'xorg-server-1.7.7/hw/xfree86/i2c/uda1380.c'),
-
-    'xf86Crtc.c': (HEADERS / 'src/xf86Crtc.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Crtc.c'),
-    'xf86Modes.c': (HEADERS / 'src/xf86Modes.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Modes.c'),
-    'ddc.c': (HEADERS / 'src/ddc.c', 'xorg-server-1.7.7/hw/xfree86/ddc/ddc.c'),
-    'xf86i2c.c': (HEADERS / 'src/xf86i2c.c', 'xorg-server-1.7.7/hw/xfree86/i2c/xf86i2c.c'),
-    'xf86cvt.c': (HEADERS / 'src/xf86cvt.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86cvt.c'),
-    'interpret_edid.c': (HEADERS / 'src/interpret_edid.c', 'xorg-server-1.7.7/hw/xfree86/ddc/interpret_edid.c'),
+    **{n: (HEADERS / 'src' / n, 'xorg-server-1.7.7/hw/xfree86/modes/' + n)
+       for n in ('xf86EdidModes.c', 'xf86cvt.c', 'xf86gtf.c')},
     'vbe.h': (HEADERS / 'include/vbe.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.h'),
     'vbeModes.h': (HEADERS / 'include/vbeModes.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.h'),
     'vbe.c': (HEADERS / 'src/vbe.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.c'),
     'vbeModes.c': (HEADERS / 'src/vbeModes.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.c'),
+    'xf86i2c.c': (HEADERS / 'src/xf86i2c.c', 'xorg-server-1.7.7/hw/xfree86/i2c/xf86i2c.c'),
+    **{n: (HEADERS / ('include/' if n.endswith('.h') else 'src/') / n,
+           'xorg-server-1.7.7/hw/xfree86/ddc/' + n)
+       for n in ('edid.h', 'ddc.c', 'interpret_edid.c', 'print_edid.c', 'ddcProperty.c')},
 }
-# Standalone mode utilities consumed by the native DDX ABI. The server's
-# command-line/configuration parser and global mode database are not imported.
-# Extract whole function definitions, including their original return types;
-# the unmodified complete file remains in the hashed inventory.
-SELECT = {'damage.c': ('static void\ndamageReportDamage', 'void\nDamageEmpty', 'RegionPtr\nDamageRegion', 'RegionPtr\nDamagePendingRegion', 'void\nDamageDamageRegion', 'void\nDamageSetReportAfterOp'), 'xf86Cursors.c': ('static int\ncursor_bitpos', 'static CARD8\nget_bit', 'static void\nset_bit', 'static void\nxf86_crtc_rotate_coord', 'static void\nxf86_crtc_convert_cursor_to_argb', 'static void\nxf86_set_cursor_colors', 'static void\nxf86_crtc_hide_cursor', 'void\nxf86_hide_cursors', 'static void\nxf86_crtc_show_cursor', 'void\nxf86_show_cursors', 'static void\nxf86_crtc_set_cursor_position', 'static void\nxf86_set_cursor_position', 'static void\nxf86_crtc_load_cursor_image', 'static void\nxf86_load_cursor_image', 'static void\nxf86_crtc_load_cursor_argb', 'static void\nxf86_load_cursor_argb', 'Bool\nxf86_cursors_init'), 'rrtransform.c': ('void\nRRTransformInit', 'void\nRRTransformFini', 'Bool\nRRTransformEqual', 'Bool\nRRTransformSetFilter', 'Bool\nRRTransformCopy'), 'randr.c': ('RROutputPtr\nRRFirstOutput',),
-    'rrcrtc.c': ('Bool\nRRCrtcGammaSet',),
-    'xf86RandR12.c': ('static Bool\nxf86RandR12CrtcSetGamma', 'Bool\nxf86RandR12PreInit'),
-    'xf86Mode.c': ('const char *\nxf86ModeStatusToString', 'void\nxf86DeleteMode',), 'rrproperty.c': (
-    'static void\nRRInitOutputPropertyValue', 'static RRPropertyPtr\nRRCreateOutputProperty',
-    'static void\nRRDestroyOutputProperty', 'void\nRRDeleteAllOutputProperties',
-    'void\nRRDeleteOutputProperty', 'RRPropertyPtr\nRRQueryOutputProperty',
-    'RRPropertyValuePtr\nRRGetOutputProperty', 'int\nRRConfigureOutputProperty',
-    'int\nRRChangeOutputProperty', 'Bool\nRRPostPendingProperties',
-), 'WaitFor.c': (
-    'static void\nDoTimer', 'OsTimerPtr\nTimerSet', 'Bool\nTimerForce',
-    'void\nTimerCancel', 'void\nTimerFree', 'void\nTimerCheck',
-), 'xf86Crtc.c': (
-    'void\nxf86CrtcConfigInit', 'void\nxf86CrtcSetSizeRange',
-    'xf86CrtcPtr\nxf86CrtcCreate', 'void\nxf86CrtcDestroy',
-    'Bool\nxf86CrtcInUse', 'void\nxf86DPMSSet', 'void\nxf86CrtcSetScreenSubpixelOrder',
-    'Bool\nxf86CrtcSetModeTransform', 'Bool\nxf86CrtcSetMode',
-    'static void\nxf86PrepareOutputs', 'static void\nxf86PrepareCrtcs',
-    'void\nxf86DisableUnusedFunctions', 'DisplayModePtr\nxf86OutputFindClosestMode',
-    'Bool\nxf86SetDesiredModes', 'Bool\nxf86SetSingleMode',
-    'static Bool\nxf86OutputIgnored', 'xf86OutputPtr\nxf86OutputCreate',
-    'void\nxf86OutputDestroy', 'static void\nxf86OutputSetEDIDProperty', 'void\nxf86OutputSetEDID',
-    'DisplayModePtr\nxf86OutputGetEDIDModes', 'xf86MonPtr\nxf86OutputGetEDID',
-), 'xf86Modes.c': (
-    'double\nxf86ModeHSync', 'double\nxf86ModeVRefresh',
-    'int\nxf86ModeWidth', 'int\nxf86ModeHeight',
-    'unsigned int\nxf86ModeBandwidth', 'DisplayModePtr\nxf86DuplicateMode',
-    'void\nxf86SetModeDefaultName',
-    'Bool\nxf86ModesEqual', 'DisplayModePtr\nxf86ModesAdd',
-    'DisplayModePtr\nxf86DuplicateModes',
-    'void\nxf86ValidateModesFlags', 'void\nxf86ValidateModesSize',
-    'void\nxf86ValidateModesSync', 'void\nxf86ValidateModesClocks',
-    'void\nxf86ValidateModesReducedBlanking', 'void\nxf86PruneInvalidModes',
-    'Bool\nxf86ModeIsReduced', 'DisplayModePtr\nxf86PruneDuplicateModes',
-    'static void\nadd', 'void\nxf86PrintModeline',
-)}
-SOURCES['exa.c'] = (HEADERS / 'src/exa.c', 'xorg-server-1.7.7/exa/exa.c')
-SELECT['exa.c'] = ('ExaDriverPtr\nexaDriverAlloc', 'unsigned long\nexaGetPixmapPitch')
-SOURCES['dri.c'] = (HEADERS / 'src/dri.c', 'xorg-server-1.7.7/hw/xfree86/dri/dri.c')
-SELECT['dri.c'] = ('DRIInfoPtr\nDRICreateInfoRec', 'void\nDRIDestroyInfoRec', 'void\nDRIQueryVersion',
-                   'void\nDRIMoveBuffersHelper', 'char *\nDRICreatePCIBusID')
-SOURCES['xf86xvmc.c'] = (HEADERS / 'src/xf86xvmc.c', 'xorg-server-1.7.7/hw/xfree86/common/xf86xvmc.c')
-SELECT['xf86xvmc.c'] = ('XF86MCAdaptorPtr xf86XvMCCreateAdaptorRec', 'void xf86XvMCDestroyAdaptorRec')
-SOURCES['xf86DiDGA.c'] = (HEADERS / 'src/xf86DiDGA.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86DiDGA.c')
-SELECT['xf86DiDGA.c'] = ('static Bool\nxf86_dga_get_modes', 'Bool\n_xf86_di_dga_reinit_internal', 'Bool\nxf86DiDGAInit', 'Bool\nxf86DiDGAReInit')
-SOURCES['xf86Initial.c'] = SOURCES['xf86Crtc.c']
-SELECT['xf86Initial.c'] = (
-    'Bool\nxf86_crtc_supports_gamma',
-    'static Bool\nxf86OutputEnabled',
-    'static Rotation\nxf86OutputInitialRotation',
-    'static DisplayModePtr\nxf86DefaultMode',
-    'static DisplayModePtr\nxf86ClosestMode',
-    'static DisplayModePtr\nxf86OutputHasPreferredMode',
-    'static DisplayModePtr\nxf86OutputHasUserPreferredMode',
-    'static int\nxf86PickCrtcs',
-    'static void\nxf86DefaultScreenLimits',
-    'static Bool\nxf86UserConfiguredOutputs',
-    'static Bool\nxf86InitialOutputPositions',
-    'static void\nxf86InitialPanning',
-    'static int\nxf86ModeCompare',
-    'static DisplayModePtr\nxf86SortModes',
-    'static char *\npreferredMode',
-    'static void\nGuessRangeFromModes',
-    'void\nxf86ProbeOutputModes',
-    'static DisplayModePtr\nbiggestMode',
-    'static xf86OutputPtr\nSetCompatOutput',
-    'void\nxf86SetScrnInfoModes',
-    'static void\nxf86CollectEnabledOutputs',
-    'static Bool\nnextEnabledOutput',
-    'static Bool\naspectMatch',
-    'static DisplayModePtr\nnextAspectMode',
-    'static DisplayModePtr\nbestModeForAspect',
-    'static Bool\nxf86TargetPreferred',
-    'static Bool\nxf86TargetAspect',
-    'static Bool\nxf86TargetFallback',
-    'static Bool\nxf86TargetUserpref',
-    'static Bool\nxf86CrtcSetInitialGamma',
-    'static Bool\nxf86OutputSetInitialGamma',
-    'Bool\nxf86InitialConfiguration',
-)
 # (id, file, upstream text, replacement); explained in
 # third_party/xorg-server-headers/PATCHES.md
-PATCHES = [('S1',
-  'xf86Crtc.c',
-  'xf86CrtcSetModeTransform (xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation,',
-  'xddx_crtc_mode_core (xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation,'),
- ('S2',
-  'xf86Crtc.c',
-  '    adjusted_mode = xf86DuplicateMode(mode);',
-  '    adjusted_mode = xf86DuplicateMode(mode);\n    if (!adjusted_mode) return FALSE;'),
- ('S3',
-  'xf86Crtc.c',
-  'if (!output->funcs->mode_fixup(output, mode, adjusted_mode))',
-  'if (!output->funcs->mode_fixup(output, mode, adjusted_mode) || xddx_current->fault)'),
- ('S4',
-  'xf86Crtc.c',
-  'if (!crtc->funcs->mode_fixup(crtc, mode, adjusted_mode))',
-  'if (!crtc->funcs->mode_fixup(crtc, mode, adjusted_mode) || xddx_current->fault)'),
- ('S5',
-  'xf86Crtc.c',
-  '    didLock = crtc->funcs->lock (crtc);',
-  '    didLock = crtc->funcs->lock (crtc);\n    if (xddx_current->fault) goto done;'),
- ('S6', 'xf86Crtc.c', 'xf86CrtcRotate (crtc)', 'xddx_crtc_identity (crtc)'),
- ('S7',
-  'xf86Crtc.c',
-  'output->funcs->prepare(output);',
-  '{ xddx_current->mode_effects++; output->funcs->prepare(output); if (xddx_current->fault) goto '
-  'done; }'),
- ('S8',
-  'xf86Crtc.c',
-  'crtc->funcs->prepare(crtc);',
-  '{ xddx_current->mode_effects++; crtc->funcs->prepare(crtc); if (xddx_current->fault) goto done; '
-  '}'),
- ('S9',
-  'xf86Crtc.c',
-  'crtc->funcs->mode_set(crtc, mode, adjusted_mode, crtc->x, crtc->y);',
-  '{ xddx_current->mode_effects++; crtc->funcs->mode_set(crtc, mode, adjusted_mode, crtc->x, '
-  'crtc->y); if (xddx_current->fault) goto done; }'),
- ('S10',
-  'xf86Crtc.c',
-  'output->funcs->mode_set(output, mode, adjusted_mode);',
-  '{ xddx_current->mode_effects++; output->funcs->mode_set(output, mode, adjusted_mode); if '
-  '(xddx_current->fault) goto done; }'),
- ('S11',
-  'xf86Crtc.c',
-  'crtc->funcs->commit(crtc);',
-  '{ xddx_current->mode_effects++; crtc->funcs->commit(crtc); if (xddx_current->fault) goto done; '
-  '}'),
- ('S12',
-  'xf86Crtc.c',
-  'output->funcs->commit(output);',
-  '{ xddx_current->mode_effects++; output->funcs->commit(output); if (xddx_current->fault) goto '
-  'done; }'),
- ('S13',
-  'xf86Crtc.c',
-  '    if (!crtc->active)\n'
-  '\tcrtc->funcs->gamma_set(crtc, crtc->gamma_red, crtc->gamma_green,\n'
-  '                                            crtc->gamma_blue, crtc->gamma_size);',
-  '    if (!crtc->active) {\n'
-  '        xddx_current->mode_effects++;\n'
-  '        crtc->funcs->gamma_set(crtc, crtc->gamma_red, crtc->gamma_green, crtc->gamma_blue, '
-  'crtc->gamma_size);\n'
-  '        if (xddx_current->fault) goto done;\n'
-  '    }'),
- ('S14',
-  'xf86Crtc.c',
-  '    if (ret) {\n\tcrtc->active',
-  '    ret = ret && !xddx_current->fault;\n    if (ret) {\n\tcrtc->active'),
- ('S15',
-  'xf86Crtc.c',
-  '    return ret;',
-  '    if (saved_transform_present) RRTransformFini(&saved_transform);\n'
-  '    return ret && !xddx_current->fault;'),
- ('S16',
-  'xf86Crtc.c',
-  '    crtc->gamma_blue = crtc->gamma_green + crtc->gamma_size;',
-  '    crtc->gamma_blue = crtc->gamma_green + crtc->gamma_size;\n'
-  '    for (int g = 0; g < crtc->gamma_size; g++)\n'
-  '        crtc->gamma_red[g] = crtc->gamma_green[g] = crtc->gamma_blue[g] = (CARD16)(g * 256);'),
- ('S17',
-  'xf86Crtc.c',
-  'xf86SetDesiredModes (ScrnInfoPtr scrn)',
-  'xddx_desired_modes_core (ScrnInfoPtr scrn)'),
- ('S18',
-  'xf86Crtc.c',
-  "\t/* Mark that we'll need to re-set the mode for sure */\n"
-  '\tmemset(&crtc->mode, 0, sizeof(crtc->mode));',
-  '\t/* No skip-equal test exists here; retain the old record for rollback. */'),
- ('S19',
-  'xf86Crtc.c',
-  'xf86SetSingleMode (ScrnInfoPtr pScrn, DisplayModePtr desired, Rotation rotation)',
-  'xddx_single_mode_core (ScrnInfoPtr pScrn, DisplayModePtr desired, Rotation rotation)'),
- ('S20', 'xf86Crtc.c', '\t    ok = FALSE;', '            { ok = FALSE; break; }'),
- ('S21',
-  'xf86Crtc.c',
-  '\t    xf86RotateDestroy(crtc);',
-  '        /* Identity-only native dispatch allocates no rotation shadow. */'),
- ('S22', 'xf86Crtc.c', '\txf86_crtc_notify(pScrn->pScreen);', '        xddx_mode_notify(pScrn);'),
- ('S23',
-  'xf86Crtc.c',
-  '    xf86RandR12TellChanged (pScrn->pScreen);',
-  '    if (ok) xddx_mode_notify(pScrn);'),
- ('S24',
-  'xf86Crtc.c',
-  '(*output->funcs->dpms)(output, DPMSModeOff);',
-  '{ xddx_current->mode_effects++; (*output->funcs->dpms)(output, DPMSModeOff); if '
-  '(xddx_current->fault) return; }',
-  2),
- ('S25',
-  'xf86Crtc.c',
-  '(*crtc->funcs->dpms)(crtc, DPMSModeOff);',
-  '{ xddx_current->mode_effects++; (*crtc->funcs->dpms)(crtc, DPMSModeOff); if '
-  '(xddx_current->fault) return; }',
-  2),
- ('S26',
-  'xf86Crtc.c',
-  '    for (c = 0; c < config->num_crtc; c++)\n    {\n\txf86OutputPtr\toutput = NULL;',
-  '    if (xddx_current->fault) return FALSE;\n'
-  '    for (c = 0; c < config->num_crtc; c++)\n'
-  '    {\n'
-  '\txf86OutputPtr\toutput = NULL;'),
- ('S27',
-  'rrtransform.c',
-  '    if (transform->params)\n\txfree (transform->params);',
-  '    if (transform->params) xfree(transform->params);\n'
-  '    transform->params = NULL; transform->nparams = 0;'),
- ('S28',
-  'rrtransform.c',
-  '    xFixed  *new_params;',
-  '    xFixed *new_params;\n'
-  '    if (!dst || nparams < 0 || nparams > 65536 || (nparams && !params)) return FALSE;'),
- ('S29',
-  'xf86Crtc.c',
-  '\t    crtc->funcs->dpms(crtc, DPMSModeOff);',
-  '            { xddx_current->mode_effects++; crtc->funcs->dpms(crtc, DPMSModeOff); if '
-  '(xddx_current->fault) return; }')] + [('S30', 'xf86Crtc.c', '#if RANDR_GET_CRTC_INTERFACE\n\txf86CrtcPtr\tcrtc = config->crtc[c];', '        xf86CrtcPtr crtc = config->crtc[c];\n#if RANDR_GET_CRTC_INTERFACE'),
-('N21',
-  'randr.c',
-  '    rrScrPriv(pScreen);',
-  '    rrScrPriv(pScreen);\n    if (!pScrPriv) return NULL;'),
- ('N22',
-  'rrcrtc.c',
-  '    Bool\tret = TRUE;',
-  '    if (!crtc || crtc->gammaSize <= 0 || crtc->gammaSize > 65536 ||\n'
-  '        !crtc->gammaRed || !crtc->gammaGreen || !crtc->gammaBlue || !red || !green || !blue) '
-  'return FALSE;\n'
-  '    Bool\tret = TRUE;'),
- ('N23',
-  'rrcrtc.c',
-  '\tif (pScrPriv->rrCrtcSetGamma)',
-  '\tif (!pScrPriv || !pScrPriv->rrCrtcSetGamma) return FALSE;\n\tif (pScrPriv->rrCrtcSetGamma)'),
- ('N24',
-  'rrcrtc.c',
-  '    return ret;',
-  '    return ret && !(xddx_current && xddx_current->fault);'),
- ('N25',
-  'xf86RandR12.c',
-  '    if (crtc->funcs->gamma_set == NULL)',
-  '    if (!crtc || crtc->funcs->gamma_set == NULL)'),
- ('N26',
-  'xf86RandR12.c',
-  'realloc(crtc->gamma_red, 3 * crtc->gamma_size * sizeof (CARD16))',
-  'xddx_realloc(crtc->gamma_red, 3 * randr_crtc->gammaSize * sizeof (CARD16))'),
- ('N27',
-  'xf86RandR12.c',
-  'crtc->gamma_green = crtc->gamma_red + crtc->gamma_size;',
-  'crtc->gamma_green = crtc->gamma_red + randr_crtc->gammaSize;'),
- ('N28',
-  'xf86RandR12.c',
-  'crtc->gamma_blue = crtc->gamma_green + crtc->gamma_size;',
-  'crtc->gamma_blue = crtc->gamma_green + randr_crtc->gammaSize;'),
- ('U3',
-  'xf86Modes.c',
-  '    *p = xnfrealloc(*p, strlen(*p) + strlen(new) + 2);',
-  '    char *next = xnfrealloc(*p, strlen(*p) + strlen(new) + 2);\n'
-  '    if (!next) return;\n'
-  '    *p = next;'),
- ('U4',
-  'xf86Modes.c',
-  '    char *flags = xnfcalloc(1, 1);',
-  '    char *flags = xnfcalloc(1, 1);\n    if (!flags) return;'),
- ('N1', 'rrproperty.c', '    xRROutputPropertyNotifyEvent    event;\n', '', 3),
- ('N2',
-  'rrproperty.c',
-  '\tevent.type = RREventBase + RRNotify;\n'
-  '\tevent.subCode = RRNotify_OutputProperty;\n'
-  '\tevent.output = output->id;\n'
-  '\tevent.state = PropertyDelete;\n'
-  '\tevent.atom = prop->propertyName;\n'
-  '\tevent.timestamp = currentTime.milliseconds;\n'
-  '\tRRDeliverPropertyEvent (output->pScreen, (xEvent *)&event);',
-  '        output->property_serial++;',
-  2),
- ('N3',
-  'rrproperty.c',
-  '\tevent.type = RREventBase + RRNotify;\n'
-  '\tevent.subCode = RRNotify_OutputProperty;\n'
-  '\tevent.output = output->id;\n'
-  '\tevent.state = PropertyNewValue;\n'
-  '\tevent.atom = prop->propertyName;\n'
-  '\tevent.timestamp = currentTime.milliseconds;\n'
-  '\tRRDeliverPropertyEvent (output->pScreen, (xEvent *)&event);',
-  '        output->property_serial++;',
-  1),
- ('N4',
-  'rrproperty.c',
-  '    if (prop->valid_values)\n\txfree(prop->valid_values);\n    xfree(prop);',
-  '    xfree(prop);',
-  1),
- ('N5',
-  'rrproperty.c',
-  '\tif (prop->current.data)\n'
-  '\t    xfree(prop->current.data);\n'
-  '\tif (prop->pending.data)\n'
-  '\t    xfree(prop->pending.data);\n'
-  '\txfree(prop);\n'
-  '    }',
-  '        RRDestroyOutputProperty(prop);\n'
-  '    }\n'
-  '    output->properties = NULL;\n'
-  '    output->pendingProperties = FALSE;',
-  1),
- ('N6', 'rrproperty.c', '    rrScrPrivPtr    pScrPriv = rrGetScrPriv(output->pScreen);\n', '', 1),
- ('N7',
-  'rrproperty.c',
-  '    rrScrPrivPtr\t\t    pScrPriv = rrGetScrPriv(output->pScreen);\n',
-  '',
-  1),
- ('N8',
-  'rrproperty.c',
-  '\tif (pScrPriv->rrOutputGetProperty)\n'
-  '\t    pScrPriv->rrOutputGetProperty(output->pScreen, output,\n'
-  '\t\t\t\t\t  prop->propertyName);',
-  '        xddx_rr_get_property(output->pScreen, output, prop->propertyName);',
-  1),
- ('N9',
-  'rrproperty.c',
-  '\tif (pending && pScrPriv->rrOutputSetProperty &&\n'
-  '\t    !pScrPriv->rrOutputSetProperty(output->pScreen, output,',
-  '\tif (pending &&\n\t    !xddx_rr_set_property(output->pScreen, output,',
-  1),
- ('N10',
-  'rrproperty.c',
-  '\t    if (new_value.data)\n\t\txfree (new_value.data);\n\t    return (BadValue);',
-  '\t    if (new_value.data)\n'
-  '\t\txfree (new_value.data);\n'
-  '            if (add) RRDestroyOutputProperty(prop);\n'
-  '\t    return (BadValue);',
-  1),
- ('N11',
-  'rrproperty.c',
-  '    size_in_bytes = format >> 3;',
-  '    if (!output || (format != 8 && format != 16 && format != 32) ||\n'
-  '        (mode != PropModeReplace && mode != PropModeAppend && mode != PropModePrepend) ||\n'
-  '        (len && !value) || len > 0x1000000ul / (unsigned)(format >> 3)) return BadValue;\n'
-  '    size_in_bytes = format >> 3;',
-  1),
- ('N12',
-  'rrproperty.c',
-  '    if (mode == PropModeReplace || len > 0)',
-  '    if (total_len > 0x1000000ul / (unsigned)size_in_bytes) {\n'
-  '        if (add) RRDestroyOutputProperty(prop);\n'
-  '        return BadAlloc;\n'
-  '    }\n'
-  '    if (mode == PropModeReplace || len > 0)',
-  1),
- ('N13', 'rrproperty.c', '\tnew_value.size = len;', '\tnew_value.size = total_len;', 1),
- ('N14',
-  'rrproperty.c',
-  'old_data = (pointer) (((char *) new_value.data) + \n'
-  '\t\t\t\t  (prop_value->size * size_in_bytes));',
-  'old_data = (pointer) (((char *) new_value.data) +\n'
-  '                                  (len * size_in_bytes));',
-  1),
- ('N15',
-  'rrproperty.c',
-  '\t\t     pending_value->size))',
-  '\t\t     pending_value->size * (pending_value->format >> 3)))',
-  1),
- ('N20',
-  'rrproperty.c',
-  '\t    !memcmp (pending_value->data, current_value->data,\n'
-  '\t\t     pending_value->size * (pending_value->format >> 3)))',
-  '\t    (!pending_value->size || !memcmp (pending_value->data, current_value->data,\n'
-  '\t\t     pending_value->size * (pending_value->format >> 3))))'),
- ('N16',
-  'rrproperty.c',
-  '    if (!prop)\n    {\n        prop = RRCreateOutputProperty (property);',
-  '    if (!output || num_values < 0 || num_values > 0x1000000 / (int)sizeof(INT32) ||\n'
-  '        (num_values && !values)) return BadValue;\n'
-  '    if (range && (num_values & 1)) return BadMatch;\n'
-  '    if (!prop)\n'
-  '    {\n'
-  '        prop = RRCreateOutputProperty (property);',
-  1),
- ('N17',
-  'rrproperty.c',
-  '    if (!new_values && num_values)\n\treturn BadAlloc;',
-  '    if (!new_values && num_values) {\n'
-  '        if (add) RRDestroyOutputProperty(prop);\n'
-  '        return BadAlloc;\n'
-  '    }',
-  1),
- ('N18',
-  'rrproperty.c',
-  '\t    ret = FALSE;\n    }\n    return ret;',
-  '            ret = FALSE;\n    }\n    output->pendingProperties = !ret;\n    return ret;',
-  1),
- ('N19',
-  'rrproperty.c',
-  '    for (prop = output->properties; prop; prop = prop->next)',
-  '    if (!output) return NULL;\n    for (prop = output->properties; prop; prop = prop->next)',
-  1),
- ('E6',
-  'xf86EdidModes.c',
-  'xf86DDCGetModes(int scrnIndex, xf86MonPtr DDC)\n{',
-  'xddx_ddc_get_modes_core(int scrnIndex, xf86MonPtr DDC)\n{'),
- ('E1',
-  'xf86EdidModes.c',
-  '    Mode = xnfcalloc(1, sizeof(DisplayModeRec));',
-  '    Mode = xnfcalloc(1, sizeof(DisplayModeRec));\n    if (!Mode) return NULL;'),
- ('E2',
-  'xf86EdidModes.c',
-  '    xf86SetModeDefaultName(Mode);',
-  '    xf86SetModeDefaultName(Mode);\n    if (!Mode->name) { xfree(Mode); return NULL; }'),
- ('E3',
-  'xf86EdidModes.c',
-  '\t    Mode->HDisplay = 1366;',
-  '\t    if (!Mode) continue;\n\t    Mode->HDisplay = 1366;'),
- ('E4', 'xf86EdidModes.c', 'for (j = 7; j > 0; j--)', 'for (j = 7; j >= 0; j--)'),
- ('E5',
-  'xf86EdidModes.c',
-  '\t\tm = (i * 8) + (7 - j);',
-  '\t\tm = (i * 8) + (7 - j);\n'
-  '                if ((unsigned)m >= sizeof(EstIIIModes) / sizeof(EstIIIModes[0])) continue;'),
- ('G1',
-  'xf86gtf.c',
-  '    DisplayModeRec *mode = xnfcalloc(1, sizeof(DisplayModeRec));',
-  '    DisplayModeRec *mode;\n'
-  '    if (h_pixels < 8 || h_pixels > 8192 || v_lines < 2 || v_lines > 8192 ||\n'
-  '        !(freq >= 1 && freq <= 240)) return NULL;\n'
-  '    mode = xnfcalloc(1, sizeof(DisplayModeRec));\n'
-  '    if (!mode) return NULL;'),
- ('G2',
-  'xf86gtf.c',
-  '    xf86SetModeDefaultName(mode);',
-  '    xf86SetModeDefaultName(mode);\n    if (!mode->name) { xfree(mode); return NULL; }'),
- ('C5',
-  'xf86Crtc.c',
-  '\txf86OutputSetMonitor (output);',
-  '        if (!xddx_output_options(output)) { xfree(output); return NULL; }'),
- ('C6',
-  'xf86Crtc.c',
-  '\t    xfree (output);\n\t    return FALSE;',
-  '\t    xfree(output->options); xfree (output);\n\t    return NULL;'),
- ('C7',
-  'xf86Crtc.c',
-  '    if (!outputs)\n    {\n\txfree (output);',
-  '    if (!outputs)\n    {\n        xfree(output->options);\n\txfree (output);'),
- ('C8',
-  'xf86Crtc.c',
-  '    (*output->funcs->destroy) (output);',
-  '    if (output->funcs->destroy) (*output->funcs->destroy) (output);\n'
-  '    xf86OutputSetEDID(output, NULL);\n'
-  '    xfree(output->options);'),
- ('C9',
-  'xf86Crtc.c',
-  '    if (output->MonInfo != NULL)\n\txfree(output->MonInfo);',
-  '    if (output->MonInfo != edid_mon && output->MonInfo != NULL) {\n'
-  '        xfree(output->MonInfo->rawData); xfree(output->MonInfo);\n'
-  '    }\n'
-  '    output->mm_width = output->mm_height = 0;'),
- ('C10',
-  'xf86Crtc.c',
-  '    if (output == xf86CompatOutput(scrn))',
-  '    if (config->compat_output >= 0 && config->compat_output < config->num_output &&\n'
-  '        output == xf86CompatOutput(scrn))'),
- ('C11', 'xf86Crtc.c', '\txf86PrintEDID(edid_mon);', '\tif (edid_mon) xf86PrintEDID(edid_mon);'),
- ('O7',
+PATCHES = [
+    ('E11', 'xf86cvt.c',
+     '        /* 4) Minimum time of vertical sync + back porch interval (µs) ',
+     '        /* 4) Minimum time of vertical sync + back porch interval (µs)'),
+    ('E5', 'xf86EdidModes.c',
+     'DDCModesFromStandardTiming(struct std_timings *timing, ddc_quirk_t quirks,\n'
+     '\t\t\t   int timing_level, Bool rb)',
+     'DDCModesFromStandardTiming(struct std_timings *timing, ddc_quirk_t quirks,\n'
+     '\t\t\t   int timing_level, Bool rb, int count)'),
+    ('E5', 'xf86EdidModes.c', '    for (i = 0; i < STD_TIMINGS; i++) {',
+     '    for (i = 0; i < count; i++) {'),
+    ('E5', 'xf86EdidModes.c', '\t\t\t\t\t      quirks, timing_level, rb);',
+     '\t\t\t\t\t      quirks, timing_level, rb, 5);'),
+    ('E5', 'xf86EdidModes.c',
+     'DDCModesFromStandardTiming(DDC->timings2, quirks, timing_level, rb);',
+     'DDCModesFromStandardTiming(DDC->timings2, quirks, timing_level, rb, STD_TIMINGS);'),
+
+    ('P1', 'ddcProperty.c',
+     '    if (!(atom_data = xalloc(size*sizeof(CARD8))))\n\treturn;',
+     '    if (!(atom_data = xalloc(size*sizeof(CARD8)))) {\n'
+     '        property_stage->failed = true; return; /* CiukiOS P1 */\n    }'),
+    ('P1', 'ddcProperty.c', 'xf86SetDDCproperties(ScrnInfoPtr pScrn, xf86MonPtr DDC)',
+     'set_ddc_properties(ScrnInfoPtr pScrn, xf86MonPtr DDC)'),
+
+    ('E2',
+     'xf86cvt.c',
+     '    DisplayModeRec  *Mode = xnfcalloc(1, sizeof(DisplayModeRec));',
+     '    DisplayModeRec  *Mode = mode_alloc(sizeof(DisplayModeRec), TRUE);\n'
+     '    if (!Mode) return NULL;'),
+    ('E2',
+     'xf86cvt.c',
+     '        Mode->name = xnfalloc(strlen(Name) + 1);',
+     '        Mode->name = mode_alloc(strlen(Name) + 1, FALSE);\n'
+     '        if (!Mode->name) { xfree(Mode); return NULL; }'),
+    ('E2',
+     'xf86gtf.c',
+     '    DisplayModeRec *mode = xnfcalloc(1, sizeof(DisplayModeRec));',
+     '    DisplayModeRec *mode = mode_alloc(sizeof(DisplayModeRec), TRUE);\n'
+     '    if (!mode) return NULL;'),
+    ('E2',
+     'xf86gtf.c',
+     '    xf86SetModeDefaultName(mode);',
+     '    xf86SetModeDefaultName(mode);\n    if (!mode->name) { xfree(mode); return NULL; }'),
+    ('E2',
+     'xf86EdidModes.c',
+     '    Mode = xnfcalloc(1, sizeof(DisplayModeRec));',
+     '    Mode = mode_alloc(sizeof(DisplayModeRec), TRUE);\n    if (!Mode) return NULL;'),
+    ('E2',
+     'xf86EdidModes.c',
+     '    xf86SetModeDefaultName(Mode);',
+     '    xf86SetModeDefaultName(Mode);\n    if (!Mode->name) { xfree(Mode); return NULL; }'),
+    ('E2',
+     'xf86EdidModes.c',
+     '\t    Mode->HDisplay = 1366;',
+     '            if (!Mode) continue; /* CiukiOS E2 */\n\t    Mode->HDisplay = 1366;'),
+    ('E3',
+     'xf86EdidModes.c',
+     'xf86EdidMonitorSet(int scrnIndex, MonPtr Monitor, xf86MonPtr DDC)',
+     'edid_monitor_set(int scrnIndex, MonPtr Monitor, xf86MonPtr DDC)'),
+    ('E4',
+     'xf86EdidModes.c',
+     '    for (i = 0; i < 6; i++) {\n\tfor (j = 7; j > 0; j--) {',
+     '    for (i = 0; i < 6; i++) {\n\tfor (j = 7; j >= 0; j--) {'),
+    ('E4',
+     'xf86EdidModes.c',
+     '\t\tm = (i * 8) + (7 - j);',
+     '\t\tm = (i * 8) + (7 - j);\n'
+     '                if ((unsigned)m >= sizeof(EstIIIModes) / sizeof(*EstIIIModes)) continue;'),
+    ('D1',
+     'ddc.c',
+     'xf86DoEDID_DDC1(\n'
+     '    int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, \n'
+     '    unsigned int (*DDC1Read)(ScrnInfoPtr)\n'
+     ')\n'
+     '{\n',
+     'xf86DoEDID_DDC1(\n'
+     '    int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, \n'
+     '    unsigned int (*DDC1Read)(ScrnInfoPtr)\n'
+     ')\n'
+     '{\n'
+     '    if (!xddx_ddc_screen_valid(scrnIndex)) return NULL; /* CiukiOS D1 */\n'),
+    ('D1',
+     'ddc.c',
+     'xf86DoEEDID(int scrnIndex, I2CBusPtr pBus, Bool complete)\n{\n',
+     'xf86DoEEDID(int scrnIndex, I2CBusPtr pBus, Bool complete)\n'
+     '{\n'
+     '    if (!xddx_ddc_screen_valid(scrnIndex) || !pBus || !pBus->I2CWriteRead || !pBus->I2CStop '
+     '|| !pBus->I2CAddress) return NULL; /* CiukiOS D1 */\n'),
+    ('D1',
+     'ddc.c',
+     'xf86DoDisplayID(int scrnIndex, I2CBusPtr pBus)\n{\n',
+     'xf86DoDisplayID(int scrnIndex, I2CBusPtr pBus)\n'
+     '{\n'
+     '    if (!xddx_ddc_screen_valid(scrnIndex) || !pBus || !pBus->I2CWriteRead || !pBus->I2CStop '
+     '|| !pBus->I2CAddress) return NULL; /* CiukiOS D1 */\n'),
+    ('D2',
+     'ddc.c',
+     '    if (!d_new) return NULL;',
+     '    if (!d_new) { xfree(s_block); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    if (!s_ptr) return NULL;',
+     '    if (!s_ptr) { xfree(s_block); xfree(d_new); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    s_start = find_start(s_ptr);\n    if (s_start==-1) return NULL;',
+     '    if (!s_ptr) return NULL; /* CiukiOS D2 */\n'
+     '    s_start = find_start(s_ptr);\n'
+     '    if (s_start==-1) { xfree(s_ptr); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    d_block=xalloc(EDID1_LEN);\n    if (!d_block) return NULL;',
+     '    d_block=xcalloc(1, EDID1_LEN);\n    if (!d_block) { xfree(s_ptr); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    if (d_block && DDC_checksum(d_block,EDID1_LEN)) return NULL;',
+     '    if (DDC_checksum(d_block,EDID1_LEN)) { xfree(d_block); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    options = xnfalloc(sizeof(DDCOptions));',
+     '    options = xalloc(sizeof(DDCOptions));\n    if (!options) return NULL; /* CiukiOS D2 */'),
+    ('D2',
+     'ddc.c',
+     '\tdev = xf86CreateI2CDevRec();\n\tdev->DevName',
+     '\tdev = xf86CreateI2CDevRec();\n\tif (!dev) return NULL; /* CiukiOS D2 */\n\tdev->DevName'),
+    ('D2',
+     'ddc.c',
+     '\t    xf86DrvMsg(pBus->scrnIndex, X_PROBED, "No DDC2 device\\n");\n\t    return NULL;',
+     '\t    xf86DrvMsg(pBus->scrnIndex, X_PROBED, "No DDC2 device\\n");\n'
+     '\t    xf86DestroyI2CDevRec(dev, TRUE); /* CiukiOS D2 */\n'
+     '\t    return NULL;'),
+    ('D2',
+     'ddc.c',
+     '\ttmp = xf86InterpretEDID(scrnIndex,EDID_block);',
+     '\ttmp = xf86InterpretEDID(scrnIndex,EDID_block);\n'
+     '\tif (!tmp) xfree(EDID_block); /* CiukiOS D2 */'),
+    ('D3',
+     'interpret_edid.c',
+     '    if (!block) return NULL;',
+     '    if (!block || !xddx_edid_base_valid(block)) return NULL; /* CiukiOS D3 */'),
+    ('D3',
+     'interpret_edid.c',
+     '    if (! (m = xnfcalloc(sizeof(xf86Monitor),1))) return NULL;',
+     '    if (! (m = xcalloc(sizeof(xf86Monitor),1))) return NULL;'),
+    ('D4',
+     'ddc.c',
+     '\t    EDID_block = xrealloc(EDID_block, EDID1_LEN * (1+n));\n'
+     '\n'
+     '\t    for (i = 0; i < n; i++)\n'
+     '\t\tDDC2Read(dev, i+1, EDID_block + (EDID1_LEN * (1+i)));',
+     '            unsigned char *grown = xrealloc(EDID_block, EDID1_LEN * (1+n));\n'
+     '            if (!grown) { xfree(EDID_block); return NULL; } /* CiukiOS D4 */\n'
+     '            EDID_block = grown;\n'
+     '            for (i = 0; i < n; i++) {\n'
+     '                if (!DDC2Read(dev, i+1, EDID_block + (EDID1_LEN * (1+i)))) {\n'
+     '                    xfree(EDID_block);\n'
+     '                    return NULL;\n'
+     '                }\n'
+     '            }'),
+    ('D4',
+     'ddc.c',
+     '    if (DDC2Read(dev, 0, EDID_block)) {',
+     '    if (DDC2Read(dev, 0, EDID_block) && xddx_edid_base_valid(EDID_block)) {'),
+    ('D2',
+     'ddc.c',
+     '    if (tmp && complete)\n',
+     '    if (!tmp) xfree(EDID_block); /* CiukiOS D2 */\n    if (tmp && complete)\n'),
+    ('D5',
+     'ddc.c',
+     '    sigio = xf86BlockSIGIO();',
+     '    sigio = 0; /* CiukiOS D5: no SIGIO handlers in the kernel. */'),
+    ('D5', 'ddc.c', '    xf86UnblockSIGIO(sigio);', '    (void)sigio; /* CiukiOS D5 */'),
+    ('D6', 'edid.h', '(x[3] << 24)', '((Uint)x[3] << 24)'),
+    ('D6',
+     'interpret_edid.c',
+     '    m->no_sections = (int)*(char *)SECTION(NO_EDID,block);',
+     '    m->no_sections = (int)*SECTION(NO_EDID,block); /* CiukiOS D6 */'),
+    ('D6', 'interpret_edid.c', '    char *edid = NULL;', '    unsigned char *edid = NULL;'),
+    ('D6', 'interpret_edid.c', '    edid = (char *)mon->rawData;', '    edid = mon->rawData;'),
+    ('D6',
+     'interpret_edid.c',
+     '    if (!mon->no_sections)',
+     '    if (mon->no_sections <= 0 || mon->no_sections > 255)'),
+    ('D6',
+     'interpret_edid.c',
+     '    if (version < 3 || offset < 4)',
+     '    if (version < 3 || offset < 4 || offset > 127)'),
+    ('D6',
+     'interpret_edid.c',
+     '       char *x = edid + i;',
+     '       unsigned char *x = edid + i;\n'
+     '       int length = x[0] & 0x1f;\n'
+     '       if (i + 1 + length > offset) return FALSE; /* CiukiOS D6 */'),
+    ('D6',
+     'interpret_edid.c',
+     '       if ((x[0] & 0xe0) >> 5 == 0x03) {',
+     '       if ((x[0] & 0xe0) >> 5 == 0x03 && length >= 3) {'),
+    ('I5', 'xf86i2c.c',
+     'xf86I2CBusInit(I2CBusPtr b) \n{\n',
+     'xf86I2CBusInit(I2CBusPtr b) \n{\n'
+     '    if (!xddx_driver_i2c() || !b) return FALSE; /* CiukiOS I5 */\n'),
+    ('I6', 'xf86i2c.c',
+     '    if (b->I2CWriteRead == NULL) \n',
+     '    if (b->I2CWriteRead == NULL || b->I2CWriteRead == I2CWriteRead) /* CiukiOS I6 */\n'),
+    ('I2', 'xf86i2c.c',
+     '  struct timeval begin, cur;\n  long d_secs, d_usecs;\n  long diff;\n\n'
+     '  if (usec > 0) {\n    X_GETTIMEOFDAY(&begin);\n    do {\n'
+     '      /* It would be nice to use {xf86}usleep, \n'
+     '       * but usleep (1) takes >10000 usec !\n       */\n'
+     '      X_GETTIMEOFDAY(&cur);\n      d_secs  = (cur.tv_sec - begin.tv_sec);\n'
+     '      d_usecs = (cur.tv_usec - begin.tv_usec);\n'
+     '      diff = d_secs*1000000 + d_usecs;\n'
+     '    } while (diff>=0 && diff< (usec + 1));\n  }\n',
+     '  /* CiukiOS I2: platform delay terminates even if now_us is frozen. */\n'
+     '  if (usec > 0) xddx_usleep((unsigned int)usec + 1);\n'),
+    ('I3', 'xf86i2c.c',
+     '    if (b->HoldTime < 2) b->HoldTime = 5;\n',
+     '    if (b->HoldTime < 2) b->HoldTime = 5;\n'
+     '    if (b->RiseFallTime <= 0) b->RiseFallTime = RISEFALLTIME; /* CiukiOS I3 */\n'),
+    ('I4', 'xf86i2c.c',
+     '        *pppI2CBus = xnfrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n'
+     '\t(*pppI2CBus)[n - 1] = pI2CBus;\n',
+     '        I2CBusPtr *next = xrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n'
+     '        if (!next) { /* CiukiOS I4: no fatal allocator in the kernel. */\n'
+     '            xfree(*pppI2CBus);\n'
+     '            *pppI2CBus = NULL;\n'
+     '            return -1;\n'
+     '        }\n'
+     '        *pppI2CBus = next;\n'
+     '\t(*pppI2CBus)[n - 1] = pI2CBus;\n'),
+    ('E7', 'xf86cvt.c',
+     '\t    Bool Interlaced)\n{\n',
+     '\t    Bool Interlaced)\n{\n'
+     '    if (!xddx_cvt_valid(HDisplay, VDisplay, VRefresh)) return NULL; /* CiukiOS E7 */\n'),
+    ('E7', 'xf86gtf.c',
+     'xf86GTFMode(int h_pixels, int v_lines, float freq, int interlaced, int margins)\n{\n',
+     'xf86GTFMode(int h_pixels, int v_lines, float freq, int interlaced, int margins)\n{\n'
+     '    if (!xddx_cvt_valid(h_pixels, v_lines, freq) || !freq) return NULL; /* CiukiOS E7 */\n'),
+    ('E8', 'xf86EdidModes.c',
+     '    xf86DrvMsg (scrnIndex, X_INFO, "EDID vendor',
+     '    if (!DDC) return NULL; /* CiukiOS E8 */\n    xf86DrvMsg (scrnIndex, X_INFO, "EDID vendor'),
+    ('B1', 'vbe.c',
+     '    while (modes[i] != 0xffff)\n\ti++;\n    block->VideoModePtr = xalloc(sizeof(CARD16) * i + 1);\n',
+     '    while (i < XDDX_VBE_MODE_LIMIT && modes[i] != 0xffff)\n\ti++;\n'
+     '    block->VideoModePtr = xalloc(sizeof(CARD16) * (i + 1));\n'),
+    ('B2', 'vbe.c',
+     '    mode = xf86CVTMode(data->hsize, data->vsize, PANEL_HZ, 1, 0);\n\n'
+     '    pScrn->monitor->nHsync = 1;\n'
+     '    pScrn->monitor->hsync[0].lo = 31.5;\n'
+     '    pScrn->monitor->hsync[0].hi = (float)mode->Clock / (float)mode->HTotal;\n'
+     '    pScrn->monitor->nVrefresh = 1;\n'
+     '    pScrn->monitor->vrefresh[0].lo = 56.0;\n'
+     '    pScrn->monitor->vrefresh[0].hi =\n'
+     '\t(float)mode->Clock*1000.0 / (float)mode->HTotal / (float)mode->VTotal;\n\n'
+     '    xfree(mode);\n',
+     '    xddx_panel_ranges(pScrn, data->hsize, data->vsize); /* CiukiOS: PATCHES.md B2 */\n'),
+    ('B3', 'vbe.c', '    const float PANEL_HZ = 60.0;\n', ''),
+    ('B5', 'vbe.c',
+     '    block = xcalloc(sizeof(VbeModeInfoBlock), 1);\n',
+     '    block = xcalloc(sizeof(VbeModeInfoBlock) + 1, 1);\n'),
+    ('B6', 'vbe.c',
+     '\t    block->MaxPixelClock = *(CARD32*)(((char*)pVbe->memory) + 62);\n',
+     '\t    memcpy(&block->MaxPixelClock, ((char*)pVbe->memory) + 62, sizeof(CARD32));\n'),
+    ('B4', 'vbe.c',
+     '            ((*(CARD16*)(x)) | (*(((CARD16*)(x) + 1))) << 16)\n',
+     '            ((*(CARD16*)(x)) | (CARD32)(*(((CARD16*)(x) + 1))) << 16)\n'),
+    ('M1', 'vbeModes.c',
+     '\t    pMode->HSync = (float)best->Clock * 1000.0 / best->HTotal + 0.5;\n'
+     '\t    pMode->VRefresh = pMode->HSync / best->VTotal + 0.5;\n',
+     '\t    pMode->HSync = (best->Clock * 1000 + best->HTotal / 2) / best->HTotal;\n'
+     '\t    pMode->VRefresh = (pMode->HSync + best->VTotal / 2) / best->VTotal;\n'),
+    ('M2', 'vbeModes.c',
+     '\t    data->block->RefreshRate = ((double)(data->block->PixelClock) /\n'
+     '                       (double)(best->HTotal * best->VTotal)) * 100;\n',
+     '\t    data->block->RefreshRate = (CARD16)(((unsigned long long)data->block->PixelClock * 100) /\n'
+     '                       (unsigned long long)(best->HTotal * best->VTotal));\n'),
+    # fx-ddxintel (shared since fx-xddxinteg): CVT 3-byte code descriptor
+    # (F8h) of the VESA E-EDID layout: byte 5 is the version, the four codes
+    # are bytes 6-17; 12-bit line count (byte 1 bits 7:4 are the high nibble);
+    # aspect in byte 1 bits 3:2; an all-zero code is unused and the next one is
+    # still read (the bit layout and the skipped empty code as in Linux v6.1
+    # drm_cvt_modes). Rates and the mode formulas are unchanged.
+    ('D7', 'interpret_edid.c',
+     'get_cvt_timing_section(Uchar *c, struct cvt_timings *r)\n{\n    int i;\n',
+     'get_cvt_timing_section(Uchar *c, struct cvt_timings *r)\n{\n    int i;\n    c += 6; /* CiukiOS D7 */\n'),
+    ('D7', 'interpret_edid.c', '\tif (c[0] && c[1] && c[2]) {', '\tif (c[0] || c[1] || c[2]) {'),
+    ('D7', 'interpret_edid.c', '((c[1] & 0xF0) << 8)', '((c[1] & 0xF0) << 4)'),
+    ('D7', 'interpret_edid.c', '\t    switch (c[1] & 0xc0) {', '\t    switch (c[1] & 0x0c) {'),
+    ('D7', 'interpret_edid.c', '\t\tcase 0x40: r[i].width', '\t\tcase 0x04: r[i].width'),
+    ('D7', 'interpret_edid.c', '\t\tcase 0x80: r[i].width', '\t\tcase 0x08: r[i].width'),
+    ('D7', 'interpret_edid.c', '\t\tcase 0xc0: r[i].width', '\t\tcase 0x0c: r[i].width'),
+    ('D7', 'interpret_edid.c', '\t} else {\n\t    return;\n\t}\n\tc += 3;', '\t}\n\tc += 3;'),
+    # fx-ddxintel: a standard timing identifier descriptor (0xFA) holds six
+    # timings; the pinned record keeps five and decodes unused 0x0101 entries.
+    # ddc.c decodes all six from the raw descriptor with the pinned base
+    # decoder (xddx_decode_standard_timings); EDID 1.x layout only.
+    ('E9', 'xf86EdidModes.c',
+     '            Mode = DDCModesFromStandardTiming(det_mon->section.std_t,\n'
+     '\t\t\t\t\t      quirks, timing_level, rb, 5);',
+     '            if (DDC->rawData && DDC->ver.version == 1) { /* CiukiOS E9 */\n'
+     '                struct std_timings timings[6];\n'
+     '                xddx_decode_standard_timings(DDC->rawData + 54 + i * 18 + 5, timings, &DDC->ver, 6);\n'
+     '                Mode = DDCModesFromStandardTiming(timings, quirks, timing_level, rb, 6);\n'
+     '            } else\n'
+     '            Mode = DDCModesFromStandardTiming(det_mon->section.std_t,\n'
+     '\t\t\t\t\t      quirks, timing_level, rb, 5);'),
+    # fx-ddxintel: every CVT code is read (an empty one does not end the list)
+    # and the monitor's CVT modes are driver modes like its detailed,
+    # standard and DMT modes (M_T_DRIVER).
+    ('E10', 'xf86EdidModes.c',
+     '\t} else break;\n    }\n\n    return modes;\n}',
+     '\t}\n    }\n    for (DisplayModePtr m = modes; m; m = m->next) m->type |= M_T_DRIVER; /* CiukiOS E10 */\n\n    return modes;\n}'),
+]
+
+# Optional native server services consumed by ATI, shared once.
+SOURCES.update({
+    'WaitFor.c': (HEADERS / 'src' / 'WaitFor.c', 'xorg-server-1.7.7/os/WaitFor.c'),
+    'dri.c': (HEADERS / 'src' / 'dri.c', 'xorg-server-1.7.7/hw/xfree86/dri/dri.c'),
+    'fi1236.c': (HEADERS / 'src' / 'fi1236.c', 'xorg-server-1.7.7/hw/xfree86/i2c/fi1236.c'),
+    'msp3430.c': (HEADERS / 'src' / 'msp3430.c', 'xorg-server-1.7.7/hw/xfree86/i2c/msp3430.c'),
+    'tda9885.c': (HEADERS / 'src' / 'tda9885.c', 'xorg-server-1.7.7/hw/xfree86/i2c/tda9885.c'),
+    'uda1380.c': (HEADERS / 'src' / 'uda1380.c', 'xorg-server-1.7.7/hw/xfree86/i2c/uda1380.c'),
+    'xf86xvmc.c': (HEADERS / 'src' / 'xf86xvmc.c', 'xorg-server-1.7.7/hw/xfree86/common/xf86xvmc.c'),
+})
+SELECT = {'WaitFor.c': ('static void\nDoTimer',
+               'OsTimerPtr\nTimerSet',
+               'Bool\nTimerForce',
+               'void\nTimerCancel',
+               'void\nTimerFree',
+               'void\nTimerCheck'),
+ 'dri.c': ('DRIInfoPtr\nDRICreateInfoRec',
+           'void\nDRIDestroyInfoRec',
+           'void\nDRIQueryVersion',
+           'void\nDRIMoveBuffersHelper',
+           'char *\nDRICreatePCIBusID'),
+ 'xf86xvmc.c': ('XF86MCAdaptorPtr xf86XvMCCreateAdaptorRec', 'void xf86XvMCDestroyAdaptorRec')}
+PATCHES += [('O7',
   'WaitFor.c',
   '\t\tif (flags & TimerForceOld)\n\t\t    (void)(*timer->callback)(timer, now, timer->arg);',
   '                if (flags & TimerForceOld) {\n'
@@ -589,242 +447,38 @@ PATCHES = [('S1',
   'while(1) {\n'
   '    if (++xok_attempts > 16) { FatalError("MT2032 XOK timeout\\n"); return; }\n'
   '\tusleep(15000);'),
- ('C1',
-  'xf86Crtc.c',
-  '    config->funcs = funcs;',
-  '    if (!config) { FatalError("CRTC config allocation failed\\n"); return; }\n'
-  '    config->funcs = funcs;'),
- ('C2',
-  'xf86Crtc.c',
-  '    config = xnfcalloc (1, sizeof (xf86CrtcConfigRec));',
-  '    if (xf86CrtcConfigPrivateIndex < 0) { FatalError("CRTC private index exhausted\\n"); '
-  'return; }\n'
-  '    config = xnfcalloc (1, sizeof (xf86CrtcConfigRec));'),
- ('C3',
-  'xf86Crtc.c',
-  '    if (!crtcs)\n    {\n\txfree (crtc);',
-  '    if (!crtcs)\n    {\n        xfree(crtc->gamma_red);\n\txfree (crtc);'),
- ('C4',
-  'xf86Crtc.c',
-  '    (*crtc->funcs->destroy) (crtc);',
-  '    if (crtc->funcs->destroy) (*crtc->funcs->destroy) (crtc);'),
- ('U1', 'xf86Modes.c', '    *pNew = *pMode;', '    if (!pNew) return NULL;\n    *pNew = *pMode;'),
- ('U2',
-  'xf86Modes.c',
-  '    return pNew;',
-  '    if (!pNew->name) { xfree(pNew); return NULL; }\n    return pNew;'),
- ('D1',
-  'ddc.c',
-  '    s_start = find_start(s_ptr);',
-  '    if (!s_ptr) return NULL;\n    s_start = find_start(s_ptr);'),
- ('D2',
-  'ddc.c',
-  '    if (s_start==-1) return NULL;',
-  '    if (s_start==-1) { xfree(s_ptr); return NULL; }'),
- ('D3',
-  'ddc.c',
-  '    if (!d_block) return NULL;',
-  '    if (!d_block) { xfree(s_ptr); return NULL; }'),
- ('D4',
-  'ddc.c',
-  '    for (i=0;i<EDID1_LEN;i++) {',
-  '    for (i=0;i<EDID1_LEN;i++) {\n        *d_pos = 0;'),
- ('D5',
-  'ddc.c',
-  '    if (d_block && DDC_checksum(d_block,EDID1_LEN)) return NULL;',
-  '    if (DDC_checksum(d_block,EDID1_LEN)) { xfree(d_block); return NULL; }'),
- ('D6',
-  'ddc.c',
-  '    if (!d_new) return NULL;',
-  '    if (!d_new) { xfree(s_block); return NULL; }'),
- ('D7',
-  'ddc.c',
-  '    s_ptr = find_header(s_block);\n    if (!s_ptr) return NULL;',
-  '    s_ptr = find_header(s_block);\n'
-  '    if (!s_ptr) { xfree(s_block); xfree(d_new); return NULL; }'),
- ('D8',
-  'ddc.c',
-  '    options = xnfalloc(sizeof(DDCOptions));',
-  '    options = xnfalloc(sizeof(DDCOptions));\n    if (!options) return NULL;'),
- ('D9',
-  'ddc.c',
-  '\ttmp = xf86InterpretEDID(scrnIndex,EDID_block);',
-  '\ttmp = xf86InterpretEDID(scrnIndex,EDID_block);\n        if (!tmp) xfree(EDID_block);'),
- ('D10',
-  'ddc.c',
-  '\tdev = xf86CreateI2CDevRec();',
-  '\tdev = xf86CreateI2CDevRec();\n        if (!dev) return NULL;'),
- ('D11',
-  'ddc.c',
-  '\t    xf86DrvMsg(pBus->scrnIndex, X_PROBED, "No DDC2 device\\n");',
-  '\t    xf86DrvMsg(pBus->scrnIndex, X_PROBED, "No DDC2 device\\n");\n'
-  '            xf86DestroyI2CDevRec(dev, TRUE);'),
- ('D12',
-  'ddc.c',
-  '\t    EDID_block = xrealloc(EDID_block, EDID1_LEN * (1+n));\n'
-  '\n'
-  '\t    for (i = 0; i < n; i++)\n'
-  '\t\tDDC2Read(dev, i+1, EDID_block + (EDID1_LEN * (1+i)));',
-  '            unsigned char *full = xrealloc(EDID_block, EDID1_LEN * (1+n));\n'
-  '            if (!full) { xfree(EDID_block); return NULL; }\n'
-  '            EDID_block = full;\n'
-  '\t    for (i = 0; i < n; i++)\n'
-  '                if (!DDC2Read(dev, i+1, EDID_block + EDID1_LEN * (1+i))) {\n'
-  '                    xfree(EDID_block); return NULL;\n'
-  '                }'),
- ('D13',
-  'ddc.c',
-  '    if (tmp && complete)\n',
-  '    if (!tmp) xfree(EDID_block);\n\n    if (tmp && complete)\n'),
- ('R2',
-  'xf86i2c.c',
-  '  struct timeval begin, cur;\n'
-  '  long d_secs, d_usecs;\n'
-  '  long diff;\n'
-  '\n'
-  '  if (usec > 0) {\n'
-  '    X_GETTIMEOFDAY(&begin);\n'
-  '    do {\n'
-  '      /* It would be nice to use {xf86}usleep, \n'
-  '       * but usleep (1) takes >10000 usec !\n'
-  '       */\n'
-  '      X_GETTIMEOFDAY(&cur);\n'
-  '      d_secs  = (cur.tv_sec - begin.tv_sec);\n'
-  '      d_usecs = (cur.tv_usec - begin.tv_usec);\n'
-  '      diff = d_secs*1000000 + d_usecs;\n'
-  '    } while (diff>=0 && diff< (usec + 1));\n'
-  '  }',
-  '  if (usec > 0) xddx_usleep((unsigned)usec);'),
- ('R1',
-  'xf86i2c.c',
-  'static I2CBusPtr I2CBusList;',
-  '#define I2CBusList (xddx_current->i2c_buses)'),
- ('R3',
-  'xf86cvt.c',
-  '    DisplayModeRec  *Mode = xnfcalloc(1, sizeof(DisplayModeRec));\n',
-  '    DisplayModeRec *Mode;\n'
-  '    if (HDisplay < 8 || HDisplay > 8192 || VDisplay < 1 || VDisplay > 8192 ||\n'
-  '        (Interlaced && VDisplay < 2) || !(VRefresh >= 0 && VRefresh <= 240) ||\n'
-  '        (VRefresh > 0 && VRefresh < 1)) return NULL;\n'
-  '    Mode = xnfcalloc(1, sizeof(DisplayModeRec));\n'
-  '    if (!Mode) return NULL;\n'),
- ('R4',
-  'xf86cvt.c',
-  '        memcpy(Mode->name, Name, strlen(Name) + 1);',
-  '        if (!Mode->name) { xfree(Mode); return NULL; }\n'
-  '        memcpy(Mode->name, Name, strlen(Name) + 1);'),
- ('R5',
-  'interpret_edid.c',
-  '    m->no_sections = (int)*(char *)SECTION(NO_EDID,block);',
-  '    m->no_sections = (int)*(unsigned char *)SECTION(NO_EDID,block);'),
- ('R6',
-  'interpret_edid.c',
-  '    if (version < 3 || offset < 4)',
-  '    if (version < 3 || offset < 4 || offset > 127)'),
- ('R7',
-  'interpret_edid.c',
-  '       if ((x[0] & 0xe0) >> 5 == 0x03) {',
-  '       if (i + 1 + (x[0] & 0x1f) > offset) return FALSE;\n'
-  '       if (((x[0] & 0xe0) >> 5) == 0x03 && (x[0] & 0x1f) >= 3) {'),
- ('R8',
-  'xf86i2c.c',
-  '    if (b->HoldTime < 2) b->HoldTime = 5;',
-  '    if (b->RiseFallTime <= 0) b->RiseFallTime = RISEFALLTIME;\n'
-  '    if (b->HoldTime < 2) b->HoldTime = 5;'),
- ('R9',
-  'xf86i2c.c',
-  '        *pppI2CBus = xnfrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n'
-  '\t(*pppI2CBus)[n - 1] = pI2CBus;',
-  '        I2CBusPtr *array = xnfrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n'
-  '        if (!array) { xfree(*pppI2CBus); *pppI2CBus = NULL; return 0; }\n'
-  '        *pppI2CBus = array;\n'
-  '\t(*pppI2CBus)[n - 1] = pI2CBus;'),
- ('B1',
-  'vbe.c',
-  '    while (modes[i] != 0xffff)\n'
-  '\ti++;\n'
-  '    block->VideoModePtr = xalloc(sizeof(CARD16) * i + 1);\n',
-  '    while (i < XDDX_VBE_MODE_LIMIT && modes[i] != 0xffff)\n'
-  '\ti++;\n'
-  '    block->VideoModePtr = xalloc(sizeof(CARD16) * (i + 1));\n'),
- ('B2',
-  'vbe.c',
-  '    mode = xf86CVTMode(data->hsize, data->vsize, PANEL_HZ, 1, 0);\n'
-  '\n'
-  '    pScrn->monitor->nHsync = 1;\n'
-  '    pScrn->monitor->hsync[0].lo = 31.5;\n'
-  '    pScrn->monitor->hsync[0].hi = (float)mode->Clock / (float)mode->HTotal;\n'
-  '    pScrn->monitor->nVrefresh = 1;\n'
-  '    pScrn->monitor->vrefresh[0].lo = 56.0;\n'
-  '    pScrn->monitor->vrefresh[0].hi =\n'
-  '\t(float)mode->Clock*1000.0 / (float)mode->HTotal / (float)mode->VTotal;\n'
-  '\n'
-  '    xfree(mode);\n',
-  '    xddx_panel_ranges(pScrn, data->hsize, data->vsize); /* CiukiOS: PATCHES.md B2 */\n'),
- ('B3', 'vbe.c', '    const float PANEL_HZ = 60.0;\n', ''),
- ('B5',
-  'vbe.c',
-  '    block = xcalloc(sizeof(VbeModeInfoBlock), 1);\n',
-  '    block = xcalloc(sizeof(VbeModeInfoBlock) + 1, 1);\n'),
- ('B6',
-  'vbe.c',
-  '\t    block->MaxPixelClock = *(CARD32*)(((char*)pVbe->memory) + 62);\n',
-  '\t    memcpy(&block->MaxPixelClock, ((char*)pVbe->memory) + 62, sizeof(CARD32));\n'),
- ('B4',
-  'vbe.c',
-  '            ((*(CARD16*)(x)) | (*(((CARD16*)(x) + 1))) << 16)\n',
-  '            ((*(CARD16*)(x)) | (CARD32)(*(((CARD16*)(x) + 1))) << 16)\n'),
- ('M1',
-  'vbeModes.c',
-  '\t    pMode->HSync = (float)best->Clock * 1000.0 / best->HTotal + 0.5;\n'
-  '\t    pMode->VRefresh = pMode->HSync / best->VTotal + 0.5;\n',
-  '\t    pMode->HSync = (best->Clock * 1000 + best->HTotal / 2) / best->HTotal;\n'
-  '\t    pMode->VRefresh = (pMode->HSync + best->VTotal / 2) / best->VTotal;\n'),
- ('M2',
-  'vbeModes.c',
-  '\t    data->block->RefreshRate = ((double)(data->block->PixelClock) /\n'
-  '                       (double)(best->HTotal * best->VTotal)) * 100;\n',
-  '\t    data->block->RefreshRate = (CARD16)(((unsigned long long)data->block->PixelClock * 100) '
-  '/\n'
-  '                       (unsigned long long)(best->HTotal * best->VTotal));\n')]
+ ('L1',
+  'dri.c',
+  '    /* Wrapped function defaults */\n'
+  '    inforec->wrap.WakeupHandler         = DRIDoWakeupHandler;\n'
+  '    inforec->wrap.BlockHandler          = DRIDoBlockHandler;\n'
+  '    inforec->wrap.WindowExposures       = DRIWindowExposures;\n'
+  '    inforec->wrap.CopyWindow            = DRICopyWindow;\n'
+  '    inforec->wrap.ValidateTree          = DRIValidateTree;\n'
+  '    inforec->wrap.PostValidateTree      = DRIPostValidateTree;\n'
+  '    inforec->wrap.ClipNotify            = DRIClipNotify;\n'
+  '    inforec->wrap.AdjustFrame           = DRIAdjustFrame;\n',
+  '    /* Native provider absent: no X tree hooks are installed. */'),
+ ('L2', 'dri.c', '    if (DRIInfo->busIdString)', '    if (!DRIInfo) return;\n    if (DRIInfo->busIdString)')]
 
-
-SKIP = {'SHA256SUMS', 'UPSTREAM.json', 'PATCHES.md', 'NOTICE.txt', 'README.md'}
-FLAGS = {
-    '': '0',
-    '+hsync +vsync': 'V_PHSYNC | V_PVSYNC',
-    '+hsync -vsync': 'V_PHSYNC | V_NVSYNC',
-    '-hsync +vsync': 'V_NHSYNC | V_PVSYNC',
-    '-hsync -vsync': 'V_NHSYNC | V_NVSYNC',
-    '+hsync +vsync interlace': 'V_PHSYNC | V_PVSYNC | V_INTERLACE',
-    '+hsync -vsync interlace': 'V_PHSYNC | V_NVSYNC | V_INTERLACE',
-    '-hsync +vsync interlace': 'V_NHSYNC | V_PVSYNC | V_INTERLACE',
-    '-hsync -vsync interlace': 'V_NHSYNC | V_NVSYNC | V_INTERLACE',
-}
-MODELINE = re.compile(r'^[a-zA-Z]+[ \t]+[^ \t]+[ \t0-9.]+')
-
-
-PATCHES += [('S31',
-  'xf86Crtc.c',
-  '    crtc = xcalloc (sizeof (xf86CrtcRec), 1);',
-  '    if (scrn->pScreen && scrn->pScreen->randr_private) return NULL;\n'
-  '    crtc = xcalloc (sizeof (xf86CrtcRec), 1);'),
- ('S32',
-  'xf86Crtc.c',
-  '    output = xcalloc (sizeof (xf86OutputRec) + len, 1);',
-  '    if (scrn->pScreen && scrn->pScreen->randr_private) return NULL;\n'
-  '    output = xcalloc (sizeof (xf86OutputRec) + len, 1);'),
- ('S33',
-  'xf86Crtc.c',
-  '    if (crtc->funcs->destroy) (*crtc->funcs->destroy) (crtc);',
-  '    xddx_randr_detach(crtc->scrn->pScreen);\n'
-  '    if (crtc->funcs->destroy) (*crtc->funcs->destroy) (crtc);'),
- ('S34',
-  'xf86Crtc.c',
-  '    if (output->funcs->destroy) (*output->funcs->destroy) (output);',
-  '    xddx_randr_detach(output->scrn->pScreen);\n'
-  '    if (output->funcs->destroy) (*output->funcs->destroy) (output);')]
-
+SOURCES['xf86Cursors.c'] = (HEADERS / 'src' / 'xf86Cursors.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c')
+SELECT['xf86Cursors.c'] = ('static int\ncursor_bitpos',
+ 'static CARD8\nget_bit',
+ 'static void\nset_bit',
+ 'static void\nxf86_crtc_rotate_coord',
+ 'static void\nxf86_crtc_convert_cursor_to_argb',
+ 'static void\nxf86_set_cursor_colors',
+ 'static void\nxf86_crtc_hide_cursor',
+ 'void\nxf86_hide_cursors',
+ 'static void\nxf86_crtc_show_cursor',
+ 'void\nxf86_show_cursors',
+ 'static void\nxf86_crtc_set_cursor_position',
+ 'static void\nxf86_set_cursor_position',
+ 'static void\nxf86_crtc_load_cursor_image',
+ 'static void\nxf86_load_cursor_image',
+ 'static void\nxf86_crtc_load_cursor_argb',
+ 'static void\nxf86_load_cursor_argb',
+ 'Bool\nxf86_cursors_init')
 PATCHES += [('H1',
   'xf86Cursors.c',
   '    CursorPtr\t\tcursor = xf86_config->cursor;\n'
@@ -867,9 +521,7 @@ PATCHES += [('H1',
   '\tx -= crtc->x;\n'
   '\ty -= crtc->y;\n'
   '    }\n',
-  '    /* Native preflight rejects transforms/rotation. */\n'
-  '    x -= crtc->x;\n'
-  '    y -= crtc->y;\n'),
+  '    /* Native preflight rejects transforms/rotation. */\n    x -= crtc->x;\n    y -= crtc->y;\n'),
  ('H3', 'xf86Cursors.c', '    int\t\t\tdx, dy;', ''),
  ('H4', 'xf86Cursors.c', '\nxf86_set_cursor_colors (', '\nxddx_xf86_set_cursor_colors_core ('),
  ('H5', 'xf86Cursors.c', '\nxf86_hide_cursors (', '\nxddx_xf86_hide_cursors_core ('),
@@ -920,251 +572,253 @@ PATCHES += [('H1',
   'xf86Cursors.c',
   '\txf86CrtcPtr crtc = xf86_config->crtc[c];',
   '        if (xddx_current->fault) return;\n\txf86CrtcPtr crtc = xf86_config->crtc[c];',
-  6)]
+  6),
+ ('H22', 'xf86Cursors.c', '    ScreenPtr\t\tscreen = scrn->pScreen;\n', ''),
+ ('H23',
+  'xf86Cursors.c',
+  'cursor_image[y * image_width + x] = bits;\n'
+  '\t}\n'
+  '    \n'
+  '    { crtc->funcs->load_cursor_argb (crtc, cursor_image); if (xddx_current->fault) return; }',
+  'cursor_image[y * image_width + x] = bits;\n'
+  '\t}\n'
+  '    \n'
+  '    { crtc->funcs->load_cursor_argb (crtc, cursor_image); if (xddx_current->fault) return; }\n'
+  '    crtc->cursor_argb = TRUE;')]
 
-PATCHES += [('H21', 'xf86Crtc.c', '    xddx_randr_detach(crtc->scrn->pScreen);',
-             '    xddx_cursors_detach(crtc->scrn);\n    xddx_randr_detach(crtc->scrn->pScreen);')]
-
-PATCHES += [('H22', 'xf86Cursors.c', '    ScreenPtr\t\tscreen = scrn->pScreen;\n', '')]
-
-PATCHES += [('S35', 'xf86Crtc.c', 'xf86DisableUnusedFunctions(ScrnInfoPtr pScrn)',
-             'xddx_disable_unused_core(ScrnInfoPtr pScrn)')]
-
-PATCHES += [('H23', 'xf86Cursors.c',
-             'cursor_image[y * image_width + x] = bits;\n\t}\n    \n    { crtc->funcs->load_cursor_argb (crtc, cursor_image); if (xddx_current->fault) return; }',
-             'cursor_image[y * image_width + x] = bits;\n\t}\n    \n    { crtc->funcs->load_cursor_argb (crtc, cursor_image); if (xddx_current->fault) return; }\n    crtc->cursor_argb = TRUE;')]
-
-PATCHES += [('S36', 'xf86Crtc.c', '\tret = crtc->funcs->set_mode_major(crtc, mode, rotation, x, y);',
-             '        xddx_current->mode_effects++;\n\tret = crtc->funcs->set_mode_major(crtc, mode, rotation, x, y);')]
-
-# The region core is already vendored, pristine, for the compositor. Omit
-# only diagnostic printing and the bitmap-converter endpoint that this native
-# server does not expose. All integer region algorithms remain unmodified.
-for ident, anchor in [('W1', 'int\nPREFIX (_print)'),
-                      ('W2', 'PIXMAN_EXPORT void\nPREFIX (_init_from_image)')]:
-    original = (ROOT / 'third_party/pixman/pixman-region.c').read_text()
-    begin = original.index('\n' + anchor) + 1
-    end = original.index('\n}\n', begin) + 3
-    PATCHES.append((ident, 'pixman-region.c', original[begin:end], ''))
-PATCHES += [
-    ('W3', 'shpacked.c', '    fbGetDrawable (&pShadow->drawable, shaBase, shaStride, shaBpp, shaXoff, shaYoff);',
-     '    shaBase = pShadow->devPrivate.ptr; shaStride = pShadow->devKind / sizeof(FbBits);\n    shaBpp = pShadow->drawable.bitsPerPixel; shaXoff = shaYoff = 0;'),
-    ('W4', 'shpacked.c', 'if(!winBase)\n\t\t\treturn;',
-     'if (!winBase || xddx_current->fault || winSize < sizeof(FbBits) ||\n                        winSize % sizeof(FbBits) || (uintptr_t)winBase % sizeof(FbBits)) {\n                        if (!xddx_current->fault) xddx_current->fault = "shadow_window_failed";\n                        return;\n                    }'),
-    ('W6', 'shpacked.c', 'shadowUpdatePacked (ScreenPtr', 'xddx_shadow_update_core (ScreenPtr'),
-    ('W5', 'damage.c', '(*pDamage->damageReport) (',
-     'if (!xddx_current->fault) (*pDamage->damageReport) (', 4),
-]
-
-# Initial output discovery: pinned algorithms with bounded native failure.
-PATCHES += [('J1',
-  'xf86Initial.c',
-  'xf86InitialConfiguration (ScrnInfoPtr scrn, Bool canGrow)',
-  'xddx_initial_configuration_core (ScrnInfoPtr scrn, Bool canGrow)'),
- ('J2',
-  'xf86Initial.c',
-  'xf86ProbeOutputModes (ScrnInfoPtr scrn, int maxX, int maxY)',
-  'xddx_probe_output_modes_core (ScrnInfoPtr scrn, int maxX, int maxY)'),
- ('J3',
-  'xf86Initial.c',
-  '    xf86ProbeOutputModes (scrn, width, height);',
-  '    xddx_probe_output_modes_core (scrn, width, height);\n'
-  '    if (!xddx_discovery_ok()) return FALSE;'),
- ('J4',
-  'xf86Initial.c',
-  '    memcpy (config->options, xf86DeviceOptions, sizeof (xf86DeviceOptions));',
-  '    if (!config->options) return FALSE;\n'
-  '    memcpy (config->options, xf86DeviceOptions, sizeof (xf86DeviceOptions));'),
- ('J5',
-  'xf86Initial.c',
-  '    enabled = xnfcalloc (config->num_output, sizeof (Bool));',
-  '    enabled = xnfcalloc (config->num_output, sizeof (Bool));\n'
-  '    Bool result = FALSE;\n'
-  '    if (!crtcs || !modes || !enabled) goto discovery_done;'),
- ('J6',
-  'xf86Initial.c',
-  '    xf86CollectEnabledOutputs(scrn, config, enabled);',
-  '    xf86CollectEnabledOutputs(scrn, config, enabled);\n'
-  '    if (!xddx_discovery_ok()) goto discovery_done;'),
- ('J7', 'xf86Initial.c', '\txf86DrvMsg(i, X_WARNING, "Unable to find initial modes\\n");', '\txf86DrvMsg(i, X_WARNING, "Unable to find initial modes\\n");\n    if (!xddx_discovery_ok()) goto discovery_done;'),
- ('J8',
-  'xf86Initial.c',
-  '\txfree (crtcs);\n\txfree (modes);\n\treturn FALSE;',
-  '        goto discovery_done;',
+# Native RandR property and gamma records; one registry for the unified CRTC objects.
+SOURCES['randr.c'] = (HEADERS / 'src' / 'randr.c', 'xorg-server-1.7.7/randr/randr.c')
+SELECT['randr.c'] = ('RROutputPtr\nRRFirstOutput',)
+SOURCES['rrcrtc.c'] = (HEADERS / 'src' / 'rrcrtc.c', 'xorg-server-1.7.7/randr/rrcrtc.c')
+SELECT['rrcrtc.c'] = ('Bool\nRRCrtcGammaSet',)
+SOURCES['rrproperty.c'] = (HEADERS / 'src' / 'rrproperty.c', 'xorg-server-1.7.7/randr/rrproperty.c')
+SELECT['rrproperty.c'] = ('static void\nRRInitOutputPropertyValue',
+ 'static RRPropertyPtr\nRRCreateOutputProperty',
+ 'static void\nRRDestroyOutputProperty',
+ 'void\nRRDeleteAllOutputProperties',
+ 'void\nRRDeleteOutputProperty',
+ 'RRPropertyPtr\nRRQueryOutputProperty',
+ 'RRPropertyValuePtr\nRRGetOutputProperty',
+ 'int\nRRConfigureOutputProperty',
+ 'int\nRRChangeOutputProperty',
+ 'Bool\nRRPostPendingProperties')
+SOURCES['xf86RandR12.c'] = (HEADERS / 'src' / 'xf86RandR12.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86RandR12.c')
+SELECT['xf86RandR12.c'] = ('static Bool\nxf86RandR12CrtcSetGamma',)
+PATCHES += [('Q21',
+  'randr.c',
+  '    rrScrPriv(pScreen);',
+  '    rrScrPriv(pScreen);\n    if (!pScrPriv) return NULL;'),
+ ('Q22',
+  'rrcrtc.c',
+  '    Bool\tret = TRUE;',
+  '    if (!crtc || crtc->gammaSize <= 0 || crtc->gammaSize > 65536 ||\n'
+  '        !crtc->gammaRed || !crtc->gammaGreen || !crtc->gammaBlue || !red || !green || !blue) '
+  'return FALSE;\n'
+  '    Bool\tret = TRUE;'),
+ ('Q23',
+  'rrcrtc.c',
+  '\tif (pScrPriv->rrCrtcSetGamma)',
+  '\tif (!pScrPriv || !pScrPriv->rrCrtcSetGamma) return FALSE;\n\tif (pScrPriv->rrCrtcSetGamma)'),
+ ('Q24',
+  'rrcrtc.c',
+  '    return ret;',
+  '    return ret && !(xddx_current && xddx_current->fault);'),
+ ('Q25',
+  'xf86RandR12.c',
+  '    if (crtc->funcs->gamma_set == NULL)',
+  '    if (!crtc || crtc->funcs->gamma_set == NULL)'),
+ ('Q26',
+  'xf86RandR12.c',
+  'realloc(crtc->gamma_red, 3 * crtc->gamma_size * sizeof (CARD16))',
+  'xddx_realloc(crtc->gamma_red, 3 * randr_crtc->gammaSize * sizeof (CARD16))'),
+ ('Q27',
+  'xf86RandR12.c',
+  'crtc->gamma_green = crtc->gamma_red + crtc->gamma_size;',
+  'crtc->gamma_green = crtc->gamma_red + randr_crtc->gammaSize;'),
+ ('Q28',
+  'xf86RandR12.c',
+  'crtc->gamma_blue = crtc->gamma_green + crtc->gamma_size;',
+  'crtc->gamma_blue = crtc->gamma_green + randr_crtc->gammaSize;'),
+ ('Q1', 'rrproperty.c', '    xRROutputPropertyNotifyEvent    event;\n', '', 3),
+ ('Q2',
+  'rrproperty.c',
+  '\tevent.type = RREventBase + RRNotify;\n'
+  '\tevent.subCode = RRNotify_OutputProperty;\n'
+  '\tevent.output = output->id;\n'
+  '\tevent.state = PropertyDelete;\n'
+  '\tevent.atom = prop->propertyName;\n'
+  '\tevent.timestamp = currentTime.milliseconds;\n'
+  '\tRRDeliverPropertyEvent (output->pScreen, (xEvent *)&event);',
+  '        output->property_serial++;',
   2),
- ('J9',
-  'xf86Initial.c',
-  '    /* XXX override xf86 common frame computation code */',
-  '    if (!xddx_discovery_ok()) goto discovery_done;\n'
-  '    /* XXX override xf86 common frame computation code */'),
- ('J10',
-  'xf86Initial.c',
-  '\txf86CrtcSetInitialGamma(crtc, 1.0, 1.0, 1.0);',
-  '        if (!xf86CrtcSetInitialGamma(crtc, 1.0, 1.0, 1.0)) goto discovery_done;'),
- ('J11',
-  'xf86Initial.c',
-  '    if (width < config->minWidth || height < config->minHeight)\n\treturn FALSE;',
-  '    if (width < config->minWidth || height < config->minHeight)\n        goto discovery_done;'),
- ('J12',
-  'xf86Initial.c',
-  '    xfree (crtcs);\n    xfree (modes);\n    return TRUE;',
-  '    result = xddx_discovery_ok();\n'
-  'discovery_done:\n'
-  '    xfree (crtcs);\n'
-  '    xfree (modes);\n'
-  '    xfree (enabled);\n'
-  '    return result;'),
- ('J13',
-  'xf86Initial.c',
-  '    if (n == config->num_output)\n\treturn 0;',
-  '    if (!xddx_discovery_ok() || n == config->num_output)\n        return 0;'),
- ('J14',
-  'xf86Initial.c',
-  '    preferred_match = xnfcalloc(config->num_output, sizeof(DisplayModePtr));',
-  '    preferred_match = xnfcalloc(config->num_output, sizeof(DisplayModePtr));\n'
-  '    if (!preferred || !preferred_match) { xfree(preferred); xfree(preferred_match); return '
-  'FALSE; }'),
- ('J15',
-  'xf86Initial.c',
-  '    aspects = xnfcalloc(config->num_output, sizeof(float));',
-  '    aspects = xnfcalloc(config->num_output, sizeof(float));\n    if (!aspects) return FALSE;'),
- ('J16',
-  'xf86Initial.c',
-  '    DisplayModePtr target_mode = NULL;\n    Rotation target_rotation',
-  '    if (!xddx_discovery_ok()) return FALSE;\n'
-  '    DisplayModePtr target_mode = NULL;\n'
-  '    Rotation target_rotation'),
- ('J17',
-  'xf86Initial.c',
-  '    int o;\n\n    if (xf86UserConfiguredOutputs',
-  '    int o;\n    if (!xddx_discovery_ok()) return FALSE;\n\n    if (xf86UserConfiguredOutputs'),
- ('J18',
-  'xf86Initial.c',
-  '    green = red + size;',
-  '    if (!red) return FALSE;\n    green = red + size;'),
- ('J19',
-  'xf86Initial.c',
-  '    /* Probe the list of modes for each output. */',
-  '    if (!xddx_discovery_ok()) return;\n    /* Probe the list of modes for each output. */'),
- ('J20',
-  'xf86Initial.c',
-  '\toutput->status = (*output->funcs->detect)(output);',
-  '        output->status = (*output->funcs->detect)(output);\n'
-  '        if (!xddx_discovery_ok()) return;'),
- ('J21',
-  'xf86Initial.c',
-  '\toutput_modes = (*output->funcs->get_modes) (output);',
-  '        output_modes = (*output->funcs->get_modes) (output);\n'
-  '        if (!xddx_discovery_modes(output_modes)) {\n'
-  '            output->probed_modes = output_modes; return;\n'
-  '        }'),
- ('J22',
-  'xf86Initial.c',
-  '\t\tmode->status = (*output->funcs->mode_valid)(output, mode);',
-  '        {\n'
-  '            if (xddx_discovery_ok()) mode->status = (*output->funcs->mode_valid)(output, '
-  'mode);\n'
-  '        }'),
- ('J23',
-  'xf86Initial.c',
-  '    output = SetCompatOutput(config);',
-  '    if (!xddx_discovery_ok()) return;\n    output = SetCompatOutput(config);'),
- ('J24',
-  'xf86Initial.c',
-  '    } else {\n'
-  "\t/* Don't change the compat output when no valid outputs found */\n"
-  '\toutput = config->output[config->compat_output];',
-  '    } else {\n'
-  '        /* A native screen may have no compatibility output. */\n'
-  '        output = config->compat_output >= 0 && config->compat_output < config->num_output ?\n'
-  '            config->output[config->compat_output] : NULL;'),
- ('J25',
-  'xf86Modes.c',
-  '\tnew = xf86DuplicateMode(mode);',
-  '        new = xf86DuplicateMode(mode);\n'
-  '        if (!new) { while (first) xf86DeleteMode(&first, first); return NULL; }'),
- ('J26',
-  'xf86Crtc.c',
-  '    crtc = xcalloc (sizeof (xf86CrtcRec), 1);',
-  '    if (xddx_current->discovery_dispatch) { FatalError("discovery record mutation\\n"); return '
-  'NULL; }\n'
-  '    crtc = xcalloc (sizeof (xf86CrtcRec), 1);'),
- ('J27',
-  'xf86Crtc.c',
-  '    output = xcalloc (sizeof (xf86OutputRec) + len, 1);',
-  '    if (xddx_current->discovery_dispatch) { FatalError("discovery record mutation\\n"); return '
-  'NULL; }\n'
-  '    output = xcalloc (sizeof (xf86OutputRec) + len, 1);'),
- ('J28',
-  'xf86Crtc.c',
-  '    xddx_cursors_detach(crtc->scrn);',
-  '    if (xddx_current->discovery_dispatch) { FatalError("discovery record mutation\\n"); return; '
-  '}\n'
-  '    xddx_cursors_detach(crtc->scrn);'),
- ('J29',
-  'xf86Crtc.c',
-  '    if (output->funcs->destroy) (*output->funcs->destroy) (output);',
-  '    if (xddx_current->discovery_dispatch) { FatalError("discovery record mutation\\n"); return; '
-  '}\n'
-  '    if (output->funcs->destroy) (*output->funcs->destroy) (output);')]
-
-PATCHES += [('J30',
-  'xf86Initial.c',
-  '    for (o = 0; o < config->num_output; o++) \n    {',
-  '    for (o = 0; o < config->num_output; o++) \n'
+ ('Q3',
+  'rrproperty.c',
+  '\tevent.type = RREventBase + RRNotify;\n'
+  '\tevent.subCode = RRNotify_OutputProperty;\n'
+  '\tevent.output = output->id;\n'
+  '\tevent.state = PropertyNewValue;\n'
+  '\tevent.atom = prop->propertyName;\n'
+  '\tevent.timestamp = currentTime.milliseconds;\n'
+  '\tRRDeliverPropertyEvent (output->pScreen, (xEvent *)&event);',
+  '        output->property_serial++;',
+  1),
+ ('Q4',
+  'rrproperty.c',
+  '    if (prop->valid_values)\n\txfree(prop->valid_values);\n    xfree(prop);',
+  '    xfree(prop);',
+  1),
+ ('Q5',
+  'rrproperty.c',
+  '\tif (prop->current.data)\n'
+  '\t    xfree(prop->current.data);\n'
+  '\tif (prop->pending.data)\n'
+  '\t    xfree(prop->pending.data);\n'
+  '\txfree(prop);\n'
+  '    }',
+  '        RRDestroyOutputProperty(prop);\n'
+  '    }\n'
+  '    output->properties = NULL;\n'
+  '    output->pendingProperties = FALSE;',
+  1),
+ ('Q6', 'rrproperty.c', '    rrScrPrivPtr    pScrPriv = rrGetScrPriv(output->pScreen);\n', '', 1),
+ ('Q7',
+  'rrproperty.c',
+  '    rrScrPrivPtr\t\t    pScrPriv = rrGetScrPriv(output->pScreen);\n',
+  '',
+  1),
+ ('Q8',
+  'rrproperty.c',
+  '\tif (pScrPriv->rrOutputGetProperty)\n'
+  '\t    pScrPriv->rrOutputGetProperty(output->pScreen, output,\n'
+  '\t\t\t\t\t  prop->propertyName);',
+  '        xddx_rr_get_property(output->pScreen, output, prop->propertyName);',
+  1),
+ ('Q9',
+  'rrproperty.c',
+  '\tif (pending && pScrPriv->rrOutputSetProperty &&\n'
+  '\t    !pScrPriv->rrOutputSetProperty(output->pScreen, output,',
+  '\tif (pending &&\n\t    !xddx_rr_set_property(output->pScreen, output,',
+  1),
+ ('Q10',
+  'rrproperty.c',
+  '\t    if (new_value.data)\n\t\txfree (new_value.data);\n\t    return (BadValue);',
+  '\t    if (new_value.data)\n'
+  '\t\txfree (new_value.data);\n'
+  '            if (add) RRDestroyOutputProperty(prop);\n'
+  '\t    return (BadValue);',
+  1),
+ ('Q11',
+  'rrproperty.c',
+  '    size_in_bytes = format >> 3;',
+  '    if (!output || (format != 8 && format != 16 && format != 32) ||\n'
+  '        (mode != PropModeReplace && mode != PropModeAppend && mode != PropModePrepend) ||\n'
+  '        (len && !value) || len > 0x1000000ul / (unsigned)(format >> 3)) return BadValue;\n'
+  '    size_in_bytes = format >> 3;',
+  1),
+ ('Q12',
+  'rrproperty.c',
+  '    if (mode == PropModeReplace || len > 0)',
+  '    if (total_len > 0x1000000ul / (unsigned)size_in_bytes) {\n'
+  '        if (add) RRDestroyOutputProperty(prop);\n'
+  '        return BadAlloc;\n'
+  '    }\n'
+  '    if (mode == PropModeReplace || len > 0)',
+  1),
+ ('Q13', 'rrproperty.c', '\tnew_value.size = len;', '\tnew_value.size = total_len;', 1),
+ ('Q14',
+  'rrproperty.c',
+  'old_data = (pointer) (((char *) new_value.data) + \n'
+  '\t\t\t\t  (prop_value->size * size_in_bytes));',
+  'old_data = (pointer) (((char *) new_value.data) +\n'
+  '                                  (len * size_in_bytes));',
+  1),
+ ('Q15',
+  'rrproperty.c',
+  '\t\t     pending_value->size))',
+  '\t\t     pending_value->size * (pending_value->format >> 3)))',
+  1),
+ ('Q20',
+  'rrproperty.c',
+  '\t    !memcmp (pending_value->data, current_value->data,\n'
+  '\t\t     pending_value->size * (pending_value->format >> 3)))',
+  '\t    (!pending_value->size || !memcmp (pending_value->data, current_value->data,\n'
+  '\t\t     pending_value->size * (pending_value->format >> 3))))'),
+ ('Q16',
+  'rrproperty.c',
+  '    if (!prop)\n    {\n        prop = RRCreateOutputProperty (property);',
+  '    if (!output || num_values < 0 || num_values > 0x1000000 / (int)sizeof(INT32) ||\n'
+  '        (num_values && !values)) return BadValue;\n'
+  '    if (range && (num_values & 1)) return BadMatch;\n'
+  '    if (!prop)\n'
   '    {\n'
-  '        if (!xddx_discovery_ok()) return;'),
- ('J31', 'xf86Initial.c', '(*output->funcs->detect)(output)', 'discovery_detect(output)'),
- ('J32', 'xf86Initial.c', '(*output->funcs->get_modes) (output)', 'discovery_get_modes(output)'),
- ('J33',
-  'xf86Initial.c',
-  '(*output->funcs->mode_valid)(output, mode)',
-  'discovery_mode_valid(output, mode)')]
+  '        prop = RRCreateOutputProperty (property);',
+  1),
+ ('Q17',
+  'rrproperty.c',
+  '    if (!new_values && num_values)\n\treturn BadAlloc;',
+  '    if (!new_values && num_values) {\n'
+  '        if (add) RRDestroyOutputProperty(prop);\n'
+  '        return BadAlloc;\n'
+  '    }',
+  1),
+ ('Q18',
+  'rrproperty.c',
+  '\t    ret = FALSE;\n    }\n    return ret;',
+  '            ret = FALSE;\n    }\n    output->pendingProperties = !ret;\n    return ret;',
+  1),
+ ('Q19',
+  'rrproperty.c',
+  '    for (prop = output->properties; prop; prop = prop->next)',
+  '    if (!output) return NULL;\n    for (prop = output->properties; prop; prop = prop->next)',
+  1)]
 
-PATCHES += [('J34',
-  'xf86Initial.c',
-  '\t    _xf86_di_dga_reinit_internal(scrn->pScreen);',
-  '            if (!_xf86_di_dga_reinit_internal(scrn->pScreen))\n'
-  '                FatalError("DGA mode publication failed\\n");'),
- ('J35',
-  'xf86DiDGA.c',
-  '_xf86_di_dga_reinit_internal (ScreenPtr pScreen)',
-  'xddx_dga_reinit_core (ScreenPtr pScreen)')]
+# Checked damage reports and packed copies over the one shared region core.
+SOURCES['damage.c'] = (HEADERS / 'src' / 'damage.c', 'xorg-server-1.7.7/miext/damage/damage.c')
+SELECT['damage.c'] = ('static void\ndamageReportDamage',
+ 'void\nDamageEmpty',
+ 'RegionPtr\nDamageRegion',
+ 'RegionPtr\nDamagePendingRegion',
+ 'void\nDamageDamageRegion',
+ 'void\nDamageSetReportAfterOp')
+SOURCES['shpacked.c'] = (HEADERS / 'src' / 'shpacked.c', 'xorg-server-1.7.7/miext/shadow/shpacked.c')
+PATCHES += [('W3',
+  'shpacked.c',
+  '    fbGetDrawable (&pShadow->drawable, shaBase, shaStride, shaBpp, shaXoff, shaYoff);',
+  '    shaBase = pShadow->devPrivate.ptr; shaStride = pShadow->devKind / sizeof(FbBits);\n'
+  '    shaBpp = pShadow->drawable.bitsPerPixel; shaXoff = shaYoff = 0;'),
+ ('W4',
+  'shpacked.c',
+  'if(!winBase)\n\t\t\treturn;',
+  'if (!winBase || xddx_current->fault || winSize < sizeof(FbBits) ||\n'
+  '                        winSize % sizeof(FbBits) || (uintptr_t)winBase % sizeof(FbBits)) {\n'
+  '                        if (!xddx_current->fault) xddx_current->fault = '
+  '"shadow_window_failed";\n'
+  '                        return;\n'
+  '                    }'),
+ ('W6', 'shpacked.c', 'shadowUpdatePacked (ScreenPtr', 'xddx_shadow_update_core (ScreenPtr'),
+ ('W5',
+  'damage.c',
+  '(*pDamage->damageReport) (',
+  'if (!xddx_current->fault) (*pDamage->damageReport) (',
+  4)]
 
-PATCHES += [('J36',
-  'xf86Initial.c',
-  'crtc_width = crtc->x + xf86ModeWidth (&crtc->desiredMode',
-  'crtc_width = crtc->desiredX + xf86ModeWidth (&crtc->desiredMode'),
- ('J37',
-  'xf86Initial.c',
-  'crtc_height = crtc->y + xf86ModeHeight (&crtc->desiredMode',
-  'crtc_height = crtc->desiredY + xf86ModeHeight (&crtc->desiredMode')]
+PATCHES += [('H24', 'xf86Cursors.c',
+    'xf86_config->cursor_image = xalloc (max_width * max_height * 4);',
+    'xf86_config->cursor_image = xalloc (xddx_cursor_scratch_bytes(scrn, max_width, max_height, flags));')]
 
-PATCHES += [('J38',
-  'xf86Initial.c',
-  '    preferred = xnfcalloc(config->num_output, sizeof(DisplayModePtr));',
-  '    if (!xddx_discovery_ok()) return FALSE;\n'
-  '    preferred = xnfcalloc(config->num_output, sizeof(DisplayModePtr));'),
- ('J39',
-  'xf86Initial.c',
-  '    aspects = xnfcalloc(config->num_output, sizeof(float));',
-  '    if (!xddx_discovery_ok()) return FALSE;\n'
-  '    aspects = xnfcalloc(config->num_output, sizeof(float));')]
-# Native DRI info is not an X tree-hook registration. Defaults stay absent
-# until an actual context/drawable/GLX provider is bound.
-PATCHES += [('L1', 'dri.c',
-    '    /* Wrapped function defaults */\n' +
-    ''.join('    inforec->wrap.' + line + '\n' for line in (
-        'WakeupHandler         = DRIDoWakeupHandler;',
-        'BlockHandler          = DRIDoBlockHandler;',
-        'WindowExposures       = DRIWindowExposures;',
-        'CopyWindow            = DRICopyWindow;',
-        'ValidateTree          = DRIValidateTree;',
-        'PostValidateTree      = DRIPostValidateTree;',
-        'ClipNotify            = DRIClipNotify;',
-        'AdjustFrame           = DRIAdjustFrame;')),
-    '    /* Native provider absent: no X tree hooks are installed. */'),
-    ('L2', 'dri.c', '    if (DRIInfo->busIdString)', '    if (!DRIInfo) return;\n    if (DRIInfo->busIdString)')]
+SKIP = {'SHA256SUMS', 'UPSTREAM.json', 'PATCHES.md', 'NOTICE.txt', 'README.md'}
+FLAGS = {
+    '': '0',
+    '+hsync +vsync': 'V_PHSYNC | V_PVSYNC',
+    '+hsync -vsync': 'V_PHSYNC | V_NVSYNC',
+    '-hsync +vsync': 'V_NHSYNC | V_PVSYNC',
+    '-hsync -vsync': 'V_NHSYNC | V_NVSYNC',
+    '+hsync +vsync interlace': 'V_PHSYNC | V_PVSYNC | V_INTERLACE',
+    '+hsync -vsync interlace': 'V_PHSYNC | V_NVSYNC | V_INTERLACE',
+    '-hsync +vsync interlace': 'V_NHSYNC | V_PVSYNC | V_INTERLACE',
+    '-hsync -vsync interlace': 'V_NHSYNC | V_NVSYNC | V_INTERLACE',
+}
+MODELINE = re.compile(r'^[a-zA-Z]+[ \t]+[^ \t]+[ \t0-9.]+')
 
 
 def files(tree):
@@ -1220,10 +874,6 @@ def render(sources, patches):
         applied = []
         if name in SELECT:
             fragments = [text[:text.index('*/') + 2]]
-            if name in ('xf86Crtc.c', 'xf86Initial.c'):
-                start = text.index('typedef enum {\n    OPTION_PREFERRED_MODE,')
-                end = text.index('\nstatic void\nxf86OutputSetMonitor', start)
-                fragments.append('#line %d "%s"\n' % (text.count('\n', 0, start) + 1, label) + text[start:end])
             for function in SELECT[name]:
                 anchor = '\n' + function + '(' if '\n' + function + '(' in text else '\n' + function + ' ('
                 if text.count(anchor) != 1:
@@ -1249,8 +899,56 @@ def render(sources, patches):
         head = ('/* Generated by generate.py from %s (sha256 %s).\n'
                 ' * Patches applied: %s. See PATCHES.md. Do not edit. */\n#line 1 "%s"\n'
                 % (label, digest(path), ' '.join(applied) or 'none', label))
-        out[name] = (head + text).encode('latin-1')
+        # Kernel sources are UTF-8 (tests/host/record_scope_test.py reads them
+        # so). A UTF-8 upstream file round-trips byte for byte through the
+        # latin-1 reading; a Latin-1 one (xf86cvt.c: the micro sign in two
+        # comments) is written as the same characters in UTF-8.
+        try:
+            path.read_bytes().decode('utf-8')
+            out[name] = (head + text).encode('latin-1')
+        except UnicodeDecodeError:
+            out[name] = (head + text).encode('utf-8')
     return out
+
+
+MODE_HELPERS = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86DuplicateMode',
+                'xf86ModesEqual', 'xf86ModeIsReduced', 'xf86ModesAdd',
+                'xf86PruneDuplicateModes', 'xf86ValidateModesSync',
+                'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth')
+
+
+def mode_helpers():
+    parts = ['/* Generated by generate.py from pinned mode helper inputs.\n'
+             ' * Patches applied: E1 E2 E6. See PATCHES.md. Do not edit. */\n']
+    for source, names in (('xf86Modes.c', MODE_HELPERS), ('xf86Mode.c', ('xf86DeleteMode', 'xf86ModeStatusToString'))):
+        path = HEADERS / 'src' / source
+        text = path.read_text(encoding='latin-1')
+        label = 'xorg-server-1.7.7/hw/xfree86/' + ('common/' if source == 'xf86Mode.c' else 'modes/') + source
+        parts.append('/* Generated helper selection E1 from %s sha256 %s. See PATCHES.md. */\n' % (label, digest(path)))
+        parts.append(text[:text.index('*/') + 2] + '\n')
+        for name in names:
+            matches = list(re.finditer(r'(?m)^(?:DisplayModePtr|Bool|double|void|int|unsigned int|const char \*)\n' + name + r' ?\(.*?^}', text, re.S))
+            if len(matches) != 1:
+                raise ValueError('helper selection does not match once: ' + name)
+            match = matches[0]
+            body = match.group()
+            if name == 'xf86DuplicateMode':
+                for old, new in (
+                    ('    pNew = xnfalloc(sizeof(DisplayModeRec));',
+                     '    pNew = mode_alloc(sizeof(DisplayModeRec), FALSE);\n    if (!pNew) return NULL;'),
+                    ('xnfstrdup(pMode->name)', 'mode_strdup(pMode->name)'),
+                    ('    return pNew;', '    if (!pNew->name) { xfree(pNew); return NULL; }\n    return pNew;'),
+                ):
+                    if body.count(old) != 1:
+                        raise ValueError('helper E2 does not match exactly once')
+                    body = body.replace(old, new)
+            if name == 'xf86DeleteMode':
+                old = '    xfree(mode->name);\n    xfree(mode);'
+                if body.count(old) != 1:
+                    raise ValueError('helper E6 does not match exactly once')
+                body = body.replace(old, '    xddx_free_tracked(mode->name); /* CiukiOS E6 */\n    xddx_free_tracked(mode);')
+            parts.append('#line %d "%s"\n%s\n' % (text.count('\n', 0, match.start()) + 1, label, body))
+    return ''.join(parts).encode('latin-1')
 
 
 def write(folder, views, check):
@@ -1267,11 +965,41 @@ def write(folder, views, check):
             raise ValueError('unexpected files in ' + str(folder) + ': ' + ', '.join(sorted(extra)))
 
 
+def native_views(check):
+    """Whole-file native view (the #include lines stay) of the vgaHW unit the
+    shared layer compiles once for every native port; PATCHES.md N1, N4, N5.
+    (The I2C protocol is the gen/xf86i2c.c.inc view, patches I2-I6.)"""
+    def patch(text, ident, old, new):
+        if text.count(old) != 1:
+            raise SystemExit('%s: patch anchor changed' % ident)
+        return text.replace(old, new)
+    def emit(text, ids, label, target):
+        text = ('/* Generated by xddx/generate.py, %s; see PATCHES.md. */\n#line 1 "%s"\n' % (ids, label)) + text
+        if check:
+            if not target.is_file() or target.read_text() != text:
+                raise SystemExit('stale native view: %s' % target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+    text = (XSERVER / 'src/vgaHW.c').read_text()
+    old = '    hwp = VGAHWPTRLVAL(scrp) = xnfcalloc(sizeof(vgaHWRec), 1);\n'
+    text = patch(text, 'N1', old, old + '    if (!hwp) return FALSE; /* CiukiOS N1: allocation can fail without exiting the server. */\n')
+    text = patch(text, 'N4', '        xfree(hwp);\n\treturn FALSE;',
+                 '        vgaHWFreeRegs(&hwp->SavedReg); /* CiukiOS N4 */\n        vgaHWFreeRegs(&hwp->ModeReg);\n'
+                 '        VGAHWPTRLVAL(scrp) = NULL;\n        xfree(hwp);\n\treturn FALSE;')
+    text = patch(text, 'N5', '    if (!vgaHWAllocRegs(dst))\n\treturn FALSE;',
+                 '    if (!vgaHWAllocRegs(dst)) {\n        memset(dst, 0, sizeof(*dst)); /* CiukiOS N5 */\n        return FALSE;\n    }')
+    emit(text, 'N1/N4/N5', 'xorg-server-1.7.7/hw/xfree86/vgahw/vgaHW.c', XSERVER / 'ciuki/gen/vgaHW.c')
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     trees = [(ROOT / a) if not Path(a).is_absolute() else Path(a) for a in args] or [XSERVER, ROOT / 'third_party/xf86-video-vesa-2.3.0', ROOT / 'third_party/xf86-video-s3virge-1.10.4']
+    native_views('--check' in sys.argv)
     counted = [(t.name, verify(t, '--sums' in sys.argv)) for t in trees]
-    write(HERE / 'gen', render(SOURCES, PATCHES), '--check' in sys.argv)
+    views = render(SOURCES, PATCHES)
+    views['mode_helpers.c'] = mode_helpers()
+    write(HERE / 'gen', views, '--check' in sys.argv)
     target = HERE / 'defmodes.inc'
     text = defmodes()
     if '--check' in sys.argv:

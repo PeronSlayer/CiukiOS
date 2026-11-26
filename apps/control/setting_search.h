@@ -1358,7 +1358,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MULTIMEDIA, "Size | Dimensione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Some multimedia registrations are malformed. | Alcune registrazioni multimediali non sono valide."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Sound Recorder | Registratore di suoni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_MULTIMEDIA, "SoundFont banks (*.sf2) | Banchi SoundFont (*.sf2)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MULTIMEDIA, "SoundFont banks (*.sf2;*.sf3) | Banchi SoundFont (*.sf2;*.sf3)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "SoundFont installed. Select it and click Set as default to use it. | SoundFont installato. Selezionarlo e scegliere Imposta predefinito per utilizzarlo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "SoundFont operation failed. Check access, file format and free memory. | Operazione SoundFont non riuscita. Verificare file e memoria."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "SoundFont | SoundFont"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1389,7 +1389,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MULTIMEDIA, "This codec is included with the system. | Il codec è incluso nel sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "This codec registration no longer exists. Refresh the list. | La registrazione del codec non esiste più. Aggiornare l'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "This driver does not provide a configuration dialog. | Il driver non dispone di una finestra di configurazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_MULTIMEDIA, "This file is not a valid SoundFont 2 bank. | Il file non è un banco SoundFont 2 valido."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MULTIMEDIA, "This file is not a valid SoundFont 2 or 3 bank. | Il file non è un banco SoundFont 2 o 3 valido."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Type the four-character video handler (FourCC): | Digitare il gestore video di quattro caratteri (FourCC):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Type | Tipo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Unavailable device (%u) | Dispositivo non disponibile (%u)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */

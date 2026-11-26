@@ -86,7 +86,16 @@ static int check_result;
 static bool checkpoint_cancel(void *arg) { (void)arg; return false; }
 static void checkpoint_pause(void *arg) { (void)arg; task_sleep_ms(1); }
 /* fx-22: the last step record, for step_ms and the stall report. */
-static const char *step_name;
+/* fx-kmod KM10.7.1 rule 1: a copy, not the provider's pointer (a step name such
+ * as a family's "native-claim" lives in its module). The last byte stays 0. */
+static char step_name[24];
+static void step_set(const char *step)
+{
+    unsigned i=0;
+    if (step) for (; i+1<sizeof(step_name) && step[i]; i++) step_name[i]=step[i];
+    if (step && step[i]) step_name[i ? i-1 : 0]='~';
+    step_name[i]=0;
+}
 static uint64_t step_tick, step_reported;
 static const struct task *step_task;
 static unsigned recovery_sync_left;
@@ -103,7 +112,7 @@ int display_fullscreen_checkpoint(const char *step, int result)
     uint64_t now=g_ticks;
     klog("[display] fullscreen_step=%s result=%d tick=%llu step_ms=%llu",step,result,now,
          step_tick && now>=step_tick ? now-step_tick : 0);
-    step_name=step; step_tick=now; step_task=g_current; step_reported=0;
+    step_set(step); step_tick=now; step_task=g_current; step_reported=0;
     struct bootlog_stats stats;
     bootlog_snapshot(&stats);
     int e;
@@ -149,7 +158,7 @@ int display_fullscreen_record(const char *step, int result)
     uint64_t now=g_ticks;
     klog("[display] fullscreen_step=%s result=%d tick=%llu step_ms=%llu",step,result,now,
          step_tick && now>=step_tick ? now-step_tick : 0);
-    step_name=step; step_tick=now; step_task=g_current; step_reported=0;
+    step_set(step); step_tick=now; step_task=g_current; step_reported=0;
     (void)bootlog_try_sync();
     return 0;
 }
@@ -157,7 +166,7 @@ int display_fullscreen_record(const char *step, int result)
  * previous return's desktop-restored step. An entry starts its own clock. */
 void display_fullscreen_entry_request(void)
 {
-    step_name="entry-request"; step_tick=g_ticks; step_task=g_current; step_reported=0;
+    step_set("entry-request"); step_tick=g_ticks; step_task=g_current; step_reported=0;
 }
 
 uint32_t display_change_counter(void) { return changes; }
@@ -512,7 +521,7 @@ void display_fullscreen_return_request(void)
         fullscreen_return_tick=g_ticks; fullscreen_return_timed=true;
         fullscreen_recovering=true; fullscreen_log_failed=false;
         recovery_sync_left=RECOVERY_SYNC_TOTAL_MS;
-        step_name="return-request"; step_tick=g_ticks; step_task=0; step_reported=0;
+        step_set("return-request"); step_tick=g_ticks; step_task=0; step_reported=0;
     }
 }
 /* fx-22: called each second by the device-level cpustat task. A return
@@ -520,7 +529,7 @@ void display_fullscreen_return_request(void)
  * switch, again every STALL_REPEAT_MS, and its commit requested. */
 void display_fullscreen_stall_poll(void)
 {
-    if (!fullscreen_recovering || !step_name || g_boot.flags & CBI_F_SMBIOS_QEMU) return;
+    if (!fullscreen_recovering || !step_name[0] || g_boot.flags & CBI_F_SMBIOS_QEMU) return;
     uint64_t now=g_ticks, held=now-step_tick;
     if (held<STALL_REPORT_MS || (step_reported && now-step_reported<STALL_REPEAT_MS)) return;
     step_reported=now;
@@ -926,29 +935,14 @@ static int neutral_frame_proof(void)
  * desktop mode is programmed (safe mode or text only). Only the lease
  * revoke calls it; any error keeps the lease and its fence. */
 int display_return_orphaned(uint16_t mode) { return recover_mode(mode,true); }
-static int recover_mode(uint16_t mode,bool orphan)
+/* The recovery ladder from the point of no return (provider stop, firmware
+ * desktop mode, reset, safe modes, VGA text), with the switch and the
+ * framebuffer change held. fx-kmod KM10.6: split from the admission so the
+ * display hand-back of a module binding runs the same ladder. */
+static int recover_ladder(uint16_t mode,bool orphan,bool reset_tried,unsigned *state_out)
 {
-    if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
-    switching=true;
-    /* Admission waits for initialization, then stops and proves the writer
-     * idle. A nontransient writer failure earns a qualified reset admission;
-     * busy/preparing owners never lose their resources to recovery. */
-    int e=fbdev_change_recover_begin();
-    bool reset_tried=false;
-    if (e && e!=-EBUSY && e!=-EAGAIN && e!=-EINTR && e!=-ETIMEDOUT && !present_provider) {
-        bool admitted=false;
-        reset_tried=true; e=recovery_reset(&admitted);
-        if (e && admitted) fbdev_change_end();
-        if (e && fbdev_cpu_ready()) e=fbdev_change_recover_begin();
-    }
-    if (e) {
-        switching=false;
-        if (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e)
-            recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,mode,e);
-        return e;
-    }
     struct fb_device next;
-    uint32_t request=requested_refresh; requested_refresh=0;
+    int e;
     if (present_provider) {
         e=present_provider->end();
         klog("[display] recovery step=provider-stop result=%d",e);
@@ -956,7 +950,7 @@ static int recover_mode(uint16_t mode,bool orphan)
          * and its firmware restore failed, resources quarantined): it owns
          * no register any more, so the firmware/reset steps below run. */
         if (e==-ENODEV) { present_provider->complete(false); present_provider=0; e=0; }
-        else if (e) goto finished_recovery; /* provider still owns registers */
+        else if (e) return e; /* provider still owns registers */
         else { present_provider->complete(true); present_provider=0; }
     }
     e=biosvm_video_prepare();
@@ -1030,12 +1024,106 @@ static int recover_mode(uint16_t mode,bool orphan)
         delegated_saved=false; awaiting_frame=awaiting_restored_frame=awaiting_native_frame=awaiting_present_frame=false;
         recovery_record(state,mode,primary); changed();
     }
-finished_recovery:
+    if (state_out) *state_out=state;
+    return e;
+}
+static int recover_mode(uint16_t mode,bool orphan)
+{
+    if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
+    switching=true;
+    /* Admission waits for initialization, then stops and proves the writer
+     * idle. A nontransient writer failure earns a qualified reset admission;
+     * busy/preparing owners never lose their resources to recovery. */
+    int e=fbdev_change_recover_begin();
+    bool reset_tried=false;
+    if (e && e!=-EBUSY && e!=-EAGAIN && e!=-EINTR && e!=-ETIMEDOUT && !present_provider) {
+        bool admitted=false;
+        reset_tried=true; e=recovery_reset(&admitted);
+        if (e && admitted) fbdev_change_end();
+        if (e && fbdev_cpu_ready()) e=fbdev_change_recover_begin();
+    }
+    if (e) {
+        switching=false;
+        if (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e)
+            recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,mode,e);
+        return e;
+    }
+    uint32_t request=requested_refresh; requested_refresh=0;
+    e=recover_ladder(mode,orphan,reset_tried,0);
     requested_refresh=request;
     fbdev_change_end(); switching=false;
     if (e && (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e))
         recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,mode,e);
     return e;
+}
+
+/* ---- fx-kmod K1: the display hand-back of a module binding (KM10.6) ----
+ * The display class (drivers/fbdev.c) calls query, admit, run and end for one
+ * binding. query refuses with a static label and has no side effect. admit
+ * is the recovery admission (fbdev_change_recover_begin): a transient refusal
+ * leaves nothing changed and records no recovery state (recover_mode records
+ * its refusals as BLOCKED; a refused hand-back must leave no trace). run is
+ * the ladder from the point of no return, the one recover_mode runs; the
+ * outcome is NORMAL, SAFE, TEXT or BLOCKED. end releases the transaction. */
+static bool handback_admitted;
+static uint16_t handback_mode;
+static uint32_t handback_request;
+const char *display_handback_query(void)
+{
+    if (fullscreen_display || present_provider || grants_display_busy()) return "busy_fullscreen";
+    if (check_display) return "busy_selftest";
+    if (switching || requested_refresh) return "busy_change";
+    return 0;
+}
+int display_handback_admit(void)
+{
+    if (switching || fullscreen_display || check_display || present_provider || grants_display_busy()) return -EBUSY;
+    switching=true;
+    handback_mode=fbdev_get()->mode_id; handback_admitted=false;
+    int e=fbdev_change_recover_begin();
+    if (!e) { handback_admitted=true; return 0; }
+    if (e==-EBUSY || e==-EAGAIN || e==-EINTR || e==-ETIMEDOUT) { switching=false; return e; }
+    return 1;   /* a settled non-transient stop failure: run takes the qualified reset */
+}
+void display_handback_run(struct display_handback *out)
+{
+    int e=0;
+    bool reset_tried=false;
+    unsigned state=CIUKI_DISPLAY_RECOVERY_BLOCKED;
+    handback_request=requested_refresh; requested_refresh=0;
+    if (!handback_admitted) {
+        bool admitted=false;
+        reset_tried=true; e=recovery_reset(&admitted);
+        if (e && admitted) fbdev_change_end();
+        if (e && fbdev_cpu_ready()) e=fbdev_change_recover_begin();
+        if (!e) handback_admitted=true;
+    }
+    if (handback_admitted) e=recover_ladder(handback_mode,false,reset_tried,&state);
+    if (e) {
+        state=CIUKI_DISPLAY_RECOVERY_BLOCKED;
+        if (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e)
+            recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,handback_mode,e);
+    }
+    out->result=e; out->state=state;
+    out->mode=state==CIUKI_DISPLAY_RECOVERY_TEXT ? 3u : fbdev_get()->mode_id;
+}
+void display_handback_end(void)
+{
+    requested_refresh=handback_request; handback_request=0;
+    fbdev_change_end(); switching=false; handback_admitted=false;
+    changed();
+}
+unsigned display_slot_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n=0;
+    uint32_t a=(uint32_t)(uintptr_t)fullscreen_provider, b=(uint32_t)(uintptr_t)present_provider;
+    if (fullscreen_provider && a>=lo && a<hi) n++;
+    if (present_provider && b>=lo && b<hi) n++;
+    return n;
+}
+void display_unbind_clear(void)
+{
+    fullscreen_provider=0; present_provider=0;
 }
 
 static bool recovery_retry_pending,recovery_retry_running;
@@ -1274,8 +1362,37 @@ static int monitor_power(struct process *p,int state)
     return monitor_power_run(state);
 }
 static bool power_display_saved, power_video_valid;
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P5):
+ * the cycle runs inside fbdev's power transaction (the bound accelerator's
+ * accel_ops.power), the mode, framebuffer claim and generation kept, so a
+ * DRI1 client of the accelerator's family stays open across it. */
+static bool power_kept;
 static struct fb_device power_display;
 static uint32_t power_refresh_request;
+/* The kept path: begin, the accelerator's suspend, the firmware's state
+ * save. It needs the firmware's own state (the restore of the same mode
+ * without a commit); without it (-EOPNOTSUPP) or on any failure the
+ * accelerator is resumed and the transaction ended, and the caller takes
+ * the stop path (P4). 0: suspended; 1: not taken; <0: refused. */
+static int power_suspend_kept(void)
+{
+    int e=fbdev_power_begin();
+    if(e==-EOPNOTSUPP || e==-ENODEV)return 1;
+    if(e)return e;
+    switching=true;
+    e=fbdev_power_accel(false);
+    if(!e){
+        const struct display_driver *driver=display_driver_bound();
+        e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
+        if(e){int resumed=fbdev_power_accel(true);if(resumed)klog("[display] power_kept step=undo error=%d",resumed);}
+    }
+    if(e){switching=false;fbdev_power_end();}
+    klog("[display] power_kept phase=suspend result=%d",e);
+    if(e==-EOPNOTSUPP || e==-EBUSY)return 1;   /* no firmware state, or the client cannot be kept */
+    if(e)return e;
+    power_kept=true;power_video_valid=true;power_display_saved=true;
+    return 0;
+}
 int display_power_suspend(void)
 {
     if(monitor_asleep){int e=monitor_power_run(-1);if(e)return e;}
@@ -1283,6 +1400,8 @@ int display_power_suspend(void)
     int e=biosvm_video_prepare();if(e)return e;
     e=grants_display_suspend(true);if(e)return e;
     power_display=*fbdev_get();power_refresh_request=current_refresh_request;
+    e=power_suspend_kept();
+    if(e<=0){if(e)(void)grants_display_suspend(false);return e;}
     e=fbdev_change_begin();if(e){(void)grants_display_suspend(false);return e;}
     switching=true;
     const struct display_driver *driver=display_driver_bound();
@@ -1302,6 +1421,21 @@ int display_power_resume(void)
 {
     if(!power_display_saved)return 0;
     const struct display_driver *driver=display_driver_bound();
+    if(power_kept){
+        /* fx-legacydrm round 5 (L.11): the firmware restores the same mode
+         * (P3: no commit, the generation kept), then the accelerator's resume
+         * (2D state, its DRI1 module's resume paths). A firmware failure
+         * leaves the transaction to the recovery of the mode. */
+        int e=driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true);
+        int a=e ? 0 : fbdev_power_accel(true);
+        power_kept=false;power_display_saved=false;power_video_valid=false;switching=false;
+        fbdev_power_end();(void)grants_display_suspend(false);
+        klog("[display] power_kept phase=resume firmware=%d accel=%d",e,a);
+        if(e){int recovered=recover_mode(power_display.mode_id,false);
+            klog("[display] power_kept step=recovery mode=%u result=%d",power_display.mode_id,recovered);
+            if(!recovered)e=0;}
+        changed();return e;
+    }
     int e=power_video_valid ? (driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true)) : -EOPNOTSUPP;
     if(e){struct fb_device restored;uint32_t request=requested_refresh;requested_refresh=power_refresh_request;
         e=apply(power_display.mode_id,&restored);requested_refresh=request;}

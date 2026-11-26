@@ -98,16 +98,16 @@ class ImagePayloadTests(unittest.TestCase):
     def test_soundfont_reduced_disk_and_pinned_optional_record(self):
         folder=self.soundfont_fixture()
         sources,_=image.soundfont_payloads(folder)
-        reduced='/system/SoundFonts/FluidR3_Ciuki.sf2';full='/system/SoundFonts/FluidR3_GM.sf2'
+        reduced='/system/SoundFonts/FluidR3_Ciuki.sf2';full='/system/SoundFonts/FluidR3_GM.sf3'
         self.assertIn(reduced,sources);self.assertNotIn(full,sources)
         record=image.soundfont_optional_records(folder)
-        self.assertEqual(record,[dict(path=full,size=148398306,
-            sha256='74594e8f4250680adf590507a306655a299935343583256f3b722c48a1bc1cb0')])
+        self.assertEqual(record,[dict(path=full,size=26966862,
+            sha256='8ccb4592436ce88e20a5f8eca7cd3db5a96300eab454ca63ce76442d6284668e')])
         image.stage_sfc(self.work/'sfc',sources)
         baseline=sources['/System/SFC.LST'].read_text()
         self.assertIn(reduced,baseline);self.assertNotIn('FluidR3_GM',baseline)
         with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder,optional=True)
-        (folder/'FluidR3_GM.sf2').write_bytes(b'corrupt')
+        (folder/'FluidR3_GM.sf3').write_bytes(b'corrupt')
         with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder,optional=True)
         inventory=json.loads((folder/'inventory.json').read_text())
         inventory['banks'][0]['sha256']='0'*64
@@ -189,11 +189,72 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertIn("Licence: MIT", whence)
         self.assertIn("Copyright 2000 Advanced Micro Devices, Inc.", whence)
         self.assertIn("Permission is hereby granted", sources["/System/firmware/r128-LICENSE.txt"].read_text())
-        self.assertEqual(len(record["files"]), 3)
+        self.assertEqual(len(record["files"]), 7)   # r128 (3) + fx-r300 round 5 R300/R420 (4)
         image.stage_sfc(self.work / "sfc", sources)
         baseline = sources["/System/SFC.LST"].read_text()
         for row in record["files"]:
             self.assertIn(f'{row["sha256"]} {row["size"]} {row["path"]}', baseline)
+
+    def test_r300_r420_firmware_delivery(self):
+        """fx-r300 round 5 (directive item 3): the CP microcode of the
+        R300/R4xx KMS module in the image's firmware folder, the bytes of the
+        pinned linux-firmware copy, with the WHENCE notice and the licence;
+        T1 (check_payloads) reads every payload back from the built image."""
+        sources, directories, record = image.firmware_payloads(stage=self.work / "fw-stage")
+        self.assertIn("/System/firmware", directories)
+        # fx-gpuplat round 6 (N6): the Linux name below the FIRMWARE folder.
+        self.assertIn("/System/firmware/radeon", directories)
+        pinned = json.loads((ROOT / "third_party/linux-firmware/radeon/UPSTREAM.json").read_text())["files"]
+        manifest = sources["/System/firmware/manifest.txt"].read_text().splitlines()
+        for name in ("R300_cp.bin", "R420_cp.bin"):
+            self.assertNotIn("/System/firmware/" + name, sources)
+            data = sources["/System/firmware/radeon/" + name].read_bytes()
+            self.assertIn(f"{pinned['radeon/' + name]} 2048 radeon/{name}", manifest)
+            # r100_cp_init_microcode: a non-zero multiple of 8 bytes; the ME RAM holds 256 entries
+            self.assertEqual(len(data), 2048)
+            self.assertEqual(hashlib.sha256(data).hexdigest(), pinned["radeon/" + name])
+            self.assertEqual(data, (ROOT / "third_party/linux-firmware/radeon" / name).read_bytes())
+        whence = sources["/System/firmware/radeon-r300-WHENCE.txt"].read_text()
+        self.assertIn("File: radeon/R300_cp.bin", whence)
+        self.assertIn("File: radeon/R420_cp.bin", whence)
+        self.assertIn("SPDX-License-Identifier: MIT", whence)
+        self.assertIn("Permission is hereby granted", sources["/System/firmware/radeon-r300-LICENSE.txt"].read_text())
+        self.assertIn("radeon_r300", record["provenance"])
+        image.stage_sfc(self.work / "sfc-r300", sources)
+        baseline = sources["/System/SFC.LST"].read_text()
+        for row in record["files"]:
+            if row["source"].startswith("radeon-r300/"):
+                self.assertIn(f'{row["sha256"]} {row["size"]} {row["path"]}', baseline)
+        print("PASS R300/R420 CP microcode delivery: /System/firmware/radeon/R300_cp.bin and R420_cp.bin (their Linux "
+              "names, N6) equal the pinned linux-firmware bytes and their manifest.txt lines, WHENCE and MIT licence "
+              "beside them, all four in SFC.LST")
+
+    def test_firmware_manifest_for_the_kernel_hook(self):
+        """fx-gpuplat round 6 (N6): the FIRMWARE folder's manifest.txt, one
+        line per installed file (sha256, bytes, the name below the folder),
+        the format src/kernel/drivers/video/linuxdrm/firmware_kernel.c
+        checks every request against; only written with a stage folder."""
+        sources, directories, record = image.firmware_payloads()
+        self.assertNotIn("/System/firmware/manifest.txt", sources)
+        sources, directories, record = image.firmware_payloads(stage=self.work / "fw-manifest")
+        text = sources["/System/firmware/manifest.txt"].read_text()
+        self.assertEqual(text, image.firmware_manifest_text(record))
+        lines = text.splitlines()
+        self.assertTrue(lines[0].startswith("# CiukiOS firmware manifest 1"))
+        rows = [line.split(" ") for line in lines[1:]]
+        self.assertEqual(len(rows), len(record["files"]))
+        self.assertEqual([r[2] for r in rows], sorted(r[2] for r in rows))
+        for digest, size, name in rows:
+            data = sources["/System/firmware/" + name].read_bytes()
+            self.assertRegex(digest, "^[0-9a-f]{64}$")
+            self.assertEqual((digest, int(size)), (hashlib.sha256(data).hexdigest(), len(data)))
+            self.assertLessEqual(name.count("/"), 1)
+        # Rewritten only when it changes (the image build's stage folder).
+        stamp = sources["/System/firmware/manifest.txt"].stat().st_mtime_ns
+        image.firmware_payloads(stage=self.work / "fw-manifest")
+        self.assertEqual(sources["/System/firmware/manifest.txt"].stat().st_mtime_ns, stamp)
+        print("PASS firmware manifest.txt: one sorted line per installed file, sha256/bytes of the installed bytes, "
+              "names with at most one subfolder (the kernel firmware hook's input)")
 
     def test_firmware_delivery_refuses_corruption(self):
         folder = self.work / "firmware"
@@ -210,7 +271,14 @@ class ImagePayloadTests(unittest.TestCase):
         path.write_bytes(original)
         manifest = folder / "manifest.json"
         record = json.loads(manifest.read_text())
-        for key, bad in (("source", "../outside"), ("path", "/System/other.bin")):
+        for key, bad in (("source", "../outside"), ("path", "/System/other.bin"),
+                         # round 6 (N6): one subfolder level at most, plain
+                         # names, and never the manifest's own name
+                         ("path", "/System/firmware/nouveau/nv40/ctxprog.bin"),
+                         ("path", "/System/firmware/radeon/../R300_cp.bin"),
+                         ("path", "/System/firmware/radeon/R300 cp.bin"),
+                         ("path", "/System/firmware/manifest.txt"),
+                         ("path", "/System/firmware/")):
             changed = json.loads(json.dumps(record))
             changed["files"][0][key] = bad
             manifest.write_text(json.dumps(changed))
@@ -300,7 +368,7 @@ class ImagePayloadTests(unittest.TestCase):
         files = {}
         for name, body in (("/Programs/desktop", b"desktop"), ("/system/VMM.ELF", b"kernel"),
                            ("/System/Registry/System.reg", b"reg"), ("/system/BOOT.CFG", b"cfg"),
-                           ("/WINDOWS/SYSTEM/FluidR3_GM.sf2", b"bank"), ("/System/Win32/kernel32.dll", b"dll"),
+                           ("/WINDOWS/SYSTEM/FluidR3_GM.sf3", b"bank"), ("/System/Win32/kernel32.dll", b"dll"),
                            ("/system/cache/x", b"cache"), ("/Documents/a.txt", b"doc")):
             path = self.work / ("src" + str(len(files)))
             path.write_bytes(body)
@@ -312,7 +380,7 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertEqual(lines[1:], [f"{hashlib.sha256(b).hexdigest()} {len(b)} {n}" for n, b in
                                      (("/Programs/desktop", b"desktop"), ("/system/VMM.ELF", b"kernel"),
                                       ("/System/Win32/kernel32.dll", b"dll"),
-                                      ("/WINDOWS/SYSTEM/FluidR3_GM.sf2", b"bank"))])
+                                      ("/WINDOWS/SYSTEM/FluidR3_GM.sf3", b"bank"))])
 
     def test_registry_seed_and_payload_readback(self):
         with patch.object(image, "git_identity", return_value=("abc123", "clean")):

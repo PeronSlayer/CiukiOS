@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* fx-dllcache: the Win32 image cache. A loaded DLL is read, hashed and
  * seeded once per content version; later loads (the same or another process,
  * a later launch) map the cached image section without reading or hashing.
@@ -48,6 +50,14 @@ extern int file_image_open_keyed_as(struct px_node *, const struct security_subj
 extern bool file_image_key_current(const struct file_image_key *) __attribute__((weak));
 extern int file_image_key_watch(const struct file_image_key *, uint64_t *) __attribute__((weak));
 extern void file_image_key_unwatch(const struct file_image_key *, uint64_t) __attribute__((weak));
+/* fx-peimage (fdtable.c), weak as above: without them no image is paged. */
+#pragma weak file_image_backing_of
+#pragma weak file_image_backing_hold
+#pragma weak file_image_backing_unhold
+#pragma weak file_image_backing_get
+#pragma weak file_image_backing_put
+#pragma weak file_image_backing_attached
+#pragma weak file_image_backing_adopt
 #pragma weak ledger_snapshot
 #pragma weak ledger_pressure
 extern uint64_t ktime_cycles(void) __attribute__((weak));
@@ -56,6 +66,7 @@ extern uint64_t ktime_cycles(void) __attribute__((weak));
 #define W32_IMAGE_CACHE_VARIANTS 4u
 #define W32_IMAGE_CACHE_DEFAULT_PAGES 8192u /* 32 MiB without a ledger */
 #define W32_IMAGE_CACHE_TRIM_ENTRIES 8u     /* per pressure round (R1 bound) */
+#define W32_IMAGE_PAGED_TRIM_PAGES 64u      /* fx-peimage: per pressure round */
 struct image_variant {
     struct w32_object *section;
     uint32_t base;
@@ -69,8 +80,19 @@ struct image_entry {
     struct w32_object *pristine;
     struct image_variant variant[W32_IMAGE_CACHE_VARIANTS];
     bool valid, stale;
+    /* fx-peimage: a demand-paged image (loader view past the snapshot
+     * bound): every reference holds the file's backing, attached and in
+     * use; idle, the backing is detached and only resident pages remain. */
+    bool paged;
+    struct file_image_backing *backing;
 };
-static struct image_entry image_cache[W32_IMAGE_CACHE_ENTRIES];
+static struct image_entry *image_cache;
+int image_cache_reserve(void)
+{
+    if (image_cache) return 0;
+    image_cache=kpages_alloc(W32_IMAGE_CACHE_ENTRIES*sizeof(*image_cache));
+    return image_cache ? 0 : -ENOMEM;
+}
 static uint64_t image_cache_clock;
 static uint32_t image_cache_budget_override; /* host tests */
 struct w32_image_cache_stats {
@@ -130,6 +152,8 @@ static uint32_t entry_drop(struct image_entry *e)
     w32_release(e->pristine);
     for (unsigned i = 0; i < W32_IMAGE_CACHE_VARIANTS; i++)
         w32_release(e->variant[i].section);
+    if (e->paged)
+        file_image_backing_put(e->backing);
     memset(e, 0, sizeof(*e));
     return freed;
 }
@@ -137,13 +161,50 @@ static uint32_t entry_drop(struct image_entry *e)
  * released here is dropped by the next sweep, never freed in passing. */
 static void entry_put(struct image_entry *e)
 {
-    if (e && e->refs)
+    if (e && e->refs) {
         e->refs--;
+        if (e->paged)
+            file_image_backing_unhold(e->backing); /* fx-peimage: the last one detaches */
+    }
+}
+/* A reference; a paged entry's file is held from here (attached). */
+static int entry_get(struct image_entry *e)
+{
+    if (e->paged) {
+        int err = file_image_backing_hold(e->backing);
+        if (err)
+            return err;
+    }
+    e->refs++;
+    return 0;
+}
+/* A hit's reference. fx-peimage: a paged entry nobody held has released its
+ * file; it is attached again from a keyed open of the same version (resolved
+ * and authorized as the loader, the file in use again before its key is
+ * compared), else -ESTALE: the caller fills a new entry. */
+static int entry_ref(struct image_entry *e, struct px_node *cwd, const struct security_subject *subject,
+                     const char *native)
+{
+    if (!e->paged || file_image_backing_attached(e->backing))
+        return entry_get(e);
+    struct ciuki_file f = {0};
+    struct file_image_key key;
+    int err = file_image_open_keyed_as(cwd, subject, native, &f, &key);
+    if (!err && (!file_image_backing_of(&f) || !key.kind || !file_image_key_equal(&key, &e->key) ||
+                 f.bytes != e->file_bytes))
+        err = -ESTALE;
+    if (!err)
+        err = file_image_backing_adopt(e->backing, &f);
+    if (!err)
+        e->refs++;
+    if (f.close)
+        f.close(f.cookie);
+    return err;
 }
 /* Entries whose file changed, was removed or whose volume went away. */
 static void cache_sweep(void)
 {
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++) {
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++) {
         struct image_entry *e = &image_cache[i];
         if (!e->valid || (!e->stale && file_image_key_current && file_image_key_current(&e->key)))
             continue;
@@ -156,7 +217,7 @@ static void cache_sweep(void)
 static struct image_entry *cache_lru_idle(void)
 {
     struct image_entry *victim = 0;
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++) {
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++) {
         struct image_entry *e = &image_cache[i];
         if (e->valid && entry_idle(e) && (!victim || e->used < victim->used))
             victim = e;
@@ -167,7 +228,7 @@ static struct image_entry *cache_lru_idle(void)
 static void cache_fit(void)
 {
     uint32_t budget = cache_budget_pages(), idle = 0;
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++)
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++)
         if (image_cache[i].valid)
             idle += entry_idle_pages(&image_cache[i]);
     while (idle > budget) {
@@ -181,13 +242,13 @@ static void cache_fit(void)
 }
 static struct image_entry *cache_slot(void)
 {
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++)
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++)
         if (!image_cache[i].valid)
             return &image_cache[i];
     struct image_entry *victim = cache_lru_idle();
     /* Otherwise the least recently used entry nobody holds: its mapped
      * sections live on with their views, only the cache forgets them. */
-    for (unsigned i = 0; !victim && i < W32_IMAGE_CACHE_ENTRIES; i++) {
+    for (unsigned i = 0; !victim && image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++) {
         struct image_entry *e = &image_cache[i];
         if (!e->refs && (!victim || e->used < victim->used))
             victim = e;
@@ -200,7 +261,7 @@ static struct image_entry *cache_slot(void)
 }
 static struct image_entry *cache_find(const struct file_image_key *key)
 {
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++) {
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++) {
         struct image_entry *e = &image_cache[i];
         if (e->valid && !e->stale && file_image_key_equal(&e->key, key))
             return e;
@@ -231,10 +292,9 @@ static int entry_image(struct image_entry *e, struct w32_image *im)
  * hash it once, seed the unrelocated section (or adopt an existing one with
  * these exact bytes). Serialized; the caller keeps and closes the file. p
  * (the loading process, or 0 at an exec open) gets the miss counted. */
-static int cache_insert(struct process *p, const struct ciuki_file *file, const struct file_image_key *key,
-                        const struct w32_image *im, struct image_entry **out)
+/* The SHA-256 of a file's bytes (the f5-04 section digest). */
+static int image_digest(const struct ciuki_file *file, uint8_t digest[32])
 {
-    uint8_t digest[32];
     int err = 0;
     uint32_t scratch = pmm_alloc();
     if (!scratch)
@@ -254,8 +314,48 @@ static int cache_insert(struct process *p, const struct ciuki_file *file, const 
     }
     if (scratch)
         pmm_free(scratch);
+    return err;
+}
+/* fx-peimage round 2: a demand-paged image is never read whole, so its
+ * section has no content digest: it gets a unique identity instead (the
+ * version key and a serial), which only its own views and their
+ * w32_image_view_present checks ever compare; paged sections are never
+ * found by digest (w32_image_section_find). The compatibility identity of
+ * a paged EXE comes from its headers and version resource
+ * (w32_compat_attributes), as Windows' application compatibility matching
+ * reads them, not from a hash of the file. */
+static void paged_identity(const struct file_image_key *key, uint8_t digest[32])
+{
+    static uint64_t serial;
+    struct sha256_ctx hash;
+    serial++;
+    sha256_init(&hash);
+    sha256_update(&hash, "ciuki-paged-image", 17);
+    sha256_update(&hash, key, sizeof(*key));
+    sha256_update(&hash, &serial, sizeof(serial));
+    sha256_final(&hash, digest);
+}
+/* `known` is the digest a caller computed before entering the
+ * serialization; NULL hashes the snapshot here. A paged file gets its
+ * paged identity (above), never a hash of its view. */
+static int cache_insert(struct process *p, const struct ciuki_file *file, const struct file_image_key *key,
+                        const struct w32_image *im, const uint8_t *known, struct image_entry **out)
+{
+    uint8_t digest[32];
+    int err = 0;
     struct w32_object *pristine = 0;
-    if (!err && !(pristine = w32_image_section_find(im, digest)))
+    struct file_image_backing *backing = file_image_backing_of ? file_image_backing_of(file) : 0;
+    if (backing)
+        paged_identity(key, digest);
+    else if (known)
+        memcpy(digest, known, sizeof(digest));
+    else
+        err = image_digest(file, digest);
+    /* fx-peimage: a paged file gets a paged section of its own (never one
+     * found by digest: it holds this file). */
+    if (!err && backing)
+        err = w32_image_section_new_paged(file, im, digest, &pristine);
+    else if (!err && !(pristine = w32_image_section_find(im, digest)))
         err = w32_image_section_new(file, im, digest, &pristine);
     struct image_entry *e = 0;
     if (!err) {
@@ -268,8 +368,13 @@ static int cache_insert(struct process *p, const struct ciuki_file *file, const 
     }
     if (!err) {
         *e = (struct image_entry){ .key = *key, .used = ++image_cache_clock, .file_bytes = file->bytes,
-            .headers = im->headers, .base = im->base, .bytes = im->bytes, .pristine = pristine, .valid = true };
+            .headers = im->headers, .base = im->base, .bytes = im->bytes, .pristine = pristine, .valid = true,
+            .paged = backing != 0, .backing = backing };
         memcpy(e->digest, digest, 32);
+        if (backing) {
+            file_image_backing_get(backing);
+            klog("[win32] image paged view=%u image=%u headers=%u", file->bytes, im->bytes, im->headers);
+        }
         /* A change since the read leaves the entry stale: served to this
          * load only (its bytes are a consistent snapshot), never found. */
         int watched = file_image_key_watch ? file_image_key_watch(key, &e->watch) : 0;
@@ -293,14 +398,18 @@ static int cache_fill(struct process *p, const char *native, struct image_entry 
     if (err)
         return err;
     struct w32_image *im = w32_alloc(sizeof(*im));
+    bool paged = file_image_backing_of && file_image_backing_of(&file);
     if (!im)
         err = -ENOMEM;
     else if (!key.kind)
-        err = -ENOSYS; /* the file changed while it was read */
+        err = paged ? -EAGAIN : -ENOSYS; /* the file changed while it was read */
     else
         err = w32_pe_validate(&file, im) ? -ENOSYS : 0; /* W32_LDR_OPEN reports the reason */
     if (!err)
-        err = cache_insert(p, &file, &key, im, out);
+        err = cache_insert(p, &file, &key, im, 0, out);
+    /* The reference before the file closes: a paged file stays held. */
+    if (!err)
+        err = entry_get(*out);
     if (file.close)
         file.close(file.cookie);
     if (im)
@@ -320,14 +429,21 @@ static int cache_entry(struct process *p, const char *native, struct image_entry
     w32_image_build_enter();
     struct image_entry *e = cache_find(&key);
     if (e) {
-        e->used = ++image_cache_clock;
-        image_cache_stats.hits++;
-        if (p->w32)
-            p->w32->ldr_hits++;
-    } else
-        err = cache_fill(p, native, &e);
-    if (!err)
-        e->refs++;
+        err = entry_ref(e, p->cwd, p->subject, native);
+        if (err == -ESTALE) { /* fx-peimage: changed while nobody held it */
+            e->stale = true;
+            image_cache_stats.invalidations++;
+            e = 0;
+            err = 0;
+        } else if (!err) {
+            e->used = ++image_cache_clock;
+            image_cache_stats.hits++;
+            if (p->w32)
+                p->w32->ldr_hits++;
+        }
+    }
+    if (!e && !err)
+        err = cache_fill(p, native, &e); /* referenced */
     if (!err)
         cache_fit();
     w32_image_build_exit();
@@ -422,7 +538,13 @@ int w32_image_cache_headers(struct process *p, const char *native, uint32_t *add
  * view by that digest. A W32_LDR_OPEN of the image path while the entry is
  * retained reads the file and binds it only if its version is the entry's.
  * Files the cache cannot hold (network, devices, no PE, a change during
- * the read) keep the snapshot path exactly as before. */
+ * the read) keep the snapshot path exactly as before.
+ *
+ * fx-peimage round 2: a demand-paged EXE (loader view past the snapshot
+ * bound) is never hashed: action 1 returns an empty SHA-256 for it, and
+ * W32_COMPAT action 3 gives the Windows compatibility attributes (file size,
+ * TimeDateStamp, SizeOfImage, CheckSum, the version resource) read from its
+ * header and resource pages only (w32_compat_attributes below). */
 struct cached_file {
     struct image_entry *entry;
     uint32_t miss_kib;
@@ -461,10 +583,20 @@ int w32_image_cache_exec_open(struct px_node *cwd, const struct security_subject
     w32_image_build_enter();
     struct image_entry *e = cache_find(&key);
     if (e) {
-        e->used = ++image_cache_clock;
-        e->refs++;
-        image_cache_stats.hits++;
-        c->hit = true;
+        err = entry_ref(e, cwd, subject, native);
+        if (err == -ESTALE) { /* fx-peimage: changed while nobody held it */
+            e->stale = true;
+            image_cache_stats.invalidations++;
+            e = 0;
+        } else if (err) {
+            w32_image_build_exit();
+            kfree(c);
+            return err;
+        } else {
+            e->used = ++image_cache_clock;
+            image_cache_stats.hits++;
+            c->hit = true;
+        }
     }
     w32_image_build_exit();
     if (!e) {
@@ -475,21 +607,41 @@ int w32_image_cache_exec_open(struct px_node *cwd, const struct security_subject
             kfree(c);
             return err;
         }
+        bool paged = file_image_backing_of && file_image_backing_of(&file);
         struct w32_image *im = read.kind ? w32_alloc(sizeof(*im)) : 0;
-        if (im && !w32_pe_validate(&file, im)) {
+        int invalid = im ? w32_pe_validate(&file, im) : 0;
+        if (invalid && paged) /* w32_spawn names the check of a snapshot; a paged image is refused here */
+            klog("[win32] load check=%s error=193", im->failure ? im->failure : "read");
+        /* fx-peimage round 2: a paged view is not hashed (no whole-file read
+         * at the first start); cache_insert gives it its paged identity. */
+        if (im && !invalid) {
             w32_image_build_enter();
-            e = cache_find(&read); /* filled meanwhile by another load */
-            if (!e && cache_insert(0, &file, &read, im, &e))
-                e = 0;
+            struct image_entry *found = cache_find(&read); /* filled meanwhile by another load */
+            if (found && !entry_ref(found, cwd, subject, native))
+                e = found;
+            else {
+                if (found)
+                    found->stale = true;
+                if (cache_insert(0, &file, &read, im, 0, &e) || entry_get(e))
+                    e = 0;
+            }
             if (e) {
                 e->used = ++image_cache_clock;
-                e->refs++;
                 cache_fit();
             }
             w32_image_build_exit();
         }
         if (im)
             w32_free(im, sizeof(*im));
+        if (!e && paged) {
+            /* fx-peimage: never the whole-copy fallback for a paged image:
+             * refused (changed while read, invalid, or the cache full of
+             * held entries), as the 32 MiB snapshot bound refused it. */
+            file.close(file.cookie);
+            kfree(c);
+            klog("[proc] image refused reason=pe-paged-uncached file=%u", file.bytes);
+            return read.kind ? -ENOEXEC : -EAGAIN;
+        }
         if (!e) { /* not cacheable: the snapshot, as before */
             kfree(c);
             *out = file;
@@ -545,8 +697,10 @@ int w32_image_cache_exec_retain(struct process *p, const struct ciuki_file *f)
         return -EINVAL;
     const struct cached_file *c = f->cookie;
     w32_image_build_enter();
-    c->entry->refs++;
+    int err = entry_get(c->entry);
     w32_image_build_exit();
+    if (err)
+        return err;
     entry_put(p->w32->ldr_source);
     p->w32->ldr_source = c->entry;
     return 0;
@@ -585,6 +739,13 @@ int w32_image_cache_source_open(struct process *p, const char *native, struct ci
         *out = (struct ciuki_file){0};
         err = -EIO; /* changed since the spawn: not the bytes that selected the shims */
     }
+    if (!err && file_image_backing_of && file_image_backing_of(out)) {
+        /* fx-peimage: OPEN copies the file into the process; a paged image
+         * is bound through HEADERS only. */
+        out->close(out->cookie);
+        *out = (struct ciuki_file){0};
+        err = -ENOEXEC;
+    }
     entry_put(e);
     return err;
 }
@@ -601,9 +762,177 @@ int w32_image_cache_source_identity(struct process *p, char hex[65], uint32_t *t
         off > e->headers - 84 || w32_image_section_read(e->pristine, off + 8, timestamp, 4) ||
         w32_image_section_read(e->pristine, off + 80, image_size, 4))
         return -ENOEXEC;
-    sha256_hex(e->digest, hex);
+    if (e->paged)
+        memset(hex, 0, 65); /* fx-peimage round 2: never read whole, no digest */
+    else
+        sha256_hex(e->digest, hex);
     *file_size = e->file_bytes;
     return 0;
+}
+/* ---- fx-peimage round 2: application compatibility attributes ----------
+ * Windows identifies a program for its compatibility database by attributes
+ * of the file (apphelp SdbGetFileAttributes: SIZE, LINK_DATE =
+ * IMAGE_FILE_HEADER.TimeDateStamp, PE_CHECKSUM = IMAGE_OPTIONAL_HEADER.CheckSum
+ * and the version resource fields read through GetFileVersionInfo), not by a
+ * hash of the whole file; Wine's GetFileVersionInfo (kernelbase version.c
+ * find_pe_resource) reads the headers, the section table, the resource
+ * directory and the version resource data only. This reader does the same
+ * over an image (offsets are RVAs: the cached section, whose paged pages
+ * come in from the file one by one) or a file snapshot (RVAs mapped through
+ * the section table). Malformed resource data leaves the version absent; a
+ * read error fails the call. */
+struct compat_source {
+    int (*read)(void *, uint32_t, void *, uint32_t);
+    void *cookie;
+    uint32_t bytes, headers, sections, count;
+    bool image;
+};
+static uint32_t compat32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint16_t compat16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static int compat_read(const struct compat_source *s, uint32_t at, void *dst, uint32_t n)
+{
+    if (at > s->bytes || n > s->bytes - at)
+        return -ENOEXEC;
+    return s->read(s->cookie, at, dst, n) ? -EIO : 0;
+}
+/* The source offset of n bytes at rva (one section, or the headers). */
+static int compat_rva(const struct compat_source *s, uint32_t rva, uint32_t n, uint32_t *at)
+{
+    if (s->image || (rva < s->headers && n <= s->headers - rva)) {
+        *at = rva;
+        return 0;
+    }
+    for (uint32_t i = 0; i < s->count; i++) {
+        uint8_t h[40];
+        int err = compat_read(s, s->sections + i * 40, h, sizeof(h));
+        if (err)
+            return err;
+        uint32_t va = compat32(h + 12), raw = compat32(h + 16), off = compat32(h + 20);
+        if (rva >= va && rva - va < raw && n <= raw - (rva - va) && off <= UINT32_MAX - (rva - va)) {
+            *at = off + (rva - va);
+            return 0;
+        }
+    }
+    return -ENOEXEC;
+}
+/* Bytes at an offset of the resource section (rva, size). */
+static int compat_resource(const struct compat_source *s, uint32_t rva, uint32_t size, uint32_t at, void *dst,
+                           uint32_t n)
+{
+    uint32_t where;
+    if (at > size || n > size - at || rva > UINT32_MAX - at)
+        return -ENOEXEC;
+    int err = compat_rva(s, rva + at, n, &where);
+    return err ? err : compat_read(s, where, dst, n);
+}
+/* The child of resource directory `dir` for the first of ids[] present
+ * among its ID entries, else (any) its first entry; a subdirectory when
+ * want_dir. -ENOENT when there is none. */
+static int compat_child(const struct compat_source *s, uint32_t rva, uint32_t size, uint32_t dir, const uint32_t *ids,
+                        unsigned nids, bool any, bool want_dir, uint32_t *child)
+{
+    uint8_t h[16];
+    int err = compat_resource(s, rva, size, dir, h, sizeof(h));
+    if (err)
+        return err;
+    uint32_t named = compat16(h + 12), count = named + compat16(h + 14);
+    if (dir > size - 16 || count > (size - dir - 16) / 8 || count > 4096)
+        return -ENOEXEC;
+    for (unsigned want = 0; want <= nids; want++) {
+        if (want == nids && !any)
+            break;
+        for (uint32_t i = 0; i < count; i++) {
+            uint8_t entry[8];
+            err = compat_resource(s, rva, size, dir + 16 + i * 8, entry, sizeof(entry));
+            if (err)
+                return err;
+            uint32_t name = compat32(entry), value = compat32(entry + 4);
+            if (want < nids && (i < named || (name & 0x80000000u) || name != ids[want]))
+                continue;
+            if (!!(value & 0x80000000u) != want_dir)
+                continue;
+            *child = value & 0x7fffffffu;
+            return 0;
+        }
+    }
+    return -ENOENT;
+}
+static int compat_version(const struct compat_source *s, uint32_t rva, uint32_t size,
+                          struct ciuki_w32_compat_attributes *out)
+{
+    /* RT_VERSION (16), VS_VERSION_INFO (1) else the first name, then the
+     * language: neutral, English (US), else the first. */
+    static const uint32_t type[] = { 16 }, name[] = { 1 }, language[] = { 0, 0x409 };
+    uint32_t dir, data;
+    int err = compat_child(s, rva, size, 0, type, 1, false, true, &dir);
+    if (!err)
+        err = compat_child(s, rva, size, dir, name, 1, true, true, &dir);
+    if (!err)
+        err = compat_child(s, rva, size, dir, language, 2, true, false, &data);
+    uint8_t d[16];
+    if (!err)
+        err = compat_resource(s, rva, size, data, d, sizeof(d));
+    if (err)
+        return err;
+    uint32_t at, n = compat32(d + 4) < W32_COMPAT_VERSION_BYTES ? compat32(d + 4) : W32_COMPAT_VERSION_BYTES;
+    if (!n)
+        return -ENOEXEC;
+    err = compat_rva(s, compat32(d), n, &at);
+    if (!err)
+        err = compat_read(s, at, out->version, n);
+    if (err)
+        return err;
+    out->version_bytes = n;
+    out->flags |= W32_COMPAT_HAS_VERSION | (compat32(d + 4) > n ? W32_COMPAT_VERSION_TRUNCATED : 0);
+    return 0;
+}
+int w32_compat_attributes(int (*read)(void *, uint32_t, void *, uint32_t), void *cookie, uint32_t bytes, bool image,
+                          uint32_t file_size, struct ciuki_w32_compat_attributes *out)
+{
+    memset(out, 0, sizeof(*out));
+    struct compat_source s = { read, cookie, bytes, 0, 0, 0, image };
+    uint8_t h[24], opt[120] = {0};
+    uint32_t off;
+    int err = compat_read(&s, 60, h, 4);
+    if (!err && (off = compat32(h)) > UINT32_MAX - 24)
+        err = -ENOEXEC;
+    if (!err)
+        err = compat_read(&s, off, h, sizeof(h));
+    if (err)
+        return err == -EIO ? -EIO : -ENOEXEC;
+    uint32_t optional = compat16(h + 20), want = optional < sizeof(opt) ? optional : sizeof(opt);
+    if (compat32(h) != 0x4550u || want < 96 || compat_read(&s, off + 24, opt, want) || compat16(opt) != 0x10b)
+        return -ENOEXEC;
+    out->file_size = file_size;
+    out->link_date = compat32(h + 8);
+    out->image_size = compat32(opt + 56);
+    out->pe_checksum = compat32(opt + 64);
+    s.headers = compat32(opt + 60);
+    s.sections = off + 24 + optional;
+    s.count = compat16(h + 6) < 96 ? compat16(h + 6) : 96;
+    if (want >= 120 && compat32(opt + 92) > 2 && compat32(opt + 112) && compat32(opt + 116)) {
+        err = compat_version(&s, compat32(opt + 112), compat32(opt + 116), out);
+        if (err == -EIO)
+            return err; /* the medium or the read failed: no identity */
+        if (err) { /* malformed or absent: no version fields */
+            memset(out->version, 0, sizeof(out->version));
+            out->version_bytes = 0;
+            out->flags = 0;
+        }
+    }
+    return 0;
+}
+static int compat_section_read(void *cookie, uint32_t offset, void *dst, uint32_t bytes)
+{
+    return w32_image_section_read(cookie, offset, dst, bytes);
+}
+/* W32_COMPAT action 3 for the retained entry (not consumed). */
+int w32_image_cache_source_attributes(struct process *p, struct ciuki_w32_compat_attributes *out)
+{
+    struct image_entry *e = p->w32 ? p->w32->ldr_source : 0;
+    if (!e)
+        return -ENOENT;
+    return w32_compat_attributes(compat_section_read, e->pristine, e->bytes, true, e->file_bytes, out);
 }
 /* A relocated view for e: an existing variant whose base is free here, or
  * a new one relocated once for the base this process gets. */
@@ -774,7 +1103,7 @@ void w32_image_cache_process_exit(struct process *p)
 static struct image_variant *cache_lru_idle_variant(void)
 {
     struct image_variant *victim = 0;
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++)
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++)
         for (unsigned k = 0; image_cache[i].valid && k < W32_IMAGE_CACHE_VARIANTS; k++) {
             struct image_variant *v = &image_cache[i].variant[k];
             if (v->section && w32_image_section_idle(v->section) && (!victim || v->used < victim->used))
@@ -787,31 +1116,36 @@ static struct image_variant *cache_lru_idle_variant(void)
  * entries still mapped elsewhere; a bounded number per round (R1). */
 uint32_t w32_image_cache_trim(void)
 {
-    if (w32_image_build_busy())
-        return 0;
-    w32_image_build_enter();
     uint32_t freed = 0;
-    cache_sweep();
-    for (unsigned n = 0; n < W32_IMAGE_CACHE_TRIM_ENTRIES; n++) {
-        if (ledger_pressure && !ledger_pressure())
-            break;
-        struct image_entry *victim = cache_lru_idle();
-        if (victim) {
-            freed += entry_drop(victim);
-            image_cache_stats.evictions++;
-            continue;
+    if (!w32_image_build_busy()) {
+        w32_image_build_enter();
+        cache_sweep();
+        for (unsigned n = 0; n < W32_IMAGE_CACHE_TRIM_ENTRIES; n++) {
+            if (ledger_pressure && !ledger_pressure())
+                break;
+            struct image_entry *victim = cache_lru_idle();
+            if (victim) {
+                freed += entry_drop(victim);
+                image_cache_stats.evictions++;
+                continue;
+            }
+            struct image_variant *variant = cache_lru_idle_variant();
+            if (!variant)
+                break;
+            freed += w32_image_section_resident(variant->section);
+            w32_release(variant->section);
+            *variant = (struct image_variant){0};
         }
-        struct image_variant *variant = cache_lru_idle_variant();
-        if (!variant)
-            break;
-        freed += w32_image_section_resident(variant->section);
-        w32_release(variant->section);
-        *variant = (struct image_variant){0};
+        image_cache_stats.trimmed_pages += freed;
+        w32_image_build_exit();
     }
-    image_cache_stats.trimmed_pages += freed;
-    w32_image_build_exit();
+    /* fx-peimage: then clean pages of mapped paged images, read again from
+     * their files when touched (a bounded number per round, R1); section
+     * locks only, so also while an image load holds the serialization. */
+    uint32_t paged = ledger_pressure && ledger_pressure() ? w32_image_paged_trim(W32_IMAGE_PAGED_TRIM_PAGES) : 0;
+    freed += paged;
     if (freed)
-        klog("[win32] image-cache trim pages=%u", freed);
+        klog("[win32] image-cache trim pages=%u paged=%u", freed, paged);
     return freed;
 }
 /* Every entry nobody holds, mapped or not (host tests, and a caller that
@@ -820,7 +1154,7 @@ uint32_t w32_image_cache_flush(void)
 {
     w32_image_build_enter();
     uint32_t freed = 0;
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++)
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++)
         if (image_cache[i].valid && !image_cache[i].refs)
             freed += entry_drop(&image_cache[i]);
     w32_image_build_exit();

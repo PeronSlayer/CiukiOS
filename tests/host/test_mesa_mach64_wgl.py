@@ -32,7 +32,7 @@ for source in port['sources']():
                     '-c', str(source), '-o', str(obj)], check=True)
     objects.append(str(obj))
 units = [ROOT / 'tests/host/mesa_mach64_wgl_test.c', ROOT / 'src/kernel/drivers/video/drm/drm.c',
-         ROOT / 'src/kernel/drivers/video/mach64/mesa_owner.c']
+         ROOT / 'src/kernel/drivers/video/mach64/mesa_owner.c', ROOT / 'src/kernel/drivers/video/drm/dri1_irq.c']
 units += list((ROOT / 'sdk/win32/opengl32').glob('*.c'))
 units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')]
 units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c', ROOT / 'tests/host/win32/no_environment.c',

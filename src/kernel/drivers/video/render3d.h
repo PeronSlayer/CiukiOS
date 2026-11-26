@@ -281,6 +281,11 @@ struct render3d_backend {
     int (*present_copy)(void *, const struct render3d_resource *, struct render3d_resource *);
     int (*capture)(void *, struct render3d_resource *);
     int (*maintain)(void *);
+    /* fx-savagefam, optional: the DRM client path's admission when it is
+     * wider than the native contexts' (qualified). The Savage owner admits
+     * the Savage3D/MX and Savage4-family chips for the upstream Mesa/Linux
+     * stack only, not for its native encoder. NULL: qualified serves both. */
+    bool (*drm_qualified)(void *, uint32_t);
 };
 struct render3d_host {
     void *ctx;
@@ -306,6 +311,13 @@ struct render3d_service {
      * resource): the backend's reserve leaves them to the 2D owner and
      * claims only the rest of the heap. 0 otherwise. */
     uint32_t keep_rows;
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): during a
+     * DRM OPEN only, true when it came through the present lease
+     * (drm_dispatch_lease), its record has the flags member, and the
+     * client is the leased mode's size and pixel format: the family's
+     * open may lay the client out for its module's page flip
+     * (CIUKI_DRM_INFO_PAGE_FLIP). false otherwise. */
+    bool flip_lease;
     uint64_t sequence;
     bool admission, quarantined, busy;
     /* fx-q3exit: the DRM lifetime exclusion and the client's users.
@@ -371,6 +383,9 @@ int render3d_wait(struct render3d_service *, uint32_t, uint32_t, struct render3d
 /* Synchronizes a device-resident attachment first (only when it is stale). */
 int render3d_readback(struct render3d_service *, uint32_t, uint32_t, uint32_t, void *, size_t);
 void render3d_process_exit(struct render3d_service *, uint32_t);
+/* fx-gpuplat round 4 (core/render3d_transport.c): fn(arg) under the DRM
+ * service reservation, re-entrant for its holder; thread context. */
+int w32_render3d_locked(int (*fn)(void *), void *arg);
 /* fx-glperf: the process owns a live, non-dying context of this service
  * generation (the wire arena retention test; no authority). */
 bool render3d_client_owned(const struct render3d_service *, uint32_t);

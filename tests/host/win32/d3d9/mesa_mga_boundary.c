@@ -56,7 +56,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
     attachment_depth_bits=a->levels;
     model.gpu.config=c;
-    struct mga_mesa_host h={&model.gpu,mga_allocate,mga_free,mga_decode};
+    struct mga_mesa_host h={&model.gpu,mga_allocate,mga_free,mga_decode,NULL,NULL};
     model.gpu.drm=mga_mesa_create(&h,&c);assert(model.gpu.drm);
     model.opens++; *p=&model.gpu;return 0;
 }

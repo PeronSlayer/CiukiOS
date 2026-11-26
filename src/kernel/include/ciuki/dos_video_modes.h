@@ -22,10 +22,12 @@ struct dos_video_mode {
  * counterpart; firmware_mode stays zero for those VM-only formats. */
 #define DOS_VBE_DETECTED_FIRST 0x140u
 #define DOS_VBE_DETECTED_COUNT 192u
-extern const struct dos_video_mode *dos_video_hardware_mode(uint16_t) __attribute__((weak));
+#include <ciuki/ckm_export.h>
+/* Defined by core/display.c; module exports (CIRRUS.CKM's mode provider). */
+CKM_EXPORT extern const struct dos_video_mode *dos_video_hardware_mode(uint16_t) __attribute__((weak));
 extern int dos_video_hardware_available(uint16_t) __attribute__((weak));
 /* Exact BIOS IDs take precedence over the historical synthetic aliases. */
-extern const struct dos_video_mode *dos_video_firmware_mode(uint16_t) __attribute__((weak));
+CKM_EXPORT extern const struct dos_video_mode *dos_video_firmware_mode(uint16_t) __attribute__((weak));
 static inline int dos_video_detected_mode(const struct ciuki_boot_display *d,uint16_t current,
                                           uint16_t number,struct dos_video_mode *out)
 {

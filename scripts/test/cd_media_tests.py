@@ -91,7 +91,6 @@ PAYLOAD = {
     "/Games/CIUKIGAM.IMG": bytes(10240),
     "/system/dos/DOSBOOT.IMG": bytes([0xEB, 0x3C, 0x90]) + bytes(8189),
     "/System/dos/UNIFIED.IMG": b"unified DOS fixture\n" * 431,
-    "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe": b"Q3 installer fixture\n" * 619,
     "/WINDOWS/FONTS/LiberationMono-Regular.ttf": b"font fixture" * 50,
     "/system/SoundFonts/soundfonts.json": b"{}\n",
     "/Documents/empty.txt": b"",
@@ -109,7 +108,6 @@ PAYLOAD["/system/SETUP.LST"] = _components.catalogue(
     json.loads(cd.COMPONENTS.read_text()),
     [{"path": p, "sha256": hashlib.sha256(d).hexdigest(), "size": len(d)} for p, d in sorted(PAYLOAD.items())])[0]
 DIRECTORIES = ["/Documents", "/Documents/Desktop", "/Games", "/Program Files", "/Program Files/Common Files",
-               "/Programs/Installers", "/Programs/Installers/Quake III Arena Demo",
                "/Programs", "/System", "/System/Win32", "/System/licenses", "/System/dos", "/System/sdk",
                "/System/sdk/include", "/WINDOWS", "/WINDOWS/FONTS", "/WINDOWS/SYSTEM", "/System/SoundFonts", "/System/Security", "/System/Services"]
 PROVISIONING = {"kind": "ready", "origin": 1, "seed": "/System/Security/provision.seed", "state": "/System/Security/bootstrap.state"}
@@ -174,10 +172,9 @@ def make_disk_image(work, native=False):
     kernel = sha(PAYLOAD["/system/VMM.ELF"])
     # fx-6: the disk kernel has no debug sections; build-clock.json binds the complete ELF.
     full_kernel = sha(b"complete kernel with debug sections, not installed")
-    archive = directory/'ciukidos-unified-source.zip'
-    with __import__('zipfile').ZipFile(archive, 'w') as out:
-        entry = __import__('zipfile').ZipInfo('fixture-source.txt', (2026, 10, 21, 0, 0, 0))
-        out.writestr(entry, b'Synthetic unified DOS corresponding-source fixture\n')
+    archive = directory/'ciukidos-unified-source.tar.xz'
+    import source_archive
+    source_archive.write(archive, [("fixture-source.txt", b"Synthetic unified DOS corresponding-source fixture\n", False)], EPOCH)
     manifest = {"schema_version": 1, "version": version, "version_full": version + "+build.fixture.g" + head[:12],
                 "version_display": identity["display"], "git_revision": head, "git_dirty": True,
                 "image": "ciukios.img", "image_sha256": sha(image.read_bytes()), "kernel_sha256": kernel,
@@ -285,7 +282,7 @@ class EligibilityTests(unittest.TestCase):
         assignment, present, required = cd.eligibility(self.config, paths, [])
         self.assertEqual(assignment, dict.fromkeys(paths, "system"))
         self.assertEqual(present, ["system"])
-        self.assertIn("CIUKIOS.ZIP", required)
+        self.assertIn("CIUKIOS.TXZ", required)
 
     def test_every_fixture_path_has_a_row(self):
         assignment, present, required = cd.eligibility(self.config, self.paths, self.games)
@@ -302,7 +299,7 @@ class EligibilityTests(unittest.TestCase):
         self.assertEqual(assignment["/system/SoundFonts/soundfonts.json"], "system")
         self.assertIn("WINE100.TXZ", required)
         self.assertIn("NETSURF.TGZ", required)
-        self.assertIn("CIUKIOS.ZIP", required)
+        self.assertIn("CIUKIOS.TXZ", required)
 
     def test_setup_programs_payload_check(self):
         """f9-07 amendment 1: the Setup CD carries /Programs/hwreport next to /Programs/setup."""
@@ -342,25 +339,25 @@ class EligibilityTests(unittest.TestCase):
         # A present copyleft component whose archive cannot be produced fails the build.
         assignment, present, required = cd.eligibility(self.config, [*self.paths, "/system/licenses/CIUKIDOS.TXT"], self.games)
         self.assertIn("dos-unified", present)
-        self.assertIn("UNIDOS.ZIP", required)
+        self.assertIn("UNIDOS.TXZ", required)
         target = WORK / "eligibility"
         shutil.rmtree(target, ignore_errors=True)
-        with self.assertRaisesRegex(ValueError, r"UNIDOS.ZIP is required but not produced \(f3-55: ciukidos-unified-source.zip absent\)"):
-            cd.build_archives(self.config, ["UNIDOS.ZIP"], target, EPOCH, WORK, {})
+        with self.assertRaisesRegex(ValueError, r"UNIDOS.TXZ is required but not produced \(f3-55: ciukidos-unified-source.tar.xz absent\)"):
+            cd.build_archives(self.config, ["UNIDOS.TXZ"], target, EPOCH, WORK, {})
         # Produced beside the image, it must match the image build's manifest.
         produced = WORK / "unified-fixture"
         shutil.rmtree(produced, ignore_errors=True)
         produced.mkdir(parents=True)
-        (produced / "ciukidos-unified-source.zip").write_bytes(b"unified source fixture")
+        (produced / "ciukidos-unified-source.tar.xz").write_bytes(b"unified source fixture")
         record = {"unified_dos": {"corresponding_source": {"sha256": sha(b"unified source fixture")}}}
-        archives = cd.build_archives(self.config, ["UNIDOS.ZIP"], target, EPOCH, produced, record)
-        self.assertEqual(archives["UNIDOS.ZIP"]["sha256"], sha(b"unified source fixture"))
+        archives = cd.build_archives(self.config, ["UNIDOS.TXZ"], target, EPOCH, produced, record)
+        self.assertEqual(archives["UNIDOS.TXZ"]["sha256"], sha(b"unified source fixture"))
         record["unified_dos"]["corresponding_source"]["sha256"] = sha(b"other")
-        with self.assertRaisesRegex(ValueError, "UNIDOS.ZIP: SHA-256 differs from build-manifest.json"):
-            cd.build_archives(self.config, ["UNIDOS.ZIP"], target, EPOCH, produced, record)
+        with self.assertRaisesRegex(ValueError, "UNIDOS.TXZ: SHA-256 differs from build-manifest.json"):
+            cd.build_archives(self.config, ["UNIDOS.TXZ"], target, EPOCH, produced, record)
         shutil.rmtree(produced, ignore_errors=True)
         for marker in ("/system/dos/UNIFIED.IMG", "/system/licenses/SHARE.TXT"):
-            self.assertIn("UNIDOS.ZIP", cd.eligibility(self.config, [*self.paths, marker], self.games)[2])
+            self.assertIn("UNIDOS.TXZ", cd.eligibility(self.config, [*self.paths, marker], self.games)[2])
         config = copy.deepcopy(self.config)
         config["archives"]["NETSURF.TGZ"]["file"] = "Makefile"
         with self.assertRaisesRegex(ValueError, "NETSURF.TGZ: SHA-256 differs"):
@@ -457,17 +454,18 @@ class MediaTests(unittest.TestCase):
                 cd.shared_boot_extents(self.boot, shared, sources, {}, EPOCH)
 
     def test_projected_canonical_cd_fit(self):
-        # Exact pre-fix completed ISO and actual payload sizes: fx-cdfit validation.
-        # Fixed FAT geometry/reserve: only the two numbered allocations disappear.
-        sizes = dict(zip(_components.SHARED_BOOT_PATHS, (54710272, 48907862)))
-        self.assertEqual({r['boot_path'] for r in self.manifest['shared_boot_extents']}, set(sizes))
-        saved = sum(-(-size//cd.CD_BLOCK)*cd.CD_BLOCK for size in sizes.values())
-        projected = 752975872 - saved
-        self.assertEqual(projected, 649357312)
+        # Conservative bound from the lead's failed ISO: SF3 saving alone.
+        # Leave the boot extent and source sizes unchanged here; removing the
+        # installer and compressing sources can only improve that projection.
+        self.assertEqual({r['boot_path'] for r in self.manifest['shared_boot_extents']},
+                         set(_components.SHARED_BOOT_PATHS))
+        inventory = json.loads((ROOT/'assets/audio/soundfonts/inventory.json').read_text())
+        full = next(b for b in inventory['banks'] if b['file']=='FluidR3_GM.sf3')
+        saved = (-(-148398306//cd.CD_BLOCK) - -(-full['bytes']//cd.CD_BLOCK))*cd.CD_BLOCK
+        projected = 383366 * cd.CD_BLOCK - saved
+        self.assertEqual(projected, 663701504)
         margin = cd.CD_LIMIT_SECTORS * cd.CD_BLOCK - projected
-        self.assertEqual(margin, 87922688)
-        # Allow 2 MiB extra metadata; the projection still leaves over 80 MiB.
-        self.assertGreater(margin - 2*1024*1024, 80*1024*1024)
+        self.assertGreater(margin - 2*1024*1024, 68*1024*1024)
         self.assertEqual(cd.HEADROOM_PERCENT, 5)
         print(f'[cd-test] projected canonical bytes={projected} margin={margin}; not a completed canonical ISO')
 
@@ -667,7 +665,7 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(self.manifest["iso"]["catalog"]["validation_entry_hex"], v.hex())
         self.assertEqual(self.manifest["iso"]["catalog"]["initial_entry_hex"], e.hex())
         expected = {"BOOT.CAT", "CDMANIFE.JSN", "CIUKBOOT.IMG", "SETUPINF.TXT", "LICENSES/INDEX.TXT", "LICENSES/SOURCES.TXT",
-                    "SOURCES/CIUKIOS.ZIP", "SOURCES/WINE100.TXZ", "SOURCES/NETSURF.TGZ"}
+                    "SOURCES/CIUKIOS.TXZ", "SOURCES/WINE100.TXZ", "SOURCES/NETSURF.TGZ"}
         self.assertTrue(expected <= set(files), sorted(set(files)))
         self.assertEqual(set(files), {r["path"] for r in self.manifest["iso_tree"]})
 
@@ -690,9 +688,9 @@ class MediaTests(unittest.TestCase):
             index = (out / "LICENSES/INDEX.TXT").read_text()
             self.assertIn("payload:/system/licenses/wolf3d-shareware-VENDOR.DOC", index)
             self.assertIn("repo:LICENSE", index)
-            with __import__("zipfile").ZipFile(out / "SOURCES/CIUKIOS.ZIP") as archive:
-                self.assertEqual(sorted(archive.namelist()), ["ciukios/LICENSE", "ciukios/Makefile", "ciukios/VERSION"])
-                self.assertEqual(archive.read("ciukios/Makefile"), (ROOT / "Makefile").read_bytes())
+            with __import__("tarfile").open(out / "SOURCES/CIUKIOS.TXZ", "r:xz") as archive:
+                self.assertEqual(sorted(archive.getnames()), ["ciukios/LICENSE", "ciukios/Makefile", "ciukios/VERSION"])
+                self.assertEqual(archive.extractfile("ciukios/Makefile").read(), (ROOT / "Makefile").read_bytes())
             sample = (out / "SETUPINF.TXT").read_text()
             self.assertIn("[Setup]\nVersion=2\n", sample)   # sec-user-02: schema 2, no password keys
             copy_ = json.loads((out / "CDMANIFE.JSN").read_text())
@@ -780,7 +778,7 @@ class KernelModelTests(unittest.TestCase):
         volume = f"{target/'ciukios-setup-boot.img'}@@{2048*512}"
         records = manifest['boot_image']['files']
         by_path = {r['path']:r for r in records}
-        self.assertEqual(len(manifest['shared_boot_extents']), 2)
+        self.assertEqual(len(manifest['shared_boot_extents']), 1)
         for row in manifest['shared_boot_extents']:
             self.assertEqual(row['physical_path'], by_path[row['boot_path']]['physical_path'])
         self.assertEqual(by_path['/Programs/setup']['physical_path'],'/CiukiOS/System/Applications/setup')

@@ -4570,6 +4570,10 @@ msgid "the startup test has not completed"
 msgstr "il test di avvio non è ancora completato"
 
 #: apps/control/display.c
+msgid "the hardware draws only the pointer"
+msgstr "l'hardware disegna solo il puntatore"
+
+#: apps/control/display.c
 msgid "no compatible hardware driver"
 msgstr "nessun driver hardware compatibile"
 
@@ -4622,6 +4626,11 @@ msgstr "3D / OpenGL: stato hardware non disponibile"
 #: apps/control/display.c
 msgid "3D / OpenGL: hardware acceleration available"
 msgstr "3D / OpenGL: accelerazione hardware disponibile"
+
+#: apps/control/display.c
+#, c-format
+msgid "3D / OpenGL: software rendering: %s"
+msgstr "3D / OpenGL: rendering software: %s"
 
 #: apps/control/display.c
 msgid "3D / OpenGL: software rendering; hardware has not passed qualification"
@@ -7019,8 +7028,8 @@ msgid "This SoundFont is larger than the synthesizer accepts (192 MB)."
 msgstr "Questo SoundFont supera la dimensione accettata dal sintetizzatore (192 MB)."
 
 #: apps/control/midisf.inc
-msgid "This file is not a valid SoundFont 2 bank."
-msgstr "Il file non è un banco SoundFont 2 valido."
+msgid "This file is not a valid SoundFont 2 or 3 bank."
+msgstr "Il file non è un banco SoundFont 2 o 3 valido."
 
 #: apps/control/midisf.inc
 msgid "Not enough disk space to install this SoundFont."
@@ -7120,8 +7129,8 @@ msgid "Master gain:"
 msgstr "Guadagno generale:"
 
 #: apps/control/midisf.inc
-msgid "SoundFont banks (*.sf2)"
-msgstr "Banchi SoundFont (*.sf2)"
+msgid "SoundFont banks (*.sf2;*.sf3)"
+msgstr "Banchi SoundFont (*.sf2;*.sf3)"
 
 #: apps/control/midisf.inc
 msgid "Add SoundFont"

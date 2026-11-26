@@ -98,6 +98,12 @@ static int fault_close(uint32_t pid)
     struct ciuki_w32_report_args a={.header={1,sizeof(a),W32_REPORT,0},.action=W32_REPORT_CLOSE,.code=pid};
     return desk_w32_record(&a,sizeof(a))?-EIO:0;
 }
+/* fx-peimage round 2: the answer to the kernel's "insert the disk" prompt. */
+static int hard_error_answer(uint32_t id,uint32_t response)
+{
+    struct ciuki_w32_report_args a={.header={1,sizeof(a),W32_REPORT,0},.action=W32_REPORT_ANSWER,.code=id,.base=response};
+    return desk_w32_record(&a,sizeof(a))?-EIO:0;
+}
 static void fault_poll(struct desktop *d)
 {
     if(d->v3_dialog_kind||!desk_w32_fault_dialog)return;
@@ -117,7 +123,7 @@ static void fault_poll(struct desktop *d)
         }
         else fprintf(stderr,"[win32] warning check=crash-file-allocation\n");
     }
-    d->v3_fault_close=fault_close;desk_w32_fault_dialog(d,&f);
+    d->v3_fault_close=fault_close;d->v3_hard_error=hard_error_answer;desk_w32_fault_dialog(d,&f);
 }
 uint32_t desk_w32_record(void *,uint32_t);
 static uint64_t clock_ns(void)
@@ -428,7 +434,16 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     env[profile_env_add(&profile,env,2)]=NULL;
     helper=ciuki_spawn(argv[0],argv,env,maps,count,0);
     if(helper<0){result=-errno;goto done;}
-    uint64_t deadline=clock_ns()+(wait ? UINT64_C(300000000000) : UINT64_C(1500000000));
+    /* The helper owns the inherited peer ends. Retaining a parent copy
+     * would hide EOF if it exits without sending its result. */
+    close(report[1]);report[1]=-1;
+    if(pair[1]>=0){close(pair[1]);pair[1]=-1;}
+    /* A normal CreateProcess has no 1.5 s execution deadline. Cold optical
+     * metadata and a large SFX can legitimately take longer. This worker
+     * waits for the trusted helper's result or channel closure; device I/O
+     * owns its timeouts and the desktop frame thread remains runnable.
+     * The explicit --wait operation still bounds waiting for program exit. */
+    uint64_t deadline=wait ? clock_ns()+UINT64_C(300000000000) : 0;
     struct ciuki_message m;
     for(;;){
         int n=ciuki_channel_recv(report[0],&m,DONTWAIT);
@@ -437,7 +452,7 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
             result=(int32_t)desk_get32(m.data);break;
         }
         if(n==0 || (n<0 && errno!=EINTR && errno!=EAGAIN)){result=-EIO;break;}
-        if(clock_ns()>=deadline){result=-ETIMEDOUT;break;}pause_io();
+        if(deadline && clock_ns()>=deadline){result=-ETIMEDOUT;break;}pause_io();
     }
     if (result>0 && origin_slot<CIUKI_PROCESS_MAX)
         __atomic_store_n(&autoplay_pids[origin_slot],(uint32_t)result,__ATOMIC_RELEASE);

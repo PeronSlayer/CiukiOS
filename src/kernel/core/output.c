@@ -14,6 +14,7 @@
 #include <ciuki/ledger.h>
 #include <ciuki/fatal.h>
 #include <ciuki/netlog.h>
+#include <ciuki/kmod.h>
 #pragma weak blackbox_capture
 #pragma weak blackbox_panic
 #pragma weak netlog_panic_record
@@ -319,6 +320,33 @@ static unsigned panic_callers(uintptr_t ebp, uint32_t *out, unsigned max)
     }
     return n;
 }
+/* fx-kmod KM12: group=modules, before group=stack. One record per loaded
+ * (or DEFUNCT) module slot, `last_unloaded=`, and the module-relative form
+ * <NAME>+0x<off> of each EIP/caller address inside a module's read-only
+ * run ("unloaded" in a retired run, which holds INT3). The slots are copied
+ * with the seqlock and module memory is never read. */
+static void panic_module_line(const char *line, void *ctx)
+{
+    (void)ctx;
+    char text[171];
+    ksnprintf(text, sizeof(text), "group=modules %s", line);
+    rec_emit_panicsafe("panic", "DATA", text);
+}
+static void panic_modules(uint32_t first, const uint32_t *calls, unsigned n)
+{
+    if (!kmod_panic_records || !kmod_symbolize) return;
+    kmod_panic_records(panic_module_line, 0);
+    char text[171], sym[40];
+    int at = ksnprintf(text, sizeof(text), "group=modules eip=%s calls=",
+                       first && kmod_symbolize(first, sym, sizeof(sym)) ? sym : "-");
+    bool any = first && kmod_symbolize(first, sym, sizeof(sym));
+    for (unsigned i = first ? 1u : 0u; i < n && at > 0 && (size_t)at + 2 < sizeof(text); i++) {
+        bool in = kmod_symbolize(calls[i], sym, sizeof(sym));
+        any |= in;
+        at += ksnprintf(text + at, sizeof(text) - (size_t)at, "%s%s", i > (first ? 1u : 0u) ? "," : "", in ? sym : "-");
+    }
+    if (any) rec_emit_panicsafe("panic", "DATA", text);
+}
 /* first: the faulting EIP of an exception (0 for panic); ebp: the frame the
  * walk starts from; fallback: an address recorded when the walk finds none. */
 static void panic_records(uint32_t eflags, uintptr_t ebp, uint32_t first, uint32_t fallback)
@@ -345,6 +373,7 @@ static void panic_records(uint32_t eflags, uintptr_t ebp, uint32_t first, uint32
     if (first) calls[n++] = first;
     n += panic_callers(ebp, calls + n, PANIC_CALLERS - n);
     if (!n && fallback) calls[n++] = fallback;
+    panic_modules(first, calls, n);
     int at = ksnprintf(text, sizeof(text), "group=stack ebp=%08x calls=", (unsigned)(uint32_t)ebp);
     for (unsigned i = 0; i < n && at > 0 && (size_t)at + 10 < sizeof(text); i++)
         at += ksnprintf(text + at, sizeof(text) - (size_t)at, i ? ",%08x" : "%08x", (unsigned)calls[i]);

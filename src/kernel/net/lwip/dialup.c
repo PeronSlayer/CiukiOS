@@ -8,6 +8,12 @@
  * Dial-Up Server (fx-bc-nw5, CIUKI_DUN_ANSWER): the modem answers incoming
  * calls and the slot is the PPP server for one caller at a time, back to
  * monitoring after each call; docs/validation/fx-bc-nw5.md.
+ * fx-pppqual round 2 (docs/validation/fx-pppqual.md): both PPP server roles
+ * challenge with the computer name the caller passes in the user field, and
+ * the Dial-Up Server status follows the PPP phase: a call that leaves the
+ * Network phase (the caller's Terminate-Request, Disconnect User) is shown
+ * as monitoring at once, while LCP finishes its RFC 1661 Stopping/Closing
+ * timers before the hang-up.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dialup.h"
 #include "pptp.h"
@@ -27,6 +33,9 @@
  * Windows automatic private range used for directly cabled computers). */
 #define CABLE_HOST_ADDRESS PP_HTONL(0xa9fe3701u)
 #define CABLE_GUEST_ADDRESS PP_HTONL(0xa9fe3702u)
+/* The computer name when the caller passes none (the Sharing default,
+ * apps/netshare/config.c ns_defaults). */
+#define DEFAULT_COMPUTER_NAME "CIUKIOS"
 #pragma weak net_pptp_init
 #pragma weak net_pptp_control
 #pragma weak net_pptp_dns_owned
@@ -46,8 +55,9 @@ static struct {
     uint8_t entropy[32];
     uint8_t tx[TX_BYTES];
     uint8_t early[64];
+    char our_name[16];
     unsigned head,used,early_used;
-    bool ready,active,cancel,terminal,route,dns_active,drop_caller;
+    bool ready,active,cancel,terminal,route,dns_active,drop_caller,reached;
     uint64_t activity;
 } dun;
 static void erase(void *v,unsigned n) {volatile uint8_t *p=v;while(n--)*p++=0;}
@@ -63,6 +73,26 @@ static u32_t output(ppp_pcb *pcb,const void *bytes,u32_t n,void *context)
     dun.used+=n;sys_arch_unprotect(f);sys_sem_signal(&dun.wake);return n;
 }
 static bool tunnel_dns(void) {return net_pptp_dns_owned && net_pptp_dns_owned();}
+/* lwipopts.h PPP_OUR_NAME: the Name of a server role's CHAP/MS-CHAP Challenge
+ * (RFC 1994 4.1, RFC 2433, RFC 2759). Only server PCBs authenticate a peer. */
+const char *ciuki_ppp_our_name(const void *pcb)
+{ return pcb==dun.pcb && dun.our_name[0] ? dun.our_name : DEFAULT_COMPUTER_NAME; }
+/* Dial-Up Server: the connected call ends as soon as LCP leaves the Network
+ * phase (RFC 1661 3.2: Terminate-Request received, or our Disconnect User
+ * close). The interface is already down; the status shows monitoring again
+ * while LCP's Stopping/Closing timer runs (FSM_DEFTIMEOUT, unchanged), and
+ * status_changed() then reports the end of the call to run(). tcpip_thread. */
+static void phase_changed(ppp_pcb *pcb,u8_t phase,void *context)
+{
+    (void)context;
+    if(pcb!=dun.pcb || !(dun.status.flags&CIUKI_DUN_ANSWER) || phase==PPP_PHASE_RUNNING)return;
+    sys_prot_t f=sys_arch_protect();
+    bool connected=dun.status.state==CIUKI_DUN_CONNECTED;uint32_t address=dun.status.address;
+    if(connected) {dun.status.state=CIUKI_DUN_DIALING;dun.status.address=dun.status.peer=0;dun.status.dns[0]=dun.status.dns[1]=0;}
+    sys_arch_unprotect(f);
+    extern void ciuki_sockets_address_lost(uint32_t) __attribute__((weak));
+    if(connected && address && ciuki_sockets_address_lost)ciuki_sockets_address_lost(address);
+}
 static void status_changed(ppp_pcb *pcb,int error,void *context)
 {
     (void)context;
@@ -74,7 +104,7 @@ static void status_changed(ppp_pcb *pcb,int error,void *context)
         dun.status.address=ip4_addr_get_u32(netif_ip4_addr(pcb->netif));
         dun.status.peer=ip4_addr_get_u32(netif_ip4_gw(pcb->netif));
         for(unsigned i=0;i<2;i++)dun.status.dns[i]=ip4_addr_get_u32(ip_2_ip4(dns_getserver((u8_t)i)));
-        dun.status.state=CIUKI_DUN_CONNECTED;dun.status.error=0;dun.activity=cu_now();
+        dun.status.state=CIUKI_DUN_CONNECTED;dun.status.error=0;dun.activity=cu_now();dun.reached=true;
         sys_arch_unprotect(f);
     } else {
         if(dun.route && netif_default==pcb->netif)netif_set_default(dun.previous_route);
@@ -119,6 +149,8 @@ static void configure(void *unused)
          * password" is set (Windows 98 Server Types dialog); the DCC host
          * never offers plaintext. */
         u8_t types=PPPAUTHTYPE_CHAP|PPPAUTHTYPE_MSCHAP|PPPAUTHTYPE_MSCHAP_V2;
+        memcpy(dun.our_name,dun.status.user,sizeof(dun.our_name));dun.our_name[sizeof(dun.our_name)-1]=0;
+        if(dun.status.flags&CIUKI_DUN_ANSWER)ppp_set_notify_phase_callback(dun.pcb,phase_changed);
         if((dun.status.flags&CIUKI_DUN_ANSWER) && !(dun.status.flags&CIUKI_DUN_ENCRYPTED_PASSWORD))types|=PPPAUTHTYPE_PAP;
         ppp_set_auth(dun.pcb,types,"",dun.status.password);
         ppp_set_auth_required(dun.pcb,dun.status.password[0] ? 1 : 0);
@@ -238,7 +270,7 @@ static int start(void)
     }
     struct ciuki_com_modem modem={.version=1,.size=sizeof(modem),.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS|CIUKI_COM_RTS_CTS};
     if(!e)e=com_control(dun.status.port,dun.lease,COM_SET_MODEM,&modem,sizeof(modem),true);
-    dun.early_used=0;
+    dun.early_used=0;dun.reached=false;
     if(!e && (dun.status.flags&CIUKI_DUN_CABLE_GUEST))e=cable_guest();
     else if(!e && (dun.status.flags&CIUKI_DUN_CABLE_HOST))e=cable_host();
     else if(!e && (dun.status.flags&CIUKI_DUN_ANSWER))e=answer();
@@ -273,10 +305,12 @@ static void run(void *unused)
         error=start();uint64_t end=cu_now()+45000;
         while(!error && live()) {
             f=sys_arch_protect();bool terminal=dun.terminal;unsigned n=dun.used;
-            unsigned head=dun.head;uint32_t state=dun.status.state;uint64_t activity=dun.activity;sys_arch_unprotect(f);
+            unsigned head=dun.head;uint32_t state=dun.status.state;uint64_t activity=dun.activity;bool reached=dun.reached;sys_arch_unprotect(f);
             if(terminal)break;
             if(__atomic_load_n(&dun.drop_caller,__ATOMIC_ACQUIRE))break; /* Disconnect User */
-            if(state!=CIUKI_DUN_CONNECTED && cu_now()>end) {error=-ETIMEDOUT;break;}
+            /* The negotiation deadline ends at CONNECTED: a Dial-Up Server
+             * call shown as monitoring again (phase_changed) finishes LCP. */
+            if(state!=CIUKI_DUN_CONNECTED && !reached && cu_now()>end) {error=-ETIMEDOUT;break;}
             if(state==CIUKI_DUN_CONNECTED && dun.status.idle_seconds && cu_now()-activity>1000ull*dun.status.idle_seconds)break;
             if(n) {
                 if(n>TX_BYTES-head)n=TX_BYTES-head;
@@ -377,6 +411,12 @@ int net_dialup_control(unsigned op,struct ciuki_dialup *r,struct security_subjec
         else {
             for(const char *p=r->phone;*p;p++)if(!strchr("0123456789*#,+WwTtPp()- ",*p))e=-EINVAL;
             if(!(r->flags&(CIUKI_DUN_DIRECT|CABLE|CIUKI_DUN_ANSWER)) && !r->phone[0])e=-EINVAL;
+            /* A server role's user field is its computer name (Windows 98
+             * naming: at most 15 characters, no blank or control). */
+            if(r->flags&SERVER) {
+                size_t n=strlen(r->user);if(n>15)e=-EINVAL;
+                for(size_t i=0;i<n;i++)if((uint8_t)r->user[i]<=' ' || (uint8_t)r->user[i]>126)e=-EINVAL;
+            }
             if(!e)e=security_subject_get(subject);
             if(!e) {
                 if(!dun.worker)dun.worker=sys_thread_new("dialup",run,NULL,32768,0);

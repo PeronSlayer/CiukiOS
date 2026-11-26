@@ -317,7 +317,10 @@ HDC W32API wglGetCurrentDC(void) {
 void *W32API wglGetProcAddress(const char *n) {
   GL_GUARD;
   struct gl_context *c=gl_current();
-  if(!c || !n || (c->mesa_private && !gl_mesa_extension(n))) return 0;
+  if(!c || !n) return 0;
+  void *wgl=gl_wgl_extension(n);
+  if(wgl) return wgl;
+  if(c->mesa_private && !gl_mesa_extension(n)) return 0;
   void *entry=gl_extension(n);
   return entry ? entry : c->mesa_private ? gl_mesa_extension_proc(n) : 0;
 }
@@ -444,10 +447,12 @@ BOOL W32API w32_gl_swap(HDC dc) {
     return 0;
   /* gl_present shares the selected-plane route with regular WGL swaps. */
   c->mesa_present_source = source;
+  if (!gl_swap_wait(c)) { c->mesa_present_source=0; return 0; }
   BOOL result = gl_present(c, 0);
   c->mesa_present_source = 0;
   if (!result)
     return 0;
+  gl_swap_completed(c);
   if(c->mesa_private) { c->frames++; return 1; }
   /* After a GPU swap the front buffer is the completed presentation copy,
    * read only when the CPU reads, draws or presents the front (f7-15). */
@@ -507,6 +512,7 @@ BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
         wglDeleteContext(contexts[i]->handle);
       }
     gl_mesa_shutdown();
+    gl_swap_shutdown();
   }
   return 1;
 }

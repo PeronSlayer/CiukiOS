@@ -1,7 +1,2 @@
-/* POSIX declarations; the native server has no host filesystem endpoint.
- * SPDX-License-Identifier: MIT */
-#ifndef XDDX_FCNTL_H
-#define XDDX_FCNTL_H
+/* No host file descriptors in native DDX. SPDX-License-Identifier: MIT */
 #define O_RDONLY 0
-int open(const char *, int, ...);
-#endif

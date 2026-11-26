@@ -507,7 +507,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL,present_window,command_ref,NULL /* fx-q3cpu round 5 control_out */};
+    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL,present_window,command_ref,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -520,6 +520,14 @@ int main(int argc,char **argv) {
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1);
+    /* fx-cxwglswap: this integration head has no kernel vblank callback.
+     * Procedure lookup and both WGL strings must reflect that absence. */
+    const char *(W32API *wgl_ext)(void)=wglGetProcAddress("wglGetExtensionsStringEXT");
+    const char *(W32API *wgl_arb)(HDC)=wglGetProcAddress("wglGetExtensionsStringARB");
+    assert(wgl_ext && wgl_arb && !strstr(wgl_ext(),"WGL_EXT_swap_control"));
+    assert(!strcmp(wgl_ext(),wgl_arb(model.dc)));
+    assert(!wglGetProcAddress("wglSwapIntervalEXT") && !wglGetProcAddress("wglGetSwapIntervalEXT"));
+
     uint16_t gamma[768];
     /* fx-d3dsav round 2: the Savage family takes a 32 bpp lease's device ramp
      * in hardware: the bind sent the current ramp and registered the context

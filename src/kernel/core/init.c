@@ -4,6 +4,7 @@
  * Firmware input failure permits one native attempt with normal lease checks.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kmod.h>
 #include <ciuki/files.h>
 #include <ciuki/clock.h>
 #include <ciuki/sntp.h>
@@ -20,6 +21,7 @@
 #include <ciuki/task.h>
 #pragma weak bootlog_snapshot
 #pragma weak bootlog_sync
+#pragma weak bootlog_set_diagnostic
 #pragma weak blackbox_checkpoint
 #pragma weak console_wake
 #include <ciuki/system_settings.h>
@@ -46,6 +48,8 @@ extern void native_migrate_boot(void) __attribute__((weak));
 #pragma weak lpt_init
 #include <ciuki/firmware.h>
 #pragma weak firmware_inventory_start
+#include "../drivers/netlinux/native.h"
+#pragma weak nlc_native_firmware_bind
 #include "../drivers/floppy.h"
 #pragma weak floppy_init
 extern void apm_start(void) __attribute__((weak));
@@ -175,7 +179,7 @@ static void platform_devices_start(bool safe)
 {
     bool ports = !safe && !skipped(BOOTSTAT_PORTS), power = !safe && !skipped(BOOTSTAT_POWER);
     if (ports) class_begin(BOOTSTAT_PORTS);
-    if (joystick_storage_init && ports) joystick_storage_init(&storage_get()->vfs);
+    if (joystick_storage_init && ports) joystick_storage_init((storage_get() ? &storage_get()->vfs : 0));
     if (gameport_init && ports) gameport_init();
     if (ports) class_end(BOOTSTAT_PORTS);
     if (firmware_inventory_start) firmware_inventory_start();
@@ -199,6 +203,11 @@ void drivers_init(void)
     klog("[init] flag safe_mode=%u boot_flags=%08x activation_seq=%u",
          state.safe, state.boot_flags, state.flag_sequence);
     splash_report(SPLASH_PHASE_DRIVERS);
+    /* fx-testerlogs: "Start with diagnostic logging" (Startup menu 2). */
+    if (cbi_diagnostic_logging(state.boot_flags) && bootlog_set_diagnostic) {
+        bootlog_set_diagnostic(true);
+        klog("[bootlog] diagnostic logging on: immediate drains, verbose records, black box every 250 ms");
+    }
     if (g_boot.input_policy == CBI_INPUT_FIRMWARE && !state.firmware)
         klog("[init] input_policy=firmware source=unknown action=native");
 
@@ -324,20 +333,24 @@ void drivers_init(void)
     if (com_init && ports) com_init();
     if (lpt_init && ports) lpt_init();
     if (ports) class_end(BOOTSTAT_PORTS);
-    int native_files = files_bootstrap(&storage_get()->vfs);
+    int native_files = boot_storage ? files_bootstrap(&boot_storage->vfs) : -ENOMEM;
+    /* fx-kmod: the module manifest compiled into this kernel and the kmod
+     * worker, before the first class that can bind a module (KM8, KM12). */
+    if (kmod_init) kmod_init();
     klog("[init] files result=%d; audio init", native_files);
     splash_report(SPLASH_PHASE_FILES);
     if (audio_init && !skipped(BOOTSTAT_SOUND)) {
         class_begin(BOOTSTAT_SOUND);
-        audio_init(&storage_get()->vfs);
+        audio_init((storage_get() ? &storage_get()->vfs : 0));
         class_end(BOOTSTAT_SOUND);
     }
     klog("[init] audio init done");
     splash_report(SPLASH_PHASE_AUDIO);
-    if (net_settings_load) net_settings_load(&storage_get()->vfs);
+    if (net_settings_load) net_settings_load((storage_get() ? &storage_get()->vfs : 0));
     if (sntp_service_start) sntp_service_start();
     if (net_init && !skipped(BOOTSTAT_NETWORK)) {
         class_begin(BOOTSTAT_NETWORK);
+        if(nlc_native_firmware_bind)nlc_native_firmware_bind((storage_get() ? &storage_get()->vfs : 0));
         net_init();
         class_end(BOOTSTAT_NETWORK);
     }
@@ -356,6 +369,12 @@ void drivers_init(void)
     /* fx-hungdump: the hung-task scan, the desktop liveness check and the
      * Alt+SysRq+T/W task dump. */
     if (hungtask_start) hungtask_start();
+    /* fx-kmod KM11: module code never runs before both have started. They
+     * stay after the USB handoff and the SMI attribution (hangdiag's
+     * tco_arm clears TCO_EN in SMI_EN, which smi_attribution_init samples),
+     * so the audio and network module loads run in this pass instead; the
+     * display module loads later, in its marker worker. */
+    if (kmod_boot_pass) kmod_boot_pass();
     /* fx-regrelease: claims still held by finished owners (logging only, after the phase report). */
     registry_check_leaks("panel-detect");
     registry_check_leaks("probes");
@@ -375,5 +394,5 @@ void drivers_init(void)
     /* fx-selftest: a T boot schedules the 2D activation itself, after its
      * pre-desktop mode checks (probes/selftest.c), like the H page avoids it. */
     if (fbdev_accel_schedule && !(g_boot.flags & CBI_F_HW_CHECK) && !(g_boot.flags & CBI_F_SELF_TEST))
-        fbdev_accel_schedule(&storage_get()->vfs);
+        fbdev_accel_schedule((storage_get() ? &storage_get()->vfs : 0));
 }

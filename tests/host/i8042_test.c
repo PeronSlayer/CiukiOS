@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* T0: production controller/decoders and registry with fake hardware/time.
  * scripts/test/host_kernel_tests.sh, ASan/UBSan.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -29,6 +30,7 @@ static void irq_restore(uint32_t f) { host_flags = f; if (f & 0x200) drain_input
 static void outl(uint16_t port, uint32_t v) { (void)port; (void)v; }
 static uint32_t inl(uint16_t port) { (void)port; return UINT32_MAX; }
 static uint16_t cpu_inw(uint16_t port) { (void)port; return UINT16_MAX; }
+static void cpu_outw(uint16_t port, uint16_t v) { (void)port; (void)v; }   /* registry.c pci_write16 (BAR sizing) */
 
 struct fake_byte { uint8_t status, data; uint64_t ready; };
 struct fake_bus {

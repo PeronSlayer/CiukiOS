@@ -276,11 +276,11 @@ def from_fat(volume, files):
     return Layout(1, parse_marker(volume.content(record)), allocation_profiles(candidates))
 
 
-def dos_physical(layout, path):
+def dos_physical(layout, path, profile=None):
     """C:\\logical\\path -> C:\\physical\\path (same layout rule)."""
     if not path[:3].upper() == 'C:\\':
         return path
-    return 'C:' + layout.physical('/' + path[3:].replace('\\', '/')).replace('/', '\\')
+    return 'C:' + layout.physical('/' + path[3:].replace('\\', '/'), profile).replace('/', '\\')
 
 
 def dos_logical(layout, path):

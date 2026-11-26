@@ -95,12 +95,14 @@ void selftest_detail(const char *id, const char *fmt, ...)
 /* ---- fake DOS box: COMMAND.COM prompt and FSTEST.COM's three stages ---- */
 static struct dosvm fake_vm;
 static bool dosbox_requested, vm_live_flag, vm_created, fs_active, overlay_exists;
+static bool bad_dos_restore;
 static uint64_t dosbox_at;
 static enum { DOS_PROMPT, DOS_STAGE1, DOS_STAGE2 } dos_stage;
 static uint8_t dos_mode;
 static char typed[64];
 static unsigned typed_len, fullscreen_entries, fsprog_runs;
 static uint16_t text_cells[80 * 25];
+static struct fb_device fb, dos_desktop_fb;
 static const struct dosvm_key vm_key = { .id = 1, .generation = 7 };
 static void draw_prompt(const char *before)
 {
@@ -207,7 +209,12 @@ bool dosvm_keyboard(struct dosvm_key k, uint16_t bios_key)
         typed[typed_len++] = (char)bios_key; typed[typed_len] = 0;
         return true;
     }
-    if (dos_stage == DOS_STAGE1) { dos_stage = DOS_STAGE2; fake_vm.vbe_mode = 0x101; }
+    if (dos_stage == DOS_STAGE1) {
+        dos_stage = DOS_STAGE2; fake_vm.vbe_mode = 0x101;
+        /* Real VBE mode setting can enter full screen before the self-test
+         * calls enter explicitly (fx-dosfsmode/fx-dosvesa). */
+        dos_desktop_fb=fb;fb.width=640;fb.height=480;fb.bpp=8;fb.pitch=640;fs_active=true;
+    }
     else if (dos_stage == DOS_STAGE2) { dos_stage = DOS_PROMPT; fake_vm.vbe_mode = 0; dos_mode = 3; draw_prompt("FSTEST done"); }
     else if (!strcmp(typed, "\\FSTEST.COM")) { dos_stage = DOS_STAGE1; dos_mode = 0x13; fsprog_runs++; }
     else if (!strcmp(typed, "EXIT")) { vm_live_flag = false; overlay_exists = false; }
@@ -221,7 +228,12 @@ int dosvm_fullscreen_enter(struct dosvm_key k)
     fs_active = true; fullscreen_entries++;
     return 0;
 }
-int dosvm_fullscreen_leave(struct dosvm_key k, bool background) { (void)k; CHECK(!background); fs_active = false; return 0; }
+int dosvm_fullscreen_leave(struct dosvm_key k, bool background)
+{
+    (void)k;CHECK(!background);
+    if(fake_vm.vbe_mode) { fb=dos_desktop_fb;if(bad_dos_restore)fb.width=800; }
+    fs_active=false;return 0;
+}
 bool dosvm_fullscreen_active(struct dosvm_key k) { return dosvm_valid(k) && fs_active; }
 void dosvm_snapshot(struct dosvm_ledger *out) { memset(out, 0, sizeof(*out)); out->vms = vm_live_flag; out->pages = vm_live_flag ? 160 : 0; }
 struct process *proc_find(uint32_t pid) { (void)pid; return 0; }
@@ -375,7 +387,6 @@ const struct ata_device *ata_inventory_get(unsigned ch, unsigned unit)
 }
 
 /* ---- display service --------------------------------------------------- */
-static struct fb_device fb;
 static struct fb_device saved_fb;
 static struct biosvm_video_state vbe_state;
 static bool frame_pending;
@@ -650,6 +661,7 @@ static void machine(bool profile)
     memset(&fake_storage, 0, sizeof(fake_storage)); memset(&vbe_state, 0, sizeof(vbe_state));
     memset(hosts, 0, sizeof(hosts));
     vm_created = vm_live_flag = dosbox_requested = fs_active = overlay_exists = false;
+    bad_dos_restore = false;
     fullscreen_entries = fsprog_runs = opens = 0;
     backup_requested = attention_sent = false;   /* sec-user-06 */
     memset(&gate, 0, sizeof(gate)); gate.restorations = 1; gate.last_restore_ms = gate.max_restore_ms = 180;
@@ -1117,6 +1129,15 @@ static void test_basics_dos(void)
     EXPECT("storage.large_read", SELFTEST_PASS, 0);
     puts("fx-selftest2 basics: DOS file path after a DOS VM run");
 }
+static void test_dos_restoration(void)
+{
+    desktop_machine();
+    EXPECT("dos.window",SELFTEST_PASS,0);
+    EXPECT("dos.fullscreen_13h",SELFTEST_PASS,0);
+    bad_dos_restore=true;
+    EXPECT("dos.fullscreen_101h",SELFTEST_FAIL,"desktop_mode");
+    puts("fx-accreg: automatic DOS VBE entry accepts the original desktop and rejects a wrong restore");
+}
 
 /* fx-gap61 DOS-9: dos.mode on the T23 profile and each refusal. */
 static void test_dos_mode(void)
@@ -1156,6 +1177,7 @@ int main(int argc, char **argv)
     run(true, true, 0);
     run(true, false, argc > 1 ? argv[1] : 0);
     test_basics_dos();
+    test_dos_restoration();
     run_trial(argc > 1 ? argv[1] : 0);
     printf("selftest checks: 0 failures\n");
     return 0;

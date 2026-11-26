@@ -277,14 +277,17 @@ void *MapViewOfFile(HANDLE h, DWORD a, DWORD b, DWORD c, DWORD d) {
 void InitializeCriticalSection(RTL_CRITICAL_SECTION *s) {
   memset(s, 0, sizeof(*s));
 }
+_Thread_local void (*mci_enter_hook)(void);
+DWORD GetCurrentThreadId(void);
 void EnterCriticalSection(RTL_CRITICAL_SECTION *s) {
   hf_lock();
-  s->RecursionCount++;
+  if (!s->RecursionCount++) s->OwningThread = GetCurrentThreadId();
   depth++;
+  if (mci_enter_hook) mci_enter_hook();
 }
 void LeaveCriticalSection(RTL_CRITICAL_SECTION *s) {
   assert(s->RecursionCount > 0);
-  s->RecursionCount--;
+  if (!--s->RecursionCount) s->OwningThread = 0;
   depth--;
   hf_unlock();
   if (mci_unlock_hook) mci_unlock_hook();
@@ -319,7 +322,8 @@ BOOL SetThreadPriority(HANDLE h, int p) {
   (void)p;
   return 1;
 }
-DWORD GetCurrentThreadId(void) { return 4242; }
+_Thread_local DWORD mci_test_tid = 4242;
+DWORD GetCurrentThreadId(void) { return mci_test_tid; }
 HANDLE GetModuleHandleA(const char *n) {
   (void)n;
   return 0;

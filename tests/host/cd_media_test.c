@@ -317,8 +317,7 @@ static void test_shared_component_views(struct vfs_table *table)
         char component[32], name[13], hash[65], path[250]; unsigned size;
         if (sscanf(line, "F\t%31[^\t]\t%12[^\t]\t%u\t%64[^\t]\t%249[^\n]",
                    component, name, &size, hash, path) != 5) continue;
-        if (strcmp(path, "/System/dos/UNIFIED.IMG") &&
-            strcmp(path, "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe")) continue;
+        if (strcmp(path, "/System/dos/UNIFIED.IMG")) continue;
         char source[280], alias[64];
         snprintf(source, sizeof(source), "C:%s", path);
         snprintf(alias, sizeof(alias), "D:/COMPONEN/%s", name);
@@ -340,7 +339,7 @@ static void test_shared_component_views(struct vfs_table *table)
         if (a >= 0) CHECK(!vfs_close(table, a));
         if (b >= 0) CHECK(!vfs_close(table, b));
     }
-    CHECK(shared == 2);
+    CHECK(shared == 1);
 }
 
 static void test_setup_storage(const char *iso, const char *blank, const char *fat_disk, const char *ntfs_disk, const char *expected)

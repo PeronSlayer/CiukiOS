@@ -19,11 +19,17 @@ Exact donor chipset IDs nominate candidates. Explicit 00f bridge aliases
 require read-only BAR0+1800 identification; Mac-only and GeForce7 IDs refuse.
 Integrated/UMA devices, unsupported formats (including packed 24 bpp), active
 firmware DMA, ambiguous heads and nonzero scanout starts refuse before engine
-setup. Donor pitch alignment and geometry limits remain. NV40 requires chip
-and firmware VRAM extents to agree before reserving instance storage.
+setup. Donor pitch alignment and geometry limits remain. The 2D window is
+the smallest of the chip's VRAM (clamped at 256 MiB, as the donor's
+nv_setup.c), the registry's BAR1 size and the firmware's VRAM figure
+(fx-nv30 round 9, design f7-family-nvidia-nv30.md 21.1). A 512 MiB board
+behind a 256 MiB BAR1 lays its 2D out in the BAR's window. The NV40
+instance storage at the physical end of VRAM is written only through BAR0's
+PRAMIN window.
 
-The reservation contains disjoint scratch, ring and cursor areas, plus the
-NV40 top 512 KiB for instance memory. The ring has a 0x7fff byte limit and
+The reservation sits at the top of the window. It contains disjoint scratch,
+ring and cursor areas; when the window is the whole VRAM, it also covers the
+NV40 top 512 KiB of instance memory. The ring has a 0x7fff byte limit and
 32-byte fetches; its eight-NOP prefix and jump/PUT ordering implement the X
 nv wrap workaround. No NV40 PIO credit register is read. GET and PUT are
 validated, and every poll has both a 20 ms deadline and an iteration cap.
@@ -45,10 +51,38 @@ NV04-NV2x hardware 3D is the complete Linux v3.3 nouveau DRM port in
 `mesa/` (unchanged upstream units, `docs/validation/fx-mesanv.md`), DRM
 driver 10 in `mesa_owner.c` and its platform in `mesa_platform.c`: while a
 client is open this owner is stopped and nouveau owns PFIFO, PGRAPH and
-instance memory; afterwards setup and DM9 run again. The descriptor's
+instance memory; afterwards setup and DM9 run again. A mode change while a
+client is open (DOS full screen, a Win32 lease) runs the port's owner stop
+(fx-nv30 round 6, `docs/design/f7-family-nvidia-nv30.md` 18.1): the client
+is closed, the port unloaded, the engines given back and proven stopped;
+3D needs a fresh qualification in the new mode. The port's VRAM heap claim
+lives from its load to its unload (18.2). The descriptor's
 backend is DRM-only and attaches only after the hardware probe of the
 self-test check `display.3d_qualification` passed in this boot; without it
 (and on NV3x+) the paragraph below holds.
+
+NV30-NV4x/G7x boards go to the Linux v6.1.100 nouveau module in
+`nouveau61/` (`docs/design/f7-family-nvidia-nv30.md`), probed by
+`nouveau61_platform.c`. The canonical build stages it
+(`scripts/build_kernel.py` `stage_nouveau61`) and links it into VMM.ELF only
+with `NOUVEAU61_LINK` (fx-nv30 round 7, design 19.4); without the switch,
+GL on these boards stays on the software provider (with it, the module's
+render3d backend and `ciukigl-nv30.dll`, round 8, design 20.4-20.5). Since
+round 9 (design 21.10) the module includes nouveau's NV04-class display
+(dispnv04) under the layer's OBJECTS policy: while bound it creates and
+probes CRTCs, encoders and connectors from the VBIOS's DCB and never commits
+a mode; nv2d keeps the scanout. Upstream's own unbind writes back the
+firmware's VGA head owner (CR44, nvkm devinit/nv04.c) that nv2d's take-back
+checks. Since round 10 (design 22.1) the module is bound once per mode, as
+Linux binds nouveau at boot: `start` reports the device binding
+(`nv2d_nv61_detected`), the bind runs after the desktop's first frame
+(`desktop_presented`) under an Automatic Skip Driver session marker on the
+store `attempt_begin` names, and GL programs only open and close files on
+it. While it is bound PFIFO/PGRAPH stay lent to it, so the desktop draws on
+the CPU with a software cursor (the summary names it "lent_to_3d_port");
+the 2D owner's stop (a mode change, DOS) unbinds it. VRAM above BAR1 is
+given to the module for the GPU only (design 22.2); nv2d's window is
+unchanged.
 
 
 This family explicitly selects software 3D. The inspected nouveau_vieux and

@@ -4886,7 +4886,7 @@ static int spawn(struct files_app *a, const char *program, char *const argv[])
     return a->spawn(a, program, argv);
 }
 static int soundfont_file(const char *name)
-{size_t n=strlen(name);return n>4 && !strcasecmp(name+n-4,".sf2");}
+{size_t n=strlen(name);return n>4 && (!strcasecmp(name+n-4,".sf2") || !strcasecmp(name+n-4,".sf3"));}
 static void install_soundfont(struct files_app *a,unsigned index)
 {
     char path[FM_PATH],argument[FM_PATH+24];if(fm_entry_path(&a->model,index,path))return;

@@ -292,7 +292,7 @@ class RenderTests(unittest.TestCase):
         # desktop's stale revalidation, game 2's QUERY before its lease's 2D
         # activation): the worker answers at once, admission_pending says
         # transient until the lease's activation is reported and admitted.
-        for variant in range(1,88):
+        for variant in range(1,92):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -438,8 +438,11 @@ class RenderTests(unittest.TestCase):
                 self.assertRegex(source, r'render_family\s*=\s*\{\s*(?:/\*.*?\*/\s*)?'
                     r'\.status=R3D_UNQUALIFIED,[^}]*\.backend\s*=\s*'+mesa_backends[folder]+r'\s*\}')
             if folder=='intel2d':
-                self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,')
-                self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_NOT_IMPLEMENTED\}')
+                self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')
+                # fx-i915 round 5: gen3 registers the same DRM-only backend
+                # (the i915 module through intel2d/i915_platform.c), which
+                # admits nothing until this boot's hardware probe passed.
+                self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')
                 self.assertIn('.render3d=&family,',source)
                 self.assertIn('intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)}',source)
                 self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
@@ -494,9 +497,15 @@ class RenderTests(unittest.TestCase):
             # run by scripts/build_kernel.py); test_mesa_radeon.py
             # kernel_objects and test_nouveau_port.py kernel_object compile
             # the radeon2d and nv2d ones so, test_mesa_tdfx.py and
-            # test_mesa_mach64.py the others.
+            # test_mesa_mach64.py the others; fx-i915: tests/host/
+            # test_i915_port.py kernel_object compiles intel2d/i915/ so;
+            # fx-i915 round 4: the shared Linux DRM layer's library units
+            # (linuxdrm/build.py GLUE and upstream) likewise, by
+            # test_linuxdrm.py and every whole-module runner (adapter.c and
+            # kernel.c are ordinary kernel files and stay here).
             if rel.startswith(tuple('src/kernel/drivers/video/'+d for d in
-                                    ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/'))): continue
+                                    ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/','intel2d/i915/'))): continue
+            if rel.startswith('src/kernel/drivers/video/linuxdrm/') and rel.rsplit('/',1)[1] not in ('adapter.c','kernel.c'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
                             '-c',str(ROOT/rel),'-o',str(obj)],check=True)

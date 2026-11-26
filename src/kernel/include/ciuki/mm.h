@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <ciuki/ckm_export.h>
 #include <ciuki/ledger.h>
 #include <ciuki/kheap_limits.h>
 #include <ciuki/memory_limits.h>
@@ -38,11 +39,15 @@ uint32_t pmm_alloc(void);                  /* NORMAL then DMA; returns phys or 0
 uint32_t pmm_alloc_zone(int zone);
 uint32_t pmm_alloc_contig(uint32_t pages); /* contiguous run, NORMAL then DMA; phys or 0; free with pmm_free per page */
 /* Permanent boot-time workspaces: NORMAL only, never consume ISA DMA RAM. */
-uint32_t pmm_alloc_normal_run(uint32_t pages);
+CKM_EXPORT uint32_t pmm_alloc_normal_run(uint32_t pages);
 /* Constrained, aligned DMA run; alignment is a power of two in pages.
  * Never spills above the ISA 24-bit address limit. */
 uint32_t pmm_alloc_dma_run(uint32_t pages, uint32_t alignment);
-void pmm_free(uint32_t phys);
+/* fx-kmod KM6: a contiguous run inside the module band [16 MiB, 24 MiB)
+ * only (module read-only runs). Ordinary NORMAL requests take the band
+ * last. 0 when the band has no such run. */
+uint32_t pmm_alloc_band_run(uint32_t pages);
+void pmm_free(uint32_t phys);              /* modules: kmod_checked_pmm_free (CKM_EXPORT_AS, kmod.h) */
 /* Paired with mm_claim: return known object ownership before PMM release. */
 void pmm_free_owned(uint32_t phys, enum mm_owner owner) __attribute__((weak));
 static inline void mm_free(uint32_t phys, enum mm_owner owner)
@@ -84,26 +89,67 @@ void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached);
 const void *vmm_map_physical_ro(uint32_t phys, uint32_t bytes);
 /* A reusable, private MMIO window; reserve once, revoke before firmware,
  * then replace only after validating device ownership and metadata. */
-void *vmm_reserve_mmio(uint32_t capacity);
-void vmm_revoke_mmio(void *mapped, uint32_t bytes);
-void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+CKM_EXPORT void *vmm_reserve_mmio(uint32_t capacity);
+CKM_EXPORT void vmm_revoke_mmio(void *mapped, uint32_t bytes);
+CKM_EXPORT void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+/* fx-xddxinteg round 4 (kernel-modules.md KM10.5): give a reserved window
+ * back (its pages are revoked first). A module that reserved windows for its
+ * load releases them in its exit; a later reservation of the same capacity
+ * reuses one. Invalid or repeated releases are ignored. */
+CKM_EXPORT void vmm_release_mmio(void *window, uint32_t capacity);
 
 /* Initial boot LFB aliases: configure MTRR before its first mapping, then
  * give console and presenter identical page attributes (WC or UC fallback). */
 void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes);
 /* All console/presenter aliases must be revoked before runtime replacement. */
-void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+CKM_EXPORT void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
 /* fx-animfluid round 4: a kernel-only alias of page-aligned video memory
  * inside the current framebuffer WC range, or 0 (nothing mapped) when the
  * range is not wholly write-combined. Revoke with vmm_revoke_mmio. */
 void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
 uint32_t vmm_kernel_pte(uint32_t va);      /* raw PTE or 0; a 4 MiB page as its 4 KiB view */
+/* fx-kmod KM6: change the write permission of kernel 4 KiB direct-map
+ * leaves of module-band frames, with one INVLPG per page (CR0.WP makes a
+ * ring-0 write to a read-only leaf fault). Panics outside the band or on a
+ * 4 MiB leaf. Only kmod_run_unprotect/kmod_run_return and the loader's
+ * protect call it. */
+void vmm_kernel_protect(void *va, uint32_t pages, bool writable);
+/* True when the direct-map leaf of phys is present and read-only (after
+ * vmm_init); pmm_free's band check. Weak: fake-PMM fixtures omit vmm.c. */
+bool vmm_kernel_page_readonly(uint32_t phys) __attribute__((weak));
 /* fx-tlb: CR4.PSE/PGE as vmm_init left them, for the boot record. */
 struct vmm_tlb { bool pse, pge; uint32_t large, large_ro, tables; };
 void vmm_tlb_state(struct vmm_tlb *out);
 /* Thread context, before publishing a device view. Refuse mixed PCD/PWT
  * aliases, including the permanent direct map. No mapping is changed. */
-bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags);
+CKM_EXPORT bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags);
+/* fx-gpuplat round 4 (core/vmm.c; docs/design/gpu-platform-complete.md
+ * 13.1): memory types of RAM pages. vmm_cache_pte gives the PTE bits of a
+ * type (WC: PWT once PAT index 1 is write-combining, mtrr.c; else PCD,
+ * UC-). vmm_direct_caching gives direct-map RAM pages a type (splitting a
+ * 4 MiB page in every directory first), 0 or -EINVAL (also the read-only image) or -ENOMEM.
+ * vmm_vmap maps a list of direct-map RAM pages whose direct-map type is
+ * `cache` (no mixed alias) into the kernel's vmap region; NULL otherwise. */
+#define VMM_CACHE_WB 0
+#define VMM_CACHE_WC 1
+#define VMM_CACHE_UC 2
+uint32_t vmm_cache_pte(int mode);
+int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache);
+void *vmm_vmap(const uint32_t *frames, uint32_t count, uint32_t cache);
+void vmm_vunmap(void *mapping, uint32_t count);
+/* fx-r300 round 8 (lead decision D24; core/vmm.c): Linux ioremap_wc/
+ * ioremap_uc and iounmap for device memory (never RAM, never write-back) in
+ * the same vmap region, freed at vmm_iounmap; mode VMM_CACHE_WC or
+ * VMM_CACHE_UC, the PTE type the one every existing kernel alias of the
+ * frames has (Linux's memtype rule), *applied the effective type (WC or UC).
+ * NULL when refused. vmm_iounmap takes the address and bytes given/asked. */
+void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied);
+void vmm_iounmap(void *mapping, uint32_t bytes);
+struct vmm_cache_stats { uint32_t splits, changed_pages, vmap_pages, vmap_refused, ioremap_pages, ioremap_refused; };
+void vmm_cache_state(struct vmm_cache_stats *out);
+/* Stopped, exclusively owned DMA RAM only; no user aliases. Atomic refusal,
+ * 1..32 pages below 16 MiB. UC must be restored before returning pages. */
+int vmm_dma_uncached(uint32_t physical, unsigned pages, bool uncached);
 
 /* kernel stacks: 16 KiB with an unmapped guard page below (f2-20) */
 #define KSTACK_SIZE 32768u /* 32 KiB: the optical probe path double-faulted at 16 KiB on QEMU (2026-10-11) */
@@ -163,6 +209,9 @@ void *kzalloc(size_t size);
 #define kzalloc(size) (KHEAP_CHECK_SIZE(size), (kzalloc)(size))
 #endif
 void kfree(void *p);
+/* fx-kmod: the bytes of the block kmalloc returned at p (its class less the
+ * header), 0 when p is not a live heap block. Checked frees use it. */
+size_t kheap_block_bytes(const void *p);
 size_t kheap_in_use(void);
 /* Class-pool pages retained for reuse; class bytes include headers/padding.
  * Peak is the maximum bytes in use since kheap_init(). Read-only snapshot. */

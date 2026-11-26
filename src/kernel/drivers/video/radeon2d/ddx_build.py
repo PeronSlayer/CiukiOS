@@ -11,8 +11,8 @@ import runpy
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 DDX = ROOT / 'third_party/xf86-video-ati-6.14.6'
-LIBM = ROOT / 'third_party/newlib-ddx-libm'
 XDDX = runpy.run_path(str(HERE.parent / 'xddx/build.py'))
+LIBM = ROOT / 'third_party/newlib-xddx-math'
 # src/Makefile.am, radeon_drv_la_SOURCES + RADEON_ATOMBIOS_SOURCES.
 # DRI1/EXA have opt-in source gates; KMS is still uncompiled. None is admitted.
 UPSTREAM = tuple('''radeon_accel.c radeon_cursor.c radeon_legacy_memory.c
@@ -32,8 +32,6 @@ r600_shader.c radeon_exa_shared.c evergreen_exa.c evergreen_accel.c
 evergreen_shader.c evergreen_textured_videofuncs.c cayman_accel.c
 cayman_shader.c'''.split())
 
-MATH = XDDX['MATH_SOURCES']
-MATH_NAMES = XDDX['MATH_NAMES']
 MEDIA = ('theatre_detect.c', 'theatre.c', 'theatre200.c')
 
 
@@ -42,20 +40,16 @@ def sources(dri1=False, exa=False):
     drivers = [DDX / ('ciuki/gen' if n in GENERATED else 'upstream/src') / n for n in UPSTREAM]
     drivers += [DDX / 'ciuki/gen' / n for n in MEDIA]
     if dri1:
-        drivers += [DDX / 'ciuki/gen/radeon_dri.c', HERE.parent / 'xddx/dri.c']
+        drivers += [DDX / 'ciuki/gen/radeon_dri.c']
     if exa:
         drivers += [DDX / ('ciuki/gen' if n in EXA_GENERATED else 'upstream/src') / n for n in EXA]
-        drivers += [HERE.parent / 'xddx/exa.c']
     drivers += [DDX / 'ciuki' / n for n in ('theatre_dispatch.c', 'radeon_inventory.c', 'radeon_wait.c')]
-    drivers += [HERE.parent / 'xddx' / n for n in (
-        'extended.c', 'initial.c', 'dga.c', 'video.c', 'randr.c', 'cursors.c',
-        'regions.c', 'damage.c', 'shadow.c', 'io.c', 'libm.c')]
-    return XDDX['sources']([*drivers, *MATH])
+    return XDDX['sources'](drivers, XDDX['server_sources']())
 
 
 def includes(freestanding=True, dri1=False, exa=False):
     dri1 = dri1 or exa
-    dirs = [DDX / 'ciuki', LIBM / 'ciuki', DDX / 'upstream/src', DDX / 'upstream/src/AtomBios/includes']
+    dirs = [DDX / 'ciuki', DDX / 'upstream/src', DDX / 'upstream/src/AtomBios/includes']
     if dri1:
         dirs += [ROOT / 'third_party/libdrm-headers']
     return XDDX['includes'](dirs, freestanding)
@@ -65,8 +59,9 @@ def flags(frame_limit, dri1=False, exa=False):
     dri1 = dri1 or exa
     features = (['-DCIUKI_DDX_EXA'] if exa else [])
     features += (['-DCIUKI_DDX_DRI1', '-D__CIUKIOS__'] if dri1 else [])
-    return [*features, *XDDX['flags'](frame_limit), '-Werror=implicit-function-declaration',
-            '-DXDDX_EXTENDED_I2C', '-DDISABLE_EASF', '-DENABLE_ALL_SERVICE_FUNCTIONS',
+    return [*features, *XDDX['flags'](frame_limit), *XDDX['SERVER_DEFINES'],
+            *XDDX['SECTION_FLAGS'], '-Werror=implicit-function-declaration',
+            '-DDISABLE_EASF', '-DENABLE_ALL_SERVICE_FUNCTIONS',
             '-DATOM_BIOS', '-DATOM_BIOS_PARSER', '-DDRIVER_PARSER']
 
 
