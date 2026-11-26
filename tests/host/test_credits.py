@@ -56,7 +56,7 @@ class CreditsTests(unittest.TestCase):
             with self.subTest(directory=directory):
                 row = inventory[directory]
                 self.assertEqual(row["shipped"], "binary")
-                self.assertEqual(row["source"], "CIUKIOS.ZIP")
+                self.assertEqual(row["source"], "CIUKIOS.TXZ")
                 self.assertIn(f"third_party/{directory}/", includes)
                 for notice in row["notices"]:
                     self.assertTrue((ROOT / notice).is_file(), notice)
