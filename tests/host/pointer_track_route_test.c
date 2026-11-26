@@ -41,7 +41,15 @@ int main(void)
     assert(!pointer_track_position(91, &x, &y) && !wakes);
     struct ciuki_pointer_track t={.size=sizeof(t),.generation=91,.flags=CIUKI_POINTER_TRACK_ARMED|CIUKI_POINTER_TRACK_CLIP,
         .sequence=1,.x=320,.y=240,.hot_x=4,.hot_y=3,.speed=8,.clip_x=0,.clip_y=0,.clip_w=640,.clip_h=480};
+    t.acceleration=3; assert(pointer_track_publish(&t)==-EINVAL);
+    t.acceleration=1; t.threshold1=6; t.threshold2=10;
     assert(!pointer_track_publish(&t));
+    assert(track.threshold1==6 && track.threshold2==10 && track.acceleration==1);
+    /* Older producers keep their existing linear behavior. */
+    t.size=CIUKI_POINTER_TRACK_V2_SIZE;
+    assert(!pointer_track_publish(&t) && !track.acceleration);
+    t.size=sizeof(t); assert(!pointer_track_publish(&t) && track.acceleration==1);
+    t.acceleration=0; assert(!pointer_track_publish(&t));
     assert(pointer_track_position(91, &x, &y) && x==316 && y==237);
     unsigned before=wakes;
     pointer_track_route(500, 400);

@@ -9,7 +9,9 @@
  * attention and busy-lock revocations; a refused relay opening windowed;
  * the PCI configuration allowlist; process exit closing the session.
  * Round 3: the first QUERY runs Glide's detection (memory reported before
- * any session, the board shut down afterwards, later QUERYs touch nothing);
+ * any session, later QUERYs touch nothing); round 4: the board stays
+ * initialised after it and after each session, until the power hook
+ * (voodoo_power_down: standby, then the terminal shutdown, a busy lock);
  * argv "nopat"/"nopat-refused": a CPU without PAT WC asks for Glide's MTRR
  * pairs (8 MiB WC + 4 KiB UC on a Voodoo2, 16 MiB on a Voodoo Graphics). */
 #include <stdarg.h>
@@ -54,6 +56,14 @@ void klog(const char *fmt, ...)
     if (log_at + n + 2 < sizeof(log_text)) { memcpy(log_text + log_at, line, n); log_at += n; log_text[log_at++] = '\n'; log_text[log_at] = 0; }
 }
 static bool logged(const char *text) { return strstr(log_text, text) != NULL; }
+/* core/power.c's black-box stage record (round 4: "voodoo" at the terminal
+ * shutdown only). */
+static char stages[128];
+void power_shutdown_stage(const char *name)
+{
+    size_t n = strlen(stages);
+    snprintf(stages + n, sizeof(stages) - n, "%s%s", n ? "," : "", name);
+}
 
 static struct pci_func functions[3];
 static unsigned function_count;
@@ -201,18 +211,19 @@ int main(int argc, char **argv)
     CHECK(claims == 1 && resources[0].start == 0xd8000000u && resources[0].end == 0xd9000000u && activations == 1);
     CHECK(mapped_uc_bytes == 2u << 20 && mapped_wc_bytes == 14u << 20);
     CHECK(logged("[voodoo] board pci=121a:0002 rev=2 at=01:09.0 bar0=d8000000 cache=uc+wc others=1 detect=first-query "
-                 "bringup=first-session"));
+                 "bringup=first-session kept=until-shutdown"));
     CHECK(mtrr_calls == 0);                                            /* PAT gives WC: no MTRR pair */
     CHECK(model.writes == 0 && model.init_enable_writes == 0);         /* point 8: identity only */
 
     /* Round 3: the first QUERY runs Glide's detection (grGlideInit's
-     * sst1InitRegisters + sst1InitFillDeviceInfo) and shuts the board down;
-     * no video, relay or command FIFO */
+     * sst1InitRegisters + sst1InitFillDeviceInfo); no video, relay or
+     * command FIFO; round 4: the board stays initialised (initEnable kept) */
     CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);
     CHECK(info.device == 2 && info.fbi_mb == 4 && info.tmus == 2 && info.tmu_mb[0] == 2 && info.tmu_mb[1] == 2);
     CHECK(info.dac == 2 && info.width == 0 && !info.fullscreen);
     CHECK(logged("[voodoo] detect pci=121a:0002 dac=2 fbi=4MB tmus=2 tmu=2/2MB pid=41"));
-    CHECK(!monitor_3d() && model.enable_log[model.enable_log_n - 1] == 0 && model.vclk_enable_writes == 0);
+    CHECK(!monitor_3d() && model.enable_log[model.enable_log_n - 1] != 0 && model.vclk_enable_writes == 0);
+    uint64_t si = model.siprocess_writes;
     uint64_t reads = model.reads, writes = model.writes;
     memset(&info, 0, sizeof(info));
     CHECK(call(&thread_b, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);    /* kept: no board access */
@@ -235,6 +246,7 @@ int main(int argc, char **argv)
     CHECK(logged("[voodoo] relay 3d pid=41"));
     CHECK(logged("[voodoo] start pci=121a:0002 dac=2 fbi=4MB tmus=2 tmu=2/2MB grx=70MHz mode=640x480@60"));
     CHECK(logged("fullscreen=1 monitor=1 texclear=1 pid=41"));
+    CHECK(model.siprocess_writes == si);                               /* round 4: no second bring-up */
     CHECK(model.tex[0][12345] == 0 && model.tex[1][(2u << 20) - 1] == 0);
     struct cm_voodoo_info second = {0};
     memcpy(&second, &open, sizeof(open));
@@ -312,12 +324,13 @@ int main(int argc, char **argv)
     CHECK(call(&thread_a, CM_VOODOO_RELAY, &relay, sizeof(relay), NULL) == 0 && monitor_3d());
     lease_active = false;
 
-    /* process exit: relay back, shutdown (sstfb's final initEnable 0) */
+    /* process exit: relay back, the session's end; round 4: the board stays
+     * initialised (no sst1InitShutdown: initEnable not 0) */
     voodoo_process_exit(&proc_b);                                     /* not the owner: nothing */
     CHECK(monitor_3d());
     voodoo_process_exit(&proc_a);
     CHECK(!monitor_3d() && logged("[voodoo] close pid=41 reason=exit result=0"));
-    CHECK(model.enable_log[model.enable_log_n - 1] == 0);
+    CHECK(model.enable_log[model.enable_log_n - 1] != 0 && !(model.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO));
     CHECK(call(&thread_a, CM_VOODOO_IDLE, NULL, 0, NULL) == -19);   /* no session */
 
     /* point 9 through the binding: DOS owns the screen, OPEN(FULLSCREEN)
@@ -330,6 +343,32 @@ int main(int argc, char **argv)
     dos_fullscreen = false;
     voodoo_process_exit(&proc_b);
     CHECK(logged("[voodoo] close pid=42 reason=exit result=0"));
+    CHECK(model.siprocess_writes == si && model.enable_log[model.enable_log_n - 1] != 0);
+
+    /* Round 4 (point 8): standby shuts the kept board down (no stage
+     * record), the next OPEN brings it up again; the terminal shutdown
+     * records its stage and runs sst1InitShutdown once; a busy lock past
+     * the deadline gives the relay back without the shutdown. */
+    voodoo_power_down(false);
+    CHECK(logged("[voodoo] power standby pid=0 shutdown=1 result=0") && !stages[0]);
+    CHECK(model.enable_log[model.enable_log_n - 1] == 0 && !monitor_3d());
+    memset(&info, 0, sizeof(info));
+    memcpy(&info, &open, sizeof(open));
+    CHECK(call(&thread_b, CM_VOODOO_OPEN, &info, sizeof(info), &info) == 0 && info.fullscreen && monitor_3d());
+    CHECK(model.siprocess_writes > si);                                 /* brought up again */
+    lock_busy = true;
+    voodoo_power_down(true);
+    lock_busy = false;
+    CHECK(logged("[voodoo] power shutdown result=busy") && !strcmp(stages, "voodoo"));
+    CHECK(call(&thread_b, CM_VOODOO_IDLE, NULL, 0, NULL) == 0 && !monitor_3d());   /* the holder applied it */
+    voodoo_process_exit(&proc_b);
+    voodoo_power_down(true);
+    CHECK(logged("[voodoo] power shutdown pid=0 shutdown=1 result=0") && !strcmp(stages, "voodoo,voodoo"));
+    CHECK(model.enable_log[model.enable_log_n - 1] == 0 && !monitor_3d());
+    memset(&info, 0, sizeof(info));
+    memcpy(&info, &open, sizeof(open));
+    uint64_t after = model.writes;
+    CHECK(call(&thread_b, CM_VOODOO_OPEN, &info, sizeof(info), &info) == -19 && model.writes == after);
 
     /* PCI configuration allowlist: exactly the upstream sequences' writes */
     unsigned allowed = 0;

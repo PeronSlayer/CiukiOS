@@ -407,7 +407,12 @@ static int voodoo_bind(struct gl_context *c,int fullscreen) {
             .height=h,.color_bits=32,.alpha_bits=c->alpha_bits?8u:0u,.depth_bits=c->depth_bits?16u:0u,
             .stencil_bits=c->stencil_bits?8u:0u,.double_buffer=c->doublebuffer?1:0,.color_pitch=c->sw.width*4u,
             .framebuffer=(unsigned char *)c->back_color,.framebuffer_bytes=c->sw.width*c->sw.height*4u,
-            .ioctl=voodoo_ioctl,.page_flip=fullscreen?1u:0u};
+            .ioctl=voodoo_ioctl,.page_flip=fullscreen?1u:0u,
+            /* fx-voodoo12 round 4: the module's Glide reads the 3dfx control
+             * panel's keys through opengl32 (the module cannot import
+             * advapi32): the Display page's refresh, gamma and swap interval
+             * reach this context as they reach a Glide game. */
+            .registry=gl_module_registry};
         m->context=cm_create(&m->display,0);
         e=m->context && cm_make_current(m->context)?0:-5;
     }

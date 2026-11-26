@@ -30,4 +30,10 @@ int cm_voodoo_glide_gamma_rgb(double red, double green, double blue);
  * the last loaded table. */
 int cm_voodoo_glide_gamma_entries(uint32_t n, const uint32_t *red, const uint32_t *green, const uint32_t *blue);
 uint32_t cm_voodoo_glide_status(void);
+/* fx-voodoo12 round 4 (window.c): sessions opened since the bind (each
+ * cm_voodoo_glide_open counts one), and the session's relay wish
+ * (cm_voodoo_glide_relay): 1 when the program last asked for the board's
+ * output, 0 when it released it. */
+extern uint32_t cm_voodoo_glide_sessions;
+int cm_voodoo_glide_relay_wanted(void);
 #endif

@@ -51,14 +51,14 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux ntfs3 LZNT1 codec | v6.12.118 | GPL-2.0 | `docs/licenses/linux-ntfs3-lznt-v6.12-NOTICES.txt` | image |
 | Haiku ATI Mach64 driver fragments | r1beta5 (a1f00118db8b) | MIT | `docs/licenses/haiku-mach64-NOTICES.txt` | image |
 | Haiku ATI 2D driver fragments | r1beta5 | MIT | `docs/licenses/haiku-rage128-NOTICES.txt` | image |
-| Linux cirrusfb engine | v6.12 | GPL-2.0 | `docs/licenses/cirrusfb-v6.12-NOTICES.txt` | image |
+| X.Org Cirrus DDX | 1.5.3 | MIT/X11 | `third_party/xf86-video-cirrus-1.5.3/NOTICE.txt`, `upstream/COPYING` | image; release-archive verification pending |
 | Haiku 3dfx driver fragments | r1beta5 | MIT | `docs/licenses/haiku-r1beta5-3dfx-NOTICES.txt` | image |
 | Haiku S3 Trio64 and ViRGE fragments | r1beta5 | MIT | `docs/licenses/haiku-s3-r1beta5-NOTICES.txt` | image |
 | Linux i810 framebuffer driver | 6.12 | GPL-2.0 | `docs/licenses/intel-legacy-2d-NOTICES.txt` | image |
 | X.Org i740 display driver | 1f13c18a1791 | MIT-style | `docs/licenses/intel-legacy-2d-NOTICES.txt` | image |
 | NeoMagic 2D engine and cursor | v6.12 / X 6661bdd | GPL-2.0 and X11 | `docs/licenses/neomagic-NOTICES.txt` | image |
 | X.Org Chips HiQV engine and cursor | 9187d76bd4f8 | X11/MIT; header unspecified | `docs/licenses/chipshiqv-NOTICES.txt` | image |
-| X.Org Riva 128 driver fragments | 0b6619fec39f | MIT | `docs/licenses/riva128-NOTICES.txt` | image |
+| X.Org xf86-video-nv, NV03 Riva paths | 2.1.17 | MIT | `third_party/xf86-video-nv-2.1.17/NOTICE.txt` | port; archive/runtime qualification pending |
 | Linux agpgart and DRM AGP layer | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-agpgart/NOTICE.txt` | image |
 | Linux HID core | Linux v6.12 | GPL-2.0, BSD-3-Clause | `third_party/linux-hid/NOTICE.txt` | image |
 | Linux exFAT file system driver | Linux v6.12.118 | GPL-2.0-or-later; GPL-2.0 | `third_party/linux-exfat/NOTICE.txt` | image |
@@ -78,12 +78,17 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
 | libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
+| 3dfx Glide 2 and 3 (Voodoo, Voodoo2) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
+| Mesa 3D core and fxMesa (3dfx Glide) | 6.2.1 | MIT | `third_party/mesa-6.2.1/NOTICE.txt` | image |
 | X.Org xf86-video-mach64 | 6.9.7 | MIT/X11 | `third_party/xf86-video-mach64-6.9.7/NOTICE.txt` | image |
 | X.Org xf86-video-s3virge | 1.10.4 | MIT | `third_party/xf86-video-s3virge-1.10.4/NOTICE.txt` | image |
 | X.Org xf86-video-savage | 2.3.9 | MIT | `third_party/xf86-video-savage-2.3.9/upstream/COPYING` | image |
 | X.Org xf86-video-tdfx | 1.5.0 | MIT/X11 | `third_party/xf86-video-tdfx-1.5.0/NOTICE.txt` | image |
 | X.Org xf86-video-vesa | 2.3.0 | MIT | `third_party/xf86-video-vesa-2.3.0/upstream/COPYING` | image |
 | X.Org server headers (xaa, vgaHW) | 1.7.7 | MIT/X11 | `third_party/xorg-server-headers/COPYING` | image |
+| Linux i915 DRM module | Linux v6.1.100 | MIT; GPL-2.0 | `third_party/linux-i915-6.1.100/NOTICE.txt` | image |
+| libdrm_intel | 2.4.33 | MIT | `third_party/libdrm-intel/NOTICE.txt` | image |
+| Linux MII definitions | Linux v6.12 | GPL-2.0 WITH syscall-note | `third_party/linux-net-6.12/README.md` | image |
 
 ACPICA's audited sources are retained under `third_party/acpica/`; the serial
 mouse adaptation's exact upstream file and authors are in its notice above.

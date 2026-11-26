@@ -577,6 +577,7 @@ struct cp_app {
     char codec_labels[CPC_MAX][96],codec_note[160];
     unsigned codec_selected,codec_serial,codec_action,codec_install_kind,codec_install_handler;
     int codec_open,codec_busy,codec_refresh_needed;
+    struct du_item mouse_accel_items[3];
     int mouse_tab; unsigned pointer_role, pointer_count;
     struct cp_job pointer_job;
     char pointer_path[CFG_PATH_MAX];

@@ -259,6 +259,7 @@ struct desk_client {
     /* V3 child slots share the transport's fd but never receive/close it. */
     unsigned v3_peer, v3_id, v3_generation, v3_style, v3_scale;
     int v3_input_access;
+    int v3_input_mouse;
     int v3_appearance; /* negotiated resident appearance snapshots */
     unsigned access_events; /* authenticated connection subscription */
     unsigned access_owed;   /* fx-t23logs X1: DESK_ACCESS_LISTENERS not kept by a full transport; desk_flush sends it */
@@ -897,7 +898,7 @@ struct desktop {
      * event the position includes; pointer_published the last state sent. */
     int (*pointer_track)(struct desktop *, const struct ciuki_pointer_track *);
     uint32_t input_sequence;
-    uint32_t pointer_published[23];   /* a struct ciuki_pointer_track (92 bytes; fx-gamecursor2 map fields) */
+    uint32_t pointer_published[26];   /* a struct ciuki_pointer_track (104 bytes; map and acceleration fields) */
     unsigned pointer_track_errors;
     /* fx-dinputdirect: while a full-screen lease holder has the pointer
      * captured, the kernel routes the mouse to it (INPUT_LEASE_ROUTE);
@@ -905,7 +906,7 @@ struct desktop {
      * screen (COVER). lease_route_published is the last state sent (a struct
      * ciuki_input_lease, 84 bytes), its ARM flag set while routed. */
     int (*lease_route)(struct desktop *, struct ciuki_input_lease *);
-    uint32_t lease_route_published[21];
+    uint32_t lease_route_published[24];
     unsigned lease_route_errors, lease_route_arms;
     int lease_route_last_error; /* fx-hlplay: the kernel's last refusal (negative errno) */
     uint64_t lease_route_retry_ns;    /* q3vid: a refused arm is asked again from this time */
@@ -1219,6 +1220,7 @@ struct desktop {
     uint8_t layout_keys[0x201]; /* physical edges, including keys consumed by the shell */
     unsigned text_scan, text_caps, text_routed;
     uint32_t input_saved[DESK_INPUT_VALUES];
+    unsigned mouse_registry_dirty; /* explicit durable writes during the logon read */
     uint64_t input_volatile_mask;
     unsigned input_change_key,input_change_flags;
     unsigned shell_caret_hidden;uint64_t shell_caret_next;

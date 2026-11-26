@@ -1299,13 +1299,30 @@ int voodoo_video_close(struct voodoo_board *b)
 /* sst1InitShutdown (cvg sst1init.c:857-986) for one board, then sstfb
  * sst_shutdown's final writes (sstfb.c:1265-1269): VCLK disable and
  * initEnable 0. The graphics clock goes to 30 MHz as Glide does. */
+/* sst1InitShutdown's part before the SSTV2_NOSHUTDOWN test (cvg
+ * sst1init.c:879-894), shared by the session end and the shutdown. */
+static void shutdown_prefix(struct voodoo_board *b)
+{
+    voodoo_idle(b);
+    if (b->chip == VOODOO_CVG && (b->cmdfifo || (rreg(b, VR_FBIINIT7) & VD_EN_CMDFIFO))) voodoo_cmdfifo_disable(b);
+    voodoo_idle(b);
+}
+/* fx-voodoo12 round 4: voodoo_hw.h voodoo_session_end. */
+int voodoo_session_end(struct voodoo_board *b)
+{
+    if (!b || !b->mapped) return -ENODEV_;
+    if (b->fault) { voodoo_exit(b, b->reason); return b->fault; }
+    shutdown_prefix(b);
+    voodoo_video_close(b);
+    b->lfb_locked = false;
+    if (b->fault) { voodoo_exit(b, b->reason); return b->fault; }
+    return 0;
+}
 int voodoo_board_shutdown(struct voodoo_board *b)
 {
     if (!b || !b->mapped) return -ENODEV_;
     if (b->fault) { voodoo_exit(b, b->reason); return b->fault; }
-    voodoo_idle(b);
-    if (b->chip == VOODOO_CVG && (b->cmdfifo || (rreg(b, VR_FBIINIT7) & VD_EN_CMDFIFO))) voodoo_cmdfifo_disable(b);
-    voodoo_idle(b);
+    shutdown_prefix(b);
     setbits(b, VR_FBIINIT1, VD_VIDEO_RESET | VD_VIDEO_BLANK_EN);
     clrbits(b, VR_FBIINIT2, VD_EN_DRAM_REFRESH);
     setbits(b, VR_FBIINIT0, VD_GRX_RESET | VD_PCI_FIFO_RESET);

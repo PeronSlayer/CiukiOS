@@ -7,7 +7,8 @@
  * into the command FIFO, refusals, ring wrap, window read), triangle_sst1
  * (records), fault (hung engine, bounded, monitor returned), pick, wire,
  * query (round 3: Glide's detection at the first QUERY, kept), modes
- * (round 3: every timing Glide can select, its fallbacks). */
+ * (round 3: every timing Glide can select, its fallbacks), kept (round 4:
+ * the board initialised from its first session until shutdown). */
 #include <stdio.h>
 #include <string.h>
 #include "voodoo_model.h"
@@ -189,7 +190,8 @@ static void test_relay(void)
     CHECK(voodoo_owner_submit(&owner, 7, true, &nop, 1) == -32);
     CHECK(voodoo_owner_close(&owner, 7) == 0);
     CHECK(owner.state == VOODOO_IDLE && monitor_vga(&m));
-    CHECK(m.enable_log[m.enable_log_n - 1] == 0);                     /* sstfb sst_shutdown: initEnable 0 */
+    /* round 4 point 8: the session ended, the board stays initialised */
+    CHECK(owner.board.mapped && m.enable_log[m.enable_log_n - 1] != 0 && !owner.stats.shutdowns);
     /* a new session after the crash, opened fullscreen, closed normally; no
      * monitor on the pass-through cable this time */
     a.flags = CM_VOODOO_OPEN_FULLSCREEN;
@@ -203,6 +205,7 @@ static void test_relay(void)
     CHECK(owner.state == VOODOO_SESSION && owner.board.monitor == -1);
     CHECK(voodoo_owner_close(&owner, 10) == 0 && monitor_vga(&m));
     d.refuse = 0;
+    CHECK(owner.stats.bringups == 1 && !owner.stats.shutdowns);      /* round 4: one bring-up for four sessions */
     CHECK(m.init_violations == 0);
     vm_free(&m);
 }
@@ -228,6 +231,64 @@ static uint32_t build_triangle(uint32_t *w, uint32_t fbz, uint32_t lr, uint32_t 
     const float v[3][2] = {{x0, y0}, {x1, y1}, {x2, y2}};
     for (int i = 0; i < 3; i++) { w[n++] = fbits(v[i][0]); w[n++] = fbits(v[i][1]); w[n++] = 0xff000000u | color; }
     return n;
+}
+/* fx-voodoo12 round 4: expected pixels worked out from the vertices and the
+ * chip's documented arithmetic, not read back from the model. A pixel is
+ * judged only when its centre lies at least 1 pixel inside every edge or
+ * outside one, so the fill rule at the edges does not enter. Its colour is
+ * the plane through the vertex colours at the pixel centre (where Glide's
+ * SST_PARMADJUST, fbzColorPath bit 26, moves the 12.12 iterators: cvgdefs.h
+ * :532), the 8-bit integer part of the iterator, then RGB565 by truncation
+ * (fbzMode ENDITHER clear). The vertices and colours are chosen so every
+ * value is exact in binary. */
+struct xtri { double x[3], y[3], c[3][3]; };
+static int xside(const struct xtri *t, double px, double py)
+{
+    double area = (t->x[1] - t->x[0]) * (t->y[2] - t->y[0]) - (t->y[1] - t->y[0]) * (t->x[2] - t->x[0]);
+    int in = 1;
+    for (int k = 0; k < 3; k++) {
+        int a = k, b = (k + 1) % 3;
+        double ex = t->x[b] - t->x[a], ey = t->y[b] - t->y[a], len = sqrt(ex * ex + ey * ey);
+        double d = (ex * (py - t->y[a]) - ey * (px - t->x[a])) / len * (area < 0 ? -1.0 : 1.0);
+        if (d <= -1.0) return -1;
+        if (d < 1.0) in = 0;
+    }
+    return in;
+}
+static uint32_t xcolor(const struct xtri *t, double px, double py)
+{
+    double det = (t->x[1] - t->x[0]) * (t->y[2] - t->y[0]) - (t->x[2] - t->x[0]) * (t->y[1] - t->y[0]);
+    uint32_t out = 0;
+    for (int c = 0; c < 3; c++) {
+        double d1 = t->c[1][c] - t->c[0][c], d2 = t->c[2][c] - t->c[0][c];
+        double ddx = (d1 * (t->y[2] - t->y[0]) - d2 * (t->y[1] - t->y[0])) / det;
+        double ddy = (d2 * (t->x[1] - t->x[0]) - d1 * (t->x[2] - t->x[0])) / det;
+        double v = floor(t->c[0][c] + ddx * (px - t->x[0]) + ddy * (py - t->y[0]));
+        out |= (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v) << (16 - 8 * c);
+    }
+    return out;
+}
+static uint32_t x565(uint32_t rgb) { return ((rgb >> 19) & 31u) << 11 | ((rgb >> 10) & 63u) << 5 | ((rgb >> 3) & 31u); }
+/* Window rows [y0, y0 + h) of `img` (screen rows) against the triangle;
+ * flip: the triangle is in raster rows drawn with fbzMode Y origin, screen
+ * row = yorigin - raster row. Returns the pixels judged inside. */
+static unsigned xcheck(const char *what, const uint16_t *img, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
+                       const struct xtri *t, int flat, uint32_t flat565, uint32_t outside565, int flip, uint32_t yorigin)
+{
+    unsigned inside = 0, bad = 0;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++) {
+            double px = x0 + x + 0.5, py = flip ? (double)(yorigin - (y0 + y)) + 0.5 : y0 + y + 0.5;
+            int side = xside(t, px, py);
+            uint32_t got = img[y * w + x], want;
+            if (side > 0) { want = flat ? flat565 : x565(xcolor(t, px, py)); inside++; }
+            else if (side < 0) want = outside565;
+            else continue;
+            if (got != want && bad++ < 4)
+                fprintf(stderr, "  %s: (%u,%u) = 0x%04x, expected 0x%04x\n", what, x0 + x, y0 + y, got, want);
+        }
+    CHECK(bad == 0);
+    return inside;
 }
 static void test_triangle_cvg(void)
 {
@@ -258,10 +319,44 @@ static void test_triangle_cvg(void)
     static uint16_t px[64 * 64];
     struct cm_voodoo_read r = {150, 140, 64, 64};
     CHECK(voodoo_owner_read(&owner, 3, &r, px, 64 * 64) == 0);
-    unsigned red = 0;
-    for (unsigned i = 0; i < 64 * 64; i++) red += px[i] == 0xf800u;
-    CHECK(red > 1000);
+    /* round 4: exact: colour1 red inside, the OPEN's cleared memory outside */
+    const struct xtri red_tri = {{100, 300, 150}, {100, 120, 300}, {{0}}};
+    CHECK(xcheck("cvg red", px, 150, 140, 64, 64, &red_tri, 1, 0xf800u, 0x0000u, 0, 0) > 1000);
     CHECK(m.fbi[VR_LFBMODE] == 0);                                      /* client's lfbMode restored */
+    /* round 4: Gouraud through the setup unit, float colours (packet 3
+     * unpacked RGB), iterated colour as the combine output (rgbselect 0,
+     * mselect 0 not reversed: factor 1, cvgdefs.h:545-551 SST_CC_PASS) */
+    {
+        /* gradients 255/16, 255/32 and 4 per pixel: exact, and the half-pixel
+         * move of SST_PARMADJUST changes the 565 result */
+        const struct xtri g = {{400, 416, 400}, {100, 100, 132}, {{0, 0, 0}, {255, 0, 0}, {0, 255, 128}}};
+        n = 0;
+        w[n++] = PKT1(VR_FBZCOLORPATH, 7, 1);
+        w[n++] = 1u << 26; w[n++] = 0; w[n++] = 0; w[n++] = fbz; w[n++] = 0; w[n++] = 640u; w[n++] = 480u;
+        w[n++] = 3u | (0u << 3) | (3u << 6) | (1u << 10);               /* 3 vertices, RGB as floats */
+        for (int i = 0; i < 3; i++) {
+            w[n++] = fbits((float)g.x[i]); w[n++] = fbits((float)g.y[i]);
+            for (int c = 0; c < 3; c++) w[n++] = fbits((float)g.c[i][c]);
+        }
+        CHECK(voodoo_owner_submit(&owner, 3, true, w, n) == 0);
+        static uint16_t gp[24 * 40];
+        struct cm_voodoo_read gr = {396, 96, 24, 40};
+        CHECK(voodoo_owner_read_buffer(&owner, 3, &gr, CM_VOODOO_READ_BACK, gp, 24 * 40) == 0);
+        CHECK(xcheck("cvg gouraud", gp, 396, 96, 24, 40, &g, 0, 0, 0x0000u, 0, 0) > 100);
+        /* (404,110): R 15.9375 * 4.5 = 71.7, G 7.96875 * 10.5 = 83.7, B 42 -> 8/20/5 */
+        CHECK(gp[(110 - 96) * 24 + (404 - 396)] == 0x4285u);
+        /* orientation: fbzMode Y origin (bit 17, cvgdefs.h:471) flips raster
+         * row y to screen row yOrigin - y, fbiInit3 yOrigin = 479 */
+        n = build_triangle(w, fbz | (1u << 17), 640u, 480u, 10, 10, 40, 10, 10, 40, 0x0000ffu);
+        CHECK(voodoo_owner_submit(&owner, 3, true, w, n) == 0);
+        const struct xtri o = {{10, 40, 10}, {10, 10, 40}, {{0}}};
+        static uint16_t op[48 * 480];
+        struct cm_voodoo_read orr = {0, 0, 48, 480};
+        CHECK(voodoo_owner_read_buffer(&owner, 3, &orr, CM_VOODOO_READ_BACK, op, 48 * 480) == 0);
+        CHECK(xcheck("cvg y origin", op, 0, 0, 48, 480, &o, 1, 0x001fu, 0x0000u, 1, 479) > 300);
+        CHECK(op[(479 - 12) * 48 + 12] == 0x001fu && op[12 * 48 + 12] == 0x0000u);
+        CHECK(m.outside == 0 && m.unmodelled == 0);
+    }
     /* refusals: nothing reaches the board, state unchanged */
     uint64_t writes = m.writes, packets = m.packets;
     uint32_t saved[256];
@@ -354,11 +449,51 @@ static void test_triangle_sst1(void)
     const float v[6] = {50, 50, 400, 60, 80, 400};
     for (int i = 0; i < 6; i++) REC(VR_FVAX + i, fbits(v[i]));
     REC(0x28, fbits(255.0f)); REC(0x29, fbits(255.0f)); REC(0x2a, fbits(0.0f));
+    for (int i = 0; i < 3; i++) { REC(0x30 + i, fbits(0.0f)); REC(0x38 + i, fbits(0.0f)); }   /* Fd?dX, Fd?dY */
     REC(VR_FTRIANGLECMD, 0);
     r[n++] = VD_LFB_ADDR + (10u << 11) + (10u << 1) | VOODOO_REC_16BIT; r[n++] = 0x001f;
     r[n++] = VD_TEX_ADDR; r[n++] = 0xabcd1234u;
     CHECK(voodoo_owner_submit(&owner, 4, false, r, n) == 0);
     CHECK(m.draws >= 1 && m.pixels > 1000 && m.outside == 0 && m.tex_writes >= 1);
+    /* round 4: exact colours. The flat triangle is the iterated start colour
+     * (float registers, sst.h Fr/Fg/Fb), yellow inside, cleared outside. */
+    {
+        static uint16_t img[400 * 400];
+        struct cm_voodoo_read rd = {40, 40, 400, 400};
+        CHECK(voodoo_owner_read_buffer(&owner, 4, &rd, CM_VOODOO_READ_BACK, img, 400 * 400) == 0);
+        const struct xtri y = {{50, 400, 80}, {50, 60, 400}, {{0}}};
+        CHECK(xcheck("sst1 flat", img, 40, 40, 400, 400, &y, 1, 0xffe0u, 0x0000u, 0, 0) > 50000);
+        /* Gouraud from the fixed-point registers (12.4 vertices, 12.12
+         * iterators, triangleCMD) with SST_PARMADJUST */
+        const struct xtri g = {{300, 316, 300}, {200, 200, 232}, {{0, 0, 0}, {255, 0, 0}, {0, 255, 128}}};
+        n = 0;
+        REC(VR_FBZCOLORPATH, 1u << 26);
+        for (int k = 0; k < 3; k++) { REC(VR_VAX + 2 * k, (uint32_t)(g.x[k] * 16)); REC(VR_VAY + 2 * k, (uint32_t)(g.y[k] * 16)); }
+        REC(VR_R, 0); REC(VR_G, 0); REC(VR_B, 0);
+        REC(VR_DRDX, 65280u); REC(VR_DRDX + 1, 0); REC(VR_DRDX + 2, 0);          /* 255/16, 255/32, 4 in 12.12 */
+        REC(VR_DRDY, 0); REC(VR_DRDY + 1, 32640u); REC(VR_DRDY + 2, 4u << 12);
+        REC(VR_TRIANGLECMD, 0);
+        CHECK(voodoo_owner_submit(&owner, 4, false, r, n) == 0);
+        struct cm_voodoo_read gr = {296, 196, 24, 40};
+        CHECK(voodoo_owner_read_buffer(&owner, 4, &gr, CM_VOODOO_READ_BACK, img, 24 * 40) == 0);
+        CHECK(xcheck("sst1 gouraud", img, 296, 196, 24, 40, &g, 0, 0, 0x0000u, 0, 0) > 100);
+        CHECK(img[(210 - 196) * 24 + (304 - 296)] == 0x4285u);   /* (304,210), as the Voodoo2 case: 8/20/5 */
+        /* orientation: fbzMode Y origin about fbiInit3 yOrigin 479 */
+        n = 0;
+        REC(VR_FBZCOLORPATH, VD_RGBSEL_C1); REC(VR_C1, 0x0000ffu);
+        REC(VR_FBZMODE, VD_ENRECTCLIP | VD_RGBWRMASK | (1u << VD_DRAWBUFFER_SHIFT) | (1u << 17));
+        const float ov[6] = {500, 30, 530, 30, 500, 60};
+        for (int i = 0; i < 6; i++) REC(VR_FVAX + i, fbits(ov[i]));
+        REC(VR_FTRIANGLECMD, 0);
+        REC(VR_FBZMODE, VD_ENRECTCLIP | VD_RGBWRMASK | (1u << VD_DRAWBUFFER_SHIFT));
+        CHECK(voodoo_owner_submit(&owner, 4, false, r, n) == 0);
+        struct cm_voodoo_read orr = {496, 400, 40, 70};
+        CHECK(voodoo_owner_read_buffer(&owner, 4, &orr, CM_VOODOO_READ_BACK, img, 40 * 70) == 0);
+        const struct xtri o = {{500, 530, 500}, {30, 30, 60}, {{0}}};
+        CHECK(xcheck("sst1 y origin", img, 496, 400, 40, 70, &o, 1, 0x001fu, 0x0000u, 1, 479) > 300);
+        CHECK(img[(479 - 35 - 400) * 40 + 6] == 0x001fu);      /* raster (502,35) is screen row 444 */
+        CHECK(m.outside == 0 && m.unmodelled == 0);
+    }
     uint64_t writes = m.writes;
     const uint32_t bad1[2] = {(uint32_t)VR_FBIINIT1 << 2, 0}, bad2[2] = {VD_ALTMAP_BIT | ((uint32_t)VR_C1 << 2), 0},
                    bad3[2] = {VD_LFB_ADDR + (480u << 11), 0}, bad4[2] = {VD_TEX_ADDR + (1u << 21), 0},
@@ -405,20 +540,26 @@ static void test_fault(void)
     CHECK(voodoo_owner_close(&owner, 5) == 0 && owner.state == VOODOO_IDLE);
     m.hang = 0;
     a.flags = 0;
+    CHECK(owner.stats.bringups == 1);
     CHECK(voodoo_owner_open(&owner, 6, &a, 0) == 0);                    /* the board comes back */
+    CHECK(owner.stats.bringups == 2 && owner.board.mapped && !owner.board.fault);   /* round 4: a fault re-inits */
     CHECK(voodoo_owner_close(&owner, 6) == 0);
-    /* an unsupported mode refuses before the relay moves */
+    /* an unsupported mode refuses before the relay moves; round 4: the
+     * board stays initialised (grSstWinOpen's BAILOUT keeps hwInitP) */
     struct cm_voodoo_open bad = {1024, 768, 60, 2, 1, CM_VOODOO_OPEN_FULLSCREEN};
     CHECK(voodoo_owner_open(&owner, 7, &bad, 0) == -12 && monitor_vga(&m) && owner.state == VOODOO_IDLE);
+    CHECK(owner.board.mapped && !owner.board.fault && owner.stats.bringups == 2 && !owner.stats.shutdowns);
     vm_free(&m);
 }
 
 /* ----------------------------------------------------------------- query */
 /* Round 3: board memory from Glide's own detection path at the first
- * QUERY (grGlideInit: sst1InitRegisters with sst1InitFillDeviceInfo, then
- * sst1InitShutdown), without video, relay or command FIFO; kept afterwards.
- * A failed detection gives the monitor back and is kept too (QUERY does not
- * retry); an OPEN brings the board up again. */
+ * QUERY (grGlideInit: sst1InitRegisters with sst1InitFillDeviceInfo),
+ * without video, relay or command FIFO; kept afterwards. Round 4 (point 8):
+ * the board stays initialised after it (Glide's hwInitP), so the first
+ * OPEN does not bring it up again. A failed detection gives the monitor
+ * back and is kept too (QUERY does not retry); an OPEN brings the board up
+ * again. */
 static void query_case(int cvg, int dac, int fb, int tmus, int t0, int t1)
 {
     struct vm m;
@@ -434,18 +575,21 @@ static void query_case(int cvg, int dac, int fb, int tmus, int t0, int t1)
     CHECK(info.device == device && info.fbi_mb == (uint32_t)fb && info.tmus == (uint32_t)tmus);
     CHECK(info.tmu_mb[0] == (uint32_t)t0 && info.tmu_mb[1] == (uint32_t)(tmus > 1 ? t1 : 0) && info.dac == (uint32_t)dac);
     CHECK(info.width == 0 && info.fifo_bytes == 0 && !info.fullscreen && !info.lost);
-    CHECK(owner.detected && owner.stats.detects == 1 && owner.state == VOODOO_IDLE && !owner.board.mapped);
-    /* no video, relay or command FIFO; shut down as a session close leaves it */
-    CHECK(monitor_vga(&m) && d.acquires == 0 && m.vclk_enable_writes == 0 && m.enable_log[m.enable_log_n - 1] == 0);
+    CHECK(owner.detected && owner.stats.detects == 1 && owner.state == VOODOO_IDLE && owner.board.mapped);
+    /* no video, relay or command FIFO; round 4: left initialised (no
+     * sst1InitShutdown, initEnable not 0) */
+    CHECK(monitor_vga(&m) && d.acquires == 0 && m.vclk_enable_writes == 0 && m.enable_log[m.enable_log_n - 1] != 0);
+    CHECK(owner.stats.bringups == 1 && !owner.stats.shutdowns && (m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH));
     CHECK(!(m.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO) && m.init_violations == 0);
     uint64_t reads = m.reads, writes = m.writes, cfgw = m.init_enable_writes;
     memset(&info, 0, sizeof(info));
     CHECK(voodoo_owner_control(&owner, 4, CM_VOODOO_QUERY, &info, sizeof(info)) == 0);   /* kept */
     CHECK(info.fbi_mb == (uint32_t)fb && m.reads == reads && m.writes == writes && m.init_enable_writes == cfgw);
-    /* a session after it: the OPEN's own bring-up; QUERY during it touches nothing */
+    /* a session after it: round 4, no second bring-up; QUERY during it touches nothing */
     struct cm_voodoo_open a = {640, 480, 60, 2, fb > 1 ? 1u : 0u, 0};
     if (fb > 1) {
         CHECK(voodoo_owner_open(&owner, 5, &a, &info) == 0 && info.fbi_mb == (uint32_t)fb);
+        CHECK(owner.stats.bringups == 1);
         reads = m.reads;
         CHECK(voodoo_owner_control(&owner, 6, CM_VOODOO_QUERY, &info, sizeof(info)) == 0 && info.width == 640);
         CHECK(m.reads == reads && owner.stats.detects == 1);
@@ -479,7 +623,7 @@ static void test_query(void)
     m.hang = 0;
     struct cm_voodoo_open a = {640, 480, 60, 2, 1, 0};
     CHECK(voodoo_owner_open(&owner, 5, &a, &info) == 0 && owner.detected && !owner.detect_error);
-    CHECK(info.fbi_mb == 4 && info.tmus == 2);
+    CHECK(info.fbi_mb == 4 && info.tmus == 2 && owner.stats.bringups == 2);
     CHECK(voodoo_owner_close(&owner, 5) == 0);
     CHECK(voodoo_owner_control(&owner, 3, CM_VOODOO_QUERY, &info, sizeof(info)) == 0 && info.tmu_mb[1] == 4);
     vm_free(&m);
@@ -569,13 +713,98 @@ static void test_wire(void)
     vm_free(&m);
 }
 
+/* ------------------------------------------------------------------ kept */
+/* Round 4 (point 8): the board stays initialised from its first bring-up
+ * until the system shuts down, as Glide keeps it from grGlideInit
+ * (gpci.c:561 hwInitP) to grGlideShutdown (gglide.c:2019-2026). A session
+ * close is grSstWinClose's idle and command transport disable with the
+ * video off and the relay on the VGA (voodoo_session_end); the next
+ * session takes grSstWinOpen's initialised path (gsst.c:480: no
+ * sst1InitRegisters) and still gets cleared texture memory and a fresh
+ * monitor sense. Standby and the terminal shutdown run sst1InitShutdown
+ * (voodoo_owner_power_down); after standby the next OPEN brings the board
+ * up again (gsst.c:480-549), after the terminal shutdown nothing opens. */
+static void kept_case(int cvg)
+{
+    struct vm m;
+    vm_init(&m, cvg, DAC_ICS, 4, 2, 2, 2);
+    struct voodoo_io io = io_of(&m);
+    struct desk d = {0};
+    struct voodoo_display disp = {&d, desk_acquire, desk_release};
+    CHECK(voodoo_owner_claim(&owner, &io, cvg ? 0x0002 : 0x0001, 2, &disp) == 0);
+    struct cm_voodoo_open a = {640, 480, 60, 2, 1, CM_VOODOO_OPEN_FULLSCREEN};
+    struct cm_voodoo_info info;
+    uint64_t si = 0, vclk_off = 0;
+    for (uint32_t s = 1; s <= 3; s++) {
+        for (int t = 0; t < 2; t++) memset(m.tex[t], 0xab, (size_t)m.tmu_mb[t] << 20);
+        CHECK(voodoo_owner_open(&owner, 20 + s, &a, &info) == 0 && info.fullscreen && monitor_3d(&m));
+        if (s == 1) { si = m.siprocess_writes; vclk_off = m.vclk_disable_writes; }
+        /* no second sst1InitRegisters: no NAND/NOR measurement (Voodoo2),
+         * no VCLK disable of initvg's bring-up (Voodoo Graphics) */
+        CHECK(owner.stats.bringups == 1 && m.siprocess_writes == si && m.vclk_disable_writes == vclk_off);
+        size_t dirty = 0;
+        for (int t = 0; t < 2; t++)
+            for (size_t i = 0; i < ((size_t)m.tmu_mb[t] << 20); i++) dirty += m.tex[t][i] != 0;
+        CHECK(dirty == 0 && owner.board.texture_cleared == s);
+        if (cvg) CHECK(owner.board.monitor == 1 && (m.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO));
+        CHECK(voodoo_owner_close(&owner, 20 + s) == 0 && monitor_vga(&m) && d.acquires == d.releases);
+        /* the session's end: command FIFO off, video output off and blanked,
+         * DRAM refresh still on, initEnable not given up */
+        CHECK(!(m.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO) && (m.fbi[VR_FBIINIT1] & VD_VIDEO_BLANK_EN));
+        CHECK(!(m.fbi[VR_FBIINIT1] & (VD_VIDEO_DATA_OE_EN | VD_VIDEO_DCLK_OE_EN | VD_VIDEO_HVSYNC_OE_EN)));
+        CHECK((m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH) && m.enable_log[m.enable_log_n - 1] != 0);
+        CHECK(owner.board.mapped && !owner.board.cmdfifo && !owner.board.mode && !owner.stats.shutdowns);
+    }
+    /* standby during a fullscreen session: the monitor first, the session
+     * LOST, sst1InitShutdown (refresh off, initEnable 0) */
+    CHECK(voodoo_owner_open(&owner, 30, &a, &info) == 0 && monitor_3d(&m));
+    CHECK(voodoo_owner_power_down(&owner, false) == 0);
+    CHECK(monitor_vga(&m) && d.acquires == d.releases && owner.state == VOODOO_LOST && !owner.board.mapped);
+    CHECK(owner.stats.shutdowns == 1 && m.enable_log[m.enable_log_n - 1] == 0 && !(m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH));
+    const uint32_t nop = 0;
+    uint64_t writes = m.writes, reads = m.reads;
+    CHECK(voodoo_owner_submit(&owner, 30, true, &nop, 1) == -32 && m.writes == writes);
+    CHECK(voodoo_owner_close(&owner, 30) == 0 && owner.state == VOODOO_IDLE && m.writes == writes);
+    memset(&info, 0, sizeof(info));
+    CHECK(voodoo_owner_control(&owner, 31, CM_VOODOO_QUERY, &info, sizeof(info)) == 0 && info.fbi_mb == 4);
+    CHECK(m.reads == reads && m.writes == writes);                    /* the kept detection answers */
+    a.flags = 0;
+    CHECK(voodoo_owner_open(&owner, 32, &a, &info) == 0 && owner.stats.bringups == 2 && owner.board.mapped);
+    CHECK(voodoo_owner_close(&owner, 32) == 0 && owner.board.mapped);
+    /* the terminal shutdown: sst1InitShutdown once; nothing opens again */
+    CHECK(voodoo_owner_power_down(&owner, true) == 0 && owner.stats.shutdowns == 2 && !owner.board.mapped);
+    CHECK(monitor_vga(&m) && m.enable_log[m.enable_log_n - 1] == 0);
+    writes = m.writes;
+    CHECK(voodoo_owner_open(&owner, 33, &a, &info) == -19 && m.writes == writes);
+    CHECK(voodoo_owner_power_down(&owner, true) == 0 && owner.stats.shutdowns == 2 && m.writes == writes);
+    CHECK(m.init_violations == 0);
+    vm_free(&m);
+    fprintf(stderr, "  kept %s: 1 bring-up for 3 sessions, standby and shutdown\n", cvg ? "voodoo2" : "voodoo1");
+}
+static void test_kept(void)
+{
+    kept_case(1);
+    kept_case(0);
+    /* a terminal shutdown on a board never used touches nothing */
+    struct vm m;
+    vm_init(&m, 1, DAC_ICS, 4, 2, 4, 4);
+    struct voodoo_io io = io_of(&m);
+    struct desk d = {0};
+    struct voodoo_display disp = {&d, desk_acquire, desk_release};
+    CHECK(voodoo_owner_claim(&owner, &io, 0x0002, 2, &disp) == 0);
+    CHECK(voodoo_owner_power_down(&owner, true) == 0 && m.writes == 0 && m.init_enable_writes == 0);
+    struct cm_voodoo_info info;
+    CHECK(voodoo_owner_control(&owner, 3, CM_VOODOO_QUERY, &info, sizeof(info)) == -19 && m.writes == 0);
+    vm_free(&m);
+}
+
 int main(int argc, char **argv)
 {
     const char *name = argc > 1 ? argv[1] : "all";
     struct { const char *n; void (*f)(void); } t[] = {{"init", test_init}, {"relay", test_relay}, {"triangle_cvg", test_triangle_cvg},
                                                      {"triangle_sst1", test_triangle_sst1}, {"fault", test_fault},
                                                      {"pick", test_pick}, {"wire", test_wire}, {"query", test_query},
-                                                     {"modes", test_modes}};
+                                                     {"modes", test_modes}, {"kept", test_kept}};
     int ran = 0;
     for (unsigned i = 0; i < sizeof(t) / sizeof(*t); i++)
         if (!strcmp(name, "all") || !strcmp(name, t[i].n)) {

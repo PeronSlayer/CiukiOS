@@ -24,6 +24,12 @@ round 3 lead decision) and opengl32's selection of it.
    (tests/host/voodoo_mesa_pe_wine.c) render one full-screen frame on the
    kernel owner and the chip model linked into the program (skipped without
    wine).
+8. registry (fx-voodoo12 round 4): the Display page's refresh, gamma and
+   VSync reach the real module stack through cm_display.registry
+   (tests/host/voodoo_mesa_registry_test.c, ASan+UBSan): the Voodoo2 OPEN
+   rate, CLUT and swap command follow the 3dfx keys in Glide's order after
+   the environment; Voodoo Graphics' Glide never asks (upstream sst1 has no
+   registry reader); one process per scenario.
 --ubsan: the UBSan tier of the WGL test. Outputs go to
 build/host/voodoo-mesa-test and are deleted after a passing run
 (CIUKI_KEEP_VOODOO_MESA keeps them)."""
@@ -258,10 +264,50 @@ class VoodooMesa(unittest.TestCase):
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
         for scenario in ('fullscreen', 'refused-relay', 'windowed', 'window-env', 'window-reg', 'disable',
                          'precedence', 'glide-key-first', 'voodoo2-key', 'noboard', 'refusal', 'voodoo1',
-                         'd3d-caps-first'):
+                         'd3d-caps-first', 'registry-reader'):
             r = subprocess.run([str(binary), scenario], capture_output=True, text=True, env=env)
             sys.stdout.write(r.stdout[-400:])
             self.assertEqual(r.returncode, 0, scenario + ':\n' + r.stdout[-2000:] + r.stderr[-4000:])
+
+    def _registry_binary(self, chip):
+        """The module stack of _triangle_binary with the round-4 registry
+        test (its own objects, the same archives)."""
+        folder = OUT / 'host'
+        archives = recipe['build'](folder, 'host', (chip,), True, 4, True)
+        glide = recipe['glide_archive'](folder, 'host', chip, 4, True, GLIDE_SAN)
+        objs = []
+        for name in ('voodoo_owner.c', 'voodoo_verify.c', 'voodoo_hw.c'):
+            obj = folder / f'reg_{chip}_{Path(name).stem}.o'
+            run(['clang', '-m32', '-O1', '-g', *SAN, '-std=c17', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror',
+                 '-Wno-unused-parameter', '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / name, '-o', obj])
+            objs.append(obj)
+        test = folder / f'voodoo_mesa_registry_test_{chip}.o'
+        run(['clang', '-m32', '-O1', '-g', *SAN, '-std=gnu17', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
+             '-Wno-unused-function', '-Wno-missing-field-initializers', '-isystem', MESA / 'include',
+             '-I', ROOT / 'sdk/mesa', '-I', ROOT / 'sdk/voodoo/glide', '-I', VOODOO, '-I', ROOT / 'src/kernel/include',
+             '-I', ROOT / 'tests/host', f'-DCIUKI_VOODOO_CHIP_DEVICE={recipe["CHIPS"][chip][1]}',
+             '-c', ROOT / 'tests/host/voodoo_mesa_registry_test.c', '-o', test])
+        binary = folder / f'voodoo_mesa_registry_test_{chip}'
+        run(['clang', '-m32', *SAN, test, *objs, '-Wl,--start-group', archives['glue-' + chip],
+             archives['fx-' + chip], archives['core'], glide, '-Wl,--end-group', '-lm', '-lpthread', '-o', binary])
+        return binary
+
+    def test_8_registry(self):
+        suppressions = OUT / 'lsan-mesa621.supp'
+        suppressions.parent.mkdir(parents=True, exist_ok=True)
+        suppressions.write_text(LSAN_SUPPRESSIONS)
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith(('SSTV2_', 'SST_', 'FX_GLIDE_', 'MESA_FX_', 'MESA_GLX_FX'))}
+        env = dict(base, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0:fast_unwind_on_malloc=0',
+                   LSAN_OPTIONS='suppressions=' + str(suppressions) + ':print_suppressions=0',
+                   UBSAN_OPTIONS='print_stacktrace=1')
+        for chip, scenarios in (('cvg', ('page', 'default', 'keys', 'environment', 'none')), ('sst1', ('sst1',))):
+            binary = self._registry_binary(chip)
+            for scenario in scenarios:
+                p = subprocess.run([str(binary), scenario], capture_output=True, text=True, env=env, timeout=600)
+                sys.stderr.write(p.stderr[-1500:])
+                self.assertEqual(p.returncode, 0, f'{chip} {scenario}:\n{p.stdout[-2000:]}{p.stderr[-6000:]}')
+                self.assertIn(f'voodoo-mesa-registry {chip} {scenario}: PASS', p.stderr)
 
     @classmethod
     def tearDownClass(cls):

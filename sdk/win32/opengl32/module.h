@@ -87,6 +87,13 @@ int gl_module_board_active(void);
 #define GL_MODULE_VOODOO_WINDOW 'w'
 #define GL_MODULE_VOODOO_DISABLE 'd'
 int gl_module_voodoo_mode(void);
+/* fx-voodoo12 round 4: the registry reader opengl32 hands to the board's
+ * module (cm_display.registry, sdk/mesa/ciuki_mesa.h): a value under
+ * HKEY_LOCAL_MACHINE\<path> as text (REG_SZ as it is, REG_DWORD in
+ * decimal), its length, 0 when absent or too long for value. The module's
+ * Glide reads the 3dfx control panel's keys through it (Glide3x cvg
+ * init/parse.c sst1InitGetenv), as Glide does on Windows 9x. */
+unsigned gl_module_registry(const char *path, const char *name, char *value, unsigned bytes);
 
 /* ---- the selected module's boundary (renames used by mesa.c) ---------- */
 void gl_module_platform_initialize(void);

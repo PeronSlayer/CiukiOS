@@ -1010,15 +1010,21 @@ Windows 98 numbers the Voodoo2 adapter 1 beside the primary adapter 0.
 - `wined3d/adapter_gl.c`: the board's adapter takes its capability context
   from `gl_caps_context_board` and its pixel formats from
   `gl_caps_format_board` (16-bit depth, no stencil, no alpha); its identity is
-  the board's (PCI 121a:0001/0002, "Voodoo Graphics 3D Accelerator" /
-  "Voodoo2 3D Accelerator" as the 3dfx kit INF names the device, frame-buffer
-  plus TMU 0 memory) instead of a card guessed from fxMesa's strings.
+  the board's (PCI 121a:0001/0002; fx-voodoo12 round 4: "3dfx DirectX
+  Driver" / "Voodoo2 DirectX 7 Driver", the DirectDraw driver descriptions the
+  3dfx kit INFs register, Voodoo Graphics kit 3.01.00 and Voodoo2 kit 3.02.02;
+  frame-buffer plus TMU 0 memory) instead of a card guessed from fxMesa's
+  strings.
 - `wined3d/context_gl.c`: the board's devices take their contexts from
   `gl_board_context` and their formats from `gl_caps_format_board`.
 - `include/wine/wined3d.h`: `WINED3D_CIUKI_NO_BOARD` (0x8000).
 - `ddraw/main.c`, `ddraw_private.h`, `ddraw.c`: `CIUKI_VOODOO_DEVICE_GUID`
-  (CiukiOS's GUID, the same bytes as the authored DirectDraw's
-  `dd_voodoo_guid`) names the board's adapter in `DDRAW_Create`/`ddraw_init`
+  (round 4: the two GUIDs the 3dfx kit INFs register under
+  `HKLM\hardware\DirectDrawDrivers`, {3A0CFD01-9320-11cf-ACA1-00A02413C2E2}
+  for the Voodoo Graphics driver `mm3dfx`, {472BEA00-40DF-11D1-A9DF-
+  006097C2EDB2} for the Voodoo2 driver `3dfxV2`; the same bytes as the
+  authored DirectDraw's `dd_voodoo_guids`, which refuses the GUID of the chip
+  that is not present) names the board's adapter in `DDRAW_Create`/`ddraw_init`
   (no board: `DDERR_INVALIDDIRECTDRAWGUID`); `DirectDrawEnumerateExA` lists the
   board after the primary for `dwFlags` 0 and `DDENUM_NONDISPLAYDEVICES`
   (NULL monitor) and no longer lists its adapter as an attached display;

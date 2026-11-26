@@ -53,10 +53,10 @@ class VesaDdxTests(unittest.TestCase):
                 applied |= {token.split('(')[0] for token in head.split('Patches applied: ')[1].split('.')[0].split()}
         documented = set()
         for name in ('xf86-video-vesa-2.3.0', 'xorg-server-headers'):
-            documented |= set(re.findall(r'^\| ([A-Z]\d) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
+            documented |= set(re.findall(r'^\| ([A-Z]\d+) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
         applied.discard('none')
         self.assertEqual(applied, documented)
-        self.assertEqual(applied, {'I1', 'V1', 'V2', 'V3', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'M1', 'M2'})
+        self.assertEqual(applied, {'E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'E10', 'P1', 'I1', 'I2', 'I3', 'I4', 'I5', 'I6', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'V1', 'V2', 'V3', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'M1', 'M2'})
 
     def test_driver_model(self):
         with self.folder() as temp:

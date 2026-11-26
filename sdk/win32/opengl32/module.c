@@ -141,20 +141,37 @@ static unsigned option(char *value, unsigned bytes) { return environment("CIUKI_
  * HKEY_LOCAL_MACHINE, as Glide's sst1InitGetenv reads the 3dfx control
  * panel's entries (Glide3x cvg/init/parse.c GetRegistryKey: RegOpenKey,
  * RegQueryValueEx, REG_DWORD printed with "%lu"). advapi32.dll is reached
- * through LoadLibraryA/GetProcAddress, as the module DLLs are. */
+ * through LoadLibraryA/GetProcAddress, as the module DLLs are. fx-voodoo12
+ * round 4: the board's module reads every Glide setting through this
+ * reader (gl_module_registry; Glide3x cvg's _GlideInitEnvironment alone
+ * asks for some thirty names, each in two keys), so advapi32 and its three
+ * entry points are resolved once and kept for the process, as the static
+ * advapi32 import of 3dfx's own Glide DLLs keeps it. */
 static unsigned registry(const char *path, const char *name, char *value, unsigned bytes) {
     typedef int32_t (W32API *open_fn)(uint32_t, const char *, uint32_t, uint32_t, uint32_t *);
     typedef int32_t (W32API *query_fn)(uint32_t, const char *, void *, uint32_t *, uint8_t *, uint32_t *);
     typedef int32_t (W32API *close_fn)(uint32_t);
-    void *advapi = load("advapi32.dll");
-    if (!advapi || bytes < 12)
+    static open_fn reg_open;
+    static query_fn reg_query;
+    static close_fn reg_close;
+    static int resolved;
+    if (!resolved) {
+        void *advapi = load("advapi32.dll");
+        open_fn o = advapi ? (open_fn)symbol(advapi, "RegOpenKeyExA") : 0;
+        query_fn q = advapi ? (query_fn)symbol(advapi, "RegQueryValueExA") : 0;
+        close_fn c = advapi ? (close_fn)symbol(advapi, "RegCloseKey") : 0;
+        if (o && q && c) {
+            reg_open = o; reg_query = q; reg_close = c;
+        } else if (advapi) {
+            unload(advapi);
+        }
+        resolved = 1;              /* a missing advapi32 is not asked for again */
+    }
+    if (!reg_open || !path || !name || !value || bytes < 12)
         return 0;
-    open_fn reg_open = (open_fn)symbol(advapi, "RegOpenKeyExA");
-    query_fn reg_query = (query_fn)symbol(advapi, "RegQueryValueExA");
-    close_fn reg_close = (close_fn)symbol(advapi, "RegCloseKey");
     uint32_t key = 0, type = 0, size = bytes - 1;
     unsigned n = 0;
-    if (reg_open && reg_query && reg_close && !reg_open(0x80000002u /* HKEY_LOCAL_MACHINE */, path, 0, 0x20019u /* KEY_READ */, &key)) {
+    if (!reg_open(0x80000002u /* HKEY_LOCAL_MACHINE */, path, 0, 0x20019u /* KEY_READ */, &key)) {
         if (!reg_query(key, name, 0, &type, (uint8_t *)value, &size)) {
             if (type == 1u /* REG_SZ */ && size) {
                 n = size < bytes ? (unsigned)size : bytes - 1;
@@ -170,7 +187,6 @@ static unsigned registry(const char *path, const char *name, char *value, unsign
         }
         reg_close(key);
     }
-    unload(advapi);
     return n;
 }
 #endif
@@ -308,6 +324,20 @@ int gl_module_voodoo_mode(void) {
                  value[0] == 'w' || value[0] == 'W' ? GL_MODULE_VOODOO_WINDOW : GL_MODULE_VOODOO_FULLSCREEN;
     }
     return answer;
+}
+
+/* fx-voodoo12 round 4 (module.h): the reader cm_display.registry carries
+ * to the board's module; the same reader gl_module_voodoo_mode uses. */
+unsigned gl_module_registry(const char *path, const char *name, char *value, unsigned bytes) {
+    if (!path || !name || !value || !bytes)
+        return 0;
+    value[0] = 0;
+    unsigned n = registry(path, name, value, bytes);
+    if (n >= bytes) {              /* a host hook that ignored the bound */
+        value[0] = 0;
+        return 0;
+    }
+    return n;
 }
 
 int gl_module_selected(void) { return selected != 0; }

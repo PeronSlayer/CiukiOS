@@ -1806,3 +1806,109 @@ so for OpenGL programs only `MESA_GLX_FX` (read by opengl32) applies (a
 remaining gap). The D3D key's values are written for fidelity, but
 CiukiOS's Direct3D on the board runs WineD3D over the board's GL module and
 Glide, which read the Glide key (D3D section).
+
+## fx-voodoo12 round 4 (2026-11-26 09:15, lead)
+
+Directive section "Round 4", items 1-8 follow Glide/Windows or keep the capability; then the image inclusion and the
+classifications. The integration's newer platform was merged first (`git merge --no-commit --no-ff wt/beta-img53L`:
+two additive conflicts, `apps/control/po/it.po` and `tests/host/mtrr_test.c`, both sides kept).
+
+### Items 1, 2 and 6: confirmed, nothing to change
+
+- **Glide DLL scheme (1).** Per-chip `glide{2,3}x-voodoo{1,2}.dll` plus the front `glide2x.dll`/`glide3x.dll`, which
+  load the board's build at the first call (round 3, `sdk/voodoo/glide/dll.py`, `front.c`), as on Windows 9x each
+  board's kit installed its own build (Voodoo Graphics kit 3.01.00 `voodoo.inf` and Voodoo2 kit 3.02.02 `voodoo2.inf`
+  copy `GLIDE2X.DLL`/`GLIDE3X.DLL` to DestDir 11).
+- **16-bit pixel-pipeline locks (2).** Kept, no software fallback; the 2^-16 miss probability per written pixel
+  (exact with a chroma key) stays listed (round 3 decision G2).
+- **Mesa 6.2.1 build (6).** Accepted and listed: the unmodified upstream per-context leak (6768 bytes,
+  `fxddtex.c:457-474`, `t_vertex.c:1283-1290`) and `-O2` without upstream's `-O3 -ffast-math`
+  (`configs/linux-glide`; exact IEEE results, identical across profiles).
+
+### Item 3: the CiukiOS window copy for Glide games
+
+A session without the pass-through relay (refused at `grSstWinOpen`, revoked by the desktop, or released by the program)
+copies the front buffer after each `grBufferSwap` into the window `grSstWinOpen` named (NULL: `GetActiveWindow`,
+Glide's own definition), widened from RGB565 as the OpenGL path does and stretched with `StretchDIBits`. The relay is
+asked for again when the window becomes the foreground window and the program's last request was the board (Windows 9x
+activation). Wrappers are exported under `grSstWinOpen`/`grBufferSwap`/`grSstWinClose` (`dll.py` `WRAPPED`,
+`sdk/voodoo/glide/window.{c,h}`); Glide is unchanged. The glue's flush now refreshes the relay state
+(`CM_VOODOO_QUERY`), so the OpenGL modules' copy also follows a revoke (a defect found and fixed in this round).
+Upstream Glide has no window copy; this is CiukiOS glue (owner-approved windowed copy path).
+
+### Item 4: the Display page's settings for OpenGL programs
+
+`cm_display.registry` (`sdk/mesa/ciuki_mesa.h`, optional, last member; private header, not shipped in the SDK, so no ABI
+record) carries opengl32's HKLM reader (`gl_module_registry`, the reader that already serves `MESA_GLX_FX`) to the board's
+module, whose frontend binds it as the Glide glue's `io.registry`. In `ciukigl-voodoo2.dll`, Glide3x cvg's
+`sst1InitGetenv` (environment, then `Voodoo2\Glide`, then `Voodoo2`: cvg `init/parse.c:1100-1145`, `GetRegistryKey`
+`:1028-1052`) then applies `SSTV2_REFRESH_<res>`, `SSTV2_*GAMMA` (scaling the 1.3 Glide asks for at open,
+`gsst.c:1476`) and `FX_GLIDE_SWAPINTERVAL` (`gpci.c:753`, `gglide.c:988`) as for Glide games. Voodoo Graphics' Glide
+has no registry reader upstream (only cvg's `parse.c` calls `RegQueryValueEx`) and is unchanged; fxMesa's own
+`MESA_FX_*` settings stay environment-only, as upstream.
+
+### Item 5: Direct3D with the strings 3dfx's Windows drivers used
+
+Windows 9x DirectDraw lists a non-display driver from `HKLM\hardware\DirectDrawDrivers\<GUID>` (`Description`,
+`DriverName`), which the 3dfx kit INFs write. Read from the original kits (downloaded, unpacked with 7z, not run, deleted):
+
+| Kit | Archive SHA-256 | INF SHA-256 | GUID | Description | DriverName | DeviceDesc |
+| --- | --- | --- | --- | --- | --- | --- |
+| Voodoo Graphics 3.01.00 (`rkvg.exe`, archive.org `softwarevoodoowindowsdriverkitversion3.01.00`) | `1858b298...b83b` | `voodoo.inf` `b56ea522...b272` | `{3A0CFD01-9320-11cf-ACA1-00A02413C2E2}` | `3dfx DirectX Driver` | `mm3dfx` | `Voodoo Graphics 3D Accelerator` |
+| Voodoo2 3.02.02 (`voodoo2-30202.zip`, 3dfx.retropc.se) | `56e3837c...1158` | `voodoo2.inf` `6aa9a699...3407` | `{472BEA00-40DF-11D1-A9DF-006097C2EDB2}` | `Voodoo2 DirectX 7 Driver` | `3dfxV2` | `Voodoo2 3D Accelerator` |
+
+Earlier kits use the same GUIDs (Voodoo Graphics `VOODOO.INF` DirectX release 2.16: "3Dfx DirectX 5 Driver"; Voodoo2
+2.18: "Voodoo2 DirectX 6 Driver"; Microsoft's DirectX `DXMM3DFX.INF`: "3Dfx Interactive DirectX Driver", `mm3dfx`);
+CiukiOS uses the last kits' strings. The authored DirectDraw (`sdk/win32/ddraw/device.c` `dd_voodoo_guids`) enumerates
+the present board under its kit's GUID, description and name and refuses the other chip's GUID with
+`DDERR_INVALIDDIRECTDRAWGUID` (a driver that is not installed), after one `gl_board_query`; the Wine 9 platform patch
+uses the same two GUIDs and names, and WineD3D's adapter description is the same `Description`. The round-3 CiukiOS GUID
+`{3dfa0012-...}` is gone. `config/wine9-d3d.json` re-recorded from two identical builds (patch `20f38829...`, ddraw.dll
+and wined3d.dll changed, d3d8/d3d9 identical).
+
+### Item 7: exact colours and orientation in the chip model
+
+`tests/host/voodoo_model.h` now computes the pixel pipeline from the register state (re-expressed from MAME 0.270
+`src/devices/video/voodoo_render.cpp`, BSD-3-Clause, no code copied; file hashes in the lane report): iterated RGBA/Z/W
+from the fixed and float registers with Glide's sub-pixel adjust, fbzMode's Y origin about fbiInit3 yOrigin, clipping,
+stipple, depth, the texture combine units (TMU1 then TMU0), the colour/alpha combine unit with chroma key and alpha mask,
+alpha test and blend, every texture format with NCC and palettes, the 4x4/2x2 dither or truncation to RGB565, the
+Voodoo2 setup unit (sVertex, packet 3 with float colours, strips, fans, culling). The triangle tests of the kernel
+(triangle_cvg, triangle_sst1), Glide sst1/cvg and Mesa fxMesa on both chips check exact pixels with expected values
+derived from the vertices and the documented arithmetic. Not evaluated: fog, trilinear, the LFB pipeline subset.
+
+### Item 8: the board initialised from its first session until shutdown
+
+Glide keeps the board initialised from `grGlideInit` (`gpci.c:561` hwInitP) to `grGlideShutdown`
+(`gglide.c:2019-2026`), and `grSstWinOpen` skips `sst1InitMapBoard`/`sst1InitRegisters` on an initialised board
+(`gsst.c:480-549`). The kernel owner is the one Glide instance of every program, so:
+
+- the first QUERY or OPEN brings the board up and it stays initialised (no `sst1InitShutdown` after the detection);
+- a session close runs `voodoo_session_end`: the part of `sst1InitShutdown` before its `SSTV2_NOSHUTDOWN` test
+  (`sst1init.c:879-894`: idle, command FIFO off, idle) and `sst1InitVideoShutdown(switchPassThruToVGA)`
+  (`video.c:773-801`), with the relay on the VGA first; registers, memory configuration, DRAM refresh and the graphics
+  clock stay;
+- the next OPEN goes straight to the video buffers, clears texture memory and senses the monitor again;
+- a refused mode keeps the board initialised (grSstWinOpen's BAILOUT keeps hwInitP); a fault gives the monitor back
+  and the next OPEN brings the board up again;
+- `voodoo_power_down` (driver.c) is grGlideShutdown: the terminal power sequences (orderly after the DOS display owner
+  and the display stop, stage record `voodoo`; forced off) run `sst1InitShutdown` once and nothing opens afterwards;
+  standby runs it too, because the board loses its state (the next OPEN brings it up; a live session is ended as a
+  crash ends it, monitor first). Hooked weakly from `core/power_quiesce.c`. Boot line `kept=until-shutdown`.
+
+### Image inclusion and inventories
+
+- `scripts/win32/voodoo.py` (run by `make apps` after the builtins) builds the two GL modules and the six Glide DLLs
+  (10 s, cached on the hash of its inputs, reproducible), checks their imports (modules msvcrt/kernel32; Glide fronts
+  msvcrt/kernel32; per-chip builds also advapi32/user32/gdi32) and writes `build/apps/win32/voodoo/voodoo.json`.
+- `scripts/build_image.py` stages them, hash-checked, as `/WINDOWS/SYSTEM/CIUKIGL-VOODOO{1,2}.DLL`,
+  `GLIDE{2,3}X.DLL` and `GLIDE{2,3}X-VOODOO{1,2}.DLL`: plain system DLLs, not builtins (a builtin binds to the system
+  copy, so a game's own `glide2x.dll` would be overridden; Windows searches the application directory first). The
+  directory is already in the System File Checker baseline. Notices: `/system/licenses/Mesa-6.2.1-{NOTICE.txt,
+  COPYING.txt,license.html,UPSTREAM.json}`; Glide's are already installed.
+- `config/release-sources.json`: `mesa-6.2.1` (binary, CIUKIOS.TXZ, notices) and the Glide row's binaries;
+  `config/cd-components.json` source tree includes `third_party/mesa-6.2.1/`; `docs/credits.md` and the About data
+  (`apps/desktop/credits.inc`) list Mesa 6.2.1 and the Voodoo Glide builds; `third_party/glide3x/NOTICE.txt` names the
+  new derivative binaries.
+- Native layout: every hit of the lane (109 lines from rounds 1-4) is classified in
+  `config/native-layout-classes.json`; the gate's remaining 117 unclassified and 42 stale hits belong to other lanes.

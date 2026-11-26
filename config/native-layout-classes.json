@@ -18738,6 +18738,8 @@
          ["79c22f24153413c2f6c6546942b1ddefa12dd9aa09d255ff12964b8a9e65b6cc", [325]],
          ["2e849a81b9144a2c9e6823e6fe93fef4d5d487b6eaf8c4e44af7f37424085da7", [326]],
          ["4dc02db98d0460406975940fc0d65d52080053ce8b8e10f8547f9e4c4df91bc5", [396]],
+         ["fc5b50575b9c86524b75c49b0fc4cd58886bfcb5360b4c1e0eedb20f834812e2", [434]],
+         ["5b1acf403d169974aa4871b832926235c937658f6751213f17d2c538c82eb70e", [435]],
          ["e021c93c4d85cf7ef902cc14efe4cda3441af799486c1767c285f7ad676e6a9e", [339]],
          ["962f6d1862fe64626e0c364dd89565e0f1ffb55849c1a1b73dd7657f836d4e53", [340]],
          ["a84b53aeaa06f18e5b0e17f4f22a9bf7f554b54432f46e1a68a34c740d4e7e33", [341]],
@@ -18859,7 +18861,6 @@
          ["b7c667f60771490bd23c899e29de193bbc8b7a7df2f831b12cedaca5aaa0e0e2", [344]],
          ["b957140f255ed123166293b5cd2935cececded12885de40e38c10cc55e9e6acf", [320]],
          ["bbde2f414915507ab5377833e6d7d301f72dafc1fb23bc5fec0a926d2f7bdfec", [54]],
-         ["be5945921e8c188ee84cae4807872bc2c3e5754db050b96c22e63b493963f792", [361]],
          ["c54946225a8e9133168ebd61392dbf1935b0cc484e8fe7977cf8a2384b786de5", [364]],
          ["c5ad59f7f9d0d86fa71c019a9778b3985a7a935b6e2c0acfc9560a52d2e6c992", [327, 337, 341]],
          ["c6353c0f36e22b0ca8eff79ff8f7585d88598bb84f30a555d5227f0911adebde", [276]],
@@ -19397,6 +19398,10 @@
        ]}
     ],
     "scripts/hwledger.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["9d07f30970595ca42564a2590a6e49773b7665a98a9302ee7e820b51afadc4ed", [373]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["fbab1bfce879ed6446b194ecde29a0943a44f91e57843158c4eed9747fe5b360", [439]]
@@ -20582,6 +20587,10 @@
     ],
     "scripts/test/host_kernel_tests.sh": [
       {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["76c4af38e88acd26133b1fdea6307a1c8623785bbbba1d9540b7e3370c3586f1", [246]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["05bdaaf3380a0a8769ee1d8752bc2b7cbae7c93247b5fa1214c88a16414ca40a", [741]],
          ["1199f8edd561b9ec24dcd997f5a2c60eac996ebac36f48838137dfc15cceabec", [116]],
@@ -21740,7 +21749,13 @@
          ["b2c1548da8793ba8783d944b975b0ef92736f284cdb15441d69b90531c49845c", [559]],
          ["1f5a548460a1540e9ea31951403209ffc1f425dd964c76550b985368939e2d25", [546]],
          ["d130f753939d119162e2a83b14647efd7687214096f398c4275a8d9c976bd31a", [528]],
-         ["0332c407cc4e0a948e4f3977ae8175bd79153a7ee556ca576d64650a94853cca", [371]],
+         ["5caaa176cef03832216f1a76f462191d5d5091eb326286267e7aac0d061d7813", [436]],
+         ["67d810eef92b4ed7e54fd2fd1614898c6a173349df0e1bf4b13be9ec055d5a6c", [472]],
+         ["73942eabc38ceef12ebf51533a4e2c35e77583b19f76ab3d3346c2708216823b", [469]],
+         ["8790e53eb36277ed5e4f65695e7e274d2d03f04609dbc42476167e65eb45924b", [480]],
+         ["8e5d4113262c617df8690dae9af29600de2082f26137ad2a01c413cfbe55f650", [473]],
+         ["f5be835c3e9520813416eb5520ef28cfa7aa43b94c1cb948978d293733ff6173", [499]],
+         ["f931a873b5210917180406803826dbe9e4e8ce953422097a80e1430b42bd925a", [483]],
          ["24a37f649a265537730db4c75bb7878550561494e6c64fc1c2c69263c5e9bbd0", [360]],
          ["6ce01ec2a81622e1c6c148838eab1dc17973204cb0bbae4f9ab2dabd8eef6f61", [359]],
          ["e4b189e3b30099bbc3f15868515f81f894a92114ba7593cd5295d8ad22d7fe4d", [355]],
@@ -21956,6 +21971,12 @@
          ["ab982eeff095497ab29fe70d70e439d678a1166026c58ce769dbd7f51b5479b3", [10]]
        ]}
     ],
+    "sdk/gallium/libdrm.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9e62f4b2f32535d4d6545e227e749adec706d6877188ca0505089869de8a4e07", [27]]
+       ]}
+    ],
     "sdk/gallium/platform/cxx_runtime.cpp": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
@@ -21987,6 +22008,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["0e0931f68dcd6f5e4e124cfdcd1c3efc636eedfa46094a7ef1fae1ffb00b3831", [4]]
+       ]}
+    ],
+    "sdk/gallium/platform/pe_aligned.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["aa31b1e360a1ce8008c5868fc5db2494d38ba8f6a30373d2d5baf1feab25b280", [26]]
        ]}
     ],
     "sdk/gallium/platform/pe_runtime.c": [
@@ -22385,6 +22412,33 @@
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["3790a96efc64889dd34f061649ee829a78ec70d23d9ef89a34ec84e70154aeb7", [8]],
          ["b294cb599c4e5a4da07868f7a71984cec1e249fa06b7bb64ef17f0db67cede34", [5]]
+       ]}
+    ],
+    "sdk/mesa/drivers/i915/i915.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4554beacbe80608d72f97d53932b5a685cb83e305542e96a99894f97ca3359cc", [27]],
+         ["6711c2de5ab3f38a0150d3c0b4739445571cc7f19d40159d773d2b7c3a7f5326", [107]],
+         ["98c02cc3814785a230069fea2915e7b208961c0109d04277a880a599f5b25c1c", [109]],
+         ["d0221efb5343501214e6c0a9cf57b653fc0c04dc9a1d33c13695a5fa666cac72", [110]],
+         ["85de60bd6cfd81dc045c5b4b397003b659aed5313307817aab0d5d7fbe8718b7", [249]],
+         ["f3947e709177c708678c7d92d87cc0700512c90227fa5bf316dfb90253fec35b", [352]]
+       ]}
+    ],
+    "sdk/mesa/drivers/i915/wire.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["cf4572e4d368d96aadd1d8e67ad44207f2bc3c296959623740b38d74c2109fcd", [12]],
+         ["98616bd4f6543eff7aece97909e3af0846f26ca65f2dd2ad8e59400e490eafee", [16]],
+         ["8432bfaf62dedc0087a4ef733d317054b248980252c095df0c293502323a6e64", [18]]
+       ]}
+    ],
+    "sdk/mesa/drivers/i915/wire.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a22a5cb518dc2835a730cf4f065691f2b2c41d403983b69cf4224aeea7ef6eb9", [7]],
+         ["60f9e124715adbbec8ec192efe1dd22509327f331eeb9080f0556f3326c6bbbd", [41]],
+         ["2b21617cec1d9fdb5810faff09804a56c4b7e367fa2507655490d9c17508151b", [34]]
        ]}
     ],
     "sdk/mesa/drivers/mach64/mach64.c": [
@@ -24182,6 +24236,10 @@
     "sdk/win32/ddraw/device.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["fa147bd2ace40ae423f2122315539013f8c67ef4571d0dea5c87d1c92bc49893", [667]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["6933097ba0c23247c7fbd4ce6578483eccf085b03fcc81bc5b6ddd12849a1c60", [8]],
          ["c05fddb385c122d20e146a07759ad94ddb5a79d6b177786251b12c36d0ee9a11", [9]],
          ["d7bd12673220ab033644a7cdad73dc43f4d0d0f2bb2860aa3683e5738da1d8a8", [112]]
@@ -24995,6 +25053,16 @@
        ]}
     ],
     "sdk/win32/opengl32/mesa.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["af80afc35790dde701a4a157d79aea6a189b365820c2471de93827078cda67cf", [235]],
+         ["e477ddc07c9b279cb342390173a9df527aabaec694d6291ebb1a6b99939d365a", [342]],
+         ["837a8038fee2cf380b45eab7d7ddea5d3cdcf8dca5d20ac4b44dfe82700b97ed", [383]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["8c4f270e2b276a9ef90355356e391e885f74e59a1296c0bc162c91f93065e452", [346]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["3dffc41d88b5f7519508290ce6e8b67a1a08598ffaac4e2d8f3f3bc7d85b4155", [156]]
@@ -27321,6 +27389,10 @@
     "src/kernel/core/display_present.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["6c2ab260389c4417e66c8ce21e8840b58726905f25c39d352d7e338b41a864f9", [1013]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["1a3abfcd8f83de720cda531ea731381d7862f8061ecb9218cc53c9893a888b92", [451]],
          ["2a40fe6a244bd0c248cd832ce6d5c6d74226d6708381c2354e91dc27e7df2387", [17]],
          ["3566f752cbf1db1ad4687b91501f7c60b09c348ee38629bae33b1802aa992732", [23]],
@@ -28342,8 +28414,7 @@
     "src/kernel/drivers/video/cirrus/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["3e8861445c715abf881d14c45b95502400d87c39cfe707b55d77d33ba53085cf", [29]],
-         ["6904111f4ba90ada4aa7fd81e2db87675b282fee9146dc92fa38ac4e1edd2f87", [170]]
+         ["897fe1de48efc556c4e6e9b2122d6c291731425af6926e0c7585b17ca2b5baeb", [57]]
        ]}
     ],
     "src/kernel/drivers/video/i740/driver.c": [
@@ -28412,17 +28483,34 @@
          ["fc052a568c70ddb782c0a836d8a52342ba5fbcf0fddd852f67b91b0ac366890a", [338]]
        ]}
     ],
-    "src/kernel/drivers/video/intel2d/intel3d.h": [
+    "src/kernel/drivers/video/intel2d/i915/selftest.c": [
       {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["3a68b762208fbcde5649b7c72039de297a55d89bee3219f4fcdba4f35ddf250b", [1]]
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["bea42929928cc5cb6580d811ff2f737310d588c68783ffc503a43618abf72441", [14]]
        ]}
     ],
-    "src/kernel/drivers/video/intel2d/intel3d_owner.c": [
+    "src/kernel/drivers/video/intel2d/i915/verifier.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [8]],
-         ["944bb3ae332736b4b2edfd0bc608faf59fe9ee403746684c5cfbfabaac5cf80b", [58]]
+         ["cfe6a3a12c4fa257f7c995d7899cf1ccca77b7b3e2e87f1327c0100f4d091f07", [4]],
+         ["2215e90d7c21b63e633cbccd9e21ce206d548b23217021037bad6a4ccbf57291", [62]],
+         ["1a909d115639c21a921bb3c4fd1755b01f2a1fee192d024c9c035ecb45c54e0c", [5]],
+         ["916c57c8acab90cee0c2ba67b19e5e122395344033013ec378dcda90a4f13039", [24]],
+         ["fe81a1909524d7f6b2f40228a2467a759bf938234d8256a8ad9572f3f08cc4d4", [35]],
+         ["a35b064c6aa9b3d59ea42f284b2efa379b08df5971b78724eaff075408cf9163", [37]],
+         ["f34e0bad4d2053d7dc1a47f0cc2a641ebc9cab1c692ff3fafc1cbd7cdf46cc9d", [248]],
+         ["cf3674b77c1a66f3dc5de6eca13c021bd8f283dabd8277359b8f81046821b9e0", [277]],
+         ["43e47b7554ae53d2cba9e7bac332c36d4fafd91961dcfc9982cb6b52c0fc0d3f", [424, 743]],
+         ["9f6f4f4f24e081262344e56722d02f836698246db37f61b393badaad5d531d6d", [483]],
+         ["45ac5394dead9e3456a93d67ce54cb92aede8b67480e3128d8dfe3b1dfebb526", [496]],
+         ["1575c62f881f7a2dddbbde22e87c0a83ba54cb801926e8e2082653cc4e972053", [823]],
+         ["d003a0e5eab9a462172b509a5690529422a3c0346bf13f442622cb5099a763a0", [824]],
+         ["c44f2d36f30e105ae1a34042cf552df50d8add4033b434e90e1daeba2f7b895e", [830]],
+         ["d958acdd78e3e059a771af62069a3e9895b8da3e6ec4f30cf79da005a01f4289", [259]],
+         ["45c734a294dec2066f671f57b5cdb0de2b366ae3fe5a7ab1b7ff1fec959230d0", [426]],
+         ["cb61b40476ec7ff2a6768cd0f0fdaf7d032e257a883f1247ea3ab04d73d2f1e3", [428]],
+         ["238e8fd48886dea55dc11fd7f1969de6bdc619ce6fcba519c1f08cbc53ccdb3f", [430]],
+         ["58fe9ee1a2ce5b5abf62a7ba4082edbfd795762ff538b7dd4cbf51fb4353070e", [1119, 1128]]
        ]}
     ],
     "src/kernel/drivers/video/linuxdrm/adapter.c": [
@@ -28774,7 +28862,8 @@
     "src/kernel/drivers/video/rage128/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["250165352ee7884cdbc7f4c8b8ffe2dfbd01115d81ed0815235b44da8768fd26", [64]]
+         ["250165352ee7884cdbc7f4c8b8ffe2dfbd01115d81ed0815235b44da8768fd26", [64]],
+         ["c15a20fa3b3056b0c4de9a824f3f0f4c864b143e48900ac02e1f583594c85332", [448]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/engine.c": [
@@ -28885,12 +28974,6 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["315dd8234c27a4c4cfb4afa000b8e9ec0ee599292c411035cb304bc2c27f63c3", [11]]
-       ]}
-    ],
-    "src/kernel/drivers/video/riva128/README.md": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
-         ["c0eb4d72899b5ca0bc1feb2227cedda3b0b51762fed7adf5586178c24e86177b", [34]]
        ]}
     ],
     "src/kernel/drivers/video/riva128/driver.c": [
@@ -29369,14 +29452,7 @@
     "src/kernel/drivers/video/trident/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["67259033c0a1526c67999e2e6dab754218eb45a177ddffe031639b99d877f6a8", [276]],
-         ["cfb9e64536609e6e04412a18dd2b2a84dc3b197be796e69fd50ae2625e6daf1d", [43]]
-       ]}
-    ],
-    "src/kernel/drivers/video/trident/engine.c": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["b37d153599966377620f7de9afed6aeb83b50d1935e9d0d76855e7cc3b113f34", [160]]
+         ["3f3fed187feaf25b6d629247d1b6fb8c94f376b250861fb964741ccafc9cd821", [212]]
        ]}
     ],
     "src/kernel/drivers/video/unichrome/driver.c": [
@@ -31215,6 +31291,10 @@
        ]}
     ],
     "src/kernel/include/ciuki/abi.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["e573069e70f0f3e90f11ad4f8e22d733559d5c49adf713ddc25aa9f7c27d25bc", [6515]]
+       ]},
       {"action": "move", "folders": ["DRIVERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["5fb9bbe172e12a8fdfa34f4cbb7412c84c8095308980ac21ed2eb22666279960", [3254]]
@@ -36252,6 +36332,20 @@
          ["fd30b772990d45408f08307bdabe2b0318b435d4cde37333a2560ed52423f5a8", [10]]
        ]}
     ],
+    "src/kernel/drivers/video/matrox/ddx.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["5cef643bdb49898500bb4c2c5ffc57d8a5078ee014b82b4cb50a838ecc69f57c", [86]],
+         ["784a5f2bb2285b097912709aaf41573aece1d84b021adef0bc195b360ab93348", [182]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/crtc.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c8c36e8fdf688c5c40196e44881c5c238fde195b5fe6ece878f573b03142edc7", [28]],
+         ["9425895a263a61a2e4dd4dfe6b854a093ea94caf607bc13390b1e8000967749c", [325]]
+       ]}
+    ],
     "src/probes/dos/area_lfn.asm": [
       {"action": "view", "folders": ["SYSTEM"],
        "reason": "Read-only DOS fixture uses the guest D: binding of the existing native System compatibility view; never a new physical or installed write path.", "hits": [
@@ -36491,6 +36585,26 @@
          ["4716e79f1e885b329f7ce7145a9bc05d2540be5a98a325741bc63a7c087b6cd2", [74]]
        ]}
     ],
+    "src/kernel/drivers/video/intel2d/i915/glue.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["0235b59a893504ef034924c3e30de696d8c37f1f05bd4c396e8a4dd8d079a7d1", [135]],
+         ["be41667e756b14eeb5dc8d1720c60c5fcf51adc3758e08c59d3be56e144ca029", [176]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915/include/ciuki_i915_overlay.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["89d61ebab884c5d4d36cc92e67a21ca5214145d2ffbe1aa431155eecbc50e4cd", [371]],
+         ["e26dd8a16a4c1f62742b312a0b46d4f21dc4dfbdeef5ac41a3bd6e34713d7d6f", [600]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915/port.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["d983d756f03b4be6f5c0f661778e418d5643b1a7c2faaf42033472b593512854", [35]]
+       ]}
+    ],
     "src/kernel/core/kmod_platform.c": [
       {"action": "reference", "folders": ["MODULES", "ROLLBACK"],
        "reason": "fx-kmod KM16: read-only search of a module's previous generation in the update rollback set (UPDATE_ROLLBACK_DIR plus the folder's compatibility path from the folder table); the file is taken only when its size and SHA-256 equal the running kernel's record.", "hits": [
@@ -36518,6 +36632,251 @@
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["522e02a4b9e15adb8e36e0a4bad30e5806e85d62d2e4abdc866bd36baaf1a291", [38]]
+       ]}
+    ],
+    "scripts/win32/voodoo.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["824fcf6a35af8d8e35d9b14018941cb49534756a812c84948645b73a87309328", [19]],
+         ["d2435c45e72f77632e81390accbf79b83b02a87643dc0ba5ebb166b06c356f06", [196]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["b74f23123b49a10197846089073c71bd936fe82063123019a208e7ae065f07b2", [64]]
+       ]},
+      {"action": "move", "folders": ["LICENSES"],
+       "reason": "Integrated-base system payload backing; native builder conversion remains an explicit L4 gate.", "hits": [
+         ["8aa0ac0f6c01c8e07199eba892298224756e50bd25033f23d3efb51fb2538016", [66]],
+         ["8b6f89a33a2aeb62151e9c5d0d2ffb4436aed08361b1835a82e9084f3372ecb3", [67]],
+         ["934ca38cf7f2052fb20f73923881de175bb4f958e6ae450ae24faa7b0287752d", [68]],
+         ["c6c3509cd2873cccc946f7219f335142d5f244f45b4cd4a94c6659a2568cccda", [69]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/output pathname, not an installed namespace operation.", "hits": [
+         ["8c36670e56a04e081b9a3e30366d629caf1b948fc53b2ae3bdec9a7986c285cd", [93]]
+       ]}
+    ],
+    "src/kernel/core/mtrr.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["afe7dc59b09c03c4c7c58b4c5b46971a58fa389c427df49cc98c77d22f914315", [513]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/driver.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["b923b0b75827a9ecb6a5857b4c9498921c567e2c351afd6eb29f0ee24337a951", [22]],
+         ["1efec382bf84dbf62eba72175270399c87916cebc977d7473d302d9222dfbb36", [36]],
+         ["2cfdcfe0c588978fdee83f991d03449e91630f04f18e862dbf5da853e67266e3", [203]],
+         ["a066c7da5e1d2c1c414c69c6ee07c3282982ccc32a4884aaec504b3cf3a942b3", [277]],
+         ["bb264f9858b4292c058207fe319fcc93420bf11eb28c5476db6cd61659ab9d14", [279]],
+         ["85efd4038014847ffc8923822d5228f2afd5b4b9950743f7430507d2c34f2800", [314]],
+         ["852c55bbbcc88f875dbbed124a3bc53397935a547c10f551bc4465ad8b9b54ad", [316]],
+         ["2e462ab011fdbdc1d43113cf7afc26c1d4bd4b131fa119a5698b754e348fdf0b", [331]],
+         ["60f39412476a86295d9b9fea9ca8af6d60487ff770b23ac9e70523cb8e09b3f7", [342]],
+         ["2a37f636939a1bb3bc6d49db245292b7f6ebaf5955393f35a1abeb12dea0109e", [344]],
+         ["0344ba7cf3e908725938b8f061b25f4f19e1ee1ffda1ac578f4638f69b540134", [346]],
+         ["0f43c8b6779273fcf559e78b3f58046e14a8ef55f35343a0cd64e02e2fb3ea0e", [347]],
+         ["41b1d47204baa2ccb4b03fb381a6109febf632b0b262ed3f73d919da1fbd3a04", [350]],
+         ["a974dd529fc82745fc758a8a4f9aa6846720524408e87a3a0ce2dbb7e32ada63", [359]],
+         ["9ed86ad7b7f9fded5fd554344c2ab68284c6a781af20e47da7cfe69c26056f08", [360]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_hw.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0576588fc3f9cf3f66df2663db5a6859a03989cc727f064735c75799ffd5d368", [102]],
+         ["129cc838c33a91dfbad91df8dfd52da9fe55b45b2eb33b1ca22dbdde77e82ea3", [998]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_hw.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d9fb8b00b9bac53f5118b2d70e129e273a3a205baef5313666f13dd3bd87d36f", [7]],
+         ["5dc55e955d90afdfaae534688efa0842d016dfe18c49679f78ccd10ec1677881", [81]],
+         ["cd76ff2f27476b840a9beb1c7bb790555479246faa2a7e22a4edcd3d1cd8a02a", [120]],
+         ["29c3e934e521749031e9a82a83db4bc0ffa8e26481fe789f208e9d63982258c0", [130]],
+         ["f7fc6f260723e143e1c892492f4914c0394d37e3c0c961322af91367021cd576", [134]],
+         ["00649a983f237c6fa2ec16c79733670e9738c2bb9de0100e424ba41102de4343", [144]],
+         ["19a2c6c6d102e45c21f252f5a921648a33363589bda29bc9c6695865c3ff4aa6", [165]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9ade071c044507769cc7d907ddb05f872301d96799aedb33c6379b100ac549f8", [8]],
+         ["1a1d4878230ff7846959ec3b2c957904205072acdc80c76d3850c43fb52d75b2", [264]],
+         ["8cef1d16e6da88ad6e728d8a88ceb98678072617398921893b1e53d9792afe29", [301]],
+         ["1b6fb78045baca2ed0b080ac400e738cc71b6942b6e8eab2d702e370e60853e5", [373]],
+         ["fca7b5849b5c9fd86deee633017428145520274c5b448fa694b16ca23a6266aa", [405]],
+         ["bb264f9858b4292c058207fe319fcc93420bf11eb28c5476db6cd61659ab9d14", [408]],
+         ["959c8be938385dd7b3436d881e76da4c0e5e03008526de6e140300aea8455a23", [429]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["e39fb47ecbc38454d4bb19c7ff6e525e5643f8d7e9ace016b4d2cb72d6d53706", [8]],
+         ["b632eda0d49a0d85a22f7c432c8ba1be9fcc6023df5bbce98fdb6baa1565103b", [11]],
+         ["c4715e8a857aa8628b6d8e91f82b7559305cfbd73fdcf05bf1dbcc0070aa5c8f", [23]],
+         ["a963e4b6f08ca98f2da94e6681795e087b22f3cd4fa3bd22d0c555daf1bce0f8", [70]],
+         ["1ae956e9fa0282013a74c481c68aa493470089a7cb6274980772273f8f69f141", [103]],
+         ["3a04fb57a6840e1c3c684afc272aac9cb10d9f77f06e747a92a80c81544b70aa", [108]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_regs.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c909a972e49bde07a4fb7db9f06404fcda33e2ccc0496aa1b4e301aa1005e686", [35]],
+         ["c4a8f1d267b0f148fc2c4e8bef5340b88b1b13a932576e19f26c60d2de02ada6", [316]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_verify.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f3ba8527425c37abfd77c4d6548e4057f75269eb11681e82d4b0ea3d93818435", [39]],
+         ["c17671ffebb7349ee3c1d33e185a013a09344360bea4b06fcd9a08fc7f7ee467", [55]],
+         ["4d585fae4f22ad13cb67cc9d714fd1d204a1864b943c9daadb3ab5ca4d576bfb", [58]],
+         ["8645b13d5755a612a032aaaf61ff196c2f50463b7771ae58d616561a32ff69b8", [96]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_verify.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["6f1acad5cd307a1be7b58a4e7674f0a00e0d9dd1f7a6729ac3513920f6018782", [13]],
+         ["3a75b149879205346f116bba91bd427b9742eec70e2e87b5436080d7842f761f", [19]],
+         ["95b4080aad4177584b3b17333faf778769b7325a53f520b9322a5fba4e2a3b9b", [21]],
+         ["3149e60b1b4130b3f90a5d6b33fe6bbc1faaf1cc24a041293d18e83d6d1d9897", [26]],
+         ["ec389515f64ab2fbe2c1913331836fe0923abfc86fc0897bfe090ed38163c265", [31]],
+         ["56f364f253d0cc6cab2bc34ede16141b4c7b63f2a9ac314f3883a61da06c5cb9", [63]]
+       ]}
+    ],
+    "src/kernel/drivers/video/voodoo/voodoo_wire.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c4afea483efee304643cf46f677707006b5c18d420c992135b1474ff6f2c229b", [11]],
+         ["0d35f5c23aaf88da82d969bc4229ea417d4c493dffa11f4914ecba25e21c4ce8", [22]]
+       ]}
+    ],
+    "apps/control/voodoo_page.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["715ed9e8559d720b9f01495ddd6834a73267f2b55bfd8559f7a17a64643308d7", [5]]
+       ]}
+    ],
+    "sdk/voodoo/glide/PATCHES.md": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["a546c143cd9105456b94dc322c19674735f131db828b6bc99e072d5e3bbf7cce", [31]],
+         ["9383560c93bfb8564016c582a146b5cc1819b235fb4973a1b1a2f522dbc73147", [33]],
+         ["1d8b746212a6b1f01a28a2e01d05d554c282f0ada2aa8445d54bac3d352b133d", [55]],
+         ["ae5bbba449736b51556d3f61384daa3ec0859408b2c923d00660b73686f06ac5", [106]]
+       ]}
+    ],
+    "sdk/voodoo/glide/ciuki_glide_seam.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["46e0d1ea3ac91f6f2b7cc93e40cf9626aec44acf322c0e60fd83d4c4a6016b56", [37]],
+         ["53fa7f0c35fe6fd93e96815d5ebe17db8190fd68b12a4456e293de6ed7e82ac4", [50]]
+       ]}
+    ],
+    "sdk/voodoo/glide/dll.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["847ceac3dc9cc4cdb1e3b725997a685a73cca5973bfd43cbd54c18239279c1a7", [170]]
+       ]}
+    ],
+    "sdk/voodoo/glide/dll.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["c6135d0171a3764db0367f8deafe6eb7e023202510cfcf2d09c387ab6de68ec1", [7]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f7c31f4eb44c9a510776b7cea64d58f2ace53d8985491b566b22aba3ee56acc0", [88]]
+       ]}
+    ],
+    "sdk/voodoo/glide/glue.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["551a7f4d470b2da5aacc0352b3e4eaf0eeda909b60f2be56d20ca99e2dd152c4", [14]],
+         ["c01e875b5c79a7b8d04111a35fb9aa2ae2998c00f2ad57df01b453b33a70d9ac", [21]],
+         ["287ec49de19b79aedb68f5b5abf519c0b0b842c141a4250391f34a341c954a04", [114]],
+         ["d08bc895afff8ddffed38d1f47bcd107524b767f8a69ef72c3e855d2f7590a3d", [117]]
+       ]}
+    ],
+    "sdk/voodoo/glide/glue.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c40523eb5b62d367e7ab0d1735db5d7921b4101eafa81c65542fe239cbd206a7", [8]],
+         ["2e0a47186d064b8f60717ed780b2ee427f28d896f78956d3d4dd817a9368dee5", [11]],
+         ["c109c94da269fd5f424746e29a9a77905a8fd86c587e9f7698e3f1ff4124eb1b", [18]],
+         ["39598238e597343fe378d3280e8cf914b0f2a7f3166a25f0f7f5a38825bec956", [22]],
+         ["be57f0ab68c95234f0c58475ad303b88821d4495ef339cd8baaecf347ba3acb6", [41]],
+         ["641f0083d7b142c53d5450b778e7025564b4c1513174ff2b1c030bcfceb7fe68", [62]],
+         ["b4f9c5a8b50360d2b21c04ce393d188fb700449addfb278be86a77b272e8a654", [111]],
+         ["348a59015e4c68f447a9043cca49c9580665beca82471c6c935b80f1788033eb", [116]]
+       ]}
+    ],
+    "sdk/voodoo/glide/init_cvg.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9b2325e0b28c3a364c49ba3771e66731f941433316dba49cfdc729497c0ccd22", [45]],
+         ["b9a51e91d12bdab9de34f98b96fbfd17f3a1b5141df3293e655f30d8968c1d32", [189]]
+       ]}
+    ],
+    "sdk/voodoo/glide/patches/0004-cvg-lfb-window.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["2cdc2980d9237cc31f4bb32df20fe54973eb41ca4b15464fc2b5defad09f831c", [6]]
+       ]}
+    ],
+    "sdk/voodoo/glide/patches/0008-g2-cvg-lfb-window.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["f07ba86d4c522dc42bb2ca88fd7eb468440ffabe2add7797b6df47df1b295f32", [5]]
+       ]}
+    ],
+    "sdk/voodoo/glide/recipe.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4c287a501cd2392bbe649034cdfbf0cf9dd07897b837604faa15670cc316a640", [186]]
+       ]}
+    ],
+    "sdk/voodoo/glide/transport.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f6bbefcad53b6767809c7a55a48bf40d16bd5c3aeee115fc8ac7e3441df82fb5", [29]],
+         ["49c5667a5a2a6aa969e0f97d3bc452c3ac2e4666997262e2acf3fcd4dcf3063a", [38]]
+       ]}
+    ],
+    "sdk/voodoo/glide/window.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4c35bd17cda8b4f51cb25d0b87ba7c103bc3c58779a4c3723115ad3a3a975d8c", [9]],
+         ["d7ee9193f2da8bc0c2aa6c3607f0b6d1c77e8b4d58da8a0e9c2d3e8f2ab77eb3", [33]]
+       ]}
+    ],
+    "sdk/voodoo/mesa/build.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/output pathname, not an installed namespace operation.", "hits": [
+         ["3775339b3e776c6d9e34e4216faba79d7396abaa2bf4a876cd60cb43f513f8ae", [28]],
+         ["6ae31da3f53f87e49659a707d698dcb728fc5b13ee446c19866069683bb7f201", [46]],
+         ["432e98ab4657d8d697a625092aa7e41b9c277dc03cac50d9c27c0a02d20a7df9", [144]],
+         ["be2938312a612eb0741c0bfa9f6f409fd2df56ee95f4d19410e94c175f21ac41", [232]],
+         ["d4aca1b55e6262c2cad7aada8737f5ca08ae3ebda95004a1bc46d826340bff42", [320]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0274e20a60bd8f20c195e2fa642fe2cd59d87ecf4800b36947cd2a92c07bdfa2", [41]]
+       ]}
+    ],
+    "sdk/voodoo/mesa/frontend.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["db9b3d211a00f3dcb27e6c4fe90cd09bec2e1acc6badded12f2199860b9a9a3f", [98]],
+         ["c1cf57ed252cf5f0fa71188ed4ffcecd2756adccc73658a3396b4213b7fd9564", [101]],
+         ["84216ff2034c2965e44d1472338f4cd407a0e1a46f9c17a5e14c5ee60cf33ad0", [256]]
        ]}
     ]
   }

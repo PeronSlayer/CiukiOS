@@ -90,8 +90,21 @@ msgid "Program, module, symbol and shortcut names are kept, installed or portabl
 msgstr "Restano i nomi di programmi, moduli, simboli e collegamenti, anche portabili."
 
 #: apps/hwreport/collect_ui.c
-msgid "Nothing is sent anywhere: choose where to save the file, then send it yourself."
-msgstr "Nulla viene inviato: scegliere dove salvare il file, poi inviarlo di persona."
+msgid "Nothing is sent automatically. Save the ZIP, then upload it yourself."
+msgstr "Nulla viene inviato automaticamente. Salvare lo ZIP, poi caricarlo di persona."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Open %s; the report page is linked there."
+msgstr "Aprire %s e seguire il link alla pagina delle segnalazioni."
+
+#: apps/hwreport/collect_ui.c
+msgid "Upload the ZIP by hand through the form, with a description of the problem."
+msgstr "Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema."
+
+#: apps/hwreport/collect_ui.c
+msgid "You can use another computer with Internet access."
+msgstr "Si può usare un altro computer con accesso a Internet."
 
 #: apps/hwreport/collect_ui.c
 msgid "not present"
@@ -183,8 +196,8 @@ msgstr "Salvato %s (%s). Non è stato possibile raccogliere %u parti: vedere l'e
 
 #: apps/hwreport/collect_ui.c
 #, c-format
-msgid "Saved %s (%s). Send this file to the CiukiOS team."
-msgstr "Salvato %s (%s). Inviare questo file al gruppo di CiukiOS."
+msgid "Saved %s (%s)."
+msgstr "Salvato %s (%s)."
 
 #: apps/hwreport/collect_ui.c
 #, c-format

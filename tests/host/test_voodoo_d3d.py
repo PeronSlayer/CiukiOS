@@ -95,14 +95,23 @@ class VoodooD3D(unittest.TestCase):
         for needle in ('gl_board_query', 'gl_caps_context_board', 'gl_board_context', 'gl_caps_format_board',
                        'CIUKI_VOODOO_DEVICE_GUID', 'DDENUM_NONDISPLAYDEVICES', 'WINED3D_CIUKI_NO_BOARD'):
             self.assertIn(needle, text, needle)
-        # The board's DirectDraw GUID: the same bytes in the authored
-        # DirectDraw and in Wine's.
+        # The board's DirectDraw GUIDs: the same bytes in the authored
+        # DirectDraw and in Wine's; round 4: the ones the 3dfx kit INFs
+        # register (Voodoo Graphics 3.01.00 voodoo.inf, Voodoo2 3.02.02
+        # voodoo2.inf, HKLM\hardware\DirectDrawDrivers), and their strings.
         def numbers(block):
-            return [int(n, 0) for n in re.findall(r'0x[0-9a-fA-F]+u?'.replace('u?', ''), block)]
-        wine = re.search(r'CIUKI_VOODOO_DEVICE_GUID =\n\+\s*(\{.*?\}\});', text, re.S).group(1)
-        authored = re.search(r'const DDGUID dd_voodoo_guid = (\{.*?\}\});',
-                             (ROOT / 'sdk/win32/ddraw/device.c').read_text(), re.S).group(1)
+            return [int(n, 0) for n in re.findall(r'0x[0-9a-fA-F]+', block)]
+        wine = re.search(r'CIUKI_VOODOO_DEVICE_GUID\[2\] = (\{\{.*?\}\}\});', text, re.S).group(1)
+        device = (ROOT / 'sdk/win32/ddraw/device.c').read_text()
+        authored = re.search(r'const DDGUID dd_voodoo_guids\[2\] = (\{.*?\}\}\});', device, re.S).group(1)
         self.assertEqual(numbers(wine), numbers(authored))
+        inf = [0x3a0cfd01, 0x9320, 0x11cf, 0xac, 0xa1, 0x00, 0xa0, 0x24, 0x13, 0xc2, 0xe2,
+               0x472bea00, 0x40df, 0x11d1, 0xa9, 0xdf, 0x00, 0x60, 0x97, 0xc2, 0xed, 0xb2]
+        self.assertEqual(numbers(authored), inf)
+        for strings in (device, text):
+            self.assertIn('"3dfx DirectX Driver" : "Voodoo2 DirectX 7 Driver"', strings)
+            self.assertIn('"mm3dfx" : "3dfxV2"', strings)
+        self.assertNotIn('3D Accelerator"', text)
         # Every private opengl32 entry the patch asks for exists (W32API
         # w32_gl_* is exported as gl_*, scripts/win32/opengl32.py).
         sources = ''.join(f.read_text() for f in (ROOT / 'sdk/win32/opengl32').glob('*.c'))

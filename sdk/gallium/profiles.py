@@ -134,7 +134,7 @@ EXCLUDED_UNITS = {
 }
 # CiukiOS platform units added to the module (glue, -Werror).
 PLATFORM_UNITS = {'ciuki-i686': ['platform/posix_ext.c', 'platform/dl.c', 'platform/cxx_runtime.cpp'],
-                  'pe': ['platform/pe_runtime.c', 'platform/pe_pthread.c', 'platform/pe_files.c', 'platform/pe_math.c',
+                  'pe': ['platform/pe_runtime.c', 'platform/pe_aligned.c', 'platform/pe_pthread.c', 'platform/pe_files.c', 'platform/pe_math.c',
                          'platform/pe_libc.c',
                          'platform/dl.c', 'platform/cxx_runtime.cpp']}
 # PE glue units that include ciuki/abi.h (the kernel wire: sdk/mesa/device.h)
@@ -161,10 +161,17 @@ OMITTED_LIBRARIES = {'libmesa_sse41'}
 # libdrm_nouveau and the video stub it shares with r300) and the nv30 glue;
 # round 8: the nv30 module itself (ciukigl-nv30.dll, MODULE_FAMILIES below,
 # docs/design/f7-family-nvidia-nv30.md 20.5).
+# fx-i915 round 6: the gen3 family (CG_FAMILY_I915): Mesa's driver_i915
+# (libi915 + libi915drm, src/gallium/meson.build) and libdrm 2.4.110
+# libdrm_intel (build.py LINK_ORDER/LIBDRM_INTEL), its glue i915.c; listed so
+# every other profile module leaves them out (families.c
+# CG_MODULE_FAMILY_I915 lists softpipe + i915 for its own module).
 FAMILY_LIBRARIES = {'svga': ('libsvga', 'libsvgadrm'),
                     'r300': ('libr300', 'libradeonwinsys', 'libgalliumvl_stub'),
+                    'i915': ('libi915', 'libi915drm', 'libdrm_intel'),
                     'nv30': ('libnouveau', 'libnouveauwinsys', 'libdrm_nouveau', 'libgalliumvl_stub')}
-FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c'), 'r300': ('r300.c',), 'nv30': ('nouveau/nv30_family.c',)}
+FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c'), 'r300': ('r300.c',), 'i915': ('i915.c',),
+               'nv30': ('nouveau/nv30_family.c',)}
 # Glue a family's profile module adds (never the host module, which carries
 # every upstream unit). fx-nv30 round 8: nouveau/nv30_module.c answers the
 # winsys' NV50+ screen entry points (FAMILY_EXCLUDED_UNITS below).
@@ -213,7 +220,11 @@ def _nv30_excluded():
 
 
 FAMILY_EXCLUDED_UNITS = {'nv30': _nv30_excluded()}
-MODULE_FAMILIES = ('softpipe', 'svga', 'nv30')
+# fx-i915 round 7: the gen3 family's module, ciukigl-i915.dll (opengl32's
+# gl_module_dll for GL_MODULE_FAMILY_I915): softpipe + Mesa's driver_i915 +
+# libdrm 2.4.110 libdrm_intel compiled for the profile (build.py
+# profile_libdrm_commands), its glue i915.c.
+MODULE_FAMILIES = ('softpipe', 'svga', 'i915', 'nv30')
 
 
 def module_name(family):

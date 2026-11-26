@@ -202,22 +202,30 @@ static void keep_found(struct voodoo_owner *o)
     o->detected = true;
     o->detect_error = 0;
 }
+/* Round 4 (point 8): Glide's hwInitP. The board is initialised from the
+ * first bring-up until a fault or a power-down; voodoo_exit leaves mapped
+ * set with the fault, so both are tested. */
+static bool initialised(const struct voodoo_owner *o) { return o->board.mapped && !o->board.fault; }
+/* sst1InitMapBoard's defaults + sst1InitRegisters (with
+ * sst1InitFillDeviceInfo): voodoo_board_init; a failure has already given
+ * the monitor back (voodoo_exit). */
+static int bring_up(struct voodoo_owner *o)
+{
+    o->stats.bringups++;
+    return voodoo_board_init(&o->board, &o->io, o->device, o->revision);
+}
 int voodoo_owner_detect(struct voodoo_owner *o)
 {
-    if (!o || o->state == VOODOO_ABSENT) return -ENODEV_;
+    if (!o || o->state == VOODOO_ABSENT || o->off) return -ENODEV_;
     if (o->detected) return 0;
     if (o->detect_error) return o->detect_error;
     if (o->state != VOODOO_IDLE) return -EBUSY_;
     o->stats.detects++;
-    /* voodoo_board_init is sst1InitMapBoard's defaults + sst1InitRegisters
-     * (with sst1InitFillDeviceInfo); a failure has already given the
-     * monitor back (voodoo_exit). */
-    int e = voodoo_board_init(&o->board, &o->io, o->device, o->revision);
+    int e = initialised(o) ? 0 : bring_up(o);
     if (e) { o->detect_error = e; return e; }
+    /* Round 4: kept initialised (grGlideInit leaves hwInitP set). */
     keep_found(o);
-    e = voodoo_board_shutdown(&o->board);
-    if (e) { o->detected = false; o->detect_error = e; }     /* the next OPEN brings it up again */
-    return e;
+    return 0;
 }
 
 int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_voodoo_open *a,
@@ -225,16 +233,25 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
 {
     if (!o || !a || !session || (a->flags & ~CM_VOODOO_OPEN_FULLSCREEN)) return -EINVAL_;
     if (o->state == VOODOO_SESSION || o->state == VOODOO_LOST) { o->stats.refused_opens++; return -EBUSY_; }
-    if (o->state != VOODOO_IDLE) return -ENODEV_;
-    int e = voodoo_board_init(&o->board, &o->io, o->device, o->revision);
+    if (o->state != VOODOO_IDLE || o->off) return -ENODEV_;
+    /* Round 4 (point 8): grSstWinOpen (cvg gsst.c:480-549) brings the
+     * board up only when it is not initialised (the first session, or the
+     * first after a fault or a power-down); otherwise it goes straight to
+     * the video buffers. The monitor sense is taken again at the session's
+     * first switch, as every grSstWinOpen's sst1InitVideoBuffers does. */
+    bool fresh = !initialised(o);
+    int e = fresh ? bring_up(o) : 0;
+    if (!e) o->board.monitor = -1;
     if (!e) e = voodoo_video_open(&o->board, a->width, a->height, a->refresh, a->ncol, a->naux);
     /* Round 2 point 7: no texel of an earlier session survives an OPEN. */
     if (!e) e = voodoo_clear_texture_memory(&o->board);
     if (!e && o->board.chip == VOODOO_CVG) e = voodoo_cmdfifo_enable(&o->board);
-    /* The OPEN's own sst1InitRegisters detected the board again. */
-    if (o->board.mapped && !o->board.fault && o->board.fbi_mem_mb) keep_found(o);
+    /* A bring-up by this OPEN (sst1InitRegisters) detected the board again. */
+    if (fresh && initialised(o) && o->board.fbi_mem_mb) keep_found(o);
     if (e) {
-        if (o->board.mapped && !o->board.fault) voodoo_board_shutdown(&o->board);
+        /* A refused mode leaves the board initialised (grSstWinOpen's
+         * BAILOUT keeps hwInitP); a fault has given the monitor back. */
+        if (initialised(o)) voodoo_session_end(&o->board);
         else if (o->board.mapped || o->board.fault) voodoo_exit(&o->board, o->board.reason);
         o->stats.refused_opens++;
         return e;
@@ -352,14 +369,37 @@ int voodoo_owner_close(struct voodoo_owner *o, uint32_t session)
     if (!o || (o->state != VOODOO_SESSION && o->state != VOODOO_LOST) || o->session != session) return -EINVAL_;
     give_monitor_back(o);
     if (o->board.fault) voodoo_exit(&o->board, o->board.reason);
-    else {
-        if (o->board.cmdfifo) ring_idle(o);
-        voodoo_video_close(&o->board);
-        voodoo_board_shutdown(&o->board);
+    else if (o->board.mapped) {
+        /* grSstWinClose's idle and command transport disable (cvg
+         * gsst.c:1669-1684) through the kernel's ring first; the board then
+         * stays initialised (round 4 point 8, voodoo_session_end). */
+        if (o->board.cmdfifo && ring_idle(o)) voodoo_exit(&o->board, "close_timeout");
+        else voodoo_session_end(&o->board);
     }
     o->state = VOODOO_IDLE; o->session = 0; o->ring_at = 0;
     o->stats.closes++;
     return 0;
+}
+
+int voodoo_owner_power_down(struct voodoo_owner *o, bool final)
+{
+    if (!o || o->state == VOODOO_ABSENT || o->off) return 0;
+    const char *why = final ? "shutdown" : "standby";
+    if (o->state == VOODOO_SESSION) voodoo_owner_revoke(o, why, true);
+    else give_monitor_back(o);
+    int e = 0;
+    if (initialised(o)) {
+        if (o->board.cmdfifo && ring_idle(o)) voodoo_exit(&o->board, "shutdown_timeout");
+        else {
+            o->stats.shutdowns++;
+            e = voodoo_board_shutdown(&o->board);       /* mapped = false: the next OPEN brings it up */
+        }
+    } else if (o->board.fault) voodoo_exit(&o->board, o->board.reason);
+    if (o->board.fault) e = o->board.fault;
+    o->board.mapped = false;
+    o->ring_at = 0; o->fifo_free = 0;
+    if (final) o->off = true;
+    return e;
 }
 
 int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned command, void *data, uint32_t bytes)

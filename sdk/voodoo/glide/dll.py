@@ -20,6 +20,13 @@ four per-chip builds and a front DLL per API under the name games load:
                                              same stack size returning 0
                                              without a board)
 
+fx-voodoo12 round 4: the per-chip DLLs also carry the CiukiOS window copy
+(window.c, window.h) for a session without the pass-through relay: the
+exports grSstWinOpen, grBufferSwap and grSstWinClose are module-definition
+aliases (`_grBufferSwap@4=_cg_window_grBufferSwap@4`) of wrappers that call
+Glide's own function and the window hooks (WRAPPED); the window is drawn with
+user32/gdi32 (dll.c).
+
 Calling convention and names as 3dfx's own Windows DLLs: Glide built with
 FX_CALL __stdcall (platform_dll.h) and exported under the decorated names
 MSVC's `link -dll` gives the Makefile.win32 builds (_grGlideInit@0,
@@ -28,8 +35,8 @@ declare FX_ENTRY that the build defines. Toolchain: the PE profile of
 sdk/mesa/build.py (compile_flags(pe=True): the i686-pc-windows-msvc target
 over the Wine CRT headers, as recipe.py's PE compile and the h5 Glide units
 take it); lld-link with import libraries of msvcrt.dll (only names it
-exports: sdk/mesa/compat-pe/msvcrt-exports.json), kernel32.dll and
-advapi32.dll.
+exports: sdk/mesa/compat-pe/msvcrt-exports.json), kernel32.dll,
+advapi32.dll, and (round 4, the per-chip DLLs) user32.dll and gdi32.dll.
 
   dll.py --out DIR      -> the six DLLs in DIR
 """
@@ -49,6 +56,14 @@ BUILDS = {'sst1': 'glide3x-voodoo1', 'cvg': 'glide3x-voodoo2', 'g2-sst1': 'glide
 FRONTS = {'glide3x': ('sst1', 'cvg'), 'glide2x': ('g2-sst1', 'g2-cvg')}
 KERNEL32 = ['VirtualAlloc@16', 'VirtualFree@12', 'LoadLibraryA@4', 'GetProcAddress@8', 'FreeLibrary@4']
 ADVAPI32 = ['RegOpenKeyExA@20', 'RegQueryValueExA@24', 'RegCloseKey@4']
+# fx-voodoo12 round 4: the window copy's window system (dll.c, window.h).
+USER32 = ['GetActiveWindow@0', 'GetForegroundWindow@0', 'IsWindow@4', 'IsWindowVisible@4', 'IsIconic@4',
+          'GetClientRect@8', 'GetDC@4', 'ReleaseDC@8']
+GDI32 = ['SetStretchBltMode@8', 'StretchDIBits@52']
+# API name -> the window.c wrapper exported under it (per API: the stack
+# size of the decorated name is the API's own).
+WRAPPED = {'grSstWinOpen': 'cg_window_grSstWinOpen', 'grBufferSwap': 'cg_window_grBufferSwap',
+           'grSstWinClose': 'cg_window_grSstWinClose'}
 BASE = {'glide3x': '0x10000000', 'glide2x': '0x10100000', 'sst1': '0x10200000', 'cvg': '0x10400000',
         'g2-sst1': '0x10600000', 'g2-cvg': '0x10800000'}
 
@@ -94,12 +109,17 @@ def compile_chip(out, chip):
     folder = Path(out) / ('obj-' + chip)
     folder.mkdir(parents=True, exist_ok=True)
     objects = []
-    for src in recipe.sources(ROOT, chip) + [HERE / 'dll.c', HERE / 'pe_crt.c']:
+    for src in recipe.sources(ROOT, chip) + [HERE / 'dll.c', HERE / 'pe_crt.c', HERE / 'window.c']:
         obj = folder / (src.relative_to(ROOT).as_posix().replace('/', '_') + '.o')
         extra = [] if src.parent == HERE else ['-Wno-error']
-        sflags = unit_flags(chip, src) if src.name not in ('dll.c', 'pe_crt.c') else \
+        sflags = unit_flags(chip, src) if src.name not in ('dll.c', 'pe_crt.c', 'window.c') else \
             ['-include', str(HERE / 'platform_dll.h'), *recipe.includes(ROOT, chip), *recipe.defines(chip),
              '-Wall', '-Wextra', '-Werror']
+        if src.name == 'window.c':
+            # window.c includes glide.h, whose Glide2x copies keep an old-style
+            # declaration under FX_CALL __stdcall (glide2x/*/glide/src/glide.h:
+            # `grResetTriStats();`): upstream's header, unchanged.
+            sflags = sflags + ['-Wno-missing-prototype-for-cc']
         _run([cc, *flags, *extra, *sflags, '-c', str(src), '-o', str(obj)], env=env)
         objects.append(obj)
     return objects
@@ -146,27 +166,57 @@ def _imports(folder, objects):
     wanted = _undefined(objects)
     k32 = sorted(n for n in wanted if n in KERNEL32)
     adv = sorted(n for n in wanted if n in ADVAPI32)
+    usr = sorted(n for n in wanted if n in USER32)
+    gdi = sorted(n for n in wanted if n in GDI32)
     crt = sorted(n for n in wanted if n in allowed)
-    unknown = sorted(n for n in wanted if n not in KERNEL32 and n not in ADVAPI32 and n not in allowed)
+    system = set(KERNEL32) | set(ADVAPI32) | set(USER32) | set(GDI32)
+    unknown = sorted(n for n in wanted if n not in system and n not in allowed)
     if unknown:
-        raise RuntimeError('undefined names outside msvcrt/kernel32/advapi32: ' + ', '.join(unknown))
+        raise RuntimeError('undefined names outside msvcrt/kernel32/advapi32/user32/gdi32: ' + ', '.join(unknown))
     libs = [_import(folder, 'msvcrt', crt)] if crt else []
     if k32:
         libs.append(_import(folder, 'kernel32', KERNEL32))
     if adv:
         libs.append(_import(folder, 'advapi32', ADVAPI32))
+    if usr:
+        libs.append(_import(folder, 'user32', USER32))
+    if gdi:
+        libs.append(_import(folder, 'gdi32', GDI32))
     return libs
 
 
-def _link(folder, name, objects, exports, entry, base):
+def _link(folder, name, objects, exports, entry, base, aliases=None):
+    """aliases: exported name -> the internal symbol it resolves to (a
+    module-definition `export=internal` entry; round 4 WRAPPED). The linker
+    map (<name>.map) is written beside the image for the host test."""
     folder = Path(folder)
+    aliases = aliases or {}
     definition = folder / (name + '.exports.def')
-    definition.write_text('LIBRARY ' + name + '.dll\nEXPORTS\n' + ''.join(' %s\n' % e for e in exports))
+    definition.write_text('LIBRARY ' + name + '.dll\nEXPORTS\n' +
+                          ''.join(' %s\n' % (e + '=' + aliases[e] if e in aliases else e) for e in exports))
     image = folder / (name + '.dll')
     _run(['lld-link', '/machine:x86', '/dll', '/entry:' + entry, '/nodefaultlib', '/safeseh:no', '/timestamp:0',
           '/incremental:no', '/opt:ref', '/base:' + base, '/subsystem:windows,4.0', '/osversion:4.0',
+          '/map:' + str(folder / (name + '.map')),
           '/def:' + str(definition), '/out:' + str(image), *map(str, objects), *map(str, _imports(folder, objects))])
     return image
+
+
+def wrapped_aliases(objects, exports):
+    """{exported decorated name: the window.c wrapper's decorated name} for
+    every WRAPPED API function the build exports; the wrapper must have the
+    same stack size."""
+    defined = _defined(objects)
+    out = {}
+    for name, wrapper in WRAPPED.items():
+        hits = [e for e in exports if re.fullmatch(r'_%s@\d+' % re.escape(name), e)]
+        if not hits:
+            continue
+        target = '_%s@%s' % (wrapper, hits[0].rsplit('@', 1)[1])
+        if target not in defined:
+            raise RuntimeError('window wrapper %s missing for %s' % (target, hits[0]))
+        out[hits[0]] = target
+    return out
 
 
 def chip_exports(objects, chip):
@@ -184,7 +234,8 @@ def chip_exports(objects, chip):
 def link_chip(out, chip):
     objects = compile_chip(out, chip)
     exports = chip_exports(objects, chip)
-    image = _link(out, BUILDS[chip], objects, sorted(exports), 'CgGlideDllMain@12', BASE[chip])
+    aliases = wrapped_aliases(objects, exports)
+    image = _link(out, BUILDS[chip], objects, sorted(exports), 'CgGlideDllMain@12', BASE[chip], aliases)
     return image, exports
 
 

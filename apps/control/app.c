@@ -33,7 +33,7 @@ enum {
     C_DETAILS = 130, C_FIRMWARE = 131, D_FIRMWARE = 199, D_PROPERTIES = 200, D_INFO, C_SCHEME, C_UI_VOL, C_UI_VOL_V, C_SOUND_BROWSE, C_SOUND_NONE, C_SCHEME_SAVE, C_SCHEME_DELETE, D_SOUND_BROWSE, D_SCHEME_SAVE, C_MM_VOLUME, C_MM_RECORDER, C_MM_MUSIC, C_MM_CD, C_MM_PLAYBACK, C_MM_CAPTURE, C_MM_MIDI, C_MM_GAIN, C_MM_ADVANCED, D_MM_ADVANCED, D_MM_CODECS, C_MM_HARDWARE, C_RGB_R=4000, C_RGB_G, C_RGB_B
 };
 enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
-       C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL, C_POINTER_SCHEME_L=1526 };
+       C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL, C_POINTER_SCHEME_L=1526, C_MOUSE_ACCEL };
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
@@ -271,7 +271,9 @@ static void changed(struct cp_app *a)
     if(a->page==CP_DATETIME) { text(a,C_STATUS,_("Choose Apply to save, or Cancel to discard changes.")); dt_sync(a); return; }
     static struct ciuki_settings now;
     if (load_for_save(a,&now)) return; /* never merge against a failed/partial read */
-    if (a->page==CP_MOUSE) { now.mouse_speed=a->cfg.mouse_speed; now.mouse_spi_speed=a->cfg.mouse_spi_speed; now.double_click_ms=a->cfg.double_click_ms;
+    if (a->page==CP_MOUSE) { now.mouse_speed=a->cfg.mouse_speed; now.mouse_spi_speed=a->cfg.mouse_spi_speed;
+        now.mouse_threshold1=a->cfg.mouse_threshold1; now.mouse_threshold2=a->cfg.mouse_threshold2;
+        now.mouse_acceleration=a->cfg.mouse_acceleration; now.double_click_ms=a->cfg.double_click_ms;
         now.touchpad_tapping=a->cfg.touchpad_tapping; now.touchpad_scrolling=a->cfg.touchpad_scrolling;
         now.mouse_swap=a->cfg.mouse_swap; now.mouse_trails=a->cfg.mouse_trails;
         now.wheel_lines=a->cfg.wheel_lines; now.pointer_scheme=a->cfg.pointer_scheme;
@@ -836,8 +838,9 @@ static void sync(struct cp_app *a)
         w->disabled=strcmp(a->cfg.wallpaper,"none") && a->cfg.wallpaper_mode!=CFG_WALL_CENTER;
     }
     char s[64];
-    if ((w = du_get(u, C_SPEED))) w->value = a->cfg.mouse_speed - CFG_MOUSE_MIN;
-    snprintf(s, sizeof(s), _("%d of %d%s"), a->cfg.mouse_speed, CFG_MOUSE_MAX, a->cfg.mouse_speed == CFG_MOUSE_NORMAL ? _(" (normal)") : ""); text(a, C_SPEED_V, s);
+    if ((w = du_get(u, C_SPEED))) w->value = a->cfg.mouse_spi_speed - 1;
+    snprintf(s, sizeof(s), _("%d of %d%s"), a->cfg.mouse_spi_speed, 20, a->cfg.mouse_spi_speed == 10 ? _(" (normal)") : ""); text(a, C_SPEED_V, s);
+    if ((w=du_get(u,C_MOUSE_ACCEL))) du_combo_set(w,a->mouse_accel_items,3,a->cfg.mouse_acceleration);
     if ((w = du_get(u, C_DBL))) w->value = (a->cfg.double_click_ms - 200) / 100;
     snprintf(s, sizeof(s), "%d ms", a->cfg.double_click_ms); text(a, C_DBL_V, s);
     if (a->page==CP_MOUSE || a->page==CP_KEYBOARD) {
@@ -2227,7 +2230,9 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         static uint64_t last; uint64_t now=a->ui->now;
         text(a,C_DOUBLE_TEST,last && now>=last && now-last<=(uint64_t)a->cfg.double_click_ms*1000000 ? _("Double click detected") : _("Click again to test")); last=now;
     } break;
-    case C_SPEED: if (e->type == DU_EV_CHANGE) { a->cfg.mouse_speed = CFG_MOUSE_MIN + e->index; a->cfg.mouse_spi_speed=a->cfg.mouse_speed*2; save = 1; } break;
+    case C_MOUSE_ACCEL:
+        if(e->type==DU_EV_CHANGE && e->index>=0 && e->index<=2) {a->cfg.mouse_acceleration=e->index;save=1;} break;
+    case C_SPEED: if (e->type == DU_EV_CHANGE) { if(e->index<0 || e->index>=20) break; a->cfg.mouse_spi_speed=1+e->index; a->cfg.mouse_speed=(a->cfg.mouse_spi_speed+1)/2; save = 1; } break;
     case C_DBL: if (e->type == DU_EV_CHANGE) { a->cfg.double_click_ms = 200 + e->index * 100; save = 1; } break;
     case C_KEY: if(e->type==DU_EV_SELECT && e->index>=0 && e->index<a->key_count) {
         a->key_selected=a->key_ids[e->index];a->layout_choice=a->key_selected;
@@ -3211,8 +3216,13 @@ static void build(struct cp_app *a)
         add(a,DU_LABEL,4391,24,342,500,14,a->cfg.pointer_file[a->pointer_role][0] ? a->cfg.pointer_file[a->pointer_role] : _("Default cursor from this scheme."));
     } else {
     /* Mouse */
+    const char *const accel_names[]={_("None"),_("Low"),_("High")};
+    for(unsigned k=0;k<3;k++) {memset(&a->mouse_accel_items[k],0,sizeof(a->mouse_accel_items[k]));a->mouse_accel_items[k].text[0]=accel_names[k];}
+    add(a,DU_LABEL,1528,24,344,200,17,_("Pointer &acceleration:"));
+    w=add(a,DU_COMBO,C_MOUSE_ACCEL,240,338,260,24,"");
+    du_combo_set(w,a->mouse_accel_items,3,a->cfg.mouse_acceleration);
     add(a, DU_LABEL, C_SPEED_L, 24, 44, 200, 14, C_("dialog:control mouse", "Pointer &speed:"));
-    slider(a, C_SPEED, 24, 62, 300, CFG_MOUSE_MAX - CFG_MOUSE_MIN, 1);
+    slider(a, C_SPEED, 24, 62, 300, 19, 1);
     add(a, DU_LABEL, C_SPEED_V, 336, 60, 140, 17, "");
     add(a, DU_LABEL, C_SLOW, 24, 94, 60, 14, _("Slow"));
     add(a, DU_LABEL, C_FAST, 294, 94, 40, 14, _("Fast"));

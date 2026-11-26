@@ -9,9 +9,14 @@
  *     No register or configuration access at boot (round 2 point 8: the
  *     full bring-up runs at the first session, as Glide's grSstWinOpen).
  *     Round 3: the first CM_VOODOO_QUERY runs Glide's detection path
- *     (grGlideInit: sst1InitRegisters with sst1InitFillDeviceInfo, then
- *     sst1InitShutdown; voodoo_owner_detect) and later QUERYs answer from
- *     its kept result.
+ *     (grGlideInit: sst1InitRegisters with sst1InitFillDeviceInfo;
+ *     voodoo_owner_detect) and later QUERYs answer from its kept result.
+ *     Round 4 (point 8): the board stays initialised from that first
+ *     bring-up (QUERY or OPEN) until the system shuts down, as Glide keeps
+ *     it from grGlideInit to grGlideShutdown; a session close ends only
+ *     the session (voodoo_session_end), the terminal power sequence runs
+ *     sst1InitShutdown (voodoo_power_down), and standby shuts it down too
+ *     because the board loses its state (the next OPEN brings it up).
  *   - The claim: BAR0's 16 MiB in the resource registry, mapped as Glide's
  *     sst1InitCaching splits it (cvg sst1init.c:1136-1215): the register
  *     range uncached; the command FIFO window, the LFB and texture space
@@ -28,7 +33,7 @@
  *   - Clients: CIUKI_DRM_VOODOO_TOKEN render3d calls (abi.h) in the calling
  *     thread, one session per board, owned by the opening process.
  *   - Hooks: process exit ends the owner's session (relay back to VGA,
- *     sst1InitShutdown); the desktop presenter grants the relay (no other
+ *     the session's end; round 4); the desktop presenter grants the relay (no other
  *     program's full-screen lease, no DOS full screen) and revokes it on a
  *     mode change, a lease change and the secure attention sequence. */
 #include <ciuki/kernel.h>
@@ -262,7 +267,7 @@ void voodoo_boot(void)
     const struct voodoo_display display = {0, display_acquire, display_release};
     if (voodoo_owner_claim(&owner, &io, board.device, board.revision, &display)) return;
     present = true;
-    klog("[voodoo] board pci=121a:%04x rev=%u at=%02x:%02x.%u bar0=%08x cache=%s others=%u detect=first-query bringup=first-session",
+    klog("[voodoo] board pci=121a:%04x rev=%u at=%02x:%02x.%u bar0=%08x cache=%s others=%u detect=first-query bringup=first-session kept=until-shutdown",
          board.device, board.revision, board.bus, board.dev, board.fn, phys,
          wc_applied == VMM_CACHE_WC ? "uc+wc" : mtrr_wc > 0 ? (board.device == 0x0002u ? "uc+mtrr-wc8" : "uc+mtrr-wc16")
                                              : "uc", others);
@@ -376,8 +381,9 @@ void voodoo_process_exit(struct process *p)
 {
     if (!present || !p) return;
     kmutex_lock(&lock);
-    /* Exit or crash: the relay goes back to the VGA first, then the board
-     * is shut down (sst1InitShutdown) or, faulted, only made safe. */
+    /* Exit or crash: the relay goes back to the VGA first, then the
+     * session ends (round 4: the board stays initialised) or, faulted, the
+     * board is only made safe. */
     if ((owner.state == VOODOO_SESSION || owner.state == VOODOO_LOST) && owner.session == p->pid) {
         int e = voodoo_owner_close(&owner, p->pid);
         klog("[voodoo] close pid=%u reason=exit result=%d", p->pid, e);
@@ -395,5 +401,30 @@ void voodoo_display_event(uint32_t pid, const char *reason)
         return;
     }
     apply_revoke(reason);
+    relay_unlock();
+}
+
+/* fx-voodoo12 round 4 (point 8): voodoo_binding.h. Called by the terminal
+ * power sequence (final, after the DOS display owner returned) and before
+ * standby. The lock is taken with a deadline: every board request is
+ * bounded (VOODOO_WAIT_US), so a request in progress ends first; past the
+ * deadline the relay is still given back without the lock (the
+ * presenter's own revocation path), and the shutdown is skipped. */
+#define POWER_LOCK_MS 2000u
+extern void power_shutdown_stage(const char *) __attribute__((weak));     /* core/power.c */
+void voodoo_power_down(bool final)
+{
+    if (!present) return;
+    if (final && power_shutdown_stage) power_shutdown_stage("voodoo");
+    if (!kmutex_lock_until(&lock, deadline_after_ms(POWER_LOCK_MS))) {
+        __atomic_store_n(&pending_reason, final ? "shutdown" : "standby", __ATOMIC_RELEASE);
+        klog("[voodoo] power %s result=busy", final ? "shutdown" : "standby");
+        return;
+    }
+    uint32_t pid = owner.session;
+    uint64_t shutdowns = owner.stats.shutdowns;
+    int e = voodoo_owner_power_down(&owner, final);
+    klog("[voodoo] power %s pid=%u shutdown=%u result=%d", final ? "shutdown" : "standby", pid,
+         (unsigned)(owner.stats.shutdowns - shutdowns), e);
     relay_unlock();
 }

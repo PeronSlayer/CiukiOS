@@ -350,3 +350,90 @@ Host evidence, 2026-11-26 (`build/codex/voodoo12-r3-d3d.md` section 3):
 
 Not covered: the page on the desktop of an image (no image built in this lane); the effect of the Direct3D key's
 values (CiukiOS's Direct3D path reads the Glide key, see the D3D section).
+
+## Round 4 (2026-11-26)
+
+Host evidence only (no board, no QEMU model, no image built). Merged head: `wt/voodoo12` + `wt/beta-img53L`
+(`d22902d89`, merged without commit). Suites ran one at a time under `flock build/host/voodoo12.lock nice -n 19`; the
+final runs were 10:01-10:15 CET.
+
+### Kernel: the board kept initialised (item 8)
+
+- `voodoo_test.c` scenario `kept` (both chips): one bring-up for three fullscreen sessions (no second NAND/NOR
+  measurement on Voodoo2, no second initvg VCLK disable on Voodoo Graphics); texture memory zero at every OPEN; the
+  monitor sensed again per session; after each close the command FIFO is off, the video output off and blanked, DRAM
+  refresh on, initEnable not 0. Standby during a fullscreen session: monitor back first, session LOST, one
+  `sst1InitShutdown` (refresh off, initEnable 0), later calls touch nothing, QUERY answers from the kept detection, the
+  next OPEN brings the board up again. Terminal shutdown: one more shutdown, OPEN then refused with -ENODEV without a
+  board access, a second power-down does nothing; a never-used board is not touched.
+- Scenarios `relay`, `fault`, `query` updated: the detection leaves the board initialised; a fault re-initialises; a
+  refused mode (1024x768 on 4 MiB) keeps the board initialised.
+- `voodoo_binding_test.c`: boot line `kept=until-shutdown`; no second bring-up between QUERY and OPEN; process exit
+  keeps the board initialised; `voodoo_power_down(false)` logs `[voodoo] power standby pid=0 shutdown=1 result=0` with
+  no stage record; a busy lock past the deadline logs `result=busy` and the holder gives the relay back;
+  `voodoo_power_down(true)` records stage `voodoo` and `shutdown=1`; OPEN afterwards -19.
+- `test_voodoo.py test_binding_hooks`: the weak hook in `core/power_quiesce.c`, called after the DOS display owner and
+  the display stop in the terminal sequence, before the network in the forced path, before the network suspend in
+  standby; `voodoo_owner_close` no longer calls `voodoo_board_shutdown`.
+- `power_sleep_test.c` and `power_runtime_test.c` (they compile `power_quiesce.c` without the driver): PASS, stage
+  lists unchanged; `test_shutdown_layout.py`: OK.
+
+### Glide window copy, Display page settings for OpenGL, exact colours (items 3, 4, 7)
+
+- Glide (`voodoo_glide_window_test.c`, `test_voodoo_glide.py test_6_window_copy`): scenarios `refused`, `revoke` and
+  `deactivate` on the four builds (Glide3x/Glide2x sst1/cvg); each copy compared pixel for pixel with the front buffer;
+  the wrappers' export RVAs equal the map addresses of `cg_window_*`.
+- OpenGL (`voodoo_mesa_registry_test.c`, `test_voodoo_mesa.py test_8_registry`, real Mesa 6.2.1 + Glide + kernel owner
+  + model): Voodoo2 with the page's Glide-key values opens at 75 Hz with the gamma table of `gamma.c` per channel and no
+  vSync; defaults 60 Hz, 1.3, vSync; Glide key before the Voodoo2 key, environment before both; no reader gives the
+  round-3 behaviour; Voodoo Graphics never calls the reader (upstream sst1 has none).
+- Colours (`voodoo_model.h` pixel pipeline): kernel triangle_cvg (colour1 `0xf800`, packet-3 float Gouraud plane with a
+  hand pixel, Y-origin flip about row 479) and triangle_sst1 (float flat `0xffe0`, fixed-point Gouraud hand pixel
+  (304,210) = `0x4285`, ftriangleCMD flip); Glide sst1/cvg (Gouraud plane, lower-left origin, 8x8 texture texel by
+  texel); Mesa fxMesa both chips (flat `0x07e0`, dithered smooth plane with GL (500,150) = screen (500,329) =
+  `0x8286`, quadrant texture in screen orientation, windowed copy top-down). Mutating the model (Y flip, sub-pixel
+  adjust, dither switch) makes the kernel triangle scenarios fail.
+
+### Direct3D strings (item 5)
+
+- `voodoo_d3d_ddraw_test.c`: the enumeration reports `{472BEA00-40DF-11D1-A9DF-006097C2EDB2}`, "Voodoo2 DirectX 7
+  Driver", "3dfxV2" for a Voodoo2 and `{3A0CFD01-9320-11cf-ACA1-00A02413C2E2}`, "3dfx DirectX Driver", "mm3dfx" for a
+  Voodoo Graphics (A/W, Ex flags 0/4/5); the present board's GUID reaches Wine's DirectDraw, the other chip's GUID is
+  refused with `DDERR_INVALIDDIRECTDRAWGUID` before Wine; one board QUERY per creation.
+- `test_voodoo_d3d.py test_3_patch`: the GUID bytes of the authored DirectDraw, the Wine patch and the kit INFs are
+  equal; the strings are in both; no "3D Accelerator" string is left in the patch.
+- Wine 9 lane: two builds (106 s each) with identical PEs, `--record`, `--cached` adopts them; `config/wine9-d3d.json`:
+  patch `20f38829f4c81b7384bdf672fcb59db443aaebc622745f4d33311bfea4f38eb1`, ddraw.dll `cd4c66dc...1ccd`, wined3d.dll
+  `5819f64b...8ea5`, d3d8/d3d9 unchanged.
+
+### Image payload (inclusion)
+
+- `test_voodoo_image.py`: the recipe builds the eight DLLs from the repository; imports within the allowed sets and every
+  imported name present in CiukiOS's Win32 layer (sdk/win32 sources, ntdll forwarders, Wine 10.0 msvcrt exports); a
+  second build in another folder gives identical bytes; a rebuild in the same folder is accepted from the cache;
+  `stage()` names the eight `/WINDOWS/SYSTEM/` paths and refuses a changed DLL; `apps/build_apps.py` and
+  `scripts/build_image.py` call the recipe; the names are the ones opengl32 and the front DLLs load; the release
+  inventory, the CD source tree and the credits (document and About data) carry Mesa 6.2.1.
+- Sizes: modules 2 122 752 / 2 132 480 bytes; per-chip Glide 235 008-274 432; fronts 13 824 / 10 752.
+
+### Results
+
+| # | Command | Exit | Result |
+| --- | --- | --- | --- |
+| 1 | `python3 -B tests/host/test_voodoo.py` | 0 | 6 tests OK (scenarios incl. `kept`, binding incl. power hook, hooks, clocks, vendored bytes) |
+| 2 | `python3 -B tests/host/test_voodoo_glide.py` | 0 | 8 tests OK (incl. window copy) |
+| 3 | `python3 -B tests/host/test_voodoo_mesa.py` | 0 | 8 tests OK (incl. exact colours, registry, PE under Wine) |
+| 4 | `python3 -B tests/host/test_voodoo_page.py` | 0 | 2 tests OK |
+| 5 | `python3 -B tests/host/test_voodoo_d3d.py` | 0 | 3 tests OK; patch pinned |
+| 6 | `python3 -B tests/host/test_voodoo_image.py` | 0 | 6 tests OK |
+| 7 | `python3 -B tests/host/test_mesa_wgl.py` | 0 | Savage WGL suite PASS |
+| 8 | `python3 -B -m unittest tests.host.win32.ddraw.test_ddraw` | 0 | 34 tests OK |
+| 9 | `clang ... tests/host/mtrr_test.c` (merged file) | 0 | 13540 checks PASS |
+| 10 | `power_sleep_test.c`, `power_runtime_test.c` (host_kernel_tests.sh flags); `test_shutdown_layout.py` | 0, 0, 0 | PASS; OK |
+| 11 | kernel CFLAGS of `scripts/build_kernel.py` on `voodoo_{hw,owner,verify}.c`, `driver.c`, `core/power_quiesce.c`, `core/mtrr.c` | 0 ×6 | freestanding i686, `-Werror -Wframe-larger-than=4096` |
+| 12 | `scripts/native_layout_inventory.py --check-classes` | 1 | no unclassified or stale hit of this lane; 117 unclassified and 42 stale of other lanes (pre-existing on the merged head) |
+| 13 | `tests/host/test_credits.py`; `tests/host/test_release_beta.py` | 1; 1 | the same failures as the merged index versions (Cirrus/nv/xddx rows and unclassified imports of other lanes); none from this lane |
+| 14 | `scripts/hwledger.py generate --check`; `tests/host/test_hwledger.py` | 1; 1 | the same errors and 9 failures with the merged index `hwledger.py` (cirrus, intel2d gen3, trident IDs in no family); `config/hardware-support.json` not regenerated |
+| 15 | `tests.host.win32.d3d9.test_recipe`, `test_integration` | 1 | 1 failure recorded in round 3 (`wine_d3d` string absent from `build_image.py` at HEAD) |
+
+Not run: the whole `scripts/test/host_kernel_tests.sh`; QEMU; an image build; any board.

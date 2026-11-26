@@ -305,8 +305,9 @@ class MetaRecords(unittest.TestCase):
         return struct.pack("<IIII16s48s96sI3I", f["kind"], f["index"], f["class_id"], f["bar"], f["id"], f["name"],
                            b"".join(x.ljust(32, b"\0") for x in f["files"]), f["mask"], *f["reserved"])
 
-    def device(self, provider=0, vendor=0x1234, kind=2):
-        return struct.pack("<IIHHHH6B2x42I", kind, provider, vendor, 1, 0xFFFF, 0xFFFF, 3, 255, 0, 0, 0, 0, *([0] * 42))
+    def device(self, provider=0, vendor=0x1234, kind=2, fb=0, reserved8=0):
+        return struct.pack("<IIHHHH8B42I", kind, provider, vendor, 1, 0xFFFF, 0xFFFF, 3, 255, 0, 0, 0, 0, fb, reserved8,
+                           *([0] * 42))
 
     def companion(self, provider=0, f0=1, f1=3):
         return struct.pack("<IIHHHHBB2x43I", 4, provider, 0x1234, 1, 0x1234, 2, f0, f1, *([0] * 43))
@@ -347,6 +348,19 @@ class MetaRecords(unittest.TestCase):
         self.rejected(self.provider()[:100], text="multiple")
         self.rejected(self.provider(), d, self.companion(), cls=2, text="class")
         self.rejected(self.provider(class_id=2, mask=1), d, cls=2, text="display fields")
+
+    def test_a_display_pci_record_may_name_its_framebuffer_bar(self):
+        """fx-xddxinteg round 4: CKM_FB_BAR(n) = n + 1 in the record's first reserved byte (kmod.h)."""
+        m = self.parse(self.provider(), self.device(fb=2), self.device(fb=0))
+        self.assertEqual([d["framebuffer_bar"] for d in m.devices], [2, 0])
+        self.rejected(self.provider(), self.device(fb=7), text="framebuffer_bar")
+        self.rejected(self.provider(), self.device(kind=3, fb=1), text="display PCI field")
+        self.rejected(self.provider(class_id=2), self.device(fb=1), cls=2, text="display PCI field")
+        self.rejected(self.provider(), self.device(reserved8=1), text="reserved")
+        mod = FakeBuild.make("BAR.CKM")
+        mod.meta.devices[0]["framebuffer_bar"] = 2
+        dev = B.parse_manifest(B.pack_manifest([mod], EV, LV))["devices"][0]
+        self.assertEqual((dev[2], dev[3], dev[12]), (0x1234, 1, 2))
 
     def test_two_providers_one_id(self):
         with self.assertRaises(B.ModuleError):
@@ -790,6 +804,7 @@ class FolderAndUpdateAgent(unittest.TestCase):
         self.assertIn("/system/modules/", (ROOT / "config/cd-components.json").read_text())
 
     def test_update_agent_applies_ckm_at_restart(self):
+        OUT.mkdir(parents=True, exist_ok=True)     # fx-xddxinteg round 4: also when this test runs first on a clean tree
         c = OUT / "upd.c"
         c.write_text('#include <stdio.h>\n#include <ciuki/update.h>\nint main(void) {\n'
                      '  int ok = update_restart_path("/System/Modules/CIRRUS.CKM") && update_restart_path("/CiukiOS/System/Modules/cirrus.ckm")\n'
@@ -805,10 +820,13 @@ class KernelBuildWiring(unittest.TestCase):
     def test_modules_are_not_linked_into_the_kernel(self):
         self.assertEqual([m["name"] for m in BK["MODULES"]], ["CIRRUS.CKM"])
         self.assertEqual(BK["MODULES"][0]["class"], "display")
-        self.assertEqual(set(BK["MODULE_SOURCES"]), {"drivers/video/cirrus/engine.c", "drivers/video/cirrus/driver.c",
+        # fx-xddxinteg round 4 (KM1): the X.Org Cirrus DDX, its port recipe and glue, inside the module.
+        self.assertEqual(set(BK["MODULE_SOURCES"]), {"drivers/video/cirrus/driver.c", "drivers/video/cirrus/ddx.c",
                                                      "drivers/video/cirrus/module.c"})
+        self.assertEqual(set(BK["MODULE_RECIPES"]), {"drivers/video/cirrus/build.py"})
         text = (ROOT / "scripts/build_kernel.py").read_text()
         self.assertIn("if rel in MODULE_SOURCES:", text)
+        self.assertIn("if recipe_path in MODULE_RECIPES:", text)
         self.assertIn('"--no-undefined"', text)
         self.assertLess(text.index("build_modules(OUT, OBJ"), text.index("run([\"nasm\", \"-f\", \"bin\", str(SRC / \"probes\" / \"payload.asm\")"))
         self.assertIn("check_vmm_manifest(elf, kmod[\"manifest\"], OUT)", text)
@@ -828,8 +846,15 @@ class KernelBuildWiring(unittest.TestCase):
                   "kmod-generated/kmod_exports.c", "kmod-generated/kmod_schemas.c", "kmod-generated/kmod_versions.h",
                   "kmod-generated/kmod_manifest.c"):
             self.assertTrue((out / f).is_file(), f)
-        self.assertEqual(len(res["modules"][0].imports), 39)
-        self.assertEqual((res["modules"][0].ro_pages, res["modules"][0].rw_pages), (3, 1))
+        # fx-xddxinteg round 4: the DDX module (its import set: test_kmod_exports.py RealTree).
+        self.assertEqual(len(res["modules"][0].imports), 53)
+        self.assertIn("bootinfo_get", res["modules"][0].imports)   # round 5: the accessor, not g_boot
+        self.assertNotIn("g_boot", res["modules"][0].imports)
+        # Round 5: the port links the shared server objects, collected to what
+        # Cirrus reaches (xddx/build.py link_ports): 45 RO pages (round 4: 62).
+        self.assertEqual((res["modules"][0].ro_pages, res["modules"][0].rw_pages), (45, 2))
+        man = B.parse_manifest((out / "modules/manifest.bin").read_bytes())
+        self.assertEqual([(d[3], d[12]) for d in man["devices"]], CIRRUS_DEVICES)
         self.assertEqual(B.parse_manifest((out / "modules/manifest.bin").read_bytes())["modules"][0]["name"], "CIRRUS.CKM")
 
     @staticmethod
@@ -841,10 +866,16 @@ class KernelBuildWiring(unittest.TestCase):
         fixture.write_text(CIRRUS_MODULE_FIXTURE)
         rel = Path("../../") / fixture.relative_to(ROOT)
         spec = [{"name": "CIRRUS.CKM", "class": "display",
-                 "sources": ["drivers/video/cirrus/engine.c", "drivers/video/cirrus/driver.c", rel.as_posix()]}]
+                 "sources": ["drivers/video/cirrus/driver.c", "drivers/video/cirrus/ddx.c", rel.as_posix()],
+                 "recipes": ["drivers/video/cirrus/build.py"]}]
         return BK["build_modules"](out, out / "obj", {"id": "t", "hex": "00000000", "version": "0.0.0", "full": "0.0.0",
                                                          "epoch": 0, "number": 0, "dirty": 1}, modules=spec)
 
+
+# The DDX driver's matches[] in order with each record's framebuffer BAR byte
+# (CKM_FB_BAR(1) = 2 for the Laguna GD5462/5464/5464BD, upstream lg_driver.c 492-499).
+CIRRUS_DEVICES = [(0x0038, 0), (0x0040, 0), (0x004c, 0), (0x00a0, 0), (0x00a4, 0), (0x00a8, 0), (0x00ac, 0),
+                  (0x00b8, 0), (0x00bc, 0), (0x00d0, 2), (0x00d4, 2), (0x00d5, 2), (0x00d6, 0)]
 
 CIRRUS_MODULE_FIXTURE = r'''
 /* A stand-in for drivers/video/cirrus/module.c (lane display) with the same declarations. */
@@ -857,13 +888,19 @@ CIRRUS_MODULE_FIXTURE = r'''
 #define KMOD_LAYOUT_VERSION 0
 #endif
 extern const struct display_driver cirrus_driver;
+void cirrus_module_exit(void);
 static const struct ckm_provider provs[1] = { { CKM_DISPLAY, 0, &cirrus_driver } };
-CKM_PROVIDER(cirrus, .index = 0, .class_id = CKM_DISPLAY, .id = "cirrus", .name = "Cirrus Logic GD54xx",
+CKM_PROVIDER(cirrus, .index = 0, .class_id = CKM_DISPLAY, .id = "cirrus", .name = "Cirrus Logic GD54xx (X.Org DDX)",
              .attempt_files = { "accel.cfg" });
-CKM_PCI_IDS(cirrus, CKM_PCI_ID(0, 0x1013, 0x00a0, 3, 255), CKM_PCI_ID(0, 0x1013, 0x00a4, 3, 255),
-            CKM_PCI_ID(0, 0x1013, 0x00ac, 3, 255), CKM_PCI_ID(0, 0x1013, 0x00b8, 3, 255));
+CKM_PCI_IDS(cirrus, CKM_PCI_ID(0, 0x1013, 0x0038, 3, 255), CKM_PCI_ID(0, 0x1013, 0x0040, 3, 255),
+            CKM_PCI_ID(0, 0x1013, 0x004c, 3, 255), CKM_PCI_ID(0, 0x1013, 0x00a0, 3, 255),
+            CKM_PCI_ID(0, 0x1013, 0x00a4, 3, 255), CKM_PCI_ID(0, 0x1013, 0x00a8, 3, 255),
+            CKM_PCI_ID(0, 0x1013, 0x00ac, 3, 255), CKM_PCI_ID(0, 0x1013, 0x00b8, 3, 255),
+            CKM_PCI_ID(0, 0x1013, 0x00bc, 3, 255), CKM_PCI_ID_BAR(0, 0x1013, 0x00d0, 3, 255, 1),
+            CKM_PCI_ID_BAR(0, 0x1013, 0x00d4, 3, 255, 1), CKM_PCI_ID_BAR(0, 0x1013, 0x00d5, 3, 255, 1),
+            CKM_PCI_ID(0, 0x1013, 0x00d6, 3, 255));
 CKM_MODULE = { CKM_MAGIC, sizeof(struct ckm_module_info), CKM_CONTRACT, KMOD_EXPORTS_VERSION, KMOD_LAYOUT_VERSION,
-               "CIRRUS.CKM", 0, 0, 1, provs };
+               "CIRRUS.CKM", 0, cirrus_module_exit, 1, provs };
 '''
 
 HARNESS = r'''
@@ -911,6 +948,23 @@ int main(int argc, char **argv)
 '''
 
 
+def build_harness(stage: Path, out: Path) -> Path:
+    """The loader's check/imports/place/validate (core/kmod_elf.c, kmod_manifest.c) against the
+    export table and schemas of a module stage."""
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    ex = B.read_exports_tsv(stage / "modules/exports.tsv")
+    meta = ex.pop("")
+    lines = [f'{{"{n}",(const void *)(uintptr_t)0x{0x20000000 + i * 16:x},0x{ex[n]["version"]:08x}u,{1 if ex[n]["kind"] == "code" else 2}}},'
+             for i, n in enumerate(sorted(ex))]
+    (out / "fx_exports.inc").write_text("\n".join(lines) + "\n")
+    (out / "harness.c").write_text(HARNESS % {"elf": SRC / "core/kmod_elf.c", "ev": meta["kmod_exports_version"],
+                                               "lv": meta["kmod_layout_version"]})
+    sh("clang", "-std=c17", "-O1", "-g", "-Wall", "-I", SRC / "include", "-I", out, out / "harness.c",
+       stage / "kmod-generated/kmod_schemas.c", SRC / "core/kmod_manifest.c", "-o", out / "harness")
+    return out / "harness"
+
+
 class LoaderAgreement(unittest.TestCase):
     """The loader's own code (core/kmod_elf.c, kmod_manifest.c) accepts what the build produces:
     check, imports, manifest parse, placement and the descriptor/schema/manifest validation."""
@@ -918,19 +972,9 @@ class LoaderAgreement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.out = OUT / "agree"
-        shutil.rmtree(cls.out, ignore_errors=True)
-        cls.out.mkdir(parents=True)
         cls.res = KernelBuildWiring.run_stage("agree_stage")
         stage = OUT / "agree_stage"
-        ex = B.read_exports_tsv(stage / "modules/exports.tsv")
-        meta = ex.pop("")
-        lines = [f'{{"{n}",(const void *)(uintptr_t)0x{0x20000000 + i * 16:x},0x{ex[n]["version"]:08x}u,{1 if ex[n]["kind"] == "code" else 2}}},'
-                 for i, n in enumerate(sorted(ex))]
-        (cls.out / "fx_exports.inc").write_text("\n".join(lines) + "\n")
-        (cls.out / "harness.c").write_text(HARNESS % {"elf": SRC / "core/kmod_elf.c", "ev": meta["kmod_exports_version"],
-                                                       "lv": meta["kmod_layout_version"]})
-        sh("clang", "-std=c17", "-O1", "-g", "-Wall", "-I", SRC / "include", "-I", cls.out, cls.out / "harness.c",
-           stage / "kmod-generated/kmod_schemas.c", SRC / "core/kmod_manifest.c", "-o", cls.out / "harness")
+        build_harness(stage, cls.out)
         cls.stage = stage
 
     def run_harness(self, module: Path, manifest: Path):
@@ -973,6 +1017,13 @@ class RealModuleStage(unittest.TestCase):
         man = B.parse_manifest((out / "modules/manifest.bin").read_bytes())
         self.assertEqual(man["modules"][0]["name"], "CIRRUS.CKM")
         self.assertEqual(man["modules"][0]["class_id"], 1)
+        # fx-xddxinteg round 4: the real module.c's records, and the loader's own validation
+        # (KM9 step 11: id, name, attempt files, BAR, matches[] in order) on the real module.
+        self.assertEqual([(d[3], d[12]) for d in man["devices"]], CIRRUS_DEVICES)
+        self.assertEqual(man["providers"][0]["name"], "Cirrus Logic GD54xx (X.Org DDX)")
+        harness = build_harness(out, OUT / "real_agree")
+        r = subprocess.run([harness, out / "modules/CIRRUS.CKM", out / "modules/manifest.bin"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "agree"), r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

@@ -268,6 +268,7 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     file->file.f_inode = &file->inode;
     file->file.f_flags = O_RDWR;
     file->file.f_mode = FMODE_READ | FMODE_WRITE;
+    file->file.kind_ciuki = LDRM_FILE_CLIENT;   /* fx-i915 round 8: vmas count it (ldrm_fput) */
     /* drm_drv.c drm_stub_open: the minor's driver file_operations. */
     struct drm_minor *m = drm_minor_acquire(iminor(&file->inode));
     if (IS_ERR(m)) { ret = (int)PTR_ERR(m); goto fail; }

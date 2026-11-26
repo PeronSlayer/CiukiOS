@@ -27,7 +27,29 @@
  *            voodoo_wire.h under CIUKI_DRM_VOODOO_TOKEN);
  *   page_flip: nonzero asks for the board full screen (the OPEN takes the
  *            pass-through relay; the kernel may refuse it, and the session
- *            then runs windowed: round 2 point 9).
+ *            then runs windowed: round 2 point 9);
+ *   registry: (fx-voodoo12 round 4, optional) opengl32's HKLM reader,
+ *            bound as the glue's io.registry: Glide3x cvg's sst1InitGetenv
+ *            (init/parse.c:1100-1145: the environment, then the keys
+ *            "Software\3Dfx Interactive\Voodoo2\Glide" and "...\Voodoo2")
+ *            then finds the Voodoo2 control panel's settings inside this
+ *            module as in a Glide game: SSTV2_REFRESH_<res> (init/video.c:
+ *            1082-1190, through init_cvg.c find_timing at the OPEN),
+ *            SSTV2_RGAMMA/GGAMMA/BGAMMA/GAMMA (init/gamma.c:90-120, scaling
+ *            the 1.3 that grSstWinOpen asks for, glide3/src/gsst.c:1476) and
+ *            FX_GLIDE_SWAPINTERVAL (glide3/src/gpci.c:753, read once per
+ *            process at grGlideInit; grBufferSwap uses it in place of the
+ *            caller's interval when set, gglide.c:988-990). Glide3x sst1's
+ *            init path has no registry reader (only cvg/init/parse.c calls
+ *            RegQueryValueEx): a Voodoo Graphics module binds it and its
+ *            Glide reads the environment only, as upstream. fxMesa's own
+ *            settings stay as upstream reads them: getenv (MESA_FX_*,
+ *            fxapi.c:368-392, fxdd.c:1765) and Glide's
+ *            grGetRegistryOrEnvironmentStringExt (FX_GLIDE_NUM_TMU,
+ *            FX_GLIDE_SWAPPENDINGCOUNT, FX_GLIDE_SWAPINTERVAL, fxapi.c:
+ *            556-576), which Glide3x cvg/sst1 answer from getenv
+ *            (glide3/src/diget.c:729-739; only the Voodoo3/4/5 h5 build
+ *            reads the registry there, hwcGetenv).
  * cm_swap/cm_finish answer 1 when the board itself shows the frame (the
  * session holds the relay), 0 when the frame was copied into framebuffer,
  * a negative errno on failure.
@@ -152,7 +174,8 @@ struct cm_context *cm_create(const struct cm_display *d, struct cm_context *shar
         return 0;
     }
     struct cm_voodoo_glide_io io = {.call = call, .board = c->board,
-                                    .open_flags = d->page_flip ? CM_VOODOO_OPEN_FULLSCREEN : 0u};
+                                    .open_flags = d->page_flip ? CM_VOODOO_OPEN_FULLSCREEN : 0u,
+                                    .registry = d->registry};
     cm_voodoo_glide_bind(&io);
     /* xm_api.c:1812-1836's attributes from the visual. The board renders
      * 16-bit colour (fxapi.c:314, 480-497: GR_PIXFMT_RGB_565 by default);

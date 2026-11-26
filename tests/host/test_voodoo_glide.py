@@ -16,7 +16,12 @@
    (--target=i686-pc-windows-msvc, the PE profile of sdk/mesa/build.py);
    the glue also with the CiukiOS SDK compiler (ciuki-cc -Werror).
 4. Round 3: glide2x.dll and glide3x.dll for Glide games (dll.py): link,
-   export table, imports, front stubs.
+   export table, imports, front stubs. Round 4: the per-chip DLLs import
+   user32/gdi32 for the window copy, and their grSstWinOpen, grBufferSwap and
+   grSstWinClose exports resolve to window.c's wrappers (linker map).
+5. Round 4: the window copy of the Glide game DLLs (window.c): each of the
+   four builds runs tests/host/voodoo_glide_window_test.c (relay refused at
+   open, revoked during the session, released by the program).
 Outputs go to build/host/voodoo-glide and are deleted after a passing run.
 """
 from pathlib import Path
@@ -89,7 +94,7 @@ class VoodooGlide(unittest.TestCase):
             for rel in recipe.REPLACED[chip]:
                 self.assertFalse(any(s.stem == rel.rsplit('/', 1)[1] and 'init' in s.parts for s in recipe.sources(ROOT, chip)))
 
-    def _build(self, chip, test='voodoo_glide_test.c'):
+    def _build(self, chip, test='voodoo_glide_test.c', extra=()):
         out = OUT / ('host-' + chip)
         out.mkdir(parents=True, exist_ok=True)
         base = ['clang', '-m32', '-O1', '-g', '-std=gnu17', *SAN]
@@ -99,6 +104,13 @@ class VoodooGlide(unittest.TestCase):
             upstream = source.parent != ROOT / 'sdk/voodoo/glide'
             _run(base + ['-fno-strict-aliasing'] + (GLIDE_SAN if upstream else []) + recipe.flags(ROOT, chip, source) +
                  ['-c', str(source), '-o', str(obj)])
+            objs.append(obj)
+        for name in extra:              # round 4: glue units of the game DLLs only (window.c), full warnings
+            source = ROOT / 'sdk/voodoo/glide' / name
+            obj = out / (source.stem + '.o')
+            _run(base + ['-fno-strict-aliasing', '-Wall', '-Wextra', '-Werror', '-include',
+                         str(ROOT / 'sdk/voodoo/glide/platform.h'), *recipe.includes(ROOT, chip), *recipe.defines(chip),
+                         '-c', str(source), '-o', str(obj)])
             objs.append(obj)
         kernel = ['-std=c17', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                   '-I', str(ROOT), '-I', str(ROOT / 'src/kernel/include')]
@@ -138,6 +150,20 @@ class VoodooGlide(unittest.TestCase):
     def test_3b_glide2_cvg_sessions(self):
         self._sessions('g2-cvg')
 
+    def _window(self, chip):
+        binary = self._build(chip, 'voodoo_glide_window_test.c', extra=('window.c',))
+        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0', UBSAN_OPTIONS='print_stacktrace=1')
+        for scenario in ('refused', 'revoke', 'deactivate'):
+            p = _run([str(binary), scenario], env=env, timeout=600)
+            sys.stderr.write(p.stderr)
+            self.assertIn('voodoo-glide-window %s %s: PASS' % (chip, scenario), p.stderr)
+        shutil.rmtree(binary.parent, ignore_errors=True)
+
+    def test_6_window_copy(self):
+        """Round 4 point 3: the CiukiOS window copy of the Glide game DLLs."""
+        for chip in ('sst1', 'cvg', 'g2-sst1', 'g2-cvg'):
+            self._window(chip)
+
     def test_4_pe_compile(self):
         mesa = _load('mesa_build', ROOT / 'sdk/mesa/build.py')
         cc, pe, env = mesa.compile_flags(pe=True)   # the PE profile, as the h5 Glide units take it
@@ -152,7 +178,7 @@ class VoodooGlide(unittest.TestCase):
         check.mkdir(parents=True, exist_ok=True)
         if CIUKI_CC.is_file():
             for chip in recipe.GLIDE_SRC:
-                for name in recipe.GLUE[chip]:
+                for name in recipe.GLUE[chip] + ('window.c',):
                     source = ROOT / 'sdk/voodoo/glide' / name
                     _run([str(CIUKI_CC), '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'sdk/sysroot-overlay/include'),
                           '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'apps/desktop'),
@@ -189,8 +215,35 @@ class VoodooGlide(unittest.TestCase):
             names = table(image, 'exports')
             self.assertTrue(names and all(re.fullmatch(r'_\w+@\d+', n) for n in names), (key, names[:5]))
             imports = table(image, 'imports')
-            self.assertLessEqual(set(imports), {'msvcrt.dll', 'kernel32.dll', 'advapi32.dll'}, key)
+            allowed = {'msvcrt.dll', 'kernel32.dll', 'advapi32.dll'}
+            if key in dll.BUILDS:      # round 4: the window copy (dll.c, window.c)
+                allowed |= {'user32.dll', 'gdi32.dll'}
+                self.assertIn('StretchDIBits', imports.get('gdi32.dll', []), key)
+                self.assertLessEqual(set(imports.get('user32.dll', [])), {n.split('@')[0] for n in dll.USER32}, key)
+            self.assertLessEqual(set(imports), allowed, key)
             self.assertLessEqual(set(imports.get('msvcrt.dll', [])), msvcrt, key)
+            if key in dll.BUILDS:
+                # the wrapped exports resolve to window.c's wrappers (lld-link map)
+                rvas = {}
+                current = None
+                for l in _run(['llvm-readobj', '--coff-exports', str(image)]).stdout.splitlines():
+                    l = l.strip()
+                    if l.startswith('Name:'):
+                        current = l.split(':', 1)[1].strip()
+                    elif l.startswith('RVA:') and current:
+                        rvas[current] = int(l.split(':', 1)[1], 16)
+                base = int(dll.BASE[key], 16)
+                symbols = {}
+                for l in Path(image).with_suffix('.map').read_text().splitlines():
+                    f = l.split()
+                    if len(f) >= 3 and re.fullmatch(r'[0-9a-f]{4}:[0-9a-f]{8}', f[0]) and re.fullmatch(r'[0-9a-f]{8,16}', f[2]):
+                        symbols[f[1]] = int(f[2], 16) - base
+                for api_name, wrapper in dll.WRAPPED.items():
+                    hit = [n for n in rvas if re.fullmatch(r'_%s@\d+' % api_name, n)]
+                    self.assertEqual(len(hit), 1, (key, api_name))
+                    target = '_%s@%s' % (wrapper, hit[0].rsplit('@', 1)[1])
+                    self.assertIn(target, symbols, (key, target))
+                    self.assertEqual(rvas[hit[0]], symbols[target], (key, hit[0]))
         api = {'glide3x': ('_grGlideInit@0', '_grSstWinOpen@28', '_grDrawTriangle@12', '_grGet@12', '_grGetProcAddress@4',
                            '_grLfbLock@24', '_grVertexLayout@12', '_grBufferSwap@4', '_grTexDownloadMipMap@16'),
                'glide2x': ('_grGlideInit@0', '_grSstQueryHardware@4', '_grSstWinOpen@28', '_grDrawTriangle@12',

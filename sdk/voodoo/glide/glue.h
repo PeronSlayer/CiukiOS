@@ -55,13 +55,28 @@ struct cm_voodoo_glide_io {
 void cm_voodoo_glide_bind(const struct cm_voodoo_glide_io *);
 /* Sends every complete record/packet Glide has produced: 0 or the first
  * error of the session (sticky; the session is then lost for the glue and
- * later stores are dropped, as the kernel ends a session it refuses). */
+ * later stores are dropped, as the kernel ends a session it refuses).
+ * fx-voodoo12 round 4: during a session it then refreshes the relay state
+ * (cm_voodoo_glide_relay_state), so cm_voodoo_glide_info()->fullscreen and
+ * ->lost after a flush are the kernel's current answer, also after the
+ * desktop revoked the relay (voodoo_owner_revoke tells the session nothing
+ * itself): the module's frame then goes to its window copy. */
 int cm_voodoo_glide_flush(void);
 int cm_voodoo_glide_error(void);
 /* The board as the kernel reported it at QUERY or OPEN (zeroes before). */
 const struct cm_voodoo_info *cm_voodoo_glide_info(void);
-/* grSstControl's relay without Glide (the module's mode change): 0/-errno. */
+/* grSstControl's relay without Glide (the module's mode change): 0/-errno.
+ * Also records the session's wish (round 4): the OPEN's flags, then the
+ * last request through here (Glide's sst1InitVgaPassCtrl/initControl, the
+ * program's grSstControl or grEnable/grDisable(GR_PASSTHRU)). */
 int cm_voodoo_glide_relay(int fullscreen);
+/* fx-voodoo12 round 4: the relay as the kernel has it now (CM_VOODOO_QUERY
+ * during a session answers voodoo_owner_info: fullscreen, lost); updates
+ * cm_voodoo_glide_info(). 1 the board shows the session, 0 windowed (the
+ * relay was refused or revoked, or the program released it), -EPIPE the
+ * session is lost, another -errno when the kernel did not answer (the info
+ * is then unchanged). Not sticky. */
+int cm_voodoo_glide_relay_state(void);
 /* fx-voodoo12 round 3: Glide3x cvg's sst1InitGetenv (init/parse.c:1100-
  * 1145, the GETENV of every cvg glide3/src and init unit through
  * sst1init.h:62): the environment, then HKLM "Software\3Dfx Interactive\

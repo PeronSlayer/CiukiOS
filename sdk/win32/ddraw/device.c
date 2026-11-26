@@ -651,20 +651,36 @@ static DDRESULT create_device(const DDGUID *guid, DD **out, void *outer,
  * DDENUM_NONDISPLAYDEVICES "will enumerate non-display devices, such as 3-D
  * accelerators that have no 2-D capabilities"; the DDEnumCallbackEx monitor
  * "is NULL when the enumerated DirectDraw object is for ... a nondisplay
- * device". The GUID is CiukiOS's (the 3dfx drivers' own is not published);
- * the description is the 3dfx kit INF's device name (Voodoo2 kit 3.02.02
- * readme: "Voodoo2 3D Accelerator"). Creating the device gives the program
+ * device". fx-voodoo12 round 4: the GUID, description and name are what the
+ * 3dfx kit INFs register under HKLM\hardware\DirectDrawDrivers\<GUID>
+ * ("Description", "DriverName"), the values DirectDrawEnumerate reports for
+ * a non-display driver: Voodoo Graphics kit 3.01.00 (voodoo.inf
+ * [Voodoo.AddReg], SHA-256 b56ea522...b272): {3A0CFD01-9320-11cf-ACA1-
+ * 00A02413C2E2}, "3dfx DirectX Driver", "mm3dfx"; Voodoo2 kit 3.02.02
+ * (voodoo2.inf [Voodoo2.AddReg], SHA-256 6aa9a699...3407): {472BEA00-40DF-
+ * 11D1-A9DF-006097C2EDB2}, "Voodoo2 DirectX 7 Driver", "3dfxV2". Only the
+ * present board's GUID is a driver here; the other chip's GUID is refused as
+ * Windows refuses the GUID of a driver that is not installed. Creating the
+ * device gives the program
  * Wine's DirectDraw on WineD3D's second adapter, the board's GL (Wine 9
  * platform patch, dlls/ddraw/main.c): the board has no 2D surface of the
  * desktop, so the authored DirectDraw keeps no object for it. */
-const DDGUID dd_voodoo_guid = {0x3dfa0012u, 0x7c1b, 0x4b1e, {0xa1, 0x2f, 0x76, 0x6f, 0x6f, 0x64, 0x6f, 0x6f}};
-static BOOL board_guid(const DDGUID *guid) {
-  return (uintptr_t)guid > 2 && dd_equal(guid, &dd_voodoo_guid);
+const DDGUID dd_voodoo_guids[2] = {
+    {0x3a0cfd01u, 0x9320, 0x11cf, {0xac, 0xa1, 0x00, 0xa0, 0x24, 0x13, 0xc2, 0xe2}},
+    {0x472bea00u, 0x40df, 0x11d1, {0xa9, 0xdf, 0x00, 0x60, 0x97, 0xc2, 0xed, 0xb2}}};
+static unsigned board_index(DWORD device) { return device == 1 ? 0u : 1u; }
+/* 1: the present board's GUID; -1: a 3dfx kit GUID without that board (one
+ * opengl32 QUERY, answered from the kept detection); 0: another GUID. */
+static int board_guid(const DDGUID *guid) {
+  if ((uintptr_t)guid <= 2 || (!dd_equal(guid, &dd_voodoo_guids[0]) && !dd_equal(guid, &dd_voodoo_guids[1])))
+    return 0;
+  DWORD info[4];
+  return dd_gl_board(info) && dd_equal(guid, &dd_voodoo_guids[board_index(info[0])]) ? 1 : -1;
 }
 static const char *board_description(DWORD device) {
-  return device == 1 ? "Voodoo Graphics 3D Accelerator" : "Voodoo2 3D Accelerator";
+  return device == 1 ? "3dfx DirectX Driver" : "Voodoo2 DirectX 7 Driver";
 }
-static const char *board_name(DWORD device) { return device == 1 ? "voodoo" : "voodoo2"; }
+static const char *board_name(DWORD device) { return device == 1 ? "mm3dfx" : "3dfxV2"; }
 static void text_copy(char *out, const char *in, unsigned size) {
   unsigned i = 0;
   for (; in[i] && i + 1 < size; i++)
@@ -684,8 +700,9 @@ static void *board_create(const char *export_name) {
   return wine;
 }
 DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
-  if (board_guid(guid)) {
-    DDRESULT(API * board)(const DDGUID *, DD **, void *) = board_create("DirectDrawCreate");
+  int listed = board_guid(guid);
+  if (listed) {
+    DDRESULT(API * board)(const DDGUID *, DD **, void *) = listed > 0 ? board_create("DirectDrawCreate") : 0;
     if (!board && out)
       *out = 0;
     return board ? board(guid, out, outer) : DDERR(561);
@@ -698,8 +715,10 @@ DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
 }
 DDRESULT API DirectDrawCreateEx(const DDGUID *guid, void **out,
                                 const DDGUID *iid, void *outer) {
-  if (board_guid(guid)) {
-    DDRESULT(API * board)(const DDGUID *, void **, const DDGUID *, void *) = board_create("DirectDrawCreateEx");
+  int listed = board_guid(guid);
+  if (listed) {
+    DDRESULT(API * board)(const DDGUID *, void **, const DDGUID *, void *) =
+        listed > 0 ? board_create("DirectDrawCreateEx") : 0;
     if (!board && out)
       *out = 0;
     return board ? board(guid, out, iid, outer) : DDERR(561);
@@ -738,7 +757,7 @@ DDRESULT API DirectDrawEnumerateA(dd_enum_a callback, void *context) {
     char board_desc[48], board_driver[16];
     text_copy(board_desc, board_description(info[0]), sizeof(board_desc));
     text_copy(board_driver, board_name(info[0]), sizeof(board_driver));
-    callback((DDGUID *)&dd_voodoo_guid, board_desc, board_driver, context);
+    callback((DDGUID *)&dd_voodoo_guids[board_index(info[0])], board_desc, board_driver, context);
   }
   return 0;
 }
@@ -753,7 +772,7 @@ DDRESULT API DirectDrawEnumerateW(dd_enum_w callback, void *context) {
     WCHAR board_desc[48], board_driver[16];
     widen(board_desc, board_description(info[0]), 48);
     widen(board_driver, board_name(info[0]), 16);
-    callback((DDGUID *)&dd_voodoo_guid, board_desc, board_driver, context);
+    callback((DDGUID *)&dd_voodoo_guids[board_index(info[0])], board_desc, board_driver, context);
   }
   return 0;
 }
@@ -767,7 +786,7 @@ DDRESULT API DirectDrawEnumerateExA(dd_enum_exa callback, void *context,
     char board_desc[48], board_driver[16];
     text_copy(board_desc, board_description(info[0]), sizeof(board_desc));
     text_copy(board_driver, board_name(info[0]), sizeof(board_driver));
-    callback((DDGUID *)&dd_voodoo_guid, board_desc, board_driver, context, 0);
+    callback((DDGUID *)&dd_voodoo_guids[board_index(info[0])], board_desc, board_driver, context, 0);
   }
   return 0;
 }
@@ -783,7 +802,7 @@ DDRESULT API DirectDrawEnumerateExW(dd_enum_exw callback, void *context,
     WCHAR board_desc[48], board_driver[16];
     widen(board_desc, board_description(info[0]), 48);
     widen(board_driver, board_name(info[0]), 16);
-    callback((DDGUID *)&dd_voodoo_guid, board_desc, board_driver, context, 0);
+    callback((DDGUID *)&dd_voodoo_guids[board_index(info[0])], board_desc, board_driver, context, 0);
   }
   return 0;
 }

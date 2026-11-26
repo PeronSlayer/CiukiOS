@@ -708,11 +708,11 @@
 +HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type,
 +        unsigned int adapter_idx);
 +#define DDRAW_CIUKI_BOARD_ADAPTER 1u
-+/* The 3D add-in board's DirectDraw GUID: CiukiOS's (the 3dfx drivers' own is
-+ * not published), the same bytes as sdk/win32/ddraw/device.c dd_voodoo_guid
-+ * in the authored DirectDraw. */
-+static const GUID CIUKI_VOODOO_DEVICE_GUID =
-+        {0x3dfa0012, 0x7c1b, 0x4b1e, {0xa1, 0x2f, 0x76, 0x6f, 0x6f, 0x64, 0x6f, 0x6f}};
++/* The DirectDraw driver GUIDs of the 3dfx kit INFs (hardware\DirectDrawDrivers:
++ * Voodoo Graphics kit 3.01.00, Voodoo2 kit 3.02.02), indexed by PCI device - 1,
++ * the same bytes as sdk/win32/ddraw/device.c dd_voodoo_guids (fx-voodoo12 round 4). */
++static const GUID CIUKI_VOODOO_DEVICE_GUID[2] = {{0x3a0cfd01, 0x9320, 0x11cf, {0xac, 0xa1, 0x00, 0xa0, 0x24, 0x13, 0xc2, 0xe2}},
++        {0x472bea00, 0x40df, 0x11d1, {0xa9, 0xdf, 0x00, 0x60, 0x97, 0xc2, 0xed, 0xb2}}};
  void ddraw_d3dcaps1_from_7(D3DDEVICEDESC *caps1, D3DDEVICEDESC7 *caps7);
  HRESULT ddraw_get_d3dcaps(const struct ddraw *ddraw, D3DDEVICEDESC7 *caps);
  void ddraw_update_lost_surfaces(struct ddraw *ddraw);
@@ -782,8 +782,8 @@
 + * dwFlags 0 "will enumerate only the primary display device and a non-display
 + * device if one is installed", DDENUM_NONDISPLAYDEVICES "will enumerate
 + * non-display devices"; the callback's HMONITOR "is NULL when the enumerated
-+ * DirectDraw object is for ... a nondisplay device". Description and name
-+ * as the authored DirectDraw gives them (sdk/win32/ddraw/device.c). */
++ * DirectDraw object is for ... a nondisplay device". GUID, description and
++ * name as the 3dfx kit INFs register them (sdk/win32/ddraw/device.c). */
 +static BOOL ddraw_enumerate_board(struct wined3d *wined3d, LPDDENUMCALLBACKEXA callback, void *context)
 +{
 +    struct wined3d_adapter_identifier adapter_id;
@@ -801,8 +801,8 @@
 +    wined3d_mutex_unlock();
 +    if (FAILED(hr))
 +        return TRUE;
-+    strcpy(name, adapter_id.device_id == 1 ? "voodoo" : "voodoo2");
-+    return callback((GUID *)&CIUKI_VOODOO_DEVICE_GUID, description, name, context, NULL);
++    strcpy(name, adapter_id.device_id == 1 ? "mm3dfx" : "3dfxV2");
++    return callback((GUID *)&CIUKI_VOODOO_DEVICE_GUID[adapter_id.device_id == 1 ? 0 : 1], description, name, context, NULL);
 +}
 +
  /* Handle table functions */
@@ -812,11 +812,11 @@
   *  E_OUTOFMEMORY if some allocation failed
   *
   ***********************************************************************/
-+/* CiukiOS (fx-voodoo12 round 3): the 3D add-in board's DirectDraw driver
-+ * GUID (DirectDrawEnumerate lists it as the non-display device). */
++/* CiukiOS (fx-voodoo12 rounds 3-4): a 3dfx DirectDraw driver GUID (the authored
++ * DirectDraw lists the present board's and refuses the other chip's). */
 +static BOOL ddraw_ciuki_board_guid(const GUID *guid)
 +{
-+    return (ULONG_PTR)guid > (ULONG_PTR)DDCREATE_EMULATIONONLY && IsEqualGUID(guid, &CIUKI_VOODOO_DEVICE_GUID);
++    return (ULONG_PTR)guid > (ULONG_PTR)DDCREATE_EMULATIONONLY && (IsEqualGUID(guid, &CIUKI_VOODOO_DEVICE_GUID[0]) || IsEqualGUID(guid, &CIUKI_VOODOO_DEVICE_GUID[1]));
 +}
 +
  static HRESULT DDRAW_Create(const GUID *guid, void **out, IUnknown *outer_unknown, REFIID iid)
@@ -1978,10 +1978,10 @@
          gl_info->supported[ARB_TEXTURE_STORAGE] = FALSE;
      }
 
-+    /* CiukiOS (fx-voodoo12 round 3): the board's own identity (PCI 121a:0001
-+     * or 121a:0002, the 3dfx kit INF's device name, Glide's frame-buffer and
-+     * TMU 0 memory from opengl32 gl_board_query) rather than a card guessed
-+     * from fxMesa's strings. */
++    /* CiukiOS (fx-voodoo12 rounds 3-4): the board's own identity (PCI 121a:0001
++     * or 121a:0002, the 3dfx kit INF's DirectDraw driver description, Glide's
++     * frame-buffer and TMU 0 memory from opengl32 gl_board_query) rather than a
++     * card guessed from fxMesa's strings. */
 +    if (adapter_gl->a.ciuki_board)
 +    {
 +        static struct wined3d_gpu_description board_description;
@@ -1995,7 +1995,7 @@
 +        }
 +        board_description.vendor = 0x121a;
 +        board_description.device = info[0];
-+        board_description.description = info[0] == 1 ? "Voodoo Graphics 3D Accelerator" : "Voodoo2 3D Accelerator";
++        board_description.description = info[0] == 1 ? "3dfx DirectX Driver" : "Voodoo2 DirectX 7 Driver";
 +        board_description.driver = DRIVER_UNKNOWN;
 +        board_description.vidmem = (info[2] + info[3]) >> 20;
 +        caps_gl_ctx.gpu_description = &board_description;

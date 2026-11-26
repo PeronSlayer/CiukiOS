@@ -30,6 +30,10 @@ enum voodoo_owner_state { VOODOO_ABSENT, VOODOO_IDLE, VOODOO_SESSION, VOODOO_LOS
 struct voodoo_owner_stats {
     uint64_t opens, closes, refused_opens, relay_3d, relay_vga, revokes, submits, refused, replayed_words, waits;
     uint64_t detects;             /* round 3: detection runs (voodoo_owner_detect) */
+    /* round 4 (point 8): board bring-ups (sst1InitRegisters runs: the first
+     * QUERY or OPEN, and the first after a fault or a power-down) and
+     * shutdowns (sst1InitShutdown: system shutdown or standby only) */
+    uint64_t bringups, shutdowns;
 };
 /* fx-voodoo12 round 3: what Glide's detection found (sst1DeviceInfoStruct
  * fields cm_voodoo_info reports), kept across sessions. */
@@ -53,6 +57,7 @@ struct voodoo_owner {
     bool detected;
     int detect_error;
     struct voodoo_found found;
+    bool off;                     /* round 4: system shutdown done; nothing opens again */
 };
 /* Identity only (sstfb_id_tbl: 121a:0001, 121a:0002); no hardware access. */
 int voodoo_owner_claim(struct voodoo_owner *, const struct voodoo_io *, uint16_t device, uint8_t revision,
@@ -63,8 +68,11 @@ int voodoo_owner_claim(struct voodoo_owner *, const struct voodoo_io *, uint16_t
  * sst1InitFillDeviceInfo, and sst1InitGetDeviceInfo; sst1 init/init.c:
  * 161-163 and initMapBoard :257-273 the same three): no video timing,
  * relay switch or command FIFO
- * (those are grSstWinOpen's sst1InitVideoBuffers / sst1InitCmdFifo). The
- * board then gets sst1InitShutdown, the state every session close leaves.
+ * (those are grSstWinOpen's sst1InitVideoBuffers / sst1InitCmdFifo).
+ * Round 4 (point 8): the board then stays initialised, as Glide keeps it
+ * after grGlideInit (gpci.c:561 hwInitP = FXTRUE) until grGlideShutdown
+ * (gglide.c:2019-2026); the kernel's one Glide instance serves every
+ * program, so its shutdown is the system's (voodoo_owner_power_down).
  * Runs once on an idle board; CM_VOODOO_QUERY calls it, later QUERYs read
  * the kept result without touching the board. 0 or -errno. */
 int voodoo_owner_detect(struct voodoo_owner *);
@@ -77,7 +85,19 @@ int voodoo_owner_read(struct voodoo_owner *, uint32_t session, const struct cm_v
 int voodoo_owner_read_buffer(struct voodoo_owner *, uint32_t session, const struct cm_voodoo_read *, uint32_t buffer,
                              uint16_t *out, uint32_t out_pixels);
 int voodoo_owner_idle(struct voodoo_owner *, uint32_t session);
+/* Round 4 (point 8): relay back to the VGA, then voodoo_session_end (the
+ * board stays initialised for the next session); a faulted board is only
+ * made safe (voodoo_exit) and is brought up again at the next OPEN. */
 int voodoo_owner_close(struct voodoo_owner *, uint32_t session);
+/* fx-voodoo12 round 4: Glide's grGlideShutdown for the kernel's one Glide
+ * instance (gglide.c:2019-2026: sst1InitShutdown of an initialised board).
+ * final: system shutdown (the terminal power sequence); nothing opens
+ * afterwards. !final: standby, where the board loses its state; the next
+ * QUERY answers from the kept detection and the next OPEN brings the board
+ * up again (grSstWinOpen's re-open path, gsst.c:480-549). A live session is
+ * ended as a crash ends it: the monitor goes back first and the session is
+ * LOST until its process closes it. Never waits without a deadline. */
+int voodoo_owner_power_down(struct voodoo_owner *, bool final);
 /* The relay goes back to the primary adapter at once, without waiting on
  * the engine. kill: the session is over (process exit or crash, board
  * fault); otherwise (desktop mode change) the session continues windowed

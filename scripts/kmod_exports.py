@@ -61,6 +61,8 @@ SCHEMA_NONE = 0xFFFF
 # Mutable data exports, allowed only by this reviewed name list (KM4). Anything
 # else that is marked and not `const` is refused.
 REVIEWED_DATA = {"g_ticks", "g_cpu_tsc", "g_tsc_per_ms", "__stack_chk_guard"}
+# fx-xddxinteg round 5: g_boot is no longer exported; CIRRUS.CKM reads the boot
+# record through the read-only accessor bootinfo_get (kernel.h).
 # Compiler helpers and libc names that no kernel header declares. They get a
 # synthesized prototype (the contract: "compiler helpers get synthesized
 # prototypes"); a declaration found in the scanned headers wins.

@@ -16,12 +16,12 @@
  *     (the property info.c sense() measures);
  *   - status: PCI FIFO free, busy for a few reads after each command, a
  *     vertical retrace counter; a hang flag keeps it busy forever;
- *   - a flat-colour rasterizer for triangleCMD (12.4 vertices), FtriangleCMD
- *     (float), the Voodoo2 setup unit and packet 3, with rectangle clipping,
- *     front/back/aux buffers, colour from c1, the iterated start colour or
- *     the TMU (texel, or the TMU configuration word with SEND_CONFIG), and a
- *     4x4 ordered dither whose 16-pixel sums are unique per 8-bit colour
- *     (what info.c initSumTables requires of the real dither);
+ *   - triangleCMD (12.4 vertices), FtriangleCMD (float registers), the
+ *     Voodoo2 setup unit and packet 3 (round 4: the pixel pipeline below,
+ *     "pixel pipeline (fx-voodoo12 round 4)": iterated RGBA/Z/W, the texture
+ *     and colour combine units, Y origin, depth, alpha, the chip's dither;
+ *     the TMU configuration word with SEND_CONFIG; the dither's 16-pixel
+ *     sums are unique per 8-bit colour, as info.c initSumTables requires);
  *   - fastfill, swapbuffer, the SGRAM page fill blit, LFB reads/writes;
  *   - the Voodoo2 memory command FIFO: CPU window at BAR0 + 2 MiB, read
  *     pointer, holes (a word executes once written), packets 0/1/3/4/5 and
@@ -49,6 +49,8 @@
 
 enum { DAC_ICS = 1, DAC_ATT, DAC_TI };
 struct vm_pll { uint32_t m, n, p, l, ib, set; };
+/* Voodoo2 setup unit vertex (MAME voodoo_2.h setup_vertex) */
+struct vm_svert { float x, y, r, g, b, a, z, wb, w0, s0, t0, w1, s1, t1; };
 struct vm {
     int cvg, dac, tmus, fb_mb, tmu_mb[2], revision, hang;
     uint32_t cfg[64];
@@ -65,14 +67,21 @@ struct vm {
     /* status */
     int busy; uint32_t vretrace, displayed;
     uint64_t clock;
-    /* setup unit */
-    float sv[3][2]; uint32_t scolor[3]; int scount;
+    /* setup unit (round 4: every parameter, voodoo_2.cpp setup_vertex) */
+    struct vm_svert svert[3]; int sverts;
+    /* round 4: S/T/W widened to 32.32 per TMU (S, T, W x start, d/dx,
+     * d/dy) and the FBI's W (voodoo_regs.h m_starts.. m_dwdy) */
+    int64_t tst[2][3][3], fbiw[3];
     /* command FIFO */
     uint8_t *valid; uint32_t fifo_words;
     /* counters */
     uint64_t reads, writes, init_violations, fifo_violations, draws, pixels, outside, fifo_hits, beyond, packets,
         jumps, swaps, fills, blits, lfb_writes, tex_writes, unknown_packets, reset_drops, lock_violations,
-        lfb_pipeline;     /* round 3: LFB stores through the pixel pipeline */
+        lfb_pipeline,     /* round 3: LFB stores through the pixel pipeline */
+        /* round 4: pixels the pipeline dropped (depth, alpha test or mask,
+         * stipple), culled setup triangles, and pixels that needed a feature
+         * the model does not evaluate (fog, trilinear, LFB colour select) */
+        zfail, afail, stipple_fail, culled, unmodelled;
     int check;          /* count outside/fifo hits (set after a session opens) */
     uint32_t tmu_config_word, tmu_rev_word;
     /* round 2 */
@@ -231,118 +240,565 @@ static void vm_tex_store16(struct vm *m, int t, uint32_t at, uint32_t v)
     m->tex[t][at] = (uint8_t)v; m->tex[t][(at + 1u) % size] = (uint8_t)(v >> 8);
 }
 
-/* ---- rasterizer ---- */
-static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-static uint32_t vm_quant(uint32_t c, uint32_t bits, int dither, uint32_t k)
+/* ---- pixel pipeline (fx-voodoo12 round 4) ----
+ * The triangle path computes colours and orientation from the register
+ * state as the chip does. Reference: MAME 0.270 (BSD-3-Clause, Aaron Giles;
+ * src/devices/video/voodoo_render.cpp, voodoo.cpp, voodoo_2.cpp,
+ * voodoo_regs.h; src/emu/video/poly.h, Ville Linde and Aaron Giles),
+ * consulted as a reference emulator and re-expressed here, not copied:
+ *   - register formats: colour iterators 12.12 sign-extended from 24 bits,
+ *     Z 20.12, S/T/W widened to 32.32 (fixed S/T 14.18 << 14, W 2.30 << 2;
+ *     float registers through float_to_int32/64 with 4, 12 or 32 fraction
+ *     bits) (voodoo.cpp:134-196, 2083-2270; voodoo_regs.h:1023-1052);
+ *   - triangle setup: fbzColorPath bit 26 (Glide's SST_PARMADJUST) moves
+ *     every start value to the first pixel centre, written back to the
+ *     registers (voodoo.cpp:2884-2990);
+ *   - rasterization: vertices in 12.4, scanlines from round(top) to
+ *     round(bottom), each span [round(left), round(right)) at the scanline
+ *     centre, round half down (poly.h:367-373, 811-930);
+ *   - per pixel (voodoo_render.cpp:2230-2420): Y origin about fbiInit3
+ *     yOrigin (fbzMode bit 17), rectangle clip on the screen row, stipple,
+ *     depth (Z, W float, bias, source compare) and its test, TMU1 then TMU0
+ *     texel fetch (perspective, LOD from the S/T gradients, point or
+ *     bilinear, clamp/wrap; every texture format; NCC and palettes) with the
+ *     texture combine unit, the colour/alpha combine unit with chroma key
+ *     and alpha mask (:1504-1724), alpha test, alpha blending with dither
+ *     subtraction (:1986-2120), the hardware-verified 4x4/2x2 dither or
+ *     truncation to RGB565 (:33-47, 359-392, voodoo_render.h:41-115) and
+ *     the aux write (depth or alpha planes);
+ *   - Voodoo2 setup unit: sVertex registers, sARGB, sBeginTriCMD and
+ *     sDrawTriCMD, packet 3 (packed and float colours, Z, Wb, W0, S0/T0,
+ *     W1, S1/T1, strips, fans, culling) and its gradients in single
+ *     precision (voodoo_2.cpp:410-512, 970-982, 1205-1442).
+ * Deliberate differences: rgbzwClamp clamps a negative iterated colour to 0
+ * (the specification's clamp; MAME's logical shift makes it 255); the setup
+ * unit takes sVz (MAME's beginTri/drawTri leave Z out); texture memory keeps
+ * the model's 256-texel row layout (store and fetch agree, LODs are not
+ * placed at their offsets); fog is not evaluated (m->unmodelled counts the
+ * pixels that would need it). */
+static const uint8_t vm_dither4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+static const uint8_t vm_dither2[16] = {8, 10, 8, 10, 11, 9, 11, 9, 8, 10, 8, 10, 11, 9, 11, 9};
+/* fbzMode -> 0 truncation, 1 4x4 dither, 2 2x2 dither */
+static int vm_dmode(uint32_t fbz) { return !(fbz & VD_ENDITHER) ? 0 : (fbz & (1u << 11)) ? 2 : 1; }
+static uint32_t vm_dither_rb(uint32_t v, uint32_t d) { return ((v << 1) - (v >> 4) + (v >> 7) + d) >> 4; }
+static uint32_t vm_dither_g(uint32_t v, uint32_t d) { return ((v << 2) - (v >> 4) + (v >> 6) + d) >> 4; }
+static uint32_t vm_565(uint32_t rgb, int dmode, uint32_t x, uint32_t y)
 {
-    uint32_t top = (1u << bits) - 1u;
-    if (!dither) return c >> (8u - bits);
-    uint32_t t = c * top * 16u / 255u;          /* sum over the 16 thresholds is t, unique per c */
-    return (t + k) / 16u;
+    uint32_t r = (rgb >> 16) & 0xffu, g = (rgb >> 8) & 0xffu, b = rgb & 0xffu;
+    if (!dmode) return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+    uint32_t d = (dmode == 1 ? vm_dither4 : vm_dither2)[(y & 3u) * 4u + (x & 3u)];
+    return (vm_dither_rb(r, d) << 11) | (vm_dither_g(g, d) << 5) | vm_dither_rb(b, d);
 }
-static uint32_t vm_565(uint32_t rgb, int dither, uint32_t x, uint32_t y)
+static uint32_t vm_w5(uint32_t v) { return (v << 3) | (v >> 2); }
+static uint32_t vm_w6(uint32_t v) { return (v << 2) | (v >> 4); }
+static float vm_f(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
+static uint32_t vm_fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static int32_t vm_f2i32(uint32_t data, int bits)                  /* voodoo.cpp:134-157 */
 {
-    uint32_t k = bayer[y & 3u][x & 3u];
-    return (vm_quant((rgb >> 16) & 0xffu, 5, dither, k) << 11) | (vm_quant((rgb >> 8) & 0xffu, 6, dither, k) << 5) |
-        vm_quant(rgb & 0xffu, 5, dither, k);
+    int e = (int)((data >> 23) & 0xffu) - 127 - 23 + bits;
+    int64_t r = (data & 0x7fffffu) | 0x800000u;
+    if (e < 0) r = e > -32 ? r >> -e : 0;
+    else r = e < 32 ? (int64_t)(int32_t)(uint32_t)((uint64_t)r << e) : 0x7fffffff;
+    return (data & 0x80000000u) ? (int32_t)-(uint32_t)r : (int32_t)r;
 }
-static uint32_t vm_color(struct vm *m, uint32_t start_rgb, uint32_t x, uint32_t y, int *raw565)
+static int64_t vm_f2i64(uint32_t data, int bits)                  /* voodoo.cpp:169-192 */
 {
-    uint32_t path = m->fbi[VR_FBZCOLORPATH], sel = path & 3u;
-    *raw565 = 0;
-    if (sel == VD_RGBSEL_C1) return m->fbi[VR_C1] & 0xffffffu;
-    if (sel == VD_RGBSEL_TMUOUT && (path & VD_ENTEXTUREMAP)) {
-        if (m->tmu[0][VR_TREXINIT1] & VD_TEX_SEND_CONFIG)
-            return ((m->tmu[0][VR_TREXINIT1] >> VD_TEX_SEND_CONFIG_SEL_SHIFT) & 7u) == 5u ? m->tmu_rev_word : m->tmu_config_word;
-        int t = (m->tmu[0][VR_TEXTUREMODE] & VD_TC_REPLACE) ? 0 : (m->tmus > 1 && (m->tmu[1][VR_TEXTUREMODE] & VD_TC_REPLACE)) ? 1 : -1;
-        if (t < 0) return 0;
-        uint32_t s = (m->tmu[t][VR_S] + m->tmu[t][VR_DSDX] * x + m->tmu[t][VR_DSDY] * y) >> 18;
-        uint32_t tt = (m->tmu[t][VR_T] + m->tmu[t][VR_DTDX] * x + m->tmu[t][VR_DTDY] * y) >> 18;
-        if (((m->tmu[t][VR_TEXTUREMODE] >> 8) & 15u) == 6u) {          /* P8 ARGB6666 through the palette */
-            uint32_t base = (m->tmu[t][VR_TEXBASEADDR] & 0x7ffffu) << 3, size = (uint32_t)m->tmu_mb[t] << 20;
-            uint32_t x6 = m->palette[t][m->tex[t][(base + (tt & 255u) * 256u + (s & 255u)) % size]];
-            uint32_t r6 = (x6 >> 12) & 63u, g6 = (x6 >> 6) & 63u, b6 = x6 & 63u;
-            uint32_t c = ((r6 << 2 | r6 >> 4) << 16) | ((g6 << 2 | g6 >> 4) << 8) | (b6 << 2 | b6 >> 4);
-            /* Silicon speed: a TF clock delay above what this TMU sustains
-             * returns corrupted texels (sst1InitCalcTClkDelay's question). */
-            if (((m->tmu[t][VR_TREXINIT1] >> 12) & 15u) > m->tf_limit[t]) c ^= 0x040404u;
-            return c;
-        }
-        *raw565 = 1;
-        return vm_tex_load16(m, t, ((m->tmu[t][VR_TEXBASEADDR] & 0x7ffffu) << 3) + ((tt & 255u) * 256u + (s & 255u)) * 2u);
+    int e = (int)((data >> 23) & 0xffu) - 127 - 23 + bits;
+    uint64_t r = (data & 0x7fffffu) | 0x800000u;
+    if (e < 0) r = e > -64 ? r >> -e : 0;
+    else r = e < 64 ? r << e : 0x7fffffffffffffffull;
+    return (data & 0x80000000u) ? (int64_t)(0 - r) : (int64_t)r;
+}
+static int32_t vm_s24(uint32_t v) { return (int32_t)(v << 8) >> 8; }
+static int32_t vm_mad(int32_t s, int32_t a, int32_t da, int32_t b, int32_t db)
+{
+    return (int32_t)((uint32_t)s + (uint32_t)a * (uint32_t)da + (uint32_t)b * (uint32_t)db);
+}
+
+typedef struct { int32_t a, r, g, b; } vm_argb;
+static vm_argb vm_argb_of(uint32_t c) { return (vm_argb){(int32_t)(c >> 24), (int32_t)((c >> 16) & 0xffu), (int32_t)((c >> 8) & 0xffu), (int32_t)(c & 0xffu)}; }
+static int32_t vm_clamp8(int32_t v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+/* ---- texels ---- */
+static uint32_t vm_p2(uint32_t v) { return v * 0x55u; }
+static uint32_t vm_p3(uint32_t v) { return (v << 5) | (v << 2) | (v >> 1); }
+static uint32_t vm_p4(uint32_t v) { return v * 0x11u; }
+static uint32_t vm_ncc(const struct vm *m, int t, uint32_t table, uint32_t index)   /* voodoo_render.cpp:1204-1225 */
+{
+    const uint32_t *r = &m->tmu[t][table ? VR_NCCTABLE1 : VR_NCCTABLE0];
+    int32_t y = (int32_t)((r[(index >> 4) >> 2] >> (8u * ((index >> 4) & 3u))) & 0xffu);
+    uint32_t i = r[4 + ((index >> 2) & 3u)], q = r[8 + (index & 3u)];
+#define VM_S9(v) ((int32_t)((uint32_t)(v) << 23) >> 23)
+    int32_t rr = vm_clamp8(y + VM_S9(i >> 18) + VM_S9(q >> 18)), gg = vm_clamp8(y + VM_S9(i >> 9) + VM_S9(q >> 9)),
+            bb = vm_clamp8(y + VM_S9(i) + VM_S9(q));
+#undef VM_S9
+    return 0xff000000u | ((uint32_t)rr << 16) | ((uint32_t)gg << 8) | (uint32_t)bb;
+}
+/* An 8-bit index through the format's table (shared_tables, tmu_state::
+ * prepare_texture: voodoo.cpp:255-300, 367-449). */
+static uint32_t vm_lookup8(const struct vm *m, int t, uint32_t format, uint32_t mode, uint32_t v)
+{
+    switch (format) {
+    case 0: case 8: return 0xff000000u | (vm_p3(v >> 5) << 16) | (vm_p3((v >> 2) & 7u) << 8) | vm_p2(v & 3u);
+    case 1: case 9: return vm_ncc(m, t, (mode >> 5) & 1u, v);
+    case 2: return v * 0x01010101u;
+    case 3: case 13: return 0xff000000u | v * 0x010101u;
+    case 4: return (vm_p4(v >> 4) << 24) | vm_p4(v & 15u) * 0x010101u;
+    case 6: {
+        uint32_t x = m->palette[t][v];
+        return (vm_w6((x >> 18) & 63u) << 24) | (vm_w6((x >> 12) & 63u) << 16) | (vm_w6((x >> 6) & 63u) << 8) | vm_w6(x & 63u);
     }
-    return start_rgb;
+    default: return 0xff000000u | (m->palette[t][v] & 0xffffffu);     /* 5 P8, 7, 14 AP88, 15 */
+    }
 }
-static float vm_edge(float ax, float ay, float bx, float by, float px, float py) { return (bx - ax) * (py - ay) - (by - ay) * (px - ax); }
-static void vm_triangle(struct vm *m, const float v[3][2], uint32_t start_rgb)
+static uint32_t vm_texel(struct vm *m, int t, uint32_t mode, uint32_t base, uint32_t s, uint32_t tt)
+{
+    uint32_t format = (mode >> 8) & 15u, size = (uint32_t)m->tmu_mb[t] << 20, c;
+    if (format < 8) c = vm_lookup8(m, t, format, mode, m->tex[t][(base + tt * 256u + s) % size]);
+    else {
+        uint32_t v = vm_tex_load16(m, t, base + (tt * 256u + s) * 2u);
+        if (format == 10) c = 0xff000000u | (vm_w5(v >> 11) << 16) | (vm_w6((v >> 5) & 63u) << 8) | vm_w5(v & 31u);
+        else if (format == 11)
+            c = ((v & 0x8000u) ? 0xff000000u : 0u) | (vm_w5((v >> 10) & 31u) << 16) | (vm_w5((v >> 5) & 31u) << 8) | vm_w5(v & 31u);
+        else if (format == 12)
+            c = (vm_p4(v >> 12) << 24) | (vm_p4((v >> 8) & 15u) << 16) | (vm_p4((v >> 4) & 15u) << 8) | vm_p4(v & 15u);
+        else c = (vm_lookup8(m, t, format, mode, v & 0xffu) & 0xffffffu) | ((v & 0xff00u) << 16);
+    }
+    /* Silicon speed (round 2): a TF clock delay above what this TMU sustains
+     * returns corrupted palette texels (sst1InitCalcTClkDelay's question). */
+    if ((format == 5 || format == 6) && ((m->tmu[t][VR_TREXINIT1] >> 12) & 15u) > m->tf_limit[t]) c ^= 0x040404u;
+    return c;
+}
+static int32_t vm_log2(double value, int fracbits)                 /* voodoo_render.cpp:161-194 fast_log2 */
+{
+    static const uint8_t tbl[128] = {
+        0, 2, 5, 8, 11, 14, 16, 19, 22, 25, 27, 30, 33, 35, 38, 40, 43, 46, 48, 51, 53, 56, 58, 61, 63, 65, 68, 70, 73,
+        75, 77, 80, 82, 84, 87, 89, 91, 93, 96, 98, 100, 102, 104, 106, 109, 111, 113, 115, 117, 119, 121, 123, 125, 127,
+        129, 132, 134, 136, 138, 140, 141, 143, 145, 147, 149, 151, 153, 155, 157, 159, 161, 162, 164, 166, 168, 170, 172,
+        173, 175, 177, 179, 181, 182, 184, 186, 188, 189, 191, 193, 194, 196, 198, 200, 201, 203, 205, 206, 208, 209, 211,
+        213, 214, 216, 218, 219, 221, 222, 224, 225, 227, 229, 230, 232, 233, 235, 236, 238, 239, 241, 242, 244, 245, 247,
+        248, 250, 251, 253, 254};
+    if (value < 0) return 0;
+    uint64_t i;
+    memcpy(&i, &value, 8);
+    uint32_t iv = (uint32_t)(i >> 45);
+    int32_t e = (int32_t)(iv >> 7) - 1023 - fracbits;
+    return (int32_t)((uint32_t)e << 8) | tbl[iv & 127u];
+}
+/* One TMU's texel at the pixel (rasterizer_texture::fetch_texel,
+ * voodoo_render.cpp:912-1014), on the model's 256-texel rows. */
+static vm_argb vm_fetch(struct vm *m, int t, uint32_t x, uint32_t y, double s64, double t64, double w64, int32_t *lodp)
+{
+    uint32_t mode = m->tmu[t][VR_TEXTUREMODE], lodr = m->tmu[t][VR_TLOD];
+    int32_t s, tt, lod = *lodp;
+    if (mode & 1u) {
+        double recip = 256.0 / w64;
+        s = (int32_t)(s64 * recip); tt = (int32_t)(t64 * recip);
+        lod -= vm_log2(w64, 32);
+    } else { s = (int32_t)(s64 * (1.0 / (1 << 24))); tt = (int32_t)(t64 * (1.0 / (1 << 24))); }
+    if ((mode & (1u << 3)) && w64 < 0) s = tt = 0;
+    int32_t lodmin = (int32_t)(lodr & 63u) << 6, lodmax = (int32_t)((lodr >> 6) & 63u) << 6;
+    lod += (int32_t)(int8_t)(uint8_t)(((lodr >> 12) & 63u) << 2) << 4;
+    if (mode & (1u << 4)) lod += vm_dither4[(y & 3u) * 4u + (x & 3u)] << 4;
+    lod = lod < lodmin ? lodmin : lod > lodmax ? lodmax : lod;
+    *lodp = lod;
+    uint32_t lodmask = (lodr & (1u << 19)) ? ((lodr & (1u << 18)) ? 0x0aau : 0x155u) : 0x1ffu;
+    int32_t ilod = lod >> 8;
+    ilod += (int32_t)((~lodmask >> ilod) & 1u);
+    int32_t wmask = 0xff, hmask = 0xff;
+    if (lodr & (1u << 20)) hmask >>= (lodr >> 21) & 3u; else wmask >>= (lodr >> 21) & 3u;
+    int32_t smax = wmask >> ilod, tmax = hmask >> ilod;
+    uint32_t base = (m->tmu[t][VR_TEXBASEADDR] & 0x7ffffu) << 3;
+    if ((lod == lodmin && !(mode & 4u)) || (lod != lodmin && !(mode & 2u))) {
+        s >>= ilod + 8; tt >>= ilod + 8;
+        if (mode & (1u << 6)) s = s < 0 ? 0 : s > smax ? smax : s;
+        if (mode & (1u << 7)) tt = tt < 0 ? 0 : tt > tmax ? tmax : tt;
+        return vm_argb_of(vm_texel(m, t, mode, base, (uint32_t)(s & smax), (uint32_t)(tt & tmax)));
+    }
+    s >>= ilod; tt >>= ilod;
+    s -= 0x80; tt -= 0x80;
+    uint32_t sf = (uint32_t)s & 0xf0u, tf = (uint32_t)tt & 0xf0u;      /* Voodoo 1/2 bilinear mask (:1239) */
+    s >>= 8; tt >>= 8;
+    int32_t s1 = s + 1, t1 = tt + 1;
+    if (mode & (1u << 6)) { if (s < 0) s = s1 = 0; else if (s >= smax) s = s1 = smax; }
+    if (mode & (1u << 7)) { if (tt < 0) tt = t1 = 0; else if (tt >= tmax) tt = t1 = tmax; }
+    s &= smax; s1 &= smax; tt &= tmax; t1 &= tmax;
+    uint32_t c[4] = {vm_texel(m, t, mode, base, (uint32_t)s, (uint32_t)tt), vm_texel(m, t, mode, base, (uint32_t)s1, (uint32_t)tt),
+                     vm_texel(m, t, mode, base, (uint32_t)s, (uint32_t)t1), vm_texel(m, t, mode, base, (uint32_t)s1, (uint32_t)t1)};
+    uint32_t out = 0;
+    for (int sh = 0; sh < 32; sh += 8) {                     /* rgbgen bilinear_filter_rgbaint, per channel */
+        int32_t c0 = (int32_t)((c[0] >> sh) & 0xffu), c1 = (int32_t)((c[1] >> sh) & 0xffu);
+        int32_t c2 = (int32_t)((c[2] >> sh) & 0xffu), c3 = (int32_t)((c[3] >> sh) & 0xffu);
+        int32_t top = c0 + (((c1 - c0) * (int32_t)sf) >> 8), bot = c2 + (((c3 - c2) * (int32_t)sf) >> 8);
+        out |= (uint32_t)((top + (((bot - top) * (int32_t)tf) >> 8)) & 0xff) << sh;
+    }
+    return vm_argb_of(out);
+}
+/* The texture combine unit (rasterizer_texture::combine_texture,
+ * voodoo_render.cpp:1022-1192). */
+static vm_argb vm_tcombine(const struct vm *m, int t, vm_argb local, vm_argb other, int32_t lod)
+{
+    uint32_t mode = m->tmu[t][VR_TEXTUREMODE], det = m->tmu[t][VR_TDETAIL];
+    vm_argb b = (mode & (1u << 12)) ? (vm_argb){other.a, 0, 0, 0} : other, f, add = {0, 0, 0, 0};
+    if (mode & (1u << 21)) b.a = 0;
+    if (mode & (1u << 13)) { b.r -= local.r; b.g -= local.g; b.b -= local.b; }
+    if (mode & (1u << 22)) b.a -= local.a;
+    int32_t dbias = (int32_t)(int8_t)(uint8_t)(((det >> 8) & 63u) << 2) << 6, detail = 0;
+    if (dbias > lod) { detail = ((dbias - lod) << ((det >> 14) & 7u)) >> 8; if (detail > (int32_t)(det & 0xffu)) detail = (int32_t)(det & 0xffu); }
+    switch ((mode >> 14) & 7u) {
+    case 1: f = local; break;
+    case 2: f = (vm_argb){0, other.a, other.a, other.a}; break;
+    case 3: f = (vm_argb){0, local.a, local.a, local.a}; break;
+    case 4: f = (vm_argb){0, detail, detail, detail}; break;
+    case 5: f = (vm_argb){0, lod & 0xff, lod & 0xff, lod & 0xff}; break;
+    default: f = (vm_argb){0, 0, 0, 0}; break;
+    }
+    switch ((mode >> 23) & 7u) {
+    case 1: case 3: f.a = local.a; break;
+    case 2: f.a = other.a; break;
+    case 4: f.a = detail; break;
+    case 5: f.a = lod & 0xff; break;
+    default: f.a = 0; break;
+    }
+    if (!(mode & (1u << 17))) { f.r ^= 0xff; f.g ^= 0xff; f.b ^= 0xff; }
+    if (!(mode & (1u << 26))) f.a ^= 0xff;
+    uint32_t addc = (mode >> 18) & 3u;
+    if (addc == 1) { add.r = local.r; add.g = local.g; add.b = local.b; }
+    else if (addc == 2) add.r = add.g = add.b = local.a;
+    if ((mode >> 27) & 3u) add.a = local.a;
+    vm_argb o = {vm_clamp8(((b.a * (f.a + 1)) >> 8) + add.a), vm_clamp8(((b.r * (f.r + 1)) >> 8) + add.r),
+                 vm_clamp8(((b.g * (f.g + 1)) >> 8) + add.g), vm_clamp8(((b.b * (f.b + 1)) >> 8) + add.b)};
+    if (mode & (1u << 20)) { o.r ^= 0xff; o.g ^= 0xff; o.b ^= 0xff; }
+    if (mode & (1u << 29)) o.a ^= 0xff;
+    return o;
+}
+
+/* ---- iterated values ---- */
+struct vm_tri {
+    int32_t ax, ay;                       /* 12.4 */
+    int32_t p[5][3];                      /* R G B Z A: start, d/dx, d/dy (12.12, Z 20.12) */
+    int64_t w[3];                         /* FBI W 32.32 */
+    int64_t st[2][3][3];                  /* TMU: S T W x start, d/dx, d/dy (32.32) */
+    int32_t lodbase[2];
+    int tex[2];                           /* TMU active (MAME rasterizer_params::compute) */
+};
+static int32_t vm_clamped_c(int32_t iter, uint32_t cp)               /* clamped_argb, voodoo_render.cpp:80-105 */
+{
+    if (cp & (1u << 28)) { int32_t v = iter >> 12; return v < 0 ? 0 : v > 255 ? 255 : v; }
+    uint32_t v = ((uint32_t)iter >> 12) & 0xfffu;
+    if (v == 0xfffu) return 0;
+    if (v == 0x100u) return 0xff;
+    return (int32_t)(v & 0xffu);
+}
+static int32_t vm_clamped_z(int32_t iterz, uint32_t cp)              /* :115-129 */
+{
+    if (cp & (1u << 28)) { int32_t v = iterz >> 12; return v < 0 ? 0 : v > 0xffff ? 0xffff : v; }
+    uint32_t v = (uint32_t)iterz >> 12;
+    if (v == 0xfffffu) return 0;
+    if (v == 0x10000u) return 0xffff;
+    return (int32_t)(v & 0xffffu);
+}
+static int32_t vm_clamped_w(int64_t iterw, uint32_t cp)              /* :136-149 */
+{
+    if (cp & (1u << 28)) { int32_t v = (int32_t)(iterw >> 48); return v < 0 ? 0 : v > 0xff ? 0xff : v; }
+    uint32_t v = (uint32_t)((uint64_t)iterw >> 48);
+    if (v == 0xffffu) return 0;
+    if (v == 0x100u) return 0xff;
+    return (int32_t)(v & 0xffu);
+}
+static int32_t vm_wfloat(int64_t iterw)                               /* compute_wfloat, :62-70 */
+{
+    int e = (iterw ? __builtin_clzll((uint64_t)iterw) : 64) - 16;
+    if (e < 0) return 0;
+    if (e >= 16) return 0xffff;
+    return ((e << 12) | (int32_t)(((uint64_t)iterw >> (35 - e)) ^ 0x1fffu)) + 1;
+}
+static int vm_depth_pass(uint32_t func, uint32_t src, uint32_t dst)
+{
+    switch (func & 7u) {
+    case 0: return 0;
+    case 1: return src < dst;
+    case 2: return src == dst;
+    case 3: return src <= dst;
+    case 4: return src > dst;
+    case 5: return src != dst;
+    case 6: return src >= dst;
+    default: return 1;
+    }
+}
+static int vm_chroma_pass(struct vm *m, vm_argb c)                    /* chroma_key_test, :1820-1885 */
+{
+    uint32_t key = m->fbi[VR_CHROMAKEY], range = m->fbi[VR_CHROMARANGE];
+    if (!(range & VD_ENCHROMARANGE))
+        return !(((uint32_t)c.r == ((key >> 16) & 0xffu)) && ((uint32_t)c.g == ((key >> 8) & 0xffu)) && ((uint32_t)c.b == (key & 0xffu)));
+    uint32_t res = 0;
+    const int32_t v[3] = {c.b, c.g, c.r};
+    for (int k = 0; k < 3; k++) {                  /* blue, green, red */
+        int32_t lo = (int32_t)((key >> (8 * k)) & 0xffu), hi = (int32_t)((range >> (8 * k)) & 0xffu);
+        res |= ((uint32_t)(v[k] >= lo && v[k] <= hi) ^ ((range >> (24 + k)) & 1u)) << k;
+    }
+    return (range & (1u << 27)) ? res == 0 : res != 7;
+}
+static vm_argb vm_argb_reg(uint32_t c) { return vm_argb_of(c); }
+/* The colour combine unit (combine_color, voodoo_render.cpp:1507-1724). 0:
+ * the pixel is dropped (chroma key, alpha mask). */
+static int vm_ccombine(struct vm *m, vm_argb *color, vm_argb texel, int32_t iterz, int64_t iterw)
+{
+    uint32_t cp = m->fbi[VR_FBZCOLORPATH], fbz = m->fbi[VR_FBZMODE];
+    vm_argb it = *color, c1 = vm_argb_reg(m->fbi[VR_C1]), c0 = vm_argb_reg(m->fbi[VR_C0]), other, local;
+    switch (cp & 3u) {
+    case 0: other = it; break;
+    case 1: other = texel; break;
+    case 2: other = c1; break;
+    default: other = (vm_argb){0, 0, 0, 0}; m->unmodelled++; break;
+    }
+    if ((fbz & VD_ENCHROMAKEY) && !vm_chroma_pass(m, other)) { m->chroma_fail++; return 0; }
+    switch ((cp >> 2) & 3u) {
+    case 0: other.a = it.a; break;
+    case 1: other.a = texel.a; break;
+    case 2: other.a = c1.a; break;
+    default: other.a = 0; break;
+    }
+    if ((fbz & (1u << 13)) && !(other.a & 1)) { m->afail++; return 0; }
+    int sel = (cp & (1u << 7)) ? (texel.a & 0x80) != 0 : (cp & (1u << 4)) != 0;
+    local = sel ? c0 : it;
+    switch ((cp >> 5) & 3u) {
+    case 0: local.a = it.a; break;
+    case 1: local.a = c0.a; break;
+    case 2: local.a = (uint8_t)(vm_clamped_z(iterz, cp) >> 8); break;
+    default: local.a = (uint8_t)vm_clamped_w(iterw, cp); break;
+    }
+    vm_argb b = (cp & (1u << 8)) ? (vm_argb){other.a, 0, 0, 0} : other, f, add = {0, 0, 0, 0};
+    if (cp & (1u << 17)) b.a = 0;
+    if (cp & (1u << 9)) { b.r -= local.r; b.g -= local.g; b.b -= local.b; }
+    if (cp & (1u << 18)) b.a -= local.a;
+    switch ((cp >> 10) & 7u) {
+    case 1: f = local; break;
+    case 2: f = (vm_argb){0, other.a, other.a, other.a}; break;
+    case 3: f = (vm_argb){0, local.a, local.a, local.a}; break;
+    case 4: f = (vm_argb){0, texel.a, texel.a, texel.a}; break;
+    case 5: f = texel; break;
+    default: f = (vm_argb){0, 0, 0, 0}; break;
+    }
+    switch ((cp >> 19) & 7u) {
+    case 1: case 3: f.a = local.a; break;
+    case 2: f.a = other.a; break;
+    case 4: f.a = texel.a; break;
+    default: f.a = 0; break;
+    }
+    if (!(cp & (1u << 13))) { f.r ^= 0xff; f.g ^= 0xff; f.b ^= 0xff; }
+    if (!(cp & (1u << 22))) f.a ^= 0xff;
+    uint32_t addc = (cp >> 14) & 3u;
+    if (addc == 1) { add.r = local.r; add.g = local.g; add.b = local.b; }
+    else if (addc == 2) add.r = add.g = add.b = local.a;
+    if ((cp >> 23) & 3u) add.a = local.a;
+    vm_argb o = {vm_clamp8(((b.a * (f.a + 1)) >> 8) + add.a), vm_clamp8(((b.r * (f.r + 1)) >> 8) + add.r),
+                 vm_clamp8(((b.g * (f.g + 1)) >> 8) + add.g), vm_clamp8(((b.b * (f.b + 1)) >> 8) + add.b)};
+    if (cp & (1u << 25)) o.a ^= 0xff;
+    if (cp & (1u << 16)) { o.r ^= 0xff; o.g ^= 0xff; o.b ^= 0xff; }
+    *color = o;
+    return 1;
+}
+static int vm_alpha_pass(uint32_t am, int32_t a)                     /* alpha_test, :1747-1810 */
+{
+    int32_t ref = (int32_t)(am >> 24);
+    switch ((am >> 1) & 7u) {
+    case 0: return 0;
+    case 1: return a < ref;
+    case 2: return a == ref;
+    case 3: return a <= ref;
+    case 4: return a > ref;
+    case 5: return a != ref;
+    case 6: return a >= ref;
+    default: return 1;
+    }
+}
+static void vm_blend(struct vm *m, vm_argb *c, uint32_t fbz, uint32_t am, uint32_t x, uint32_t scry, int buffer, vm_argb prefog)
+{                                                                     /* alpha_blend, :1986-2117 */
+    uint32_t at, d = vm_phys(m, buffer, x, scry, &at) ? vm_fb_load16(m, at) : 0xffffu, za = 0xffu;
+    vm_argb dst = {0, (int32_t)vm_w5(d >> 11), (int32_t)vm_w6((d >> 5) & 63u), (int32_t)vm_w5(d & 31u)};
+    if (fbz & (1u << 18)) { za = vm_phys(m, 2, x, scry, &at) ? vm_fb_load16(m, at) : 0xffffu; dst.a = (int32_t)za; }
+    int32_t da = (int32_t)za, sa = c->a;
+    if ((fbz & (1u << 19)) && vm_dmode(fbz)) {
+        int32_t dith = (15 - (vm_dmode(fbz) == 1 ? vm_dither4 : vm_dither2)[(scry & 3u) * 4u + (x & 3u)]) >> 1;
+        dst.r += dith; dst.g += dith >> 1; dst.b += dith;
+    }
+    vm_argb s, t;
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t f = (am >> (pass ? 12 : 8)) & 15u;
+        vm_argb src = pass ? *c : dst, *o = pass ? &t : &s;
+        switch (f) {
+        case 1: *o = (vm_argb){0, sa + 1, sa + 1, sa + 1}; break;
+        case 2: *o = (vm_argb){0, src.r + 1, src.g + 1, src.b + 1}; break;
+        case 3: *o = (vm_argb){0, da + 1, da + 1, da + 1}; break;
+        case 4: *o = (vm_argb){0, 256, 256, 256}; break;
+        case 5: *o = (vm_argb){0, 256 - sa, 256 - sa, 256 - sa}; break;
+        case 6: *o = (vm_argb){0, 256 - src.r, 256 - src.g, 256 - src.b}; break;
+        case 7: *o = (vm_argb){0, 256 - da, 256 - da, 256 - da}; break;
+        case 15:
+            if (!pass) { int32_t ta = 256 - da; if (sa < ta) ta = sa; ta++; *o = (vm_argb){0, ta, ta, ta}; }
+            else *o = (vm_argb){0, prefog.r + 1, prefog.g + 1, prefog.b + 1};
+            break;
+        default: *o = (vm_argb){0, 0, 0, 0}; break;
+        }
+    }
+    s.a = ((am >> 16) & 15u) == 4u ? 256 : 0;
+    t.a = ((am >> 20) & 15u) == 4u ? 256 : 0;
+    *c = (vm_argb){vm_clamp8((c->a * s.a + dst.a * t.a) >> 8), vm_clamp8((c->r * s.r + dst.r * t.r) >> 8),
+                   vm_clamp8((c->g * s.g + dst.g * t.g) >> 8), vm_clamp8((c->b * s.b + dst.b * t.b) >> 8)};
+}
+/* One pixel at raster (x, y). */
+static void vm_shade(struct vm *m, const struct vm_tri *q, int32_t x, int32_t y, uint32_t *stipple)
+{
+    uint32_t fbz = m->fbi[VR_FBZMODE], cp = m->fbi[VR_FBZCOLORPATH], am = m->fbi[VR_ALPHAMODE];
+    uint32_t yorigin = (m->fbi[VR_FBIINIT3] >> VD_YORIGIN_SHIFT) & 0x3ffu;
+    int32_t scry = (fbz & (1u << 17)) ? (int32_t)yorigin - y : y;
+    if (fbz & VD_ENRECTCLIP) {
+        uint32_t lr = m->fbi[VR_CLIPLEFTRIGHT], bt = m->fbi[VR_CLIPBOTTOMTOP];
+        if (scry < (int32_t)((bt >> 16) & 0x3ffu) || scry >= (int32_t)(bt & 0x3ffu) ||
+            x < (int32_t)((lr >> 16) & 0x3ffu) || x >= (int32_t)(lr & 0x3ffu)) return;
+    }
+    if (fbz & (1u << 2)) {                                             /* stipple_test, :1374-1398 */
+        if (!(fbz & (1u << 12))) { *stipple = (*stipple >> 1) | (*stipple << 31); if (!(*stipple & 0x80000000u)) { m->stipple_fail++; return; } }
+        else if (!((m->fbi[VR_STIPPLE] >> (((uint32_t)(scry & 3) << 3) | (~(uint32_t)x & 7u))) & 1u)) { m->stipple_fail++; return; }
+    }
+    int32_t dx = x - (q->ax >> 4), dy = y - (q->ay >> 4);
+    int32_t it[5];
+    for (int k = 0; k < 5; k++) it[k] = vm_mad(q->p[k][0], dy, q->p[k][2], dx, q->p[k][1]);
+    int64_t iterw = (int64_t)((uint64_t)(q->w[0] + dy * q->w[2] + dx * q->w[1]) << 16);
+    int32_t wf = vm_wfloat(iterw), depth;
+    int biased = 1;
+    if (fbz & (1u << 3)) {                                             /* compute_depthval, :1406-1430 */
+        if (!(fbz & (1u << 21))) depth = wf;
+        else if ((uint32_t)it[3] & 0xf0000000u) depth = 0;
+        else if (!((uint32_t)it[3] & 0x0ffff000u)) depth = 0xffff;
+        else {
+            int e = __builtin_clz((uint32_t)it[3]) - 4;
+            depth = ((e << 12) | (int32_t)(((uint32_t)it[3] >> (15 - e)) ^ 0x1fffu)) + 1;
+            biased = 0;                                                /* returned before the bias */
+        }
+    } else depth = vm_clamped_z(it[3], cp);
+    if (biased && (fbz & (1u << 16))) {
+        depth += (int16_t)(m->fbi[VR_ZACOLOR] & 0xffffu);
+        depth = depth < 0 ? 0 : depth > 0xffff ? 0xffff : depth;
+    }
+    uint32_t at;
+    if ((fbz & (1u << 4)) && vm_phys(m, 2, (uint32_t)x, (uint32_t)scry, &at)) {
+        uint32_t src = (fbz & (1u << 20)) ? (m->fbi[VR_ZACOLOR] & 0xffffu) : (uint32_t)depth;
+        if (!vm_depth_pass(fbz >> 5, src, vm_fb_load16(m, at))) { m->zfail++; return; }
+    }
+    vm_argb texel = {0, 0, 0, 0};
+    for (int t = 1; t >= 0; t--) {
+        if (!q->tex[t]) continue;
+        if (!t && (m->tmu[0][VR_TREXINIT1] & VD_TEX_SEND_CONFIG)) {   /* TMU configuration word as the texel */
+            texel = vm_argb_of(((m->tmu[0][VR_TREXINIT1] >> VD_TEX_SEND_CONFIG_SEL_SHIFT) & 7u) == 5u ? m->tmu_rev_word : m->tmu_config_word);
+            break;
+        }
+        int32_t lod = q->lodbase[t];
+        const int64_t (*st)[3] = q->st[t];
+        vm_argb local = vm_fetch(m, t, (uint32_t)x, (uint32_t)scry, (double)(st[0][0] + dy * st[0][2] + dx * st[0][1]),
+                                 (double)(st[1][0] + dy * st[1][2] + dx * st[1][1]), (double)(st[2][0] + dy * st[2][2] + dx * st[2][1]), &lod);
+        if (m->tmu[t][VR_TEXTUREMODE] & (1u << 30)) m->unmodelled++;  /* trilinear */
+        texel = vm_tcombine(m, t, local, texel, lod);
+    }
+    vm_argb c = {vm_clamped_c(it[4], cp), vm_clamped_c(it[0], cp), vm_clamped_c(it[1], cp), vm_clamped_c(it[2], cp)};
+    if (!vm_ccombine(m, &c, texel, it[3], iterw)) return;
+    if ((am & 1u) && !vm_alpha_pass(am, c.a)) { m->afail++; return; }
+    vm_argb prefog = c;
+    if (m->fbi[VR_FOGMODE] & 1u) m->unmodelled++;                      /* fog: not evaluated */
+    int buffer = (int)((fbz >> VD_DRAWBUFFER_SHIFT) & 3u);
+    if (am & (1u << 4)) vm_blend(m, &c, fbz, am, (uint32_t)x, (uint32_t)scry, buffer, prefog);
+    if (fbz & VD_RGBWRMASK)
+        vm_pixel(m, buffer, (uint32_t)x, (uint32_t)scry,
+                 vm_565(((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | (uint32_t)c.b, vm_dmode(fbz), (uint32_t)x, (uint32_t)scry));
+    if (fbz & VD_ZAWRMASK) vm_pixel(m, 2, (uint32_t)x, (uint32_t)scry, (fbz & (1u << 18)) ? (uint32_t)c.a : (uint32_t)depth & 0xffffu);
+}
+static int32_t vm_round(float v)                                       /* poly.h:367-373 round_coordinate */
+{
+    int32_t r = (int32_t)floorf(v);
+    return r + (v - (float)r > 0.5f);
+}
+static int32_t vm_lodbase(int64_t dsdx, int64_t dsdy, int64_t dtdx, int64_t dtdy)   /* compute_lodbase, :201-218 */
+{
+    double a = (double)dsdx, b = (double)dsdy, c = (double)dtdx, d = (double)dtdy;
+    double tx = a * a + c * c, ty = b * b + d * d;
+    return vm_log2(tx > ty ? tx : ty, 64) / 2;
+}
+/* triangleCMD / ftriangleCMD / the setup unit: the vertex and parameter
+ * registers as they are (voodoo_1_device::triangle, voodoo.cpp:2884-3020). */
+static void vm_triangle(struct vm *m)
 {
     if (m->fbi[VR_FBIINIT0] & VD_GRX_RESET) { m->reset_drops++; return; }
-    uint32_t fbz = m->fbi[VR_FBZMODE];
     m->draws++; m->busy = 3;
-    float area = vm_edge(v[0][0], v[0][1], v[1][0], v[1][1], v[2][0], v[2][1]);
-    if (area == 0.0f) return;
-    float minx = fminf(v[0][0], fminf(v[1][0], v[2][0])), maxx = fmaxf(v[0][0], fmaxf(v[1][0], v[2][0]));
-    float miny = fminf(v[0][1], fminf(v[1][1], v[2][1])), maxy = fmaxf(v[0][1], fmaxf(v[1][1], v[2][1]));
-    int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx), y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > 1023) x1 = 1023;
-    if (y1 > 1023) y1 = 1023;
-    uint32_t lr = m->fbi[VR_CLIPLEFTRIGHT], bt = m->fbi[VR_CLIPBOTTOMTOP];
-    for (int y = y0; y <= y1; y++)
-        for (int x = x0; x <= x1; x++) {
-            float px = (float)x + 0.5f, py = (float)y + 0.5f;
-            float w0 = vm_edge(v[1][0], v[1][1], v[2][0], v[2][1], px, py), w1 = vm_edge(v[2][0], v[2][1], v[0][0], v[0][1], px, py),
-                w2 = vm_edge(v[0][0], v[0][1], v[1][0], v[1][1], px, py);
-            if (area < 0) { w0 = -w0; w1 = -w1; w2 = -w2; }
-            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-            if ((fbz & VD_ENRECTCLIP) && ((uint32_t)x < ((lr >> 16) & 0xfffu) || (uint32_t)x >= (lr & 0xfffu) ||
-                                          (uint32_t)y < ((bt >> 16) & 0xfffu) || (uint32_t)y >= (bt & 0xfffu))) continue;
-            int raw;
-            uint32_t c = vm_color(m, start_rgb, (uint32_t)x, (uint32_t)y, &raw);
-            if ((fbz & VD_ENCHROMAKEY) && !raw) {
-                uint32_t key = m->fbi[VR_CHROMAKEY] & 0xffffffu, range = m->fbi[VR_CHROMARANGE];
-                /* the configuration sst1InitCheckTmuMemConst sets: range ==
-                 * key, every channel exclusive, block OR: any other colour
-                 * fails; plain chroma keying: the key colour fails */
-                bool fail = (range & VD_ENCHROMARANGE) ? (c & 0xffffffu) != key : (c & 0xffffffu) == key;
-                if (fail) { m->chroma_fail++; continue; }
-            }
-            if (fbz & VD_RGBWRMASK)
-                vm_pixel(m, (int)((fbz >> VD_DRAWBUFFER_SHIFT) & 3u), (uint32_t)x, (uint32_t)y,
-                         raw ? c : vm_565(c, (fbz & VD_ENDITHER) != 0, (uint32_t)x, (uint32_t)y));
-            if (fbz & VD_ZAWRMASK) vm_pixel(m, 2, (uint32_t)x, (uint32_t)y, m->fbi[VR_ZACOLOR] & 0xffffu);
+    uint32_t fbz = m->fbi[VR_FBZMODE], cp = m->fbi[VR_FBZCOLORPATH];
+    if (((fbz >> VD_DRAWBUFFER_SHIFT) & 3u) > 1u) return;              /* draw_buffer_indirect: no buffer */
+    struct vm_tri q;
+    q.ax = (int16_t)m->fbi[VR_VAX]; q.ay = (int16_t)m->fbi[VR_VAY];
+    if (cp & (1u << 26)) {                                             /* subpixel adjust, written back */
+        int32_t dx = 8 - (q.ax & 15), dy = 8 - (q.ay & 15);
+        for (int k = 0; k < 5; k++) {
+            int32_t s = k == 3 ? (int32_t)m->fbi[VR_R + k] : vm_s24(m->fbi[VR_R + k]);
+            int32_t ddx = k == 3 ? (int32_t)m->fbi[VR_DRDX + k] : vm_s24(m->fbi[VR_DRDX + k]);
+            int32_t ddy = k == 3 ? (int32_t)m->fbi[VR_DRDY + k] : vm_s24(m->fbi[VR_DRDY + k]);
+            m->fbi[VR_R + k] = (uint32_t)(s + ((int32_t)((uint32_t)dy * (uint32_t)ddy + (uint32_t)dx * (uint32_t)ddx) >> 4));
         }
+        m->fbiw[0] += (dy * m->fbiw[2] + dx * m->fbiw[1]) >> 4;
+        for (int t = 0; t < m->tmus && t < 2; t++)
+            for (int k = 0; k < 3; k++) m->tst[t][k][0] += (dy * m->tst[t][k][2] + dx * m->tst[t][k][1]) >> 4;
+    }
+    for (int k = 0; k < 5; k++) {
+        int full = k == 3;
+        q.p[k][0] = full ? (int32_t)m->fbi[VR_R + k] : vm_s24(m->fbi[VR_R + k]);
+        q.p[k][1] = full ? (int32_t)m->fbi[VR_DRDX + k] : vm_s24(m->fbi[VR_DRDX + k]);
+        q.p[k][2] = full ? (int32_t)m->fbi[VR_DRDY + k] : vm_s24(m->fbi[VR_DRDY + k]);
+    }
+    memcpy(q.w, m->fbiw, sizeof(q.w));
+    memcpy(q.st, m->tst, sizeof(q.st));
+    for (int t = 0; t < 2; t++) {
+        q.tex[t] = t < m->tmus && !(m->fbi[VR_FBIINIT3] & (1u << 6)) && (m->tmu[t][VR_TLOD] & 63u) < 32u;
+        q.lodbase[t] = q.tex[t] ? vm_lodbase(m->tst[t][0][1], m->tst[t][0][2], m->tst[t][1][1], m->tst[t][1][2]) : 0;
+    }
+    float v[3][2];
+    for (int k = 0; k < 3; k++) {
+        v[k][0] = (float)(int16_t)m->fbi[VR_VAX + 2 * k] * (1.0f / 16.0f);
+        v[k][1] = (float)(int16_t)m->fbi[VR_VAY + 2 * k] * (1.0f / 16.0f);
+    }
+    /* poly_manager::render_triangle (poly.h:811-930): sort by Y, spans at
+     * scanline centres */
+    const float *v1 = v[0], *v2 = v[1], *v3 = v[2], *tmp;
+    if (v2[1] < v1[1]) { tmp = v1; v1 = v2; v2 = tmp; }
+    if (v3[1] < v2[1]) { tmp = v2; v2 = v3; v3 = tmp; if (v2[1] < v1[1]) { tmp = v1; v1 = v2; v2 = tmp; } }
+    int32_t y1 = vm_round(v1[1]), y3 = vm_round(v3[1]);
+    if (y1 < -4096) y1 = -4096;
+    if (y3 > 4096) y3 = 4096;
+    float d12 = v2[1] == v1[1] ? 0.0f : (v2[0] - v1[0]) / (v2[1] - v1[1]);
+    float d13 = v3[1] == v1[1] ? 0.0f : (v3[0] - v1[0]) / (v3[1] - v1[1]);
+    float d23 = v3[1] == v2[1] ? 0.0f : (v3[0] - v2[0]) / (v3[1] - v2[1]);
+    for (int32_t y = y1; y < y3; y++) {
+        float fy = (float)y + 0.5f, sx = v1[0] + (fy - v1[1]) * d13, ex;
+        ex = fy < v2[1] ? v1[0] + (fy - v1[1]) * d12 : v2[0] + (fy - v2[1]) * d23;
+        int32_t xs = vm_round(sx), xe = vm_round(ex);
+        if (xs > xe) { int32_t t = xs; xs = xe; xe = t; }
+        if (xs < -4096) xs = -4096;
+        if (xe > 4096) xe = 4096;
+        uint32_t stipple = m->fbi[VR_STIPPLE];
+        for (int32_t x = xs; x < xe; x++) vm_shade(m, &q, x, y, &stipple);
+    }
 }
-static float vm_f(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
-/* fx-voodoo12 round 2 (Glide client tests, additive): a floating-point
- * vertex coordinate enters the rasterizer as 12.4 fixed point, of which the
- * hardware keeps 16 bits. Glide sst1 relies on it: it adds SNAP_BIAS
- * (3 << 18, sst1 fxglide.h:415) to every coordinate it writes (gxdraw.c
- * 176-232), which rounds the float to 1/16 and leaves the bias above bit 15
- * of the fixed value. */
-static float vm_f124(uint32_t bits)
-{
-    double f = (double)vm_f(bits) * 16.0;
-    if (!(f > -2147483648.0 && f < 2147483648.0)) return 0.0f;
-    return (float)(int16_t)(uint16_t)(uint32_t)(int32_t)f / 16.0f;
-}
-static uint32_t vm_fixed_rgb(const uint32_t *r) /* 12.12 start colour */
-{
-    uint32_t c[3];
-    for (int i = 0; i < 3; i++) { int32_t v = (int32_t)r[i] >> 12; c[i] = v < 0 ? 0u : v > 255 ? 255u : (uint32_t)v; }
-    return (c[0] << 16) | (c[1] << 8) | c[2];
-}
-static void vm_fastfill(struct vm *m)
+static void vm_fastfill(struct vm *m)                                  /* enqueue_fastfill, :1300-1324, 2425-2465 */
 {
     if (m->fbi[VR_FBIINIT0] & VD_GRX_RESET) { m->reset_drops++; return; }
     uint32_t fbz = m->fbi[VR_FBZMODE], lr = m->fbi[VR_CLIPLEFTRIGHT], bt = m->fbi[VR_CLIPBOTTOMTOP];
+    uint32_t yorigin = (m->fbi[VR_FBIINIT3] >> VD_YORIGIN_SHIFT) & 0x3ffu;
     m->fills++; m->busy = 3;
-    for (uint32_t y = (bt >> 16) & 0xfffu; y < (bt & 0xfffu); y++)
-        for (uint32_t x = (lr >> 16) & 0xfffu; x < (lr & 0xfffu); x++) {
-            if (fbz & VD_RGBWRMASK) vm_pixel(m, (int)((fbz >> VD_DRAWBUFFER_SHIFT) & 3u), x, y, vm_565(m->fbi[VR_C1], 0, x, y));
-            if (fbz & VD_ZAWRMASK) vm_pixel(m, 2, x, y, m->fbi[VR_ZACOLOR] & 0xffffu);
+    for (uint32_t y = (bt >> 16) & 0x3ffu; y < (bt & 0x3ffu); y++) {
+        uint32_t scry = (fbz & (1u << 17)) ? yorigin - y : y;
+        for (uint32_t x = (lr >> 16) & 0x3ffu; x < (lr & 0x3ffu); x++) {
+            if ((fbz & VD_RGBWRMASK) && ((fbz >> VD_DRAWBUFFER_SHIFT) & 3u) <= 1u)
+                vm_pixel(m, (int)((fbz >> VD_DRAWBUFFER_SHIFT) & 3u), x, scry, vm_565(m->fbi[VR_C1], vm_dmode(fbz), x, y));
+            if (fbz & VD_ZAWRMASK) vm_pixel(m, 2, x, scry, m->fbi[VR_ZACOLOR] & 0xffffu);
         }
+    }
 }
 static void vm_blit(struct vm *m, uint32_t command)
 {
@@ -353,19 +809,88 @@ static void vm_blit(struct vm *m, uint32_t command)
     for (uint32_t r = row; r < row + rows; r++)
         for (uint32_t b = 0; b < 4096u; b += 2) vm_fb_store16(m, r * 4096u + b, m->fbi[VR_BLTCOLOR]);
 }
-static void vm_setup_vertex(struct vm *m, float x, float y, uint32_t argb, int begin)
+/* ---- Voodoo2 setup unit (voodoo_2.cpp:1277-1442) ---- */
+/* s16(x * 16.0f): the 32-bit truncation keeps its low 16 bits, which is
+ * what Glide's SNAP_BIAS coordinates rely on (the bias lands above bit 15) */
+static uint32_t vm_s16f(float x)
 {
-    if (begin) m->scount = 0;
-    int i = m->scount < 3 ? m->scount : 2;
-    if (m->scount >= 3) { memmove(m->sv[0], m->sv[1], sizeof(m->sv[0]) * 2); memmove(&m->scolor[0], &m->scolor[1], 8); }
-    m->sv[i][0] = x; m->sv[i][1] = y; m->scolor[i] = argb & 0xffffffu;
-    m->scount++;
-    if (m->scount >= 3) vm_triangle(m, (const float (*)[2])m->sv, m->scolor[2]);
+    double d = (double)(x * 16.0f);
+    int32_t i = d > -2147483648.0 && d < 2147483648.0 ? (int32_t)d : INT32_MIN;
+    return (uint32_t)(int32_t)(int16_t)(uint16_t)(uint32_t)i;
 }
+static void vm_setup_draw(struct vm *m)
+{
+    const struct vm_svert *a = &m->svert[0], *b = &m->svert[1], *c = &m->svert[2];
+    uint32_t mode = m->fbi[VR_SSETUPMODE];
+    float divisor = (a->x - b->x) * (a->y - c->y) - (a->x - c->x) * (a->y - b->y);
+    if (mode & (1u << 17)) {
+        uint32_t sign = (mode >> 18) & 1u;
+        if (!(mode & (1u << 16)) && !(mode & (1u << 19))) sign ^= (uint32_t)(m->sverts - 3) & 1u;
+        if ((uint32_t)(divisor < 0) == sign) { m->culled++; return; }
+    }
+    divisor = 1.0f / divisor;
+    m->fbi[VR_VAX] = vm_s16f(a->x); m->fbi[VR_VAY] = vm_s16f(a->y);
+    m->fbi[VR_VBX] = vm_s16f(b->x); m->fbi[VR_VBY] = vm_s16f(b->y);
+    m->fbi[VR_VCX] = vm_s16f(c->x); m->fbi[VR_VCY] = vm_s16f(c->y);
+    float dx1 = a->y - c->y, dx2 = a->y - b->y, dy1 = a->x - b->x, dy2 = a->x - c->x;
+    const float sc = 4096.0f, div = sc * divisor;
+#define VM_GRAD(f, reg, dreg_x, dreg_y) do { \
+        m->fbi[reg] = (uint32_t)(int32_t)(a->f * sc); \
+        m->fbi[dreg_x] = (uint32_t)(int32_t)(((a->f - b->f) * dx1 - (a->f - c->f) * dx2) * div); \
+        m->fbi[dreg_y] = (uint32_t)(int32_t)(((a->f - c->f) * dy1 - (a->f - b->f) * dy2) * div); } while (0)
+    if (mode & 1u) { VM_GRAD(r, VR_R, VR_DRDX, VR_DRDY); VM_GRAD(g, VR_G, VR_DRDX + 1, VR_DRDY + 1); VM_GRAD(b, VR_B, VR_DRDX + 2, VR_DRDY + 2); }
+    if (mode & 2u) VM_GRAD(a, VR_A, VR_DRDX + 4, VR_DRDY + 4);
+    if (mode & 4u) VM_GRAD(z, VR_Z, VR_DRDX + 3, VR_DRDY + 3);
+#undef VM_GRAD
+    const float ws = 65536.0f * 65536.0f, wd = ws * divisor;
+#define VM_GRAD64(f, out) do { (out)[0] = (int64_t)(a->f * ws); (out)[1] = (int64_t)(((a->f - b->f) * dx1 - (a->f - c->f) * dx2) * wd); \
+        (out)[2] = (int64_t)(((a->f - c->f) * dy1 - (a->f - b->f) * dy2) * wd); } while (0)
+    int64_t g[3];
+    if (mode & 8u) { VM_GRAD64(wb, g); memcpy(m->fbiw, g, sizeof(g)); memcpy(m->tst[0][2], g, sizeof(g)); memcpy(m->tst[1][2], g, sizeof(g)); }
+    if (mode & 16u) { VM_GRAD64(w0, g); memcpy(m->tst[0][2], g, sizeof(g)); memcpy(m->tst[1][2], g, sizeof(g)); }
+    if (mode & 32u) {
+        VM_GRAD64(s0, g); memcpy(m->tst[0][0], g, sizeof(g)); memcpy(m->tst[1][0], g, sizeof(g));
+        VM_GRAD64(t0, g); memcpy(m->tst[0][1], g, sizeof(g)); memcpy(m->tst[1][1], g, sizeof(g));
+    }
+    if (mode & 64u) { VM_GRAD64(w1, g); memcpy(m->tst[1][2], g, sizeof(g)); }
+    if (mode & 128u) { VM_GRAD64(s1, g); memcpy(m->tst[1][0], g, sizeof(g)); VM_GRAD64(t1, g); memcpy(m->tst[1][1], g, sizeof(g)); }
+#undef VM_GRAD64
+    vm_triangle(m);
+}
+static void vm_setup_regs(struct vm *m, struct vm_svert *v)        /* begin_triangle / draw_triangle */
+{
+    *v = (struct vm_svert){vm_f(m->fbi[0x99]), vm_f(m->fbi[0x9a]), vm_f(m->fbi[0x9c]), vm_f(m->fbi[0x9d]), vm_f(m->fbi[0x9e]),
+                           vm_f(m->fbi[0x9f]), vm_f(m->fbi[0xa0]), vm_f(m->fbi[0xa1]), vm_f(m->fbi[0xa2]), vm_f(m->fbi[0xa3]),
+                           vm_f(m->fbi[0xa4]), vm_f(m->fbi[0xa5]), vm_f(m->fbi[0xa6]), vm_f(m->fbi[0xa7])};
+}
+static void vm_setup_add(struct vm *m, const struct vm_svert *v, int begin, int fan)
+{
+    if (begin) { m->sverts = 1; m->svert[0] = m->svert[1] = m->svert[2] = *v; return; }
+    if (!fan) m->svert[0] = m->svert[1];
+    m->svert[1] = m->svert[2];
+    m->svert[2] = *v;
+    if (++m->sverts >= 3) vm_setup_draw(m);
+}
+
 /* Register write after the chip field has been resolved. */
 static int vm_direct_reg(uint32_t i)
 {
     return (i >= VR_CMDFIFOBASE && i <= VR_FBIINIT4) || (i >= VR_BACKPORCH && i <= VR_FBIINIT7) || i == VR_INTRCTRL;
+}
+/* Round 4: the parameter registers' internal forms (voodoo.cpp:2083-2270):
+ * fixed S/T 14.18 and W 2.30 widened to 32.32 per TMU (W also for the FBI),
+ * the float registers (fixed index + 0x20) converted with 4 (vertices), 12
+ * (colours, Z) or 32 (S, T, W) fraction bits. */
+static void vm_param(struct vm *m, uint32_t units, uint32_t i, uint32_t v)
+{
+    uint32_t f = i >= 0x22u && i <= 0x3fu ? i - 0x20u : i, k = f & 7u, d = (f >> 3) - 1u;
+    int flt = f != i;
+    if (f < 0x02u || f > 0x1fu) return;
+    if (f < 0x08u) { if (flt) { int32_t x = vm_f2i32(v, 4); m->fbi[f] = (uint32_t)x; for (int t = 0; t < 2; t++) m->tmu[t][f] = (uint32_t)x; } return; }
+    if (k <= 4u) { if (flt && (units & 1u)) m->fbi[f] = (uint32_t)vm_f2i32(v, 12); return; }
+    int64_t x = flt ? vm_f2i64(v, 32) : k == 7u ? (int64_t)(int32_t)v * 4 : (int64_t)(int32_t)v * 16384;
+    if (k == 7u && (units & 1u)) m->fbiw[d] = x;
+    for (int t = 0; t < 2 && t < m->tmus; t++) if (units & (2u << t)) m->tst[t][k - 5u][d] = x;
 }
 static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from_fifo)
 {
@@ -376,10 +901,13 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
         if (!vm_direct_reg(i) && !(vm_enable(m) & VD_PCI_FIFOWR_EN) && i != VR_DACDATA) { m->fifo_violations++; return; }
     }
     uint32_t units = (chip == 0u || chip == 0xfu) ? 7u : chip & 7u;
+    vm_param(m, units, i, v);
     for (int t = 0; t < 2; t++) if ((units & (2u << t)) && t < m->tmus) {
-        m->tmu[t][i] = v;
-        if (i >= VR_NCCTABLE0 + 4u && i <= VR_NCCTABLE0 + 11u && (v & (1u << 31)))     /* palette load */
+        if (i >= VR_NCCTABLE0 + 4u && i <= VR_NCCTABLE0 + 11u && (v & (1u << 31))) {   /* palette load (ncc_w) */
             m->palette[t][(((v >> 24) & 0x7fu) << 1) | ((i - (VR_NCCTABLE0 + 4u)) & 1u)] = v & 0xffffffu;
+            continue;
+        }
+        m->tmu[t][i] = v;
     }
     if (!(units & 1u)) return;
     if (i == VR_STATUS || i == VR_VRETRACE) return;
@@ -391,27 +919,23 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
         if (v & VD_DAC_READ_CMD) m->dac_latch = vm_dac_access(m, (v >> 8) & 7u, 0, 0) & 0xffu;
         else vm_dac_access(m, (v >> 8) & 7u, v & 0xffu, 1);
         break;
-    case VR_TRIANGLECMD: {
-        float vv[3][2];
-        for (int k = 0; k < 3; k++) { vv[k][0] = (float)(int32_t)(m->fbi[VR_VAX + 2 * k] << 16 >> 16) / 16.0f; vv[k][1] = (float)(int32_t)(m->fbi[VR_VAY + 2 * k] << 16 >> 16) / 16.0f; }
-        vm_triangle(m, (const float (*)[2])vv, vm_fixed_rgb(&m->fbi[VR_R]));
-        break;
-    }
-    case VR_FTRIANGLECMD: {
-        float vv[3][2];
-        for (int k = 0; k < 3; k++) { vv[k][0] = vm_f124(m->fbi[VR_FVAX + 2 * k]); vv[k][1] = vm_f124(m->fbi[VR_FVAX + 2 * k + 1]); }
-        uint32_t c[3];
-        for (int k = 0; k < 3; k++) { float f = vm_f(m->fbi[0x28 + k]); c[k] = f < 0 ? 0u : f > 255 ? 255u : (uint32_t)f; }
-        vm_triangle(m, (const float (*)[2])vv, (c[0] << 16) | (c[1] << 8) | c[2]);
-        break;
-    }
+    case VR_TRIANGLECMD:
+    case VR_FTRIANGLECMD: vm_triangle(m); break;
     case VR_FASTFILLCMD: vm_fastfill(m); break;
     case VR_SWAPBUFFERCMD: m->displayed ^= 1u; m->swaps++; break;
     case VR_NOPCMD: m->busy = 2; if (v & 1u) m->chroma_fail = 0; break;
     case VR_CLUTDATA: if ((v >> 24) <= 32u) m->clut[v >> 24] = v & 0xffffffu; break;
     case VR_BLTCOMMAND: vm_blit(m, v); break;
-    case VR_SBEGINTRICMD: vm_setup_vertex(m, vm_f(m->fbi[0x99]), vm_f(m->fbi[0x9a]), m->fbi[0x9b], 1); break;
-    case VR_SDRAWTRICMD: vm_setup_vertex(m, vm_f(m->fbi[0x99]), vm_f(m->fbi[0x9a]), m->fbi[0x9b], 0); break;
+    case 0x9bu:                                         /* sARGB: the four float registers (voodoo_2.cpp:973-982) */
+        m->fbi[0x9f] = vm_fbits((float)(v >> 24)); m->fbi[0x9c] = vm_fbits((float)((v >> 16) & 0xffu));
+        m->fbi[0x9d] = vm_fbits((float)((v >> 8) & 0xffu)); m->fbi[0x9e] = vm_fbits((float)(v & 0xffu));
+        break;
+    case VR_SBEGINTRICMD: case VR_SDRAWTRICMD: {
+        struct vm_svert sv;
+        vm_setup_regs(m, &sv);
+        vm_setup_add(m, &sv, i == VR_SBEGINTRICMD, (m->fbi[VR_SSETUPMODE] >> 16) & 1u);
+        break;
+    }
     default: break;
     }
 }
@@ -436,8 +960,6 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
  * store's depth or zaColor's), alpha blending with ZERO/SRC_ALPHA/ONE/
  * ONE_MINUS_SRC_ALPHA factors (others as ONE), RGBWRMASK/ZAWRMASK; no
  * colour combine, fog or alpha test. */
-static uint32_t vm_w5(uint32_t v) { return (v << 3) | (v >> 2); }
-static uint32_t vm_w6(uint32_t v) { return (v << 2) | (v >> 4); }
 static uint32_t vm_bswap(uint32_t v) { return (v >> 24) | ((v >> 8) & 0xff00u) | ((v << 8) & 0xff0000u) | (v << 24); }
 /* One pixel of 16 bits of a 16-bit colour format: rgb 24-bit, alpha */
 static void vm_lfb16(uint32_t format, uint32_t lanes, uint32_t d, uint32_t *rgb, uint32_t *a)
@@ -454,19 +976,6 @@ static void vm_lfb16(uint32_t format, uint32_t lanes, uint32_t d, uint32_t *rgb,
     }
     if (lanes & 1u) { uint32_t t = r; r = b; b = t; }
     *rgb = (r << 16) | (g << 8) | b;
-}
-static int vm_depth_pass(uint32_t func, uint32_t src, uint32_t dst)
-{
-    switch (func & 7u) {
-    case 0: return 0;
-    case 1: return src < dst;
-    case 2: return src == dst;
-    case 3: return src <= dst;
-    case 4: return src > dst;
-    case 5: return src != dst;
-    case 6: return src >= dst;
-    default: return 1;
-    }
 }
 static uint32_t vm_blend_factor(uint32_t f, uint32_t a, uint32_t c)
 {
@@ -489,7 +998,7 @@ static void vm_lfb_pixel(struct vm *m, uint32_t x, uint32_t y, uint32_t rgb, uin
          * MAME dithers them too, the glue reads dithered rows back either
          * way); 888/8888 are reduced with the model's dither */
         int fmt32 = (mode & 15u) == 4u || (mode & 15u) == 5u;
-        if (has_rgb) vm_pixel(m, buffer, x, sy, vm_565(rgb, fmt32 && (fbz & VD_ENDITHER), x, sy));
+        if (has_rgb) vm_pixel(m, buffer, x, sy, vm_565(rgb, fmt32 ? vm_dmode(fbz) : 0, x, sy));
         if (has_a && planes) vm_pixel(m, 2, x, sy, a);
         else if (has_depth && !planes) vm_pixel(m, 2, x, sy, depth);
         return;
@@ -514,7 +1023,7 @@ static void vm_lfb_pixel(struct vm *m, uint32_t x, uint32_t y, uint32_t rgb, uin
         }
         rgb = out;
     }
-    if (fbz & VD_RGBWRMASK) vm_pixel(m, buffer, x, sy, vm_565(rgb, (fbz & VD_ENDITHER) != 0, x, sy));
+    if (fbz & VD_RGBWRMASK) vm_pixel(m, buffer, x, sy, vm_565(rgb, vm_dmode(fbz), x, sy));
     if (fbz & VD_ZAWRMASK) vm_pixel(m, 2, x, sy, planes ? a : depth);
 }
 static void vm_lfb_store(struct vm *m, uint32_t rel, uint32_t v, int bytes)
@@ -563,14 +1072,28 @@ static uint32_t vm_lfb_load(struct vm *m, uint32_t rel)
     uint32_t hi = vm_phys(m, buffer, x + 1u, y, &a1) ? vm_fb_load16(m, a1) : 0xffffu;
     return lo | (hi << 16);
 }
+/* Texture space (internal_texture_w, voodoo.cpp:1882-1939): tdata swizzle/
+ * swap, t from address bits 9-16, s from bits 2-8 (16-bit texels, two per
+ * word) or, for 8-bit texels, four per word at s & ~3 (s from bits 2-8, or
+ * 1-8 shifted by two with TMU0's seq_8_downld); the model's rows are 256
+ * texels from texBaseAddr whatever the LOD (vm_fetch reads the same rows). */
 static void vm_tex_store(struct vm *m, uint32_t rel, uint32_t v)
 {
     int t = (int)((rel >> 21) & 3u);
     m->tex_writes++;
     if (t >= m->tmus) return;
-    uint32_t s = (rel >> 1) & 0xffu, tt = (rel >> 9) & 0xffu, base = (m->tmu[t][VR_TEXBASEADDR] & 0x7ffffu) << 3;
-    vm_tex_store16(m, t, base + (tt * 256u + s) * 2u, v & 0xffffu);
-    vm_tex_store16(m, t, base + (tt * 256u + s + 1u) * 2u, v >> 16);
+    uint32_t lodr = m->tmu[t][VR_TLOD], word = rel >> 2, tt = (word >> 7) & 0xffu;
+    uint32_t base = (m->tmu[t][VR_TEXBASEADDR] & 0x7ffffu) << 3, size = (uint32_t)m->tmu_mb[t] << 20;
+    if (lodr & (1u << 25)) v = vm_bswap(v);
+    if (lodr & (1u << 26)) v = (v >> 16) | (v << 16);
+    if (((m->tmu[t][VR_TEXTUREMODE] >> 8) & 15u) < 8u) {
+        uint32_t ts = (word << ((m->tmu[0][VR_TEXTUREMODE] >> 31) ? 2 : 1)) & 0xffu, at = base + ((tt * 256u + ts) & ~3u);
+        for (uint32_t k = 0; k < 4u; k++) m->tex[t][(at + k) % size] = (uint8_t)(v >> (8u * k));
+        return;
+    }
+    uint32_t ts = (word << 1) & 0xffu;
+    vm_tex_store16(m, t, base + (tt * 256u + ts) * 2u, v & 0xffffu);
+    vm_tex_store16(m, t, base + (tt * 256u + ts + 1u) * 2u, v >> 16);
 }
 
 /* ---- command FIFO ---- */
@@ -615,11 +1138,33 @@ static void vm_fifo_run(struct vm *m)
             for (uint32_t i = 0; i < n; i++) vm_reg(m, chip, reg + ((h & VD_PKT1_INC) ? i : 0u), vm_word(m, rp + 4u + 4u * i), 1);
             break;
         }
-        case 3: {
-            uint32_t nv = (h >> 6) & 15u, vw = vm_pkt3_vertex(h), cmd = (h >> 3) & 7u;
+        case 3: {                                     /* packet_type_3, voodoo_2.cpp:410-512 */
+            uint32_t nv = (h >> 6) & 15u, vw = vm_pkt3_vertex(h), code = (h >> 3) & 7u, mask = (h >> 10) & 0xffu;
+            m->fbi[VR_SSETUPMODE] = mask | (((h >> 22) & 15u) << 16);
+            struct vm_svert sv;
+            memset(&sv, 0, sizeof(sv));
             for (uint32_t k = 0; k < nv; k++) {
-                uint32_t at = rp + 4u + 4u * k * vw, col = (h & VD_PKT3_PACKED) ? vm_word(m, at + 8u) : 0xffffffu;
-                vm_setup_vertex(m, vm_f(vm_word(m, at)), vm_f(vm_word(m, at + 4u)), col, k == 0 && cmd != 2u);
+                uint32_t at = rp + 4u + 4u * k * vw, n = 0;
+#define VM_NEXT() vm_word(m, at + 4u * n++)
+                sv.x = vm_f(VM_NEXT()); sv.y = vm_f(VM_NEXT());
+                if (h & VD_PKT3_PACKED) {
+                    if (mask & 3u) {
+                        uint32_t c = VM_NEXT();
+                        if (mask & 1u) { sv.r = (float)((c >> 16) & 0xffu); sv.g = (float)((c >> 8) & 0xffu); sv.b = (float)(c & 0xffu); }
+                        if (mask & 2u) sv.a = (float)(c >> 24);
+                    }
+                } else {
+                    if (mask & 1u) { sv.r = vm_f(VM_NEXT()); sv.g = vm_f(VM_NEXT()); sv.b = vm_f(VM_NEXT()); }
+                    if (mask & 2u) sv.a = vm_f(VM_NEXT());
+                }
+                if (mask & 4u) sv.z = vm_f(VM_NEXT());
+                if (mask & 8u) sv.wb = sv.w0 = sv.w1 = vm_f(VM_NEXT());
+                if (mask & 16u) sv.w0 = sv.w1 = vm_f(VM_NEXT());
+                if (mask & 32u) { sv.s0 = sv.s1 = vm_f(VM_NEXT()); sv.t0 = sv.t1 = vm_f(VM_NEXT()); }
+                if (mask & 64u) sv.w1 = vm_f(VM_NEXT());
+                if (mask & 128u) { sv.s1 = vm_f(VM_NEXT()); sv.t1 = vm_f(VM_NEXT()); }
+#undef VM_NEXT
+                vm_setup_add(m, &sv, (code == 1u && k == 0) || (code == 0u && k % 3u == 0), (h >> 22) & 1u);
             }
             break;
         }

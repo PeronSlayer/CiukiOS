@@ -70,7 +70,10 @@ static int collect_insert(struct ldrm_fault_sink *s, unsigned long addr, unsigne
     struct linuxdrm_map_page *p = &c->out[index - c->first];
     int applied = LINUXDRM_CACHING_CACHED;
     p->frame = (linuxdrm_u64)pfn << PAGE_SHIFT;
-    p->ram = ldrm_pfn_caching(pfn, &applied);
+    /* fx-i915 round 9: a WC/UC request for a write-back RAM page changes its
+     * run first (mem.c ldrm_pfn_request_caching), so the client's alias and
+     * every other one keep one type. */
+    p->ram = ldrm_pfn_request_caching(pfn, caching, &applied);
     p->caching = p->ram ? applied : caching;
     p->valid = 1;
     c->seen++;
@@ -143,7 +146,10 @@ int linuxdrm_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 b
     }
     vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
     vma->vm_pgoff = (unsigned long)pgoff;
-    vma->vm_file = &file->file;
+    /* mmap_region 2732: the vma holds a reference of its file; a driver's
+     * mmap may give it another (vma_set_file: i915_gem_mmap's anonymous
+     * file, fx-i915 round 8), which remove_vma drops (linuxdrm_unmap). */
+    vma->vm_file = get_file(&file->file);
     ret = file->file.f_op && file->file.f_op->mmap ? file->file.f_op->mmap(&file->file, vma) : -ENODEV;
     if (!ret && !(vma->vm_ops && vma->vm_ops->fault)) {
         /* A mapping without a fault handler (a driver's own remap_pfn_range
@@ -151,10 +157,12 @@ int linuxdrm_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 b
         if (vma->vm_ops && vma->vm_ops->close) vma->vm_ops->close(vma);
         ret = -EOPNOTSUPP;
     }
-    if (ret) { ldrm_kfree(m); ldrm_leave(&f); return ret; }
+    if (ret) { fput(vma->vm_file); ldrm_kfree(m); ldrm_leave(&f); return ret; }
     file->mappings++;
     *out = m;
-    if (space) *space = file->file.f_mapping;
+    /* vma_link: the vma joins its file's address space (i_mmap), the one
+     * unmap_mapping_range revokes (round 8: the vm_file the driver set). */
+    if (space) *space = vma->vm_file->f_mapping;
     ldrm_leave(&f);
     return 0;
 }
@@ -216,6 +224,7 @@ int linuxdrm_unmap(struct linuxdrm_mapping *m)
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ldrm_set_pid(file->pid);
     if (m->vma.vm_ops && m->vma.vm_ops->close) m->vma.vm_ops->close(&m->vma);
+    fput(m->vma.vm_file);                       /* remove_vma (round 8) */
     file->mappings--;
     ldrm_kfree(m);
     ldrm_leave(&f);

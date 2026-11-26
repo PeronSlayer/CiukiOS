@@ -230,9 +230,8 @@ class DisplayDriverTests(unittest.TestCase):
                     self.assertLess(value, 1 << len(declared[name]), name + ': mask outside declared paths')
                     for i, path in enumerate(declared[name]):
                         if value & (1 << i):
-                            # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*,
-                            # or the Intel owner's accel-intel3d-*).
-                            self.assertTrue(path.startswith(('accel-3d-', 'accel-intel3d-')),
+                            # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*).
+                            self.assertTrue(path.startswith('accel-3d-'),
                                             name + ': recovery exemption must guard only 3D')
                 folder = source.parent.name
                 key = tuple(sorted([folder, *shared.get(folder, [])]))
@@ -314,7 +313,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/chipshiqv/chipshiqv.c',
             'drivers/video/chipshiqv/hiqv_engine.c',
             'drivers/video/cirrus/driver.c',
-            'drivers/video/cirrus/engine.c',
+            'drivers/video/cirrus/ddx.c',
             'drivers/video/i740/driver.c',
             'drivers/video/i810/driver.c',
             'drivers/video/i810/memory.c',
@@ -364,7 +363,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/tdfx/driver.c',
             'drivers/video/tdfx/ddx.c',
             'drivers/video/trident/driver.c',
-            'drivers/video/trident/engine.c',
+            'drivers/video/trident/ddx.c',
             'drivers/video/unichrome/driver.c',
             'drivers/video/unichrome/engine.c',
             'drivers/video/vmwaresvga/driver.c',

@@ -12,7 +12,16 @@
 static uint32_t pci_address;
 static uint32_t irq_save(void) { return 0x200; }
 static void irq_restore(uint32_t f) { CHECK(f==0x200); }
-static void outl(uint16_t port, uint32_t value) { CHECK(port==0xcf8); pci_address=value; }
+/* fx-i915 round 5: configuration writes (driver.c config_write: the
+ * bridge's I915_IFPADDR, the GPU's GDRST byte), recorded and applied. */
+static void config_written(unsigned byte_offset, uint32_t value, unsigned bytes);
+static void outl(uint16_t port, uint32_t value)
+{
+    CHECK(port==0xcf8 || port==0xcfc);
+    if (port==0xcf8) pci_address=value; else config_written(0,value,4);
+}
+static void cpu_outw(uint16_t port, uint16_t value) { CHECK(port==0xcfc || port==0xcfe); config_written(port-0xcfcu,value,2); }
+static void outb(uint16_t port, uint8_t value) { CHECK(port>=0xcfc && port<=0xcff); config_written(port-0xcfcu,value,1); }
 static uint32_t inl(uint16_t);
 static void cpuid(uint32_t, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
 static void cpu_write_drain(void) { }
@@ -57,12 +66,37 @@ static struct resource resources[8];
 static unsigned claims, releases, allocations, frees, pins, unpins, maps, revokes, owner_pages;
 static unsigned cfg_writes, files, commits, closes, probe_calls;
 static bool no_clflush, pin_fail, marker_present, marker_fail, commit_fail, close_fail;
-static bool exercise_publish,heap_alloc_fail;
-static unsigned wanted_pages(void)
-{ return 25u+((strstr(g_boot.options,"3d=probe") && functions[1].device!=0x2582) ? intel3d_heap_bytes(fb.width,fb.height)/4096u : 0u); }
+static bool exercise_publish;
+/* fx-i915 round 3, lead decision 2: the owner reserves only its own 25
+ * pages at boot, also under 3d=probe (the i915 window is found at
+ * hand-over and its pages are allocated while the 3D owner is loaded). */
+static unsigned wanted_pages(void) { return 25u; }
 static struct fat_volume volume;
 static struct vfs filesystem;
 static uint32_t host_ggc, gfx_msac, host_ifp, host_drb, host_tseg;
+/* Round 5: GDRST writes and the BAR sizes of pci_bar_bytes (fx-gpuplat
+ * rounds 5-6, ciuki/registry.h; 0 = not sized). Round 6: index
+ * PCI_BAR_ROM is the expansion ROM, whose address the other functions'
+ * configuration space answers (rom_value). */
+static uint32_t gdrst_value, bar_bytes[4][PCI_BAR_SLOTS], rom_value[4];
+static unsigned gdrst_writes;
+uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
+{
+    for (unsigned i=0;i<4;i++) if (f==&functions[i] || (functions[i].dev==f->dev && functions[i].fn==f->fn && functions[i].bus==f->bus))
+        return bar<PCI_BAR_SLOTS ? bar_bytes[i][bar] : 0;
+    return 0;
+}
+static bool gen3_device(uint16_t d)
+{ return d==0x2582 || d==0x258a || d==0x2592 || d==0x2772 || d==0x27a2 || d==0x27ae; }
+static void config_written(unsigned byte_offset, uint32_t value, unsigned bytes)
+{
+    unsigned dev=(pci_address>>11)&31, reg=(pci_address&252)+byte_offset, fn=(pci_address>>8)&7;
+    cfg_writes++;
+    if (dev==0 && fn==0 && reg==0x60 && bytes==4) { host_ifp=value; return; }
+    if (dev==2 && fn==0 && reg==0xc0 && bytes==1) { gdrst_value=value; gdrst_writes++; return; }
+    fprintf(stderr,"unexpected configuration write %02x:%u.%u %02x = %x (%u)\n",dev,fn,reg>>0,reg,value,bytes);
+    abort();
+}
 
 static uint32_t inl(uint16_t port)
 {
@@ -77,12 +111,23 @@ static uint32_t inl(uint16_t port)
         }
         CHECK(!fn);
         if (reg==0x50) return host_ggc;
-        if (reg==0x60) return functions[1].device==0x2582 ? host_ifp :
-            functions[1].device==0x2562 ? host_drb : host_tseg;
-        if (reg==0x9c) return host_tseg;
+        /* Linux v6.1.100 early-quirks.c registers: DRB3 0x63 (830M, 845G),
+         * ESMRAMC 0x61 (855GM), 0x91 (830M), 0x9e (845G, 865G), TOUD 0xc4. */
+        if (reg==0x60) return gen3_device(functions[1].device) ? host_ifp :
+            functions[1].device==0x2562 || functions[1].device==0x3577 ? host_drb : host_tseg;
+        if (reg==0x90) return functions[1].device==0x3577 ? host_tseg : 0;
+        if (reg==0x9c) return functions[1].device==0x3577 ? 0 : host_tseg;
+        if (reg==0xc4) return functions[1].device==0x2572 ? host_drb : 0;
         return (uint32_t)functions[0].device<<16|0x8086u;
     }
-    CHECK(dev==2 && !fn);
+    /* Round 6: the flush-page search reads the other functions' expansion
+     * ROM (30h) and bridge windows; they answer from functions[] here. */
+    if (dev!=2) {
+        for (unsigned i=2;i<count;i++) if (functions[i].dev==dev && functions[i].fn==fn)
+            return reg==0x30 ? rom_value[i] : 0;
+        CHECK(!"configuration read of an absent function");
+    }
+    CHECK(!fn);
     if (!reg) return (uint32_t)functions[1].device<<16|0x8086;
     if (reg==4) return functions[1].command;
     if (reg>=0x10 && reg<=0x24) return functions[1].bar[(reg-0x10)/4];
@@ -98,6 +143,7 @@ bool display_accel_disabled(const char **why)
 { if (g_boot.flags&CBI_F_SAFE_MODE) { *why="safe_mode"; return true; } return false; }
 const struct fb_device *fbdev_get(void) { return &fb; }
 const struct resource *registry_get(unsigned i) { return i<8 ? &resources[i] : 0; }
+unsigned registry_count(void) { return 8; }
 bool registry_valid(int i, gen_t generation)
 { return i>=0 && i<8 && resources[i].generation==generation && resources[i].state==RS_ACTIVE; }
 int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *name, bool share)
@@ -127,7 +173,7 @@ void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uc)
     if (phys==0xf1000000 && bytes==GTT_BYTES) return table;
     if (phys==0xf0010000 && (bytes==0x10000u || bytes==0x20000u)) return table;
     if (phys==0xf0070000 && bytes==0x2000u) return mmio+0x70000/4;
-    CHECK(phys==0xf2000000 && bytes==4096); return flush_page;
+    CHECK((phys==0xf2000000 || phys==(host_ifp&~4095u)) && bytes==4096); return flush_page;
 }
 void vmm_revoke_mmio(void *p, uint32_t bytes)
 {
@@ -136,14 +182,25 @@ void vmm_revoke_mmio(void *p, uint32_t bytes)
         (p==mmio+0x70000/4 && bytes==0x2000u) || (p==flush_page && bytes==4096));
     revokes++;
 }
+/* fx-i915 round 8: the i915 present's write-combined view of the aperture
+ * (driver.c intel2d_i915_aperture_map: vmm_ioremap). */
+static unsigned ioremaps, iounmaps;
+static uint32_t ioremap_phys, ioremap_bytes;
+static char aperture_view[4096];
+void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
+{
+    CHECK(mode==VMM_CACHE_WC && applied); ioremaps++; ioremap_phys=phys; ioremap_bytes=bytes;
+    *applied=VMM_CACHE_WC; return aperture_view;
+}
+void vmm_iounmap(void *mapping, uint32_t bytes) { CHECK(mapping==aperture_view && bytes==ioremap_bytes); iounmaps++; }
 unsigned pmm_reservations(const struct pmm_reservation **out) { *out=0; return 0; }
 uint32_t pmm_alloc_contig(uint32_t pages)
-{ CHECK(pages==25 || pages==wanted_pages()); allocations++; return heap_alloc_fail && pages>25 ? 0 : 0x01000000; }
+{ CHECK(pages==wanted_pages()); allocations++; return 0x01000000; }
 void pmm_free(uint32_t phys) { CHECK(phys>=0x01000000 && phys<0x01000000+sizeof(dma_memory)); frees++; }
 void pmm_free_owned(uint32_t phys, enum mm_owner owner)
 { CHECK(owner==MM_DMA && owner_pages); owner_pages--; pmm_free(phys); }
 void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owner to)
-{ CHECK(phys==0x01000000 && (pages==25 || pages==wanted_pages()) && from==MM_KERNEL && to==MM_DMA); owner_pages+=pages; }
+{ CHECK(phys==0x01000000 && pages==wanted_pages() && from==MM_KERNEL && to==MM_DMA); owner_pages+=pages; }
 int mm_pin(struct mm_pin *p)
 {
     CHECK(owner_pages==dma_pages && p->pages==dma_pages && p->first_pfn==0x1000 && p->generation==42 &&
@@ -159,19 +216,12 @@ int fbdev_accel_probe(const struct fb_device *d, int (*callback)(void *), void *
 {
     CHECK(d==&fb && callback==activation && ctx==&engine);
     CHECK(pins==1 && owner_pages==dma_pages && claims==4 && engine.cpu_safe && !engine.mapped);
-    if (engine.heap_pages) {
-        CHECK(engine.heap_physical==0x01000000 && engine.heap_pages+25==dma_pages);
-        CHECK(engine.physical==engine.heap_physical+engine.heap_pages*4096u);
-        CHECK(engine.heap_gpu+engine.heap_pages*4096u==engine.gpu && heap_ptes);
-        CHECK(resources[4].start==fb.phys+engine.heap_gpu &&
-              resources[4].end-resources[4].start==dma_pages*4096u);
-    }
     CHECK(live(0));
     if (chip->gen2) {
         uint32_t saved=host_drb;
         host_drb^=1u<<24; CHECK(!live(0)); host_drb=saved;
         saved=host_tseg;
-        host_tseg^=1u<<(chip->device==0x2562 ? 16 : 8); CHECK(!live(0)); host_tseg=saved;
+        host_tseg^=1u<<tseg_shift(); CHECK(!live(0)); host_tseg=saved;
         CHECK(live(0));
         if (exercise_publish) {
             mmio[0x70/4]=0x1234u;
@@ -213,7 +263,7 @@ int vfs_close(struct vfs_table *t, int fd)
 { CHECK(t==marker_table && fd==1); closes++; return close_fail ? -FS_EIO : 0; }
 static void reset(void)
 {
-    CHECK(!pte_allocation && !pte_allocation_bytes && !heap_ptes && !heap_pte_bytes);
+    CHECK(!pte_allocation && !pte_allocation_bytes);
     pte_alloc_fail=false;
     memset(&engine,0,sizeof(engine)); engine.cpu_safe=true;
     memset(&g_boot,0,sizeof(g_boot));
@@ -239,70 +289,162 @@ static void reset(void)
     claims=releases=allocations=frees=pins=unpins=maps=revokes=owner_pages=0;
     files=commits=closes=probe_calls=0;
     no_clflush=pin_fail=marker_present=marker_fail=commit_fail=close_fail=false;
-    exercise_publish=heap_alloc_fail=false; memset(flush_page,0,sizeof(flush_page));
+    exercise_publish=false; memset(flush_page,0,sizeof(flush_page));
     wbinvd_calls=0; host_drb=host_tseg=0;
+    gdrst_value=0; gdrst_writes=0; memset(bar_bytes,0,sizeof(bar_bytes)); memset(rom_value,0,sizeof(rom_value));
+    ifp_page=0; ifp_owned=false; firmware_ifp=0;
     volume.mounted=true; volume.readonly=false; filesystem.volumes[2]=&volume;
 }
 static void gen2_reset(uint16_t device, bool small_aperture)
 {
     reset();
-    functions[0].device=device==0x2562 ? 0x2560 : 0x3580;
+    functions[0].device=device==0x2562 ? 0x2560 : device==0x3577 ? 0x3575 : device==0x2572 ? 0x2570 : 0x3580;
     functions[1].device=device;
     functions[1].bar[0]=0xc0000008; functions[1].bar[1]=0xf0000000;
     functions[1].bar[2]=1; functions[1].bar[3]=0;
     if (device==0x3582) {
         functions[2]=(struct pci_func){.vendor=0x8086,.device=0x3584,.fn=1}; count=3;
     }
-    /* TOM 160 MiB; TSEG 1 MiB; UMA 8 MiB -> stolen [151,159) MiB. */
-    host_drb=5u<<24;
-    host_tseg=device==0x2562 ? 7u<<16 : 1u<<8;
-    host_ggc=((device==0x2562 ? 4u : 3u)<<20)|(4u<<16)|(small_aperture ? 1u<<16 : 0);
+    /* TOM 160 MiB; TSEG 1 MiB; UMA 8 MiB -> stolen [151,159) MiB. The 865G
+     * has no TOM decode: TOUD 150 MiB + TSEG 1 MiB is the same base
+     * (early-quirks.c 317-324). ESMRAMC: TSEG enabled, 1 MiB. */
+    host_drb=device==0x2572 ? (150u<<20)/(64u<<10) : 5u<<24;
+    host_tseg=device==0x2562 || device==0x2572 ? 7u<<16 : device==0x3577 ? 3u<<8 : 1u<<8;
+    host_ggc=((device==0x2562 || device==0x3577 ? 4u : 3u)<<20)|(4u<<16)|(small_aperture ? 1u<<16 : 0);
     mmio[0x2020/4]=0x09ee0001u; /* table in reserved UMA, outside scanout */
     mmio[0x209c/4]=0; mmio[0x2090/4]=0x01ffffc0u;
     table[0]=0x09700001u;
 }
-static void unqualified_chips(void)
+/* Lead decision 7 (fx-i915 round 3): the 830M and the 865G are admitted
+ * with Linux v6.1.100's stolen-memory decode (early-quirks.c 245-402):
+ * the per-chip TSEG sizes and bases, checked here directly. */
+static uint32_t decoded(uint16_t device, uint32_t ggc_gms, uint32_t esmramc, uint32_t drb)
 {
-    static const struct { uint16_t device, bridge; const char *why; } chips[]={
-        {0x3577,0x3575,"i830m_chipset_flush_unproven"},
-        {0x2572,0x2570,"i865g_chipset_flush_unproven"}
-    };
-    static uint32_t saved_mmio[ARRAY_SIZE(mmio)], saved_table[ARRAY_SIZE(table)];
-    static uint32_t saved_dma[ARRAY_SIZE(dma_memory)];
-    for (unsigned i=0;i<ARRAY_SIZE(chips);i++) for (unsigned small=0;small<2;small++) {
-        reset();
-        functions[0].device=chips[i].bridge;
-        functions[1].device=chips[i].device;
-        functions[1].bar[0]=fb.phys|8u;
-        functions[1].bar[1]=0xf0000000;
-        functions[1].bar[2]=1; functions[1].bar[3]=0;
-        host_ggc=(3u<<20)|(4u<<16)|(small ? 1u<<16 : 0);
-        /* Even hostile firmware state must be left untouched by a gated chip. */
-        mmio[0x70/4]=0x80001234u; mmio[0x203c/4]=1;
-        mmio[0x2030/4]=0x80; mmio[0x2034/4]=0x40;
-        table[32767]=0xdead0001u;
-        memcpy(saved_mmio,mmio,sizeof(mmio));
-        memcpy(saved_table,table,sizeof(table));
-        memcpy(saved_dma,dma_memory,sizeof(dma_memory));
-        const struct display_driver *driver=&intel2d_gen2_driver;
-        CHECK(driver->probe(&functions[1]) && !driver->eligible(&fb));
-        CHECK(driver->attempt_begin(&filesystem)==-ENODEV);
-        CHECK(!driver->start(&fb,&filesystem));
-        /* A pre-existing marker flag must not let start bypass eligibility. */
-        marker_written=true;
-        CHECK(!driver->start(&fb,&filesystem));
-        bool ready=true, used=true; const char *why=0;
-        CHECK(driver->summary(&ready,&used,&why) && !ready && !used);
-        CHECK(why && !strcmp(why,chips[i].why));
-        CHECK(!claims && !releases && !allocations && !frees && !pins && !unpins);
-        CHECK(!maps && !revokes && !owner_pages && !files && !commits && !closes);
-        CHECK(!probe_calls && !wbinvd_calls && !cfg_writes);
-        CHECK(!engine.mapped && !engine.touched && !engine.quarantined && engine.cpu_safe);
-        CHECK(!engine.ops.fill_rect && !engine.ops.copy_rect && !engine.ops.sync);
-        CHECK(!memcmp(saved_mmio,mmio,sizeof(mmio)));
-        CHECK(!memcmp(saved_table,table,sizeof(table)));
-        CHECK(!memcmp(saved_dma,dma_memory,sizeof(dma_memory)));
+    gen2_reset(device,false);
+    gpu=&functions[1]; bridge=&functions[0]; chip=intel_chip_lookup(device);
+    original_ggc=(ggc_gms<<20)|(4u<<16);
+    original_tseg=esmramc<<tseg_shift();
+    original_drb=drb;
+    stolen_start=stolen_end=0;
+    return stolen_valid() ? stolen_start : 0;
+}
+static void stolen_decode(void)
+{
+    /* 830M: i830_tseg_size (ESMRAMC 0x91: bit 1 = 1 MiB, else 512 KiB),
+     * i830_stolen_size (GMS 2/3/4 = 512 KiB/1 MiB/8 MiB, 1 = local memory:
+     * refused), TOM - TSEG - stolen. */
+    CHECK(decoded(0x3577,4,3,5u<<24)==(160u<<20)-(1u<<20)-(8u<<20) && stolen_end==159u<<20);
+    CHECK(decoded(0x3577,2,1,5u<<24)==(160u<<20)-(512u<<10)-(512u<<10));
+    CHECK(decoded(0x3577,3,0,5u<<24)==(160u<<20)-(1u<<20));
+    CHECK(!decoded(0x3577,1,0,5u<<24) && !decoded(0x3577,5,0,5u<<24));
+    /* 865G: gen3_stolen_size GMS (1/4/8/16/32 MiB), i845_tseg_size
+     * (ESMRAMC 0x9e bits 2:1 = 2: 512 KiB, 3: 1 MiB, else unknown),
+     * i865_stolen_base = TOUD * 64 KiB + TSEG. */
+    CHECK(decoded(0x2572,3,7,2400)==(150u<<20)+(1u<<20) && stolen_end==159u<<20);
+    CHECK(decoded(0x2572,5,5,2400)==(150u<<20)+(512u<<10) && stolen_end==(150u<<20)+(512u<<10)+(32u<<20));
+    CHECK(decoded(0x2572,1,0,2400)==150u<<20);
+    CHECK(!decoded(0x2572,3,3,2400) && !decoded(0x2572,0,0,2400) && !decoded(0x2572,3,0,0));
+    /* 845G and 855GM unchanged. */
+    CHECK(decoded(0x2562,4,7,5u<<24)==(151u<<20) && decoded(0x3582,3,1,5u<<24)==(151u<<20));
+}
+/* fx-i915 round 5: the gen3 production wiring of the owner. */
+static void gen3_sizes(void)
+{
+    bar_bytes[1][0]=512u<<10; bar_bytes[1][2]=128u<<20; bar_bytes[1][3]=256u<<10;
+}
+static void gen3_round5(void)
+{
+    /* Every gen3 chip of the upstream table with its host bridge. */
+    static const uint16_t ids[][2]={{0x258a,0x2588},{0x2592,0x2590},{0x2772,0x2770},{0x27a2,0x27a0},{0x27ae,0x27ac}};
+    for (unsigned i=0;i<ARRAY_SIZE(ids);i++) {
+        reset(); functions[0].device=ids[i][1]; functions[1].device=ids[i][0];
+        CHECK(probe(&functions[1]) && eligible(&fb));
+        bool listed=false;
+        for (unsigned m=0;m<intel2d_gen3_driver.match_count;m++) listed|=intel2d_gen3_driver.matches[m].device==ids[i][0];
+        CHECK(listed);
+        /* Without measured BAR sizes only the 915G keeps the MSAC reading. */
+        CHECK(!attempt_begin(&filesystem));
+        CHECK(!start(&fb,0) && !claims && !strcmp(reason,"aperture_unsized"));
+        reset(); functions[0].device=ids[i][1]; functions[1].device=ids[i][0]; gen3_sizes();
+        CHECK(!attempt_begin(&filesystem));
+        CHECK(!start(&fb,0) && probe_calls==1 && aperture==128u<<20 && frees==25 && unpins==1 && releases==4);
     }
+    /* The aperture is the BAR's length when measured (intel-gtt.c 543-546). */
+    reset(); gen3_sizes(); bar_bytes[1][2]=256u<<20; gfx_msac=2u<<16; CHECK(!attempt_begin(&filesystem));
+    CHECK(!start(&fb,0) && probe_calls==1 && aperture==256u<<20);
+    reset(); gen3_sizes(); bar_bytes[1][2]=64u<<20; CHECK(!attempt_begin(&filesystem));
+    CHECK(!start(&fb,0) && !claims && !strcmp(reason,"aperture_unsized"));
+    /* The firmware left I915_IFPADDR disabled: without BAR sizes no page is
+     * provably free (refused before any claim)... */
+    reset(); host_ifp=0; CHECK(!attempt_begin(&filesystem));
+    CHECK(!start(&fb,0) && !claims && !cfg_writes && !strcmp(reason,"flush_page_unavailable"));
+    /* ...with them, the lowest free page from the e820 gap (above RAM's end,
+     * 0x08000000 here), past the stolen memory there ([0x08000000,
+     * 0x08800000)) and another function's BAR after it: enabled for the
+     * owner's lease, restored at release; the same page for the whole boot. */
+    reset(); host_ifp=0; gen3_sizes();
+    functions[2]=(struct pci_func){.dev=3,.vendor=0x10ec,.device=0x8139,.class_code=2,.bar={0x08800000u}}; count=3;
+    bar_bytes[2][0]=1u<<20;
+    CHECK(!attempt_begin(&filesystem));
+    CHECK(!start(&fb,0) && probe_calls==1 && cfg_writes==2 && !host_ifp && ifp_page==0x08900000u && !ifp_owned);
+    CHECK(releases==4 && revokes==3);
+    marker_written=true; reason="pending"; cfg_writes=0;
+    claims=releases=allocations=frees=pins=unpins=maps=revokes=owner_pages=probe_calls=0;
+    CHECK(!start(&fb,0) && probe_calls==1 && cfg_writes==2 && ifp_page==0x08900000u && !host_ifp);
+    /* The gap starts after the highest e820 entry below 4 GiB (a reserved
+     * entry here); a registry claim there is skipped; an unsized memory BAR
+     * stops the search. */
+    reset(); host_ifp=0; gen3_sizes();
+    g_boot.e820_count=2; g_boot.e820[1]=(struct ciuki_e820){0x09000000u,0x2000u,CBI_E820_RAM+1,0};
+    resources[5]=(struct resource){RES_MMIO,0x09002000u,0x09004000u,"other",9,RS_ACTIVE,false};
+    CHECK(ifp_bus_page()==0x09004000u);
+    resources[5]=(struct resource){0};
+    reset(); host_ifp=0; gen3_sizes();
+    functions[2]=(struct pci_func){.dev=4,.vendor=0x1002,.device=0x5159,.class_code=3,.bar={0xe8000008u}}; count=3;
+    CHECK(!ifp_bus_page());
+    /* Round 6 (the layer's pci_bar_bytes): an expansion ROM with an address
+     * is held as Linux claims it (arch/x86/pci/i386.c 321-340): the page
+     * moves past it; a 64-bit BAR above 4 GiB (upper dword set; the
+     * registry leaves it unsized) holds nothing below 4 GiB. */
+    reset(); host_ifp=0; gen3_sizes();
+    functions[2]=(struct pci_func){.dev=3,.vendor=0x10ec,.device=0x8139,.class_code=2,.bar={0x08800000u}}; count=3;
+    bar_bytes[2][0]=1u<<20; rom_value[2]=0x08900000u; bar_bytes[2][PCI_BAR_ROM]=64u<<10;
+    CHECK(ifp_bus_page()==0x08910000u);
+    reset(); host_ifp=0; gen3_sizes();
+    functions[2]=(struct pci_func){.dev=3,.vendor=0x10de,.device=0x0110,.class_code=3,.bar={0x0000000cu,1u}}; count=3;
+    CHECK(ifp_bus_page()==0x08800000u);
+    /* The platform view, lease bounds and admitted writes on gen3. */
+    reset(); gen3_sizes(); CHECK(!attempt_begin(&filesystem));
+    gpu=&functions[1]; bridge=&functions[0]; chip=intel_chip_lookup(0x2582);
+    leases[0].mapping=mmio; leases[2].mapping=flush_page; original_ifp=host_ifp;
+    CHECK(intel2d_i915_mmio_ok(0x2030,4,true) && intel2d_i915_mmio_ok(0x70180,4,false));
+    CHECK(!intel2d_i915_mmio_ok(0x70180,4,true) && !intel2d_i915_mmio_ok(0x10000,4,false));
+    CHECK(intel2d_i915_mmio_ok(0x10200,4,false) && !intel2d_i915_mmio_ok(0x10200,4,true));   /* DCC */
+    mmio[0x70188/4]=0x1234; CHECK(intel2d_i915_mmio_read(0x70188,4)==0x1234);              /* lease 0 on gen3 */
+    intel2d_i915_ifp_write(0,1); CHECK(flush_page[0]==1);
+    CHECK(!intel2d_i915_config_write(0,0xc0,1,1) && gdrst_value==1 && !intel2d_i915_config_write(0,0xc0,0,1));
+    CHECK(!intel2d_i915_config_write(1,0x60,host_ifp,4) && gdrst_writes==2);
+    CHECK(intel2d_i915_config_write(1,0x60,0xf3000001u,4)==-EPERM && intel2d_i915_config_write(0,0xc0,2,1)==-EPERM);
+    CHECK(intel2d_i915_config_write(0,0x04,0,2)==-EPERM && host_ifp==0xf2000001u);
+    /* fx-i915 round 8: the present's view of the aperture, write-combined,
+     * inside the aperture only, given back after the read. */
+    {
+        uint32_t saved_phys=display.phys, saved_aperture=aperture;
+        display.phys=0xd0000000u; aperture=128u<<20;
+        CHECK(intel2d_i915_aperture_map(96u<<20,8192)==aperture_view && ioremap_phys==0xd6000000u && ioremap_bytes==8192);
+        intel2d_i915_aperture_unmap(aperture_view,8192); CHECK(iounmaps==1);
+        CHECK(!intel2d_i915_aperture_map(128u<<20,4096) && !intel2d_i915_aperture_map((128u<<20)-4096,8192) &&
+              !intel2d_i915_aperture_map(0,0) && ioremaps==1);
+        display.phys=saved_phys; aperture=saved_aperture;
+    }
+    leases[0].mapping=0; leases[2].mapping=0;
+    gen2_reset(0x3582,false); gpu=&functions[1]; bridge=&functions[0]; chip=intel_chip_lookup(0x3582);
+    CHECK(intel2d_i915_config_write(0,0xc0,1,1)==-EPERM && !gdrst_writes);
+    printf("intel2d adapter round 5: gen3 chips E7221/915GM/945G/945GM/945GME owned, aperture from the BAR length, "
+           "flush page from the PCI gap (0x08900000 past the stolen memory and a BAR, reused, restored at release), gen3 lease bounds "
+           "and admitted configuration writes PASS\n");
+    printf("intel2d adapter round 6: the layer's pci_bar_bytes; flush page past a claimed expansion ROM, a 64-bit BAR above "
+           "4 GiB not blocking the search PASS\n");
 }
 int main(void)
 {
@@ -310,14 +452,13 @@ int main(void)
     CHECK(acquire(0,0xf0000000,MMIO_BYTES)==-EIO && !maps);
     CHECK(!release_all() && releases==1 && leases[0].handle<0);
     reject_activation=false;
-    unqualified_chips();
+    stolen_decode();
     reset(); CHECK(probe(&functions[1]) && eligible(&fb));
     CHECK(!claims && !files && !maps && !cfg_writes);
     const unsigned ids[]={0x3577,0x2562,0x3582,0x2572};
     for (unsigned i=0;i<4;i++) {
         reset(); functions[1].device=ids[i]; CHECK(probe(&functions[1]));
-        CHECK(!eligible(&fb) && !strcmp(reason,i==0 ? "i830m_chipset_flush_unproven" :
-            i==3 ? "i865g_chipset_flush_unproven" : "host_bridge_mismatch"));
+        CHECK(!eligible(&fb) && !strcmp(reason,"host_bridge_mismatch"));
     }
     reset(); functions[1].device=0x2782; CHECK(!probe(&functions[1]));
     reset(); functions[2]=functions[1]; functions[2].fn=1; count=3; CHECK(!eligible(&fb));
@@ -360,8 +501,9 @@ int main(void)
     engine.mapped=true; engine.cpu_safe=false;
     CHECK(release_all()==-EIO && !frees && !unpins && !releases && !revokes);
     CHECK(!cfg_writes);
-    for (unsigned which=0;which<2;which++) for (unsigned small=0;small<2;small++) {
-        uint16_t id=which ? 0x3582 : 0x2562;
+    for (unsigned which=0;which<4;which++) for (unsigned small=0;small<2;small++) {
+        static const uint16_t gen2_ids[]={0x2562,0x3582,0x3577,0x2572};
+        uint16_t id=gen2_ids[which];
         gen2_reset(id,small!=0);
         CHECK(probe(&functions[1]) && eligible(&fb) && !maps && !files && !claims);
         CHECK(!attempt_begin(&filesystem) && marker_written);
@@ -389,38 +531,16 @@ int main(void)
     CHECK(!start(&fb,0) && probe_calls==1 && wbinvd_calls==1 && unpins==1 && releases==4);
     gen2_reset(0x3582,false); exercise_publish=true; CHECK(!attempt_begin(&filesystem));
     CHECK(!start(&fb,0) && probe_calls==1 && wbinvd_calls==1 && unpins==1 && releases==4);
-    for (unsigned fault=0;fault<5;fault++) {
-        gen2_reset(0x3582,false); strcpy(g_boot.options,"3d=probe");
-        unsigned wanted=wanted_pages(); CHECK(wanted>25 && wanted<=256);
+    /* 3d=probe no longer reserves a boot-time window (decision 2): the same
+     * 25 pages, the same start as an ordinary boot, every gen2 chip. */
+    static const uint16_t probe_ids[]={0x3582,0x2562,0x3577,0x2572};
+    for (unsigned i=0;i<ARRAY_SIZE(probe_ids);i++) {
+        gen2_reset(probe_ids[i],false); strcpy(g_boot.options,"3d=probe");
         CHECK(!attempt_begin(&filesystem));
-        if (fault==1) table[2]=0x01000001; /* foreign physical alias of renderer backing */
-        if (fault==2) table[32768-wanted]=0x07000001; /* aperture already allocated */
-        if (fault==3) heap_alloc_fail=true;
-        if (fault==4) pin_fail=true;
-        CHECK(!start(&fb,&filesystem)); /* presenter fixture refuses before mapping */
-        CHECK(!dma_phys && !heap_ptes && !owner_pages);
-        CHECK(pins==(fault==4 ? 0u : 1u) && unpins==(fault==4 ? 0u : 1u) && releases==(fault==4 ? 3u : 4u));
-        CHECK(frees==(fault==3 ? 25u : wanted));
-        CHECK(probe_calls==(fault==0 || fault==3 ? 1u : 0u));
-        CHECK(!mmio[0x203c/4] && !mmio[0x2030/4]);
+        CHECK(!start(&fb,0) && probe_calls==1 && allocations==1 && frees==25 && unpins==1 && releases==4);
+        CHECK(!pte_allocation && !mmio[0x203c/4] && !cfg_writes);
     }
-    for (unsigned mode=0;mode<2;mode++) for (unsigned fault=0;fault<4;fault++) {
-        gen2_reset(0x3582,false); strcpy(g_boot.options,"3d=probe");
-        fb.width=mode ? 1024 : 640; fb.height=mode ? 768 : 480;
-        fb.pitch=fb.width*4; fb.size=fb.pitch*fb.height;
-        resources[0].end=fb.phys+fb.size; mmio[0x70188/4]=fb.pitch;
-        for (unsigned i=0;i<(fb.size+4095u)/4096u;i++) table[i]=0x09700001u+i*4096u;
-        unsigned wanted=wanted_pages(); CHECK(wanted>25 && wanted<=4096);
-        CHECK((wanted-25)*4u>KHEAP_MAX_REQUEST);
-        CHECK(!attempt_begin(&filesystem));
-        pte_alloc_fail=fault==1; heap_alloc_fail=fault==2; pin_fail=fault==3;
-        CHECK(!start(&fb,&filesystem)); /* preparation only; presenter still refuses */
-        CHECK(!dma_phys && !heap_ptes && !heap_pte_bytes && !owner_pages && !pte_allocation);
-        CHECK(frees==(fault==1 || fault==2 ? 25u : wanted));
-        CHECK(probe_calls==(fault==3 ? 0u : 1u));
-        CHECK(pins==(fault==3 ? 0u : 1u) && unpins==(fault==3 ? 0u : 1u));
-        CHECK(!mmio[0x203c/4] && !mmio[0x2030/4]);
-    }
-    printf("intel2d adapter: PASS (probe, ownership, marker, rollback, UI identity, pinned unsafe guard, full-mode 3D heap producer/PTE snapshot/alias/refusal/allocation rollback)\n");
+    gen3_round5();
+    printf("intel2d adapter: PASS (probe, ownership, marker, rollback, UI identity, pinned unsafe guard, 830M/865G stolen decode, no boot-time 3D window; round 5: gen3 chips, aperture from the BAR, the bus page for the flush page, gen3 platform view and lease bounds)\n");
     return 0;
 }

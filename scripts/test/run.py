@@ -2466,7 +2466,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 elif qmp:
                     accept_session.tick(now,qmp)
                     if accept_session.failed:
-                        if any(s.get('failure_kind')=='timeout' for s in accept_session.state):
+                        # DOS InstallSession has no per-step state list (as with timeout_dump)
+                        if any(s.get('failure_kind')=='timeout' for s in (getattr(accept_session,'state',None) or [])):
                             result['timeout']['occurred']=True
                         raise EvidenceError('acceptance: '+accept_session.failed)
                     if accept_session.done:

@@ -19,22 +19,22 @@
     "ddraw.dll": {
       "base": 1965621248,
       "license": "LGPL-2.1-or-later",
-      "sha256": "44cf0ac41bddecfdea99562570b5d70e2e717e6fd60203f0f466c4cea6be8999",
+      "sha256": "cd4c66dcb7f088e751963c93fa7c452fb840cb506a9cc5653a52701b3d001ccd",
       "size_of_image": 356352,
       "staged_name": "wineddraw.dll"
     },
     "wined3d.dll": {
       "base": 1962934272,
       "license": "LGPL-2.1-or-later",
-      "sha256": "f38dd3d00e2ad3053356c1733471c3ce08805b36848c3d946bd5ec6a22633a6b",
+      "sha256": "5819f64b171cf9c2e0130a9eb50a69be5636745fbd573f710f45aae91b1b8ea5",
       "size_of_image": 2297856,
       "staged_name": "wined3d.dll"
     }
   },
   "image_staged": true,
   "ldflags": "--no-default-config -Wl,-timestamp:0",
-  "platform_patch_sha256": "a2529ad5c0ac717eee188416db30f471979223d659722b712fa3808214eb774c",
-  "recipe_sha256": "20dcf48bd13d33415629cc3d9c064b7d2e80e2ecf046eae5402215256ba2c9c0",
+  "platform_patch_sha256": "20f38829f4c81b7384bdf672fcb59db443aaebc622745f4d33311bfea4f38eb1",
+  "recipe_sha256": "2eb267c1f036bfbaceada33c81007b51b3e8e570593d62c7ce944d889dffebb5",
   "runtime_qualified": false,
   "schema": 1,
   "selection": "Direct3D processes: the authored ddraw.dll hands a pristine DirectDraw object to wineddraw.dll (Wine's DirectDraw) at the program's first QueryInterface(IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7), and later DirectDraw objects of that process are Wine's (fx-wormsdd); d3d8.dll and d3d9.dll are Wine's; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) binds the named importers to wineddraw.dll; default: the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE). With a 3dfx Voodoo Graphics or Voodoo2 add-in board (opengl32 gl_board_query, fx-voodoo12): a second adapter whose GL is the board's module, DirectDraw's non-display device, also beside a primary adapter without 3D",

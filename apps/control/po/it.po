@@ -9116,3 +9116,6 @@ msgstr "Impossibile salvare le impostazioni della scheda 3D."
 #: apps/control/voodoo_page.inc
 msgid "3D board settings saved."
 msgstr "Impostazioni della scheda 3D salvate."
+
+msgid "Pointer &acceleration:"
+msgstr "&Accelerazione puntatore:"

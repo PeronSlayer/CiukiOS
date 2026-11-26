@@ -1,0 +1,14 @@
+{
+  "version": "6.5.3",
+  "url": "https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz",
+  "archive": "MesaLib-6.5.3.tar.gz",
+  "sha256": "4818e4bad10155dcf0507c5290aec38e21aa029a260fd272754baddf23a06caf",
+  "licence": "Distribution default MIT; drivers retain their separate original notices; see NOTICE.txt",
+  "drivers": [
+    "s3v",
+    "trident"
+  ],
+  "release_date": "2007-04-27",
+  "release_notes": "https://docs.mesa3d.org/relnotes/6.5.3.html",
+  "upstream_md5": "39f33ea64e34e2d5b20640b008b57649"
+}

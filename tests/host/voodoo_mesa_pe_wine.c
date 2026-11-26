@@ -10,8 +10,10 @@
  * voodoo_owner_control with a copied record, as the kernel binding copies
  * it. One full-screen session: the GL strings, a black clear, a flat green
  * triangle and a GL_REPLACE textured one, the swap; pixels checked in the
- * model (raw rows, see tests/host/voodoo_mesa_test.c for the model's
- * limits). Output: one line per check, exit code 0 when all pass. */
+ * model's screen rows (round 4: the model applies fbzMode's Y origin that
+ * fxMesa's GR_ORIGIN_LOWER_LEFT selects, so GL window row y is screen row
+ * 479 - y; tests/host/voodoo_mesa_test.c checks every pixel exactly).
+ * Output: one line per check, exit code 0 when all pass. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -158,15 +160,15 @@ static void run(void)
     disable(GL_TEXTURE_2D);
     check(geterror() == GL_NO_ERROR, "no GL error");
     check(swap(c) == 1, "cm_swap: the board shows the frame");
-    unsigned covered = 0, textured = 0, other = 0;
+    unsigned covered = 0, textured = 0, other = 0;        /* GL window coordinates: screen row 479 - y */
     for (uint32_t y = 110; y < 180; y += 9)
-        for (uint32_t x = 110; x < 180; x += 13) covered += pixel(0, x, y) != 0;
+        for (uint32_t x = 110; x < 180; x += 13) covered += pixel(0, x, 479u - y) == 0x07e0u;
     for (uint32_t y = 340; y < 440; y += 5)
         for (uint32_t x = 110; x < 100 + (470 - y) * 200 / 140 - 10; x += 9) {
-            uint32_t p = pixel(0, x, y);
+            uint32_t p = pixel(0, x, 479u - y);
             if (p == 0xffe0u || p == 0xf81fu) textured++; else other++;
         }
-    check(pixel(0, 20, 20) == 0 && pixel(0, 450, 250) == 0, "clear colour around the triangles");
+    check(pixel(0, 20, 479u - 20) == 0 && pixel(0, 450, 479u - 250) == 0, "clear colour around the triangles");
     check(covered >= 40, "flat triangle covered");
     check(textured > 50 && other == 0, "textured triangle: texel colours");
     check(!m.outside && !m.fifo_hits && !owner.stats.refused && !refused, "verified streams, nothing refused");

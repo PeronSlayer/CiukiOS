@@ -54,6 +54,11 @@
  * 4. Environment (round 3): Glide3x/Glide2x cvg's sst1InitGetenv order,
  *    environment then the Voodoo2 control panel's registry keys
  *    (cm_voodoo_glide_getenv, io.registry).
+ * 5. Relay state (round 4): the session's wish (the OPEN's flags, then each
+ *    cm_voodoo_glide_relay) and the kernel's current answer
+ *    (cm_voodoo_glide_relay_state, also after every cm_voodoo_glide_flush),
+ *    for the window copies (window.c for the Glide game DLLs, frontend.c for
+ *    the OpenGL modules) after a refused or revoked relay.
  * The glue performs no check of its own on what Glide stores: the kernel
  * owner verifies every submission (voodoo_verify.h). */
 /* Glide's own units define FX_DLL_DEFINITION before fxdll.h (FX_CSTYLE,
@@ -100,6 +105,8 @@ static uint8_t gamma_shadow[3][32];
 static uint32_t retrace;
 int cm_voodoo_glide_opened;                  /* init_*.c: a session is open */
 uint32_t cm_voodoo_glide_epoch;              /* frame-buffer content generation */
+uint32_t cm_voodoo_glide_sessions;           /* round 4: OPENs since the bind (window.c) */
+static int relay_wanted;                     /* round 4: the session's relay wish */
 
 /* ---- records (sst1 stream; cvg LFB/texture/direct stores) ---------------- */
 static struct { uint32_t words, flags; uint32_t data[2 * BATCH_PAIRS]; } batch;
@@ -913,6 +920,8 @@ int cm_voodoo_glide_open(uint32_t width, uint32_t height, uint32_t refresh, uint
     board_known = 1;
     failed = 0;
     batch.words = 0;
+    cm_voodoo_glide_sessions++;
+    relay_wanted = (io.open_flags & CM_VOODOO_OPEN_FULLSCREEN) != 0;
     memset(&win, 0, offsetof(__typeof__(win), image));     /* keep the buffers */
     win.kind = K_NONE; win.wide = win.strict = 0;
     win.locks = win.write_open = win.deferred = win.in_lock = 0;
@@ -1021,17 +1030,39 @@ void cm_voodoo_glide_bind(const struct cm_voodoo_glide_io *p)
     batch.words = 0;
     board_known = 0;
 }
-int cm_voodoo_glide_flush(void) { return cm_voodoo_glide_sync(); }
+int cm_voodoo_glide_flush(void)
+{
+    int e = cm_voodoo_glide_sync();
+    if (cm_voodoo_glide_opened) (void)cm_voodoo_glide_relay_state();
+    return e;
+}
 int cm_voodoo_glide_error(void) { return failed; }
 const struct cm_voodoo_info *cm_voodoo_glide_info(void) { return &info; }
 int cm_voodoo_glide_relay(int fullscreen)
 {
     if (!cm_voodoo_glide_opened) return -E_NODEV;
+    relay_wanted = fullscreen != 0;
     cm_voodoo_glide_sync();
     struct cm_voodoo_relay r = {fullscreen ? 1u : 0u};
     int e = call(CM_VOODOO_RELAY, &r, sizeof(r));
     if (!e) info.fullscreen = r.fullscreen;
+    else if (fullscreen) info.fullscreen = 0;       /* refused: the session stays windowed (voodoo_owner_relay) */
     return e;
+}
+int cm_voodoo_glide_relay_wanted(void) { return cm_voodoo_glide_opened && relay_wanted; }
+int cm_voodoo_glide_relay_state(void)
+{
+    if (!cm_voodoo_glide_opened) return -E_NODEV;
+    /* fx-voodoo12 round 4: QUERY during a session reads the owner's state
+     * (voodoo_owner_control CM_VOODOO_QUERY: no detection once detected or
+     * while a session exists, then voodoo_owner_info). */
+    struct cm_voodoo_info q;
+    memset(&q, 0, sizeof(q));
+    int e = call(CM_VOODOO_QUERY, &q, sizeof(q));
+    if (e) return e;
+    info.fullscreen = q.fullscreen;
+    info.lost = q.lost;
+    return q.lost ? -E_PIPE : q.fullscreen ? 1 : 0;
 }
 int cm_voodoo_glide_read(uint32_t buffer, uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint16_t *out)
 {

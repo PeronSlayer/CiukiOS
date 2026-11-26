@@ -368,11 +368,14 @@ FAMILIES = [
           "partial", "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory "
           "from Glide's detection at the first query, bring-up with Glide's clocks, delays and monitor sense at the first session, "
           "MTRR write combining without PAT) behind CIUKI_DRM_VOODOO_TOKEN; round 3: ciukigl-voodoo1/2.dll = complete Mesa 6.2.1 "
-          "fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); not yet staged "
-          "in the image; no board evidence",
+          "fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); round 4: the board "
+          "kept initialised from its first session until shutdown, exact colours on the host model, the Display page's settings "
+          "for OpenGL too, the two modules and glide2x/glide3x.dll (with a window copy without the relay) in C:\\WINDOWS\\SYSTEM "
+          "of the image; no board evidence",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "
-          "legacy texture environment, backbuffer offscreen, full screen only; WineD3D-on-board runtime evidence pending"),
+          "legacy texture environment, backbuffer offscreen, full screen only; round 4: the 3dfx kits' DirectDraw driver GUIDs and "
+          "strings (\"3dfx DirectX Driver\"/mm3dfx, \"Voodoo2 DirectX 7 Driver\"/3dfxV2); WineD3D-on-board runtime evidence pending"),
       source=T(V + "voodoo/driver.c", "matches"),
       ids=[I("121a", "0001", "Voodoo Graphics"), I("121a", "0002", "Voodoo2")],
       upstream="Mesa 6.2.1 src/mesa/drivers/glide, Glide3x/Glide2x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"),

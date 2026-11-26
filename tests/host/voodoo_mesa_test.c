@@ -19,11 +19,12 @@
  *               copy (xm_api.c FXgetImage) is in the RAM framebuffer
  *   refused     the desktop refuses the relay: the session opens windowed
  *               (round 2 point 9) and the swap copies
- * Model limit (tests/host/voodoo_model.h): it does not apply fbzMode's
- * Y-origin flip that fxMesa's GR_ORIGIN_LOWER_LEFT selects, nor colour
- * iteration, perspective or texture filtering: pixels are checked in the
- * model's raw rows (GL window y) and against the colour sets the flat
- * rasterizer can produce (a vertex colour, a texel). */
+ * Round 4: the chip model computes the pixel pipeline (voodoo_model.h:
+ * iterated colours, the combine units, fbzMode's Y origin about fbiInit3
+ * yOrigin that fxMesa's GR_ORIGIN_LOWER_LEFT selects, texture fetch, the
+ * 4x4 dither), so every pixel of the three triangles is checked against
+ * the colour worked out from the vertices, in screen orientation (GL window
+ * row y is screen row 479 - y). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,8 +73,8 @@ static void desk_release(void *c) { struct desk *d = c; d->releases++; }
 
 /* Voodoo2: the vertex colours of the last triangle packet the client sent
  * (packet 3, cvg cvgdefs.h: x, y, then the RGB floats and alpha unless the
- * packed-colour bit is set), read from the record before the owner gets it:
- * the model's setup unit keeps no unpacked colour. */
+ * packed-colour bit is set), read from the record before the owner gets it
+ * (the stream's own colours, beside the pixels the model computes). */
 static float vertex_rgb[16][3];
 static unsigned vertex_count;
 static void capture_packets(const uint32_t *record, size_t bytes)
@@ -279,10 +280,9 @@ static void report_strings(void)
  * fxMesa selects Glide's GR_COMBINE_FUNCTION_LOCAL with the iterated
  * colour as the local one; Glide writes that as fbzColorPath ZERO_OTHER |
  * ADD_CLOCAL with LOCALSELECT clear (sst1 gglide.c:902-904, cvg gglide.c:
- * 1378-1380), whose output is the iterated colour. The
- * model's rasterizer does not evaluate the combine unit (it writes colour1
- * for RGBSELECT 2), so the test checks the register state and the iterated
- * colours the stream carries: sst1 the float start colour and gradients
+ * 1378-1380), whose output is the iterated colour. Besides the pixels
+ * (check_frame, round 4), the register state and the iterated colours the
+ * stream carries are checked: sst1 the float start colour and gradients
  * (sst1/incsrc/sst.h:643-668: Fr at 0x28, Fdrdx 0x30, Fdrdy 0x38), Voodoo2
  * the vertex colours of the triangle packet. */
 static void iterated(float rgb[3][3], int *gradient)
@@ -305,21 +305,113 @@ static int near(const float a[3], float r, float g, float b)
 {
     return fabsf(a[0] - r) < 0.5f && fabsf(a[1] - g) < 0.5f && fabsf(a[2] - b) < 0.5f;
 }
-/* The rasterizer covered the triangle: inside written, a point outside not. */
-static unsigned covered(int buffer, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+/* fx-voodoo12 round 4: expected pixels from the vertices and the chip's
+ * documented arithmetic, not read back from the model. A pixel is judged
+ * only when its centre lies at least 1 pixel inside every edge or outside
+ * one (the edge fill rule does not enter). GL window coordinates: fxMesa
+ * draws with GR_ORIGIN_LOWER_LEFT (fxapi.c grSstWinOpen), so the board
+ * flips raster row y to screen row yOrigin - y = 479 - y (fbiInit3 yOrigin,
+ * fbzMode bit 17), and the pixel at screen (x, sr) has its centre at
+ * (x + 0.5, 479 - sr + 0.5). Colours: the plane through the vertex colours
+ * at that centre (Glide's SST_PARMADJUST), the 8-bit integer part of the
+ * 12.12 iterator, then RGB565 through the Voodoo's ordered dither (GL's
+ * GL_DITHER is on by default; fxsetup.c:2078-2083 grDitherMode(GR_DITHER_4x4))
+ * with the hardware-verified equations MAME records (voodoo_render.h:104-113
+ * the red/blue and green equations), indexed by screen row and column. The
+ * matrix is the 4x4 one on Voodoo Graphics; Glide cvg turns a 4x4 request
+ * into the 2x2 dither unless FX_GLIDE_NO_DITHER_SUB=0 (gpci.c:766-771 the
+ * default, gglide.c:1798-1806 SST_DITHER2x2), whose matrix MAME takes from
+ * the iteagle memory tests (voodoo_render.cpp:33-47). */
+struct xtri { double x[3], y[3], c[3][3]; };
+static int xside(const struct xtri *t, double px, double py)
 {
-    unsigned n = 0;
-    for (uint32_t y = y0; y < y1; y += 9)
-        for (uint32_t x = x0; x < x1; x += 13) n += pixel(buffer, x, y) != 0x0000u;
-    return n;
+    double area = (t->x[1] - t->x[0]) * (t->y[2] - t->y[0]) - (t->y[1] - t->y[0]) * (t->x[2] - t->x[0]);
+    int in = 1;
+    for (int k = 0; k < 3; k++) {
+        int a = k, b = (k + 1) % 3;
+        double ex = t->x[b] - t->x[a], ey = t->y[b] - t->y[a], len = sqrt(ex * ex + ey * ey);
+        double d = (ex * (py - t->y[a]) - ey * (px - t->x[a])) / len * (area < 0 ? -1.0 : 1.0);
+        if (d <= -1.0) return -1;
+        if (d < 1.0) in = 0;
+    }
+    return in;
+}
+static void xplane(const struct xtri *t, double px, double py, uint32_t c8[3])
+{
+    double det = (t->x[1] - t->x[0]) * (t->y[2] - t->y[0]) - (t->x[2] - t->x[0]) * (t->y[1] - t->y[0]);
+    for (int c = 0; c < 3; c++) {
+        double d1 = t->c[1][c] - t->c[0][c], d2 = t->c[2][c] - t->c[0][c];
+        double ddx = (d1 * (t->y[2] - t->y[0]) - d2 * (t->y[1] - t->y[0])) / det;
+        double ddy = (d2 * (t->x[1] - t->x[0]) - d1 * (t->x[2] - t->x[0])) / det;
+        double v = floor(t->c[0][c] + ddx * (px - t->x[0]) + ddy * (py - t->y[0]));
+        c8[c] = (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+}
+static const uint8_t dither4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+static const uint8_t dither2[16] = {8, 10, 8, 10, 11, 9, 11, 9, 8, 10, 8, 10, 11, 9, 11, 9};
+static uint32_t dither565(const uint32_t c8[3], uint32_t x, uint32_t sr)
+{
+    uint32_t d = (CHIP_CVG ? dither2 : dither4)[(sr & 3u) * 4u + (x & 3u)];
+#define RB(v) ((((v) << 1) - ((v) >> 4) + ((v) >> 7) + d) >> 4)
+#define G(v) ((((v) << 2) - ((v) >> 4) + ((v) >> 6) + d) >> 4)
+    return RB(c8[0]) << 11 | G(c8[1]) << 5 | RB(c8[2]);
+#undef RB
+#undef G
+}
+/* The texture of frame(): 256x256 RGB, rows (t) below 128 yellow | magenta
+ * (s below | from 128), rows from 128 cyan | white; GL_NEAREST, GL_REPLACE.
+ * At the pixel centre s = (x - 100) / 200, t = (y - 330) / 140 (the
+ * triangle's texture coordinates), texel = floor(256 s), floor(256 t);
+ * pixels within 0.1 texel of the quadrant boundary are not judged. */
+static int texel565(double px, double py, uint32_t *out)
+{
+    double s = (px - 100.0) / 200.0 * 256.0, t = (py - 330.0) / 140.0 * 256.0;
+    if (fabs(s - 128.0) < 0.1 || fabs(t - 128.0) < 0.1) return 0;
+    static const uint32_t quad[2][2] = {{0xffe0u, 0xf81fu}, {0x07ffu, 0xffffu}};
+    *out = quad[t >= 128.0][s >= 128.0];
+    return 1;
+}
+struct judged { unsigned inside, bad; };
+static void judge(struct judged *j, const char *what, int buffer, uint32_t x, uint32_t sr, uint32_t want)
+{
+    uint32_t got = pixel(buffer, x, sr);
+    if (got != want && j->bad++ < 4)
+        fprintf(stderr, "  %s %s: screen (%u,%u) = 0x%04x, expected 0x%04x\n", CHIP_NAME, what, x, sr, got, want);
+}
+/* GL window rectangle [x0, x1) x [y0, y1) of the triangle, in buffer `buffer`. */
+static unsigned check_tri(int buffer, const char *what, const struct xtri *t, int kind, uint32_t flat565,
+                          uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+    struct judged j = {0, 0};
+    for (uint32_t gy = y0; gy < y1; gy++)
+        for (uint32_t x = x0; x < x1; x++) {
+            double px = x + 0.5, py = gy + 0.5;
+            uint32_t sr = 479u - gy, want;
+            int side = xside(t, px, py);
+            if (side < 0) { judge(&j, what, buffer, x, sr, 0x0000u); continue; }
+            if (side == 0) continue;
+            if (kind == 0) want = flat565;
+            else if (kind == 1) { uint32_t c8[3]; xplane(t, px, py, c8); want = dither565(c8, x, sr); }
+            else if (!texel565(px, py, &want)) continue;
+            judge(&j, what, buffer, x, sr, want);
+            j.inside++;
+        }
+    CHECK(j.bad == 0);
+    if (j.bad) fprintf(stderr, "  %s %s: %u of %u judged pixels differ\n", CHIP_NAME, what, j.bad, j.inside);
+    return j.inside;
 }
 
 /* One frame: black clear, a flat green triangle, a smooth red/green/blue
- * one and a GL_REPLACE textured one (256x256 RGB: yellow left half, magenta
- * right half, GL_NEAREST: fxMesa downloads level 0 only and stores it as
- * RGB565, the model reads texels with the 256-texel stride of that level).
- * Each triangle is flushed (glFinish, then the glue's flush as cm_finish
- * does) and its register state checked before the next one changes it. */
+ * one with gradients of 255/240 = 17/16 per pixel and a GL_REPLACE textured
+ * one (the quadrant texture of texel565). The smooth triangle is given in
+ * normalized device coordinates with an identity projection, so that Mesa's
+ * viewport transform (window = 320 + 320 x, 240 + 240 y) gives exact window
+ * coordinates: Voodoo2 receives the vertices unsnapped (fxapi.c:387-397
+ * snapVertices, the 1/16 rounding of fxvbtmp.h:132-143, is on for Voodoo
+ * Graphics only), and glOrtho's 2/640 is not exact in binary. Each triangle
+ * is flushed
+ * (glFinish, then the glue's flush as cm_finish does) and its register state
+ * checked before the next one changes it. */
 static unsigned char texels[256 * 256 * 3];
 static void frame(void)
 {
@@ -346,11 +438,15 @@ static void frame(void)
     fprintf(stderr, "  %s flat: fbzColorPath=0x%08x iterated=%g/%g/%g\n", CHIP_NAME, m.fbi[VR_FBZCOLORPATH],
             (double)rgb[0][0], (double)rgb[0][1], (double)rgb[0][2]);
     p_glShadeModel(GL_SMOOTH);
-    p_glBegin(GL_TRIANGLES);
-    p_glColor3f(1, 0, 0); p_glVertex2f(400, 100);
-    p_glColor3f(0, 1, 0); p_glVertex2f(600, 100);
-    p_glColor3f(0, 0, 1); p_glVertex2f(600, 300);
+    p_glMatrixMode(GL_PROJECTION);
+    p_glLoadIdentity();
+    p_glBegin(GL_TRIANGLES);                    /* window (380,105), (620,105), (620,345) */
+    p_glColor3f(1, 0, 0); p_glVertex2f(0.1875f, -0.5625f);
+    p_glColor3f(0, 1, 0); p_glVertex2f(0.9375f, -0.5625f);
+    p_glColor3f(0, 0, 1); p_glVertex2f(0.9375f, 0.4375f);
     p_glEnd();
+    p_glOrtho(0, W, 0, H, -1, 1);
+    p_glMatrixMode(GL_MODELVIEW);
     p_glFinish();
     CHECK(cm_voodoo_glide_flush() == 0);
     iterated(rgb, &gradient);
@@ -360,7 +456,6 @@ static void frame(void)
             seen |= near(rgb[k], 255, 0, 0) ? 1u : near(rgb[k], 0, 255, 0) ? 2u : near(rgb[k], 0, 0, 255) ? 4u : 8u;
         CHECK(seen == 7u);
     } else {
-        CHECK(near(rgb[0], 255, 0, 0) || near(rgb[0], 0, 255, 0) || near(rgb[0], 0, 0, 255));
         CHECK(gradient);
     }
     fprintf(stderr, "  %s smooth: fbzColorPath=0x%08x first=%g/%g/%g gradients=%d\n", CHIP_NAME,
@@ -368,7 +463,10 @@ static void frame(void)
     for (unsigned y = 0; y < 256; y++)
         for (unsigned x = 0; x < 256; x++) {
             unsigned char *t = texels + (y * 256u + x) * 3u;
-            t[0] = 255; t[1] = x < 128 ? 255 : 0; t[2] = x < 128 ? 0 : 255;
+            int right = x >= 128, top = y >= 128;
+            t[0] = top && !right ? 0 : 255;
+            t[1] = !top && right ? 0 : 255;
+            t[2] = !top && !right ? 0 : 255;
         }
     GLuint tex = 0;
     p_glGenTextures(1, &tex);
@@ -390,30 +488,30 @@ static void frame(void)
     CHECK(p_glGetError() == GL_NO_ERROR);
 }
 
-/* The frame in one of the model's buffers (raw rows = GL window y): the
- * clear, the two untextured triangles covered (the model writes colour1
- * there, see iterated()), and the textured one with the texels' exact
- * RGB565 colours (GL_REPLACE: the texture unit's output, RGBSELECT 1, which
- * the model evaluates). */
+/* The frame in one of the model's buffers, every pixel judged in screen
+ * orientation: the clear outside, the flat green triangle, the dithered
+ * Gouraud colours and the texels with t growing up the screen. */
 static void check_frame(int buffer, const char *when)
 {
-    unsigned bad = 0, textured[2] = {0, 0};
-    CHECK(pixel(buffer, 20, 20) == 0x0000u);
-    CHECK(pixel(buffer, 639, 479) == 0x0000u);
-    CHECK(pixel(buffer, 450, 250) == 0x0000u);              /* outside the smooth one */
-    CHECK(pixel(buffer, 250, 250) == 0x0000u);              /* outside the flat one */
-    unsigned flat = covered(buffer, 110, 110, 180, 180), smooth = covered(buffer, 520, 110, 590, 180);
-    CHECK(flat >= 40 && smooth >= 40);
-    for (uint32_t y = 340; y < 440; y += 5)                  /* inside the textured one */
-        for (uint32_t x = 110; x < 100 + (470 - y) * 200 / 140 - 10; x += 9) {
-            uint32_t p = pixel(buffer, x, y);
-            if (p == 0xffe0u) textured[0]++;
-            else if (p == 0xf81fu) textured[1]++;
-            else bad++;
-        }
-    CHECK(bad == 0 && textured[0] + textured[1] > 50);
-    fprintf(stderr, "  %s %s: covered=%u/%u textured=%u+%u bad=%u draws=%llu tex_writes=%llu\n", CHIP_NAME, when, flat,
-            smooth, textured[0], textured[1], bad, (unsigned long long)m.draws, (unsigned long long)m.tex_writes);
+    static const struct xtri flat = {{100, 300, 100}, {100, 100, 300}, {{0}}};
+    static const struct xtri smooth = {{380, 620, 620}, {105, 105, 345}, {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}}};
+    static const struct xtri textured = {{100, 300, 100}, {330, 330, 470}, {{0}}};
+    unsigned f = check_tri(buffer, "flat", &flat, 0, 0x07e0u, 90, 90, 310, 310);
+    unsigned g = check_tri(buffer, "smooth", &smooth, 1, 0, 370, 95, 640, 355);
+    unsigned t = check_tri(buffer, "textured", &textured, 2, 0, 90, 320, 310, 480);
+    CHECK(f > 18000 && g > 26000 && t > 13000);
+    CHECK(pixel(buffer, 20, 20) == 0x0000u && pixel(buffer, 639, 479) == 0x0000u);
+    /* hand-worked pixel: GL (500, 150) is screen (500, 329): R = 255 - 1.0625 *
+     * 120.5 = 126.97, G = 1.0625 * (120.5 - 45.5) = 79.69, B = 1.0625 * 45.5 =
+     * 48.34 -> 126/79/48; d = m[329 & 3][500 & 3]: 12 (4x4) or 11 (2x2): red
+     * (252 - 7 + 0 + d) >> 4 = 16, green (316 - 4 + 1 + d) >> 4 = 20, blue
+     * (96 - 3 + 0 + d) >> 4 = 6 either way */
+    CHECK(pixel(buffer, 500, 329) == (16u << 11 | 20u << 5 | 6u));
+    CHECK(pixel(buffer, 130, 479 - 350) == 0xffe0u && pixel(buffer, 250, 479 - 350) == 0xf81fu);   /* t low */
+    CHECK(pixel(buffer, 130, 479 - 440) == 0x07ffu && pixel(buffer, 110, 479 - 440) == 0x07ffu);   /* t high */
+    CHECK(m.unmodelled == 0);
+    fprintf(stderr, "  %s %s: judged flat=%u smooth=%u textured=%u draws=%llu tex_writes=%llu\n", CHIP_NAME, when, f, g,
+            t, (unsigned long long)m.draws, (unsigned long long)m.tex_writes);
 }
 
 static uint32_t *ram;   /* the window's XRGB8888 copy (cm_display framebuffer) */
@@ -463,8 +561,9 @@ static void scenario(int fullscreen, int refuse)
             }
         CHECK(same == ((H + 2) / 3) * (W / 5));
         CHECK(ram[20 * W + 20] == 0xff000000u);
-        uint32_t texel = ram[350 * W + 130];
-        CHECK(texel == 0xfff8fc00u || texel == 0xfff800f8u);   /* yellow or magenta, widened */
+        /* the window is top-down like the screen: GL y 440 (cyan texels) is
+         * window row 39, GL y 350 (yellow texels) row 129 */
+        CHECK(ram[39 * W + 130] == 0xff00fcf8u && ram[129 * W + 130] == 0xfff8fc00u);
         CHECK(cm_voodoo_glide_stats.reads >= 1 || commands[CM_VOODOO_READ_BUFFER - 0x50] >= 1);
     }
     safety("swap");

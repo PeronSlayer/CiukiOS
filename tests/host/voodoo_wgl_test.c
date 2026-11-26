@@ -36,6 +36,12 @@
  *               of the two contexts reach their own modules (one dispatch
  *               cache per slot)
  *   voodoo1     device 0001 names ciukigl-voodoo1.dll
+ *   registry-reader  fx-voodoo12 round 4: the board's cm_display carries
+ *               opengl32's HKLM reader (cm_display.registry, module.c
+ *               gl_module_registry): the Display page's Glide-key and
+ *               Voodoo2-key values come back as text (REG_SZ as it is,
+ *               REG_DWORD in decimal), an absent or oversized value as 0;
+ *               the primary adapter's contexts get none
  * fx-voodoo12 round 3, the second adapter (WineD3D, gl_board_query):
  *   adapter2-query    a Voodoo2 12 MiB: device, revision, FBI and TMU 0
  *                     memory; one QUERY, no module load
@@ -91,6 +97,10 @@ static struct {
     struct cm_display display;
     HDC dc;
     unsigned primary_clears;     /* glClear reached the primary module */
+    /* fx-voodoo12 round 4: other values of the two keys (registry-reader),
+     * and the reader's calls by name */
+    struct { const char *path, *name, *text; } values[8];
+    unsigned registry_calls, glx_calls;
 } t;
 
 static const struct ciuki_w32_compat empty_compat;
@@ -163,10 +173,17 @@ unsigned gl_test_module_env(const char *name, char *value, unsigned bytes)
 }
 unsigned gl_test_module_registry(const char *path, const char *name, char *value, unsigned bytes)
 {
-    assert(!strcmp(name, "MESA_GLX_FX"));
-    const char *v = !strcmp(path, "Software\\3Dfx Interactive\\Voodoo2\\Glide") ? t.reg_glide :
-                    !strcmp(path, "Software\\3Dfx Interactive\\Voodoo2") ? t.reg_voodoo2 : 0;
-    if (!v) return 0;
+    t.registry_calls++;
+    const char *v = 0;
+    if (!strcmp(name, "MESA_GLX_FX")) {
+        t.glx_calls++;
+        v = !strcmp(path, "Software\\3Dfx Interactive\\Voodoo2\\Glide") ? t.reg_glide :
+            !strcmp(path, "Software\\3Dfx Interactive\\Voodoo2") ? t.reg_voodoo2 : 0;
+    }
+    for (unsigned i = 0; !v && i < sizeof(t.values) / sizeof(*t.values) && t.values[i].name; i++)
+        if (!strcmp(path, t.values[i].path) && !strcmp(name, t.values[i].name)) v = t.values[i].text;
+    /* RegQueryValueEx: ERROR_MORE_DATA for a value the buffer cannot hold */
+    if (!v || strlen(v) + 1u > bytes) return 0;
     snprintf(value, bytes, "%s", v);
     return (unsigned)strlen(value);
 }
@@ -367,6 +384,7 @@ static void expect_board(const char *dll, int fullscreen)
            t.display.framebuffer_bytes == 640 * 480 * 4 && t.display.ioctl && t.display.double_buffer == 1);
     assert(t.display.depth_bits == 16 && !t.display.stencil_bits && !t.display.read_only);
     assert((int)t.display.page_flip == fullscreen);
+    assert(t.display.registry);   /* fx-voodoo12 round 4: opengl32's HKLM reader */
     assert(gl_clears == 1 && t.swaps == 1);
     assert(t.opened_records == 1 && !t.refusal_records);
     assert(strstr(t.last_record, dll) && strstr(t.last_record, fullscreen ? "mode=fullscreen" : "mode=window"));
@@ -555,6 +573,42 @@ int main(int argc, char **argv)
         t.board = 1; t.eligible = 1;
         session();
         expect_board("ciukigl-voodoo1.dll", 1);
+    } else if (!strcmp(s, "registry-reader")) {
+        /* The values apps/control/voodoo_settings.inc writes: REG_SZ refresh
+         * and gamma, the REG_DWORD swap interval (decimal text, as Glide3x
+         * cvg/init/parse.c:1041-1046 prints it). */
+        static const char glide[] = "Software\\3Dfx Interactive\\Voodoo2\\Glide",
+                          voodoo2[] = "Software\\3Dfx Interactive\\Voodoo2";
+        t.values[0].path = glide; t.values[0].name = "SSTV2_REFRESH_640x480"; t.values[0].text = "75";
+        t.values[1].path = glide; t.values[1].name = "FX_GLIDE_SWAPINTERVAL"; t.values[1].text = "0";
+        t.values[2].path = voodoo2; t.values[2].name = "SSTV2_GAMMA"; t.values[2].text = "1.70";
+        t.values[3].path = glide; t.values[3].name = "SSTV2_RGAMMA"; t.values[3].text = "1.234567890123";
+        t.eligible = 1; t.primary = 1;
+        session();
+        expect_board("ciukigl-voodoo2.dll", 1);
+        char value[256];
+        unsigned calls = t.registry_calls;
+        assert(t.display.registry(glide, "SSTV2_REFRESH_640x480", value, sizeof(value)) == 2 && !strcmp(value, "75"));
+        assert(t.display.registry(glide, "FX_GLIDE_SWAPINTERVAL", value, sizeof(value)) == 1 && !strcmp(value, "0"));
+        assert(t.display.registry(voodoo2, "SSTV2_GAMMA", value, sizeof(value)) == 4 && !strcmp(value, "1.70"));
+        assert(!t.display.registry(glide, "SSTV2_GAMMA", value, sizeof(value)) && !value[0]);   /* other key */
+        assert(!t.display.registry(glide, "SSTV2_REFRESH_800x600", value, sizeof(value)));     /* absent */
+        char small[12];
+        assert(!t.display.registry(glide, "SSTV2_RGAMMA", small, sizeof(small)) && !small[0]); /* does not fit */
+        assert(!t.display.registry(0, "SSTV2_GAMMA", value, sizeof(value)) &&
+               !t.display.registry(glide, 0, value, sizeof(value)) &&
+               !t.display.registry(glide, "SSTV2_GAMMA", 0, 64) &&
+               !t.display.registry(glide, "SSTV2_GAMMA", value, 0));
+        assert(t.registry_calls == calls + 6);       /* the same module.c reader the setting uses */
+        /* A primary-adapter context (the classic family on Wine's
+         * capability probe) is not given the reader: only the board's
+         * module reads the 3dfx keys. */
+        HGLRC (W32API *caps)(HDC) = w32_gl_caps_context;
+        surface(16);
+        HGLRC probe = caps(t.dc);
+        assert(probe && wglMakeCurrent(t.dc, probe) && t.primary_contexts == 1);
+        assert(t.registry_calls == calls + 6 && t.creates == 1);
+        assert(wglMakeCurrent(0, 0) && wglDeleteContext(probe) && DeleteDC(t.dc));
     } else {
         fprintf(stderr, "unknown scenario %s\n", s);
         return 2;

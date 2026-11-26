@@ -1,4 +1,4 @@
-# Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-3)
+# Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
 Source: sezero/glide commit `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`, vendored byte for byte in
 `third_party/glide3x` (hashes in `third_party/glide3x/SHA256SUMS`, provenance in
@@ -102,3 +102,14 @@ that way.
   selection of `sst1InitFindVideoTimingStruct` with `SSTV2_SCREENREZ`, `SSTV2_SCREENREFRESH` and `SSTV2_REFRESH_<res>`
   (`video.c:1021-1245`) before the OPEN, and `SSTV2_*GAMMA` through the same order. Voodoo Graphics' init library has
   no registry path; its glue stays environment-only.
+- **Window copy** (round 4, 2026-11-26; `window.c`, `window.h`, `dll.c`, `dll.py`; no upstream file changed): a
+  session the kernel runs without the pass-through relay (refused at `grSstWinOpen`, revoked by the desktop, or
+  released by the program) has each frame copied into the game's window after `grBufferSwap`: the front buffer
+  through `CM_VOODOO_READ_BUFFER`, widened from RGB565 as Mesa's `xm_api.c` `FXgetImage`, stretched over the client
+  area with gdi32 `StretchDIBits`. The per-chip DLLs export `grSstWinOpen`, `grBufferSwap` and `grSstWinClose` as
+  module-definition aliases of `cg_window_*` wrappers that call Glide's own function (`dll.py` `WRAPPED`); a NULL
+  `hWnd` is the active window, as Glide defines it (`glide3x/sst1/init/init.c:416-419`, `glide3x/h5/glide3/src/
+  gsst.c:1449`). The relay is asked for again when the window is activated and the program's own last request was
+  the board's output (Windows 9x: `grSstControl(GR_CONTROL_ACTIVATE)` / `grEnable(GR_PASSTHRU)` on activation). The
+  glue's `cm_voodoo_glide_flush` now also refreshes the relay state (`CM_VOODOO_QUERY`), so the OpenGL modules see a
+  revoke too.

@@ -12,7 +12,10 @@
  * Scenarios: fullscreen (relay, clear, flat triangles, swap, region read,
  * direct LFB write/read locks with deferred stores, aux lock, refused locks,
  * texture download and a textured triangle, gamma, ring wraps on Voodoo2,
- * close), windowed (no relay, the front-buffer copy of the windowed path). */
+ * close), windowed (no relay, the front-buffer copy of the windowed path).
+ * Round 4: the chip model computes the pixel pipeline (voodoo_model.h), so
+ * the Gouraud, lower-left-origin and textured triangles are checked pixel
+ * by pixel against colours worked out from the vertices (xcheck). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -164,6 +167,72 @@ static void flat(float x0, float y0, float x1, float y1, float x2, float y2, GrC
     grDrawTriangle(&a, &b, &c);
 }
 
+/* fx-voodoo12 round 4: expected pixels from the vertices and the chip's
+ * documented arithmetic, not read back from the model. A pixel is judged
+ * only when its centre lies at least 1 pixel inside every edge or outside
+ * one (the edge fill rule does not enter). Its colour is the plane through
+ * the vertex colours at the pixel centre (Glide always sets SST_PARMADJUST,
+ * sst1 gglide.c:869, cvg gglide.c:1345, which moves the 12.12 iterators to
+ * the first pixel centre), the iterator's 8-bit integer part, then RGB565 by
+ * truncation (grDitherMode(GR_DITHER_DISABLE)). Vertices and colours are
+ * chosen so every value is exact in binary. */
+struct xtri { double x[3], y[3], c[3][3]; };
+static int xside(const struct xtri *t, double px, double py)
+{
+    double area = (t->x[1] - t->x[0]) * (t->y[2] - t->y[0]) - (t->y[1] - t->y[0]) * (t->x[2] - t->x[0]);
+    int in = 1;
+    for (int k = 0; k < 3; k++) {
+        int a = k, b = (k + 1) % 3;
+        double ex = t->x[b] - t->x[a], ey = t->y[b] - t->y[a], len = sqrt(ex * ex + ey * ey);
+        double d = (ex * (py - t->y[a]) - ey * (px - t->x[a])) / len * (area < 0 ? -1.0 : 1.0);
+        if (d <= -1.0) return -1;
+        if (d < 1.0) in = 0;
+    }
+    return in;
+}
+static uint32_t x565(const struct xtri *t, double px, double py)
+{
+    double det = (t->x[1] - t->x[0]) * (t->y[2] - t->y[0]) - (t->x[2] - t->x[0]) * (t->y[1] - t->y[0]);
+    uint32_t c8[3];
+    for (int c = 0; c < 3; c++) {
+        double d1 = t->c[1][c] - t->c[0][c], d2 = t->c[2][c] - t->c[0][c];
+        double ddx = (d1 * (t->y[2] - t->y[0]) - d2 * (t->y[1] - t->y[0])) / det;
+        double ddy = (d2 * (t->x[1] - t->x[0]) - d1 * (t->x[2] - t->x[0])) / det;
+        double v = floor(t->c[0][c] + ddx * (px - t->x[0]) + ddy * (py - t->y[0]));
+        c8[c] = (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+    return (c8[0] >> 3) << 11 | (c8[1] >> 2) << 5 | (c8[2] >> 3);
+}
+/* Screen rows [y0, y0 + h) of buffer `buf`; flip: drawn with
+ * GR_ORIGIN_LOWER_LEFT (fbzMode Y origin, screen row = 479 - Glide y).
+ * want(x, y) gives an inside pixel's colour (Glide coordinates). */
+static unsigned xcheck(const char *what, int buf, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, const struct xtri *t,
+                       uint32_t (*want)(const struct xtri *, double, double), uint32_t outside, int flip)
+{
+    unsigned inside = 0, bad = 0;
+    for (uint32_t y = y0; y < y0 + h; y++)
+        for (uint32_t x = x0; x < x0 + w; x++) {
+            double px = x + 0.5, py = flip ? (double)(479u - y) + 0.5 : y + 0.5;
+            int side = xside(t, px, py);
+            uint32_t got = pixel(buf, x, y), exp;
+            if (side > 0) { exp = want(t, px, py); inside++; }
+            else if (side < 0) exp = outside;
+            else continue;
+            if (got != exp && bad++ < 4)
+                fprintf(stderr, "  %s %s: (%u,%u) = 0x%04x, expected 0x%04x\n", CHIP_NAME, what, x, y, got, exp);
+        }
+    CHECK(bad == 0);
+    return inside;
+}
+static uint32_t want_yellow(const struct xtri *t, double px, double py) { (void)t; (void)px; (void)py; return 0xffe0u; }
+static uint16_t texels[64];
+/* 8x8 texture over a 64-pixel leg with s, t 0..256: texel = pixel offset / 8
+ * (Glide 3 window coordinates, point sampled: gsst.c:984 the default) */
+static uint32_t want_texel(const struct xtri *t, double px, double py)
+{
+    return texels[(unsigned)((py - t->y[0]) / 8.0) * 8u + (unsigned)((px - t->x[0]) / 8.0)];
+}
+
 static void scenario_fullscreen(void)
 {
     setup(CHIP_CVG ? 4 : 2, CHIP_CVG ? 2 : 1, CHIP_CVG ? 4 : 2, CHIP_CVG ? 4 : 0);
@@ -216,6 +285,40 @@ static void scenario_fullscreen(void)
     CHECK(pixel(1, 639, 479) == 0x001fu);
     CHECK(m.draws >= 2);
     safety("triangles");
+
+    /* round 4: a Gouraud triangle with exact colours: the iterated colour as
+     * the local one (GR_COMBINE_FUNCTION_LOCAL, LOCAL_ITERATED: Glide's
+     * SST_CC_ZERO_OTHER | SST_CC_ADD_CLOCAL), gradients 255/16, 255/32, 4 */
+    {
+        typedef struct { float x, y, r, g, b; } xyrgb_t;
+        grVertexLayout(GR_PARAM_RGB, offsetof(xyrgb_t, r), GR_PARAM_ENABLE);
+        grColorCombine(GR_COMBINE_FUNCTION_LOCAL, GR_COMBINE_FACTOR_NONE, GR_COMBINE_LOCAL_ITERATED,
+                       GR_COMBINE_OTHER_NONE, FXFALSE);
+        grDitherMode(GR_DITHER_DISABLE);
+        xyrgb_t a = {300, 200, 0, 0, 0}, b = {316, 200, 255, 0, 0}, c = {300, 232, 0, 255, 128};
+        grDrawTriangle(&a, &b, &c);
+        grFinish();
+        const struct xtri g = {{300, 316, 300}, {200, 200, 232}, {{0, 0, 0}, {255, 0, 0}, {0, 255, 128}}};
+        CHECK(xcheck("gouraud", 1, 296, 196, 24, 40, &g, x565, 0x001fu, 0) > 100);
+        /* (304,210): R 15.9375 * 4.5 = 71.7, G 7.96875 * 10.5 = 83.7, B 4 * 10.5 = 42 -> 8/20/5 */
+        CHECK(pixel(1, 304, 210) == 0x4285u);
+        grVertexLayout(GR_PARAM_RGB, 0, GR_PARAM_DISABLE);
+        grColorCombine(GR_COMBINE_FUNCTION_LOCAL, GR_COMBINE_FACTOR_NONE, GR_COMBINE_LOCAL_CONSTANT,
+                       GR_COMBINE_OTHER_NONE, FXFALSE);
+        grDitherMode(GR_DITHER_4x4);
+        /* orientation: GR_ORIGIN_LOWER_LEFT sets fbzMode's Y origin, the board
+         * flips about fbiInit3 yOrigin (479 at 640x480): Glide y 400..440 is
+         * screen rows 79..39 */
+        grSstOrigin(GR_ORIGIN_LOWER_LEFT);
+        flat(20, 400, 60, 400, 20, 440, 0xffffff00u);
+        grSstOrigin(GR_ORIGIN_UPPER_LEFT);
+        grFinish();
+        const struct xtri o = {{20, 60, 20}, {400, 400, 440}, {{0}}};
+        CHECK(xcheck("lower-left", 1, 16, 30, 48, 60, &o, want_yellow, 0x001fu, 1) > 600);
+        CHECK(pixel(1, 25, 479 - 405) == 0xffe0u && pixel(1, 25, 405) == 0x001fu);
+        CHECK(m.unmodelled == 0);
+    }
+    safety("gouraud");
 
     /* grLfbReadRegion of the back buffer: a read lock, the window filled
      * through CM_VOODOO_READ_BUFFER */
@@ -270,7 +373,6 @@ static void scenario_fullscreen(void)
 
     /* texture download (8x8 RGB565, one LOD) and a textured triangle */
     {
-        static uint16_t texels[64];
         for (unsigned i = 0; i < 64; i++) texels[i] = (uint16_t)(0x8000u | (i * 0x0101u));
         GrTexInfo ti;
         ti.smallLodLog2 = ti.largeLodLog2 = GR_LOD_LOG2_8;
@@ -287,10 +389,17 @@ static void scenario_fullscreen(void)
                        GR_COMBINE_OTHER_TEXTURE, FXFALSE);
         grVertexLayout(GR_PARAM_Q, offsetof(xyst_t, oow), GR_PARAM_ENABLE);
         grVertexLayout(GR_PARAM_ST0, offsetof(xyst_t, sow), GR_PARAM_ENABLE);
-        xyst_t a = {200, 350, 1, 0, 0}, b = {260, 350, 1, 255, 0}, c = {200, 410, 1, 0, 255};
+        xyst_t a = {200, 350, 1, 0, 0}, b = {264, 350, 1, 256, 0}, c = {200, 414, 1, 0, 256};
         uint64_t draws = m.draws;
+        grDitherMode(GR_DITHER_DISABLE);       /* the texel's own 565 value comes back */
         grDrawTriangle(&a, &b, &c);
         grFinish();
+        grDitherMode(GR_DITHER_4x4);
+        /* round 4: the texels in their orientation (s right, t down), exact */
+        const struct xtri tt = {{200, 264, 200}, {350, 350, 414}, {{0}}};
+        CHECK(xcheck("textured", 1, 196, 346, 72, 72, &tt, want_texel, 0x001fu, 0) > 1500);
+        CHECK(pixel(1, 203, 353) == texels[0] && pixel(1, 213, 353) == texels[1] && pixel(1, 203, 363) == texels[8]);
+        CHECK(pixel(1, 250, 352) == texels[6] && pixel(1, 201, 405) == texels[48]);
         CHECK(m.tex_writes > tex_writes);
         CHECK(owner.verifier.stats.texture_words > tex_words || m.tex_writes >= tex_writes + 32);
         CHECK(m.draws > draws);
@@ -434,9 +543,10 @@ static void scenario_splash(void)
     if (!ctx) return;
     CHECK(m.draws > 0 && m.swaps > 0 && m.tex_writes > 0);
     safety("splash");
-    fprintf(stderr, "  %s splash: draws=%llu pixels=%llu swaps=%llu tex_writes=%llu\n", CHIP_NAME,
-            (unsigned long long)m.draws, (unsigned long long)m.pixels, (unsigned long long)m.swaps,
-            (unsigned long long)m.tex_writes);
+    fprintf(stderr, "  %s splash: draws=%llu pixels=%llu swaps=%llu tex_writes=%llu culled=%llu zfail=%llu afail=%llu "
+            "unmodelled=%llu\n", CHIP_NAME, (unsigned long long)m.draws, (unsigned long long)m.pixels,
+            (unsigned long long)m.swaps, (unsigned long long)m.tex_writes, (unsigned long long)m.culled,
+            (unsigned long long)m.zfail, (unsigned long long)m.afail, (unsigned long long)m.unmodelled);
     grSstWinClose(ctx);
     grGlideShutdown();
     cm_voodoo_glide_bind(NULL);

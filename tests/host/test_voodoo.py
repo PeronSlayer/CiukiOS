@@ -32,7 +32,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 VOODOO = ROOT / 'src/kernel/drivers/video/voodoo'
 SOURCES = ('voodoo_hw', 'voodoo_verify', 'voodoo_owner')
-SCENARIOS = ('init', 'relay', 'triangle_cvg', 'triangle_sst1', 'fault', 'pick', 'wire', 'query', 'modes')
+SCENARIOS = ('init', 'relay', 'triangle_cvg', 'triangle_sst1', 'fault', 'pick', 'wire', 'query', 'modes', 'kept')
 
 
 def run(argv, **kw):
@@ -305,6 +305,23 @@ class VoodooOwner(unittest.TestCase):
         self.assertEqual(allowed, written)
         self.assertEqual(allowed, {'VD_PCI_INIT_ENABLE', 'VD_PCI_BUS_SNOOP0', 'VD_PCI_BUS_SNOOP1', 'VD_PCI_SIPROCESS',
                                    'VD_PCI_VCLK_ENABLE', 'VD_PCI_VCLK_DISABLE'})
+        # Round 4 (point 8): the board stays initialised until the power
+        # sequences: the terminal ones (forced off, orderly shutdown after
+        # the DOS display owner and the display stop) and standby call the
+        # binding's power hook; the close path no longer shuts it down.
+        quiesce = (kernel / 'core/power_quiesce.c').read_text()
+        self.assertIn('extern void voodoo_power_down(bool final) __attribute__((weak));', quiesce)
+        terminal = quiesce[quiesce.index('int power_devices_quiesce_terminal(void)'):]
+        self.assertLess(terminal.index('power_shutdown_display();'), terminal.index('voodoo_power_down(true);'))
+        self.assertLess(terminal.index('voodoo_power_down(true);'), terminal.index('stage("network")'))
+        forced = quiesce[quiesce.index('int power_devices_quiesce(void)'):]
+        self.assertLess(forced.index('voodoo_power_down(true);'), forced.index('net_power_quiesce()'))
+        suspend = quiesce[quiesce.index('int power_devices_suspend(void)'):]
+        self.assertLess(suspend.index('voodoo_power_down(false);'), suspend.index('net_power_suspend()'))
+        owner = (VOODOO / 'voodoo_owner.c').read_text()
+        close = owner[owner.index('int voodoo_owner_close('):owner.index('int voodoo_owner_power_down(')]
+        self.assertNotIn('voodoo_board_shutdown', close)
+        self.assertIn('voodoo_session_end(&o->board)', close)
 
     def test_glide_clocks(self):
         """Round 2 point 2: the kernel's PLL table is what Glide computes."""

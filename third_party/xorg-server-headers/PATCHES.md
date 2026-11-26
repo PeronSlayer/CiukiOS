@@ -1,5 +1,87 @@
 # xorg-server 1.7.7 files vendored for the DDX ports: changes to upstream
 
+## MGA continuation on the unified server
+
+No pristine server file changes. The one native vocabulary adds
+`PictTransformPtr` and filter indices `PictFilterNearest=0`,
+`PictFilterBilinear=1` from 1.7.7 `render/picturestr.h` (57, 200-201).
+`xddx/xserver.c` registers the already built EXA service through
+`xf86LoadSubModule` as well as `LoadSubModule`. `xddx/exa.c` adds resident,
+locked-only `exaOffscreenAlloc`/`exaOffscreenFree` over the driver's byte
+interval, matching the allocation/alignment, explicit free and teardown-save
+contracts of `exa/exa_offscreen.c`; unavailable space or unlocked/migratable
+pixmaps return NULL. No eviction/migration/Render implementation is claimed.
+The original declarations/records remain in pristine `include/exa.h`.
+The MGA and common EXA tests cover non-power-of-two alignment, reuse, bounds,
+OOM, callback ordering and cleanup. Server code remains linked once.
+
+Round 6 adds no pristine changes: the native XAA scanline dispatcher sends
+device buffers through checked dword MMIO writes in both single- and multi-
+aperture profiles; RAM scratch remains ordinary memory. The native
+`XAAMoveDWORDS` uses that same service for the original MGA driver's
+indirect uploads. FIFO and blit splitting stay in the driver. The board
+model verifies bit order, clipping, partial-byte/stride padding, rebinds and
+direct/indirect/split transfers; EXA keeps explicit unsupported responses.
+
+## Native multi-aperture and NV03 additions
+
+The pristine inventory additionally imports `hw/xfree86/i2c/xf86i2c.c` and
+`hw/xfree86/fbdevhw/fbdevhw.h` from the same pinned archive. The latter is
+interface vocabulary only: Linux fbdev entry points return refusal.
+fx-ddxriva's `xddx/i2c_generate.py` generated two native views under
+`xddx/ciuki/gen/` (described below as the lane wrote them). fx-xddxinteg
+folded both into the single shared views: the vgaHW fixes are patches N4/N5
+of `third_party/xorg-server-headers/ciuki/gen/vgaHW.c` (with fx-ddxtrident's
+N1), the delay is fx-ddxi740's I2 of `xddx/gen/xf86i2c.c.inc`, bus teardown
+is `xddx_i2c_forget`, and NV03 enables the shared I2C/DDC modules with
+`xddx_driver_i2c`/`xddx_driver_ddc` instead of `XDDX_REAL_I2C`; the script,
+its views and `xddx/unsupported.c` (whose fbdev refusals are in `crtc.c`) are
+removed.
+
+- `xf86i2c.c`: unused `validate.h`/`resource.h` includes are comments; the
+  default time-spinning `I2CUDelay` body calls the bounded platform delay;
+  `xddx_i2c_reset` clears the module's bus list at server teardown or a failed
+  PreInit. The complete upstream I2C master and administration code remains.
+  Only a port selecting `XDDX_REAL_I2C` links it; existing profiles retain
+  their absent-I2C behavior and register sequences.
+- `vgaHW.c`: `vgaHWGetHWRec` refuses a NULL private allocation; on register
+  allocation failure it frees both partial register sets and clears the
+  private pointer. `vgaHWCopyReg` clears the destination after a failed
+  allocation instead of retaining aliases of the source arrays. These are
+  recoverable failures where upstream assumes non-failing X allocations.
+  All native ports share this view; successful register sequences are
+  unchanged. The remaining VGA module is byte-for-byte upstream.
+
+The shared native server adds optional physical-address MMIO callbacks and
+a bounded ledger for multiple overlapping PCI maps, retaining every map's
+physical origin. Width, overflow and PCI extent checks precede access. A
+fault suppresses further writes; checked mappings survive a failed hardware
+start until the platform completes an idle proof/restoration. Waits have
+an iteration cap as well as their existing elapsed-time budgets. Cursor
+callbacks in the checked profile return latched access failures; legacy
+profiles retain independent cursor hiding after engine faults.
+For the checked native profile, a failed drain stops mode/VT/close before
+disposal, and a failed restoration retains the active screen and mappings
+for retry. The private `xddx_destroy` returns negative errno and retains a
+checked port when close fails; the driver's
+CloseScreen view must return before disposal on an access fault. Legacy
+reset-on-leave behavior is unchanged.
+Incomplete checked ScreenInit now remains the current owner in state CLOSED
+with a private failed-start marker. Enter/close/destroy use the optional
+`xddx_driver_abort_start` hook before freeing its records/maps; the weak
+default refuses recovery. NV03 supplies original idle/LeaveVT operations.
+The common code never calls an uninstalled CloseScreen wrapper and never
+overwrites the retained snapshot during a new ScreenInit.
+32x32 interleave-32 conversion is
+added alongside the existing formats. Private GC vocabulary and explicit
+unavailable fallbacks do not add a native X window consumer.
+
+`xddx/ddc.c` implements DDC2/E-DDC through that original I2C master, validates
+checksums, retains up to eight raw blocks (complete flag only when all were
+read), and installs base/CTA detailed timings as monitor modes. Missing,
+stuck or invalid EDID leaves the default catalogue. Unknown extension data
+is retained without a false claim that it was decoded into panel policy.
+
 **No upstream file is modified.** The imported files are taken byte for byte from
 `xorg-server-1.7.7.tar.bz2` (SHA-256
 `54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff`);
@@ -17,8 +99,8 @@ and `src/kernel/drivers/video/xddx/generate.py --check` verifies them.
 
 Version choice: 1.7.7 is the last series with the driver interface these
 drivers use unconditionally (`xalloc`/`xfree`, XAA, index-based `EnterVT`).
-The device-independent part of the server (dix, mi, fb, protocol headers),
-libpciaccess and the C library subset are not vendored: the shared service
+Most device-independent rendering/protocol services, libpciaccess and the
+C library subset are not vendored: the shared service
 layer `src/kernel/drivers/video/xddx/include/xddx_dix.h` declares the few
 types and functions the files above need from them, with upstream's names,
 layouts and values. A port that needs another server file adds it here with
@@ -44,6 +126,13 @@ stay byte for byte upstream. These existing VESA adaptations are retained:
 | M1 | `vbeModes.c` `VBESetModeParameters` | `pMode->HSync`, `pMode->VRefresh` in floating point | rounded integer quotients | Used for the log line only. |
 | M2 | `vbeModes.c` `VBESetModeParameters` | `RefreshRate = ((double)PixelClock / (double)(HTotal * VTotal)) * 100` | the same quotient in 64-bit integers | As V1. |
 
+fx-ddxcirrus also listed here a view `xf86Modes-selected.c` (then patch N1:
+exact function bodies for HSync/VRefresh, default name, duplicate/equal,
+reduced blanking, list addition/pruning and monitor sync validation).
+fx-xddxinteg replaced it with the fx-ddxi740 selection `gen/mode_helpers.c.inc`
+(E1/E2/E6 below), to which `xf86ValidateModesSync` was added; the native view
+IDs N1-N5 now denote the vgaHW/I2C views of fx-ddxtrident/fx-ddxriva.
+
 Definitions the server layer supplies where the module expects server headers:
 `DEBUG_VERB` (2, defined by the including unit before `vbeModes.c`), and
 `DebugF(...)` expanding to nothing (its only use formats clocks as doubles).
@@ -56,7 +145,67 @@ its reduced timing record uses integer HSync/VRefresh and resolved CRTC
 fields. This compilation view is used by the checked shared VGA service.
 No source in the imported inventory is modified.
 
+## Native I2C (fx-ddxi740 continuation round 2)
+
+`src/xf86i2c.c` is the complete, byte-for-byte release member
+`hw/xfree86/i2c/xf86i2c.c` of the pinned 1.7.7 archive. The shared generator
+renders `xddx/gen/xf86i2c.c.inc`, included only by `xddx/i2c.c`. It uses the
+pristine `xf86i2c.h` already in this inventory. No upstream file is modified.
+
+| Id | Location | Adaptation and reason |
+| --- | --- | --- |
+| I1 | Includes | Same include-comment view mechanism as VBE; the wrapper supplies `xddx.h` and `xf86i2c.h`, rather than unrelated full-server DIX headers. |
+| I2 | `I2CUDelay` | Replace gettimeofday busy spin with `xddx_usleep(usec + 1)` for positive delays. The existing platform delay terminates with a frozen clock; retain the original minimum delay. Custom driver delay callbacks remain unchanged. |
+| I3 | `xf86I2CBusInit` | Normalize nonpositive `RiseFallTime` to the upstream `RISEFALLTIME` constant. The clock-stretch countdown would otherwise never terminate. |
+| I4 | `xf86I2CGetScreenBuses` | Recoverable `xrealloc`, using a temporary pointer. On failure free the partial output and return -1 with NULL output. The kernel cannot use X's fatal allocation semantics or dereference a failed allocation. |
+| I5 | `xf86I2CBusInit` | Reject NULL buses; require the private link-time `xddx_driver_i2c()` capability. Default false preserves existing reviewed ports; a new port enables it after qualifying pin resources and newly reachable probes. Mach64 registration success otherwise enables TV-addon probing and changes reviewed register sequences. The protocol fixture explicitly enables the capability. |
+| I6 | `xf86I2CBusInit` | Revalidate callbacks if `I2CWriteRead` is the generic implementation, too. Upstream sets it before validation, so a retry after failed initialization could otherwise register a bus with missing callbacks. |
+
+The wrapper's `xddx_i2c_forget` unlinks bus/device records through
+upstream destruction with `unalloc = FALSE` before screen/server arena
+reclamation. This preserves static-record ownership and prevents registry
+pointers into freed arenas. Native DDC/EDID stubs and module availability
+are unchanged; this import does not claim monitor probing support.
+Unlinking checks both screen index and tracked allocation owner, including
+arena-owned devices linked to static server-wide buses.
+The shared freestanding libc vocabulary also supplies standard `strcmp`
+(unsigned-byte comparison); it stays private inside each combined object.
+
+## Native DDC readers (fx-ddxi740 continuation round 3)
+
+Pristine release members `hw/xfree86/ddc/{ddc.c,interpret_edid.c,print_edid.c,
+ddcProperty.c,Makefile.am,DDC.HOWTO}` extend this same inventory. The native
+`xddx/ddc.c` wrapper compiles the complete first three sources, plus the
+existing `edid.h` through generated views. Header order preserves the parse
+macros without exposing `SETUP` to the server's identically named enum.
+`ddcProperty.c` is retained but not compiled: it requires the full modes
+subsystem (`xf86EdidMonitorSet`) and X root-window atom/property ownership.
+At this round's boundary `xf86SetDDCproperties` still refuses and no whole-
+DDC module is advertised; round 5 below supersedes that boundary.
+DisplayID retains the upstream NULL reader. All pristine bytes are unchanged.
+
+| Id | Location | Adaptation and reason |
+| --- | --- | --- |
+| D1 | DDC1, E-EDID and DisplayID entry points | Require private `xddx_driver_ddc()` (weak false), a live server and valid screen index before dereferencing `xf86Screens`. I2C readers also require non-NULL bus and transaction/address/stop callbacks. Existing ports retain reviewed behavior; enabling readers does not enable module loading. |
+| D2 | DDC allocation/error paths | Recoverable option allocation; check device/fetch allocations; zero the DDC1 reconstruction buffer before shifting bytes; release temporary buffers on checksum/header/parser/allocation failures; destroy failed device records. `xf86InterpretEDID` retains caller ownership of raw data on failure, as upstream; the readers free their own unsuccessful raw blocks. |
+| D3 | `xf86InterpretEDID` | Validate the fixed 128-byte base header/checksum before parsing. The private helper in `xddx/ddc.c` implements only this validation; interpretation stays upstream. Use recoverable `xcalloc` for the monitor. Callers must supply at least 128 bytes, as in the upstream API. |
+| D4 | `xf86DoEEDID` | Validate base header before reading its extension count. Preserve the old pointer across realloc; free and return NULL on allocation or any extension read/checksum failure. Never parse uninitialized data or advertise incomplete raw data as complete. Original retry counts, device addresses and segment/STOP sequence are unchanged. |
+| D5 | DDC1 SIGIO mask | The CiukiOS kernel has no SIGIO handlers; omit signal masking around the otherwise unchanged, bounded sample sequence. Driver callbacks remain responsible for bounded retrace access. |
+| D6 | Serial/count parsing and HDMI CEA scan | Cast the high serial byte to unsigned before shifting into bit 31; read extension count as unsigned. CEA bytes are unsigned; validate count, data-block offset, record length and OUI length before access. Prevent malformed records reading beyond the extension; preserve valid HDMI results. |
+| D7 | `get_cvt_timing_section` (CVT 3-byte code descriptor) | fx-ddxintel, shared since fx-xddxinteg. Descriptor byte 5 is the version (01h) and the four codes are bytes 6-17 (VESA E-EDID F8h layout), so decoding starts at byte 6; the 12-bit line count takes byte 1 bits 7:4 as its high nibble (`<< 4`); the aspect ratio is byte 1 bits 3:2 (00/04/08/0c); a code is in use when any of its bytes is nonzero, and an unused code does not stop the later ones. The bit layout and the skipped empty code agree with Linux v6.1 `drm_cvt_modes` (its `struct cvt_timing cvt[4]` begins at byte 5, on the version byte; the offset follows the descriptor table). Rates and formulas unchanged. |
+
+I1 applies to these views too: wrapper-supplied header vocabulary, with every
+include commented in the generated text. The wrapper supplies `fabs` through
+the compiler builtin, which lowers to integer sign masking on the target.
+Sign-comparison diagnostics are suppressed only around generated upstream
+sources (`TestDDC1` compares its `int old` sample with an unsigned callback);
+the including platform wrapper retains strict warnings and upstream types.
+Native binary32 narrowing/division helpers are implemented in the shared
+integer soft runtime, not in upstream source. Differential native arithmetic
+and canonical target no-FPU/symbol gates cover this extension.
+
 ## EXA off-screen view (fx-deskaccel, 2026-11-18)
+
 
 `src/exa_offscreen.c` and `include/exa.h` (release paths `exa/exa_offscreen.c`,
 `exa/exa.h`) are imported byte for byte. `ciuki/generate.py` renders
@@ -80,8 +229,654 @@ the upstream field names and order of `struct _ExaDriver`.
 ## SiS native EDID parser (fx-ddxsis)
 
 `src/interpret_edid.c` (`hw/xfree86/ddc/interpret_edid.c`) is imported byte for
-byte, with its original notices, into the shared inventory. `xddx/edid.c`
-includes it under a private raw-parser name, then provides `xf86InterpretEDID`
-with base-block header/version/checksum validation and an owned 128-byte copy.
+byte, with its original notices, into the shared inventory, and compiled
+once in the shared layer through the `ddc.c` view (fx-ddxi740 D3/D6,
+fx-xddxinteg). `xddx/edid.c`
+provides `xddx_interpret_edid_copy`: base-block header/version/checksum
+validation and an owned 128-byte copy before the upstream `xf86InterpretEDID`;
+the SiS `config.h` routes its driver call there.
 This avoids retaining the SiS DDC routine's ephemeral buffer. No parser line
 is changed; extension-block probing is not advertised by this base-block API.
+
+## Rage 128 services (fx-ddxr128)
+
+Pristine additions: `xf86Crtc.h`, `xf86RandR12.h`, `fbdevhw.h`, parser type
+headers, `xf86i2c.c`, `ddc.c`, `interpret_edid.c`, `xf86EdidModes.c`, `xf86gtf.c`.
+The already-vendored `xf86cvt.c` is now compiled in the native shared profile.
+The exact source paths and hashes are in the existing inventory. No upstream
+file is modified. `xddx/i2c.c` included the I2C implementation with an
+initialization wrapper (enabled by the family hook `xddx_driver_i2c`) and a
+lifetime cleanup hook (`xddx_i2c_forget`). fx-xddxinteg: the shared I2C,
+DDC/EDID and EDID/CVT/GTF mode modules are now the single fx-ddxi740 set
+(`i2c.c`, `ddc.c`, `monitor.c` over the I1-I6/D1-D6/E1-E5/P1 views below);
+R128 enables them with `xddx_driver_i2c` and `xddx_driver_ddc`.
+The CRTC/output and mode-list services are implemented once in `xddx/crtc.c`
+against the pristine interface. The single-desktop profile has no RandR client
+protocol or rotation requests. All device register callbacks stay in the DDX.
+
+
+The lane's DDC view patch (then numbered D1, `xddx/gen/ddc.c.inc`): preserve
+the old EDID pointer when extension-buffer reallocation fails, free it and
+return NULL rather than dereference a failed allocation. fx-xddxinteg: the
+same reallocation guard is the first part of fx-ddxi740's D4, which also
+fails the read when an extension block cannot be read; the D1 id now denotes
+fx-ddxi740's per-port DDC gate. The including DDC
+wrapper provides inert SIGIO exclusion (there is no POSIX SIGIO source in
+this presenter-serialized server). No upstream DDC/I2C transaction sequence
+is replaced. `xddx_driver_i2c` and `xddx_driver_halt_on_fault` default false;
+R128 opts into the new I2C initialization and latched-fault access suppression.
+Existing family policies remain as before. Indirect PLL index writes may
+preserve the wait budget through the optional `xddx_wait_preserve_write` hook.
+The shared cursor service checks the opted-in fault exclusion before its CPU
+upload to VRAM, which cannot be suppressed by the register-access wrappers.
+This changes platform dispatch only; no upstream cursor sequence is edited.
+
+
+## Native Trident service additions (fx-ddxtrident)
+
+The pristine 1.7.7 `hw/xfree86/i2c/xf86i2c.c` and
+`hw/xfree86/ddc/interpret_edid.c` are added to this shared inventory.
+`xddx/generate.py` also writes native compilation views under `ciuki/gen/`:
+
+- N1, `vgaHW.c`: after the `vgaHWRec` xnfcalloc, return FALSE on NULL before
+  taking `&SavedReg`/`&ModeReg`. The native kernel cannot exit an X server
+  process on OOM. The allocation-failure sweep exposed this dereference.
+  (fx-ddxintel's `vga_native.c` made the same change; fx-xddxinteg keeps
+  this one view.)
+- N4, `vgaHW.c` (fx-ddxriva, merged into this view by fx-xddxinteg):
+  `vgaHWGetHWRec` frees the already allocated SavedReg/ModeReg register
+  arrays and clears the screen's vgaHW pointer before freeing the record when
+  the second allocation fails (upstream leaks them and leaves the pointer
+  dangling).
+- N5, `vgaHW.c` (fx-ddxriva, likewise): `vgaHWCopyReg` zeroes the destination
+  when its register allocation fails, so a later vgaHWFreeRegs never frees
+  pointers copied from the source.
+- N2, `xf86i2c.c`: replace only the default I2CUDelay time-of-day spin with
+  `xddx_usleep(usec)`, using the existing scheduler-aware platform delay.
+  The upstream protocol and timeout counts are unchanged. This also avoids
+  a stalled-clock loop in the delay itself. fx-xddxinteg: superseded by
+  fx-ddxi740's I2 (`xddx_usleep(usec + 1)`, the upstream loop's exit bound)
+  in the single `gen/xf86i2c.c.inc` view; the `ciuki/gen/xf86i2c.c` view is
+  removed.
+
+Shared native vocabulary/services now provide the screen pixmap drawable
+members, CreateScreenResources type, shadow declarations with unavailable
+registration, EXA registration and screen-pixmap solid/copy/sync dispatch,
+32-bit source/mask cursor interleaving, PC98 refusal, fixed-clock probe
+refusal, and the bounded GammaBrightness numeric parser. EXA offset/pitch
+queries use the registered screen pixmap; no offscreen X pixmap or Render
+client is claimed. The pristine I2C code uses the shared freestanding strcmp subset; its symbol
+is localized inside each port and adds no kernel library dependency.
+
+PciChipsets entity tokens are recorded when xf86ConfigPciEntity binds the
+PCI ID; xf86GetEntityInfo returns that token, rather than assuming it equals
+the PCI ID. Existing ViRGE tables happen to use equal values; Trident does not.
+DDC2 originally used a lane-local 128-byte reader; fx-xddxinteg replaced it
+with the shared pristine `ddc.c` module (fx-ddxr128, view D1):
+`xf86DoEDID_DDC2` runs upstream DDC2Init/DDC2Read with their retries and
+checksum check, keeps the EEPROM device registered on the bus as upstream does,
+and interprets through the shared parser. Native VBE remains unavailable; the
+Trident release only dispatches DDC2.
+
+The shared integer runtime gains binary32 narrowing/add/mul/div/conversion
+and equality comparison, tested against the host IEEE unit. The native wait
+supervisor has a one-million-read stalled-clock bound and unwinds later
+waits immediately after an engine fault while retaining the error latch;
+a synthetic status answer never becomes the platform's idle proof.
+All these changes affect platform/server services only. No imported file or
+chip register recipe is edited.
+
+N3, `xf86i2c.c`: gate native bus registration on a shared weak capability
+hook (default off, enabled by Trident), and add `xddx_i2c_forget(screen)` to
+unregister buses with the original DestroyI2CBusRec routine. fx-xddxinteg:
+the gate is fx-ddxi740's I5 (hook `xddx_driver_i2c`, which Trident defines,
+with `xddx_driver_ddc` for the DDC module) and the cleanup its ownership-aware
+`xddx_i2c_forget` in `xddx/i2c.c`. The tracked allocator invokes it before a screen
+owner or the whole server is freed. This preserves earlier drivers' native
+I2C capability choice and prevents a stale global bus list across arena
+lifetimes. The cross-driver ASan regressions exposed that ownership gap.
+Default host gates still run their i386 models; `CIUKI_DDX_NATIVE_ONLY=1`
+only selects native model execution for a constrained host, without changing
+source compilation, goldens or sanitizer settings.
+
+## Native monitor policy and properties (fx-ddxi740 continuation round 5)
+
+Pristine `modes/{xf86EdidModes.c,xf86Modes.c,xf86gtf.c,Makefile.am}` and
+`common/xf86Mode.c` extend the pinned archive inventory. The previously
+imported `xf86cvt.c` is used directly through its full generated view.
+`monitor.c` includes the complete EDID/CVT/GTF views; `ddc.c` now also
+includes the complete `ddcProperty.c` view. No pristine source is modified.
+
+| Id | Location | Adaptation and reason |
+| --- | --- | --- |
+| I1 | All new full views | The established include-comment mechanism; wrappers supply the existing private native X vocabulary, parsed EDID header and pinned version macros. Views are written in UTF-8 like every kernel source: a UTF-8 upstream file is byte for byte; the one Latin-1 file (`xf86cvt.c`, a micro sign in two comments) is transcoded (fx-xddxinteg). No code byte changes. |
+| E1 | `xf86Modes.c`, `xf86Mode.c` | Reproducibly select whole functions xf86ModeHSync, xf86ModeVRefresh, xf86DuplicateMode, xf86ModesEqual, xf86ModeIsReduced, xf86ModesAdd, xf86PruneDuplicateModes and xf86DeleteMode, retaining notices and original line locations. Configuration-parser, RandR and unrelated validation paths are not imported into the native server; its existing validation/CRTC implementation is unchanged. |
+| E2 | Mode allocation/name creation; CVT, GTF and EDID detailed/HDTV modes | Recoverable checked allocation replaces fatal `xnf*` semantics. Every new record/name is checked before dereference, including CVT's HDTV fixup. xf86DuplicateMode frees its record if naming fails. A request-local failure latch discards incomplete staged policy. |
+| E3 | `xf86EdidMonitorSet` | Rename upstream body to edid_monitor_set. The public wrapper validates the live screen, range counts and linear destination list; builds a fresh temporary mode list under the target arena owner; commits only on success. Existing default modes may be one contiguous allocation and are never passed to per-mode deletion. Caller EDID/raw buffers remain caller-owned. |
+| E4 | `DDCModesFromEstIII` | Visit bit zero as well as bits 7..1, and reject reserved indices past the 44-entry table. Upstream misses one advertised mode per byte and can index beyond its table on malformed reserved bits. |
+| E5 | `DDCModesFromStandardTiming` | Pass the actual array length: five timings for a detailed descriptor, eight for the EDID base. Upstream uses eight for both, reading beyond the last detailed descriptor. All timing calculations and selection rules are retained. |
+| E6 | `xf86DeleteMode` | Free the record and name through `xddx_free_tracked`, which frees only live tracked blocks (fx-xddxinteg, from the fx-ddxsis deletion guard). Older ports keep their default modes in one compact pool with static names; upstream list unlinking is unchanged. Replaces the fx-ddxsis hand-written deletion and the fx-ddxr128/fx-ddxsis duplicates of the other selected helpers. |
+| E7 | `xf86CVTMode`, `xf86GTFMode` | Reject dimensions outside 8..8192 x 2..8192, negative or nonfinite refresh and refresh above 240 Hz before the arithmetic (GTF also a zero rate); return NULL (fx-ddxchrome CVT1/GTF1, shared since fx-xddxinteg). Upstream's integer products could overflow and its float comparisons trust signalling NaNs. |
+| E8 | `xf86DDCGetModes` | Return NULL for an absent decoded EDID before the vendor log line dereferences it (fx-ddxchrome EM4). |
+| E9 | `xf86DDCGetModes`, standard timing descriptor | fx-ddxintel, shared since fx-xddxinteg. A 0xFA descriptor holds six standard timings; the pinned record keeps five and decodes unused 0x0101 entries as a 256-pixel mode. For EDID 1.x with raw data, all six are decoded from the descriptor with the unchanged base decoder (`xddx_decode_standard_timings` in `ddc.c`: missing entries are the unused code) and passed with count 6; E5 applies otherwise. Linux v6.1 `do_standard_modes`. |
+| E10 | `DDCModesFromCVT` | fx-ddxintel, shared since fx-xddxinteg. Every CVT code is visited (an unused one no longer ends the list, consistent with D7) and the monitor's CVT modes are marked `M_T_DRIVER`, like its detailed, standard and DMT modes. |
+| P1 | `ddcProperty.c` entry and allocation | Rename the upstream entry to set_ddc_properties; flag a failed property allocation. Compile its unchanged EDID1/EDID2 checksum/name/length and DisplayID selection logic. Wrapper macros stage the monitor policy and up to two property updates; the public entry validates raw capacity and exact live screen identity, then commits with no further allocation. A failed request frees staged modes/values and preserves prior policy/properties. |
+
+The wrapper supplies xf86SetModeDefaultName with bounded integer name
+formatting and recoverable allocation; xf86PrintModeline logs all timing
+fields and flags directly, with no transient flag-string allocation or
+floating-point formatting. These are platform diagnostics/name services,
+not alternate timing algorithms. It supplies `rint` through a private
+integer binary64 nearest-even operation and `fabs` through the compiler
+builtin; target objects contain no FPU/SIMD. Binary32 addition and float-to-
+integer conversion extend the existing private runtime. Native differential
+checks compare addition and integral rounding with hardware/nearbyint.
+Warnings for signed comparisons and unused spreadsheet intermediates are
+suppressed only around the generated upstream mode sources.
+
+Pending property storage preallocates every missing node in a two-entry
+batch before replacing/linking anything. It retains generic X validation,
+ordering, value ownership and replacement semantics from round 4. Atom
+names may remain interned after a failed request, as with the X server.
+Complete raw/EDID2 copies require measured arena capacity; base EDID1 keeps
+the API's readable-128-byte buffer precondition. No X client protocol is
+implemented. The existing native DDC opt-in now advertises the complete
+reader/policy/property module; the default remains false for every current
+card. Firmware VBE/DDC and 3dfx's historical loader exception are unchanged.
+
+## Native monitor capability and Cirrus compatibility (fx-ddxcirrus)
+
+The Cirrus recipe selected a build flag `XDDX_NATIVE_DDC` with a Cirrus-only
+`xddx/monitor.c`. fx-xddxinteg: that flag and file are gone; Cirrus enables
+the shared fx-ddxi740 modules with `xddx_driver_i2c`/`xddx_driver_ddc`, the
+validation call below is a runtime `xddx_driver_ddc()` check, and its
+pristine views (I1 only) and selection N1 are the shared I1-I6/D1-D6/E1-E6
+views (`xf86ValidateModesSync` joined the E1 selection). Originally: Pristine 1.7.7 files added to this inventory are `xf86i2c.c`,
+`ddc.c`, `interpret_edid.c`, `xf86EdidModes.c`, `xf86Modes.c` and
+`xf86gtf.c`; the existing pristine `xf86cvt.c` is reused. Shared generated
+views apply I1 (the including `xddx/monitor.c` supplies headers); N1 selects
+exact utility function bodies from xf86Modes.c, leaving its unrelated X
+configuration parser and duplicate CRTC implementation out. EDID parsing,
+DMT data, established/standard/detailed modes, CVT/GTF arithmetic and monitor
+quirks remain upstream. Their floating arithmetic uses the shared integer
+runtime under target flags; binary32 narrowing and arithmetic bridges were
+added and tested against hardware rounding.
+
+`monitor.c` supplies integer-only width/height name formatting (the sole
+format used by these sources), string duplication/comparison on the X
+heap, nearest-even rint by IEEE binary64 bits, linear-list mode deletion,
+a modeline log no-op (no X protocol clients) and no-op X SIGIO exclusion
+(the platform serializes the caller). It forgets I2C registrations before
+freeing a screen's allocation owner. `xf86SetDDCproperties` calls the
+original xf86EdidMonitorSet in this profile, and mode validation uses the
+original xf86ValidateModesSync and maxPixClock. Other profiles retain their
+current DDC/I2C behavior.
+
+The common native services gained, without a new platform record:
+
+* `pci_device_has_kernel_driver`: the platform has already leased the
+  function; a different/unbound function is refused. `xf86CheckPciMemBase`
+  checks the assigned BARs without sizing or configuration writes.
+* `xf86LoadDrvSubModule` uses the same built-in module-name registrations;
+  `xf86IsPc98` is false (one definition, shared with fx-ddxtrident); `xf86UnclaimPciSlot` changes no platform leases.
+  `xf86GetOptValULong` reads a processed numeric option.
+* `inputstr.h` supplies the shared opaque native vocabulary (the lane's
+  opaque `xf86Parser.h` stand-in gave way to the pristine imported header in
+  fx-xddxinteg; `Rotation` comes from `xddx_dix.h`);
+  `miPointerGetPosition` returns the server's recorded cursor coordinates.
+* An empty `xf86XVListGenericAdaptors` initializes its output to NULL, as
+  `common/xf86xv.c` does. Leaving that output uninitialized let Mach64's
+  unconditional adaptor-list cleanup free a stale stack pointer. The native
+  profile still has no XVideo client or generic adaptor dispatch.
+* `xf86ValidateModes` accepts discrete linePitches and zero unspecified
+  pitch/height maxima (Cirrus's calls); it verifies the existing frame's
+  exact pitch and its pitch increment. It never silently changes the frame.
+* Cursor realization accepts 32x32 and 64x64, and noninterleaved planes in
+  addition to existing interleaves. Cursor destruction removes its server
+  registration before freeing, since Cirrus frees its record in CloseScreen.
+  Cursor image loads start a fresh wait budget and report a new engine
+  fault from LoadCursorImage (Laguna uses HOST2SCR); an existing fault still
+  permits independent cursor-register operations as before. The kernel
+  quarantines a timed-out upload instead of declaring the CPU path safe.
+* Copies on a driver declaring `ONLY_LEFT_TO_RIGHT_BITBLT` follow
+  `xaa/xaaCpyArea.c`'s rightmost-first stripes for same-row rightward
+  overlap. The registered XAA callbacks receive strips at most 16 pixels
+  wide and no wider than the source/destination separation. Other copies
+  retain the driver's DGA helper. This preserves Laguna's XAA restriction.
+* Optional weak `xddx_indexed_wait` identifies indexed status reads, and
+  `xddx_writes_allowed` lets a faulted port suppress following writes in the
+  upstream callback. Defaults preserve other ports. Cirrus uses both: only
+  GR31 data reads are supervised as status, and a latched fault inhibits
+  more register writes. A poll ceiling also bounds a frozen clock (fx-xddxinteg: the shared
+  1,000,000-read bound of fx-ddxtrident, a multiple of the 64-read check);
+  timeout answers never establish CPU safety or authorize lease release.
+
+No imported header/source was edited. All included-C definitions are
+localized by each family's combined-object step and audited with nm and an
+actual link of the six libraries.
+
+## fx-ddxmga: native DDC composition and server services
+
+Pristine additions (all xorg-server 1.7.7): `hw/xfree86/i2c/xf86i2c.c`,
+`hw/xfree86/ddc/{ddc.c,interpret_edid.c,print_edid.c}`,
+`hw/xfree86/fbdevhw/fbdevhw.h` and `mi/mizerarc.h`. The common inventory and
+SHA256SUMS record their exact original paths and hashes; no imported file
+is modified. The lane's recipe compiled these files as is, with
+`X_GETTIMEOFDAY` supplied by the platform clock. fx-xddxinteg: MGA now
+enables the single shared I2C/DDC/EDID modules (`xddx_driver_i2c`,
+`xddx_driver_ddc`; views I1-I6, D1-D6, P1) instead; existing profile recipes
+keep their absent-DDC behavior.
+
+Shared services added for MGA: entity-instance and single-entity records
+(fx-xddxinteg: these upstream-style incrementing entity-private indexes, 16
+slots per screen configuration, replace the fx-ddxr128 single-index version
+in `xddx/xserver.c`; MGA's `xf86SetDDCproperties` gave way to the shared
+`ddcProperty.c` view), XAA internal declarations, unavailable Linux fbdev
+and X GC dispatch boundaries, bitmap byte reversal, decimal frequency
+parsing, binary32 soft-float helpers and missing freestanding string/math
+vocabulary. New weak mapping/VRAM/disposal hooks preserve previous drivers.
+The optional checked masked PCI configuration callback leaves authorization
+with each platform provider; it serves the bound function, while fx-ddxsis's
+`pci_write` serves discovered catalogue functions (both in
+`pci_device_cfg_write_bits`). See `docs/design/xddx.md` and
+`third_party/xf86-video-mga-2.0.1/PATCHES.md` for the complete boundary.
+
+## Native scan timing services (fx-ddxriva round 4)
+
+The byte-exact `src/xf86EdidModes.c` and `src/xf86Modes.c` are retained for
+comparison in the single server inventory, not compiled as another X server.
+The lane's `xddx/ddc.c` adapted the integer `DDCModeDoInterlaceQuirks` CEA
+conversion and `DDCModeFromDetailedTiming` tiny/stereo refusals with the
+upstream MIT notice. fx-xddxinteg: that hand-written reader/converter gave way
+to the shared upstream modules (ddc.c over the D1-D6/P1 views, monitor.c over
+xf86EdidModes.c E1-E6, which contains those same upstream functions); NV03
+enables them with `xddx_driver_i2c`/`xddx_driver_ddc`.
+The checked physical-address profile in `xddx/server.c` computes refresh as integer millihertz with the original
+`xf86ModeVRefresh` interlace/doublescan factors before rounding. At equal
+nominal refresh it prefers a native scan over its generated doublescan alias.
+Legacy profiles and the default-catalogue predicate retain their previous
+matching and register sequences; migrating them requires separate evidence.
+The native mode records do not carry a VScan override. No GPU register recipe
+or floating-point instruction is added; previous successful port digests
+remain the regression oracle.
+
+## OpenChrome source-compilation inventory
+
+Pristine xorg-server 1.7.7 headers `xf86Crtc.h`, `xf86RandR12.h`,
+`xf86Parser.h`, `xf86Optrec.h` and `shadow.h` are imported once for the
+OpenChrome 0.6.0 source compilation. Original paths and byte hashes are in
+UPSTREAM.json and SHA256SUMS. They are not edited and no compilation-view
+patch is applied to them. The shared xddx DIX wrappers supply the render,
+RandR and Damage types those declarations reference. These are compilation
+vocabulary; the corresponding services are still absent. This import does
+not advertise a working RandR/EXA/OpenChrome runtime owner.
+
+## Native I2C / DDC / mode views (fx-ddxchrome rounds 2-3)
+
+fx-ddxchrome generated its own views of `xf86i2c.c`, `ddc.c`,
+`interpret_edid.c`, `xf86Modes.c`, `xf86Mode.c`, `xf86cvt.c`, `xf86gtf.c` and
+`xf86EdidModes.c`, with native `i2c.c`, `ddc.c`, `edid.c`, `modes.c` and
+`edid_modes.c` wrappers. fx-xddxinteg keeps one view per upstream file (the
+fx-ddxi740 set above) and maps the lane's patch ids onto it:
+I2C1 = I2, I2C2 = I4, I2C3 = I5 (same `xddx_driver_i2c` hook);
+DDC1-DDC4, DDC7, DDC8, DDC11-DDC14, DDC16 = D2; DDC5, DDC6 = D4;
+DDC9, DDC10, DDC15 = D1 (plus the per-port DDC gate); DDC17 (base-block
+header) = D4's header check after the read, without an extra retry;
+MODE1, MODE2 = E2 (`xf86DuplicateMode`); MODE3 = E1, which now also selects
+`xf86ModeWidth`, `xf86ModeHeight` and `xf86ModeStatusToString`;
+CVT1, GTF1 = E2 plus the new E7 input validation; CVT2, GTF2, EM1-EM3 = E2;
+EM4 = the new E8. DDC18, EM5, CVT3, GTF3 and GTF4 only silenced warnings
+(signedness, unused spreadsheet temporaries); the shared views are compiled
+with those diagnostics suppressed, so they are not applied. `xddx_i2c_clear`
+is the shared `xddx_i2c_forget`; `xf86SetDDCproperties` is the shared
+`ddcProperty.c` view behind `xddx_driver_ddc`. The lane's GTF `rint` binding is
+the shared `xddx_rint` (newlib `s_rint.c` since fx-xddxinteg round 2). Native EXA registration, screen-pixmap
+dispatch and the nonmoving linear BO allocator remain shared glue in
+`xddx/{exa,fbman}.c` (since fx-xddxinteg they replace the fx-ddxtrident EXA
+registration and the linear-manager stub in `xserver.c`).
+
+Native `xddx/crtc.c` adapts the 1.7.7 `xf86Crtc.c` registration, identity-mode
+transaction, DPMS and EDID ownership sequences. Its source retains that file's
+Keith Packard / Red Hat copyright and permission notice. Native differences:
+bounded registration, checked allocation rollback, initialized unit gamma,
+checked private-index allocation, missing-hook refusal, identity-only rotation,
+latched-fault stops, array-mask repair on destruction, balanced raw EDID cleanup
+and compat-monitor borrowing. fx-xddxinteg merged it with the fx-ddxr128
+`crtc.c` into one file: these records/transactions (the 1.7.7 order: output
+and CRTC fixups, prepare, mode_set, initial gamma, commit, rollback on
+failure; DPMS outputs-last for On and first for Off) serve every port, and
+the fx-ddxr128 single-desktop services (initial configuration, desired
+modes, CRTC cursor fanout, kept firmware scanout, `randr_crtc` gamma bridge,
+fbdevhw refusal) are added on the same records. RandR protocol/screen setup
+and transform/rotation storage remain absent.
+## Native VBE DDC and recoverable allocation failure (fx-ddxintel)
+
+`src/interpret_edid.c` is imported byte for byte from the pinned 1.7.7 archive
+(`hw/xfree86/ddc/interpret_edid.c`); its original notice remains in the file.
+`ciuki/generate.py` produces these native compilation views, with exact-match
+checks and without changing the pristine inventory:
+
+| View | Complete adaptation |
+| --- | --- |
+| `ciuki/vga_native.c` (removed by fx-xddxinteg) | Was the complete `src/vgaHW.c` with one NULL check after vgaHWGetHWRec's xnfcalloc. That check is N1 of the one native vgaHW view (`ciuki/gen/vgaHW.c`, N1/N4/N5), which every native port compiles. |
+| `ciuki/native_vbe.c` | Original `src/vbe.c` beginning through complete vbeDoEDID, ending before GET_UNALIGNED2. Retains VBEInit, VBEExtendedInit, vbeFree, vbeProbeDDC, VBEOptions, vbeReadEDID, vbeDoEDID, original notices/macros/sequence. Removes Xarch.h and dpmsconst.h includes (the shared vocabulary already supplies endianness; no DPMS routine selected). Adds NULL checks after the three xnfalloc calls (VBE record, options, returned EDID) and takes their original error returns. vbeDoEDID frees a block the shared parser rejects (the D2/D3 ownership rule: the parser leaves a rejected block to its caller; fx-xddxinteg). Replaces strcpy(page,vbeVersionString) by memcpy of the same string including NUL, avoiding an additional freestanding libc dependency. The native profile exposes DDC only, not firmware modesetting. |
+| `ciuki/native_edid.c` (removed by fx-xddxinteg) | Was the complete pristine interpret_edid.c, renaming xf86InterpretEDID to xddx_parse_edid (also its internal caller) so the shared public X entry validates header/checksum and manages failure ownership first. Defines fabs as __builtin_fabs beside string.h to provide its previously implicit declaration and lower it to a sign-bit operation without another library. All original floating arithmetic, fields, version checks and quirks are retained. Since fx-xddxinteg the one parser is `ddc.c`'s view (D3 checks header and checksum and leaves a rejected block to its caller); `native_ddc.c` keeps only the VBE/int10 broker. |
+
+The native recipe compiles each view separately; no new C source is textually
+included by another C source. Existing ports that include compilation views
+still undergo the shared six-port actual link/nm collision audit. Weak link
+time hooks select DDC and release readiness without changing positional
+xddx_driver initializers in existing ports. Platform callbacks remain in the
+single xddx_services record. The full VBE firmware profile is unchanged.
+
+
+## Native monitor catalogue (fx-ddxintel round 3)
+
+Additional pristine files from the same pinned archive: modes/xf86EdidModes.c,
+modes/xf86Modes.c, modes/xf86gtf.c and common/xf86Mode.c under hw/xfree86/.
+Their paths and hashes are in UPSTREAM.json/SHA256SUMS; xf86cvt.c was already
+imported. New native source views are separate translation units, not C
+includes. All timing tables and GTF/CVT formulae remain original.
+
+| View | Complete adaptation |
+| --- | --- |
+| native_edid_modes.c (removed by fx-xddxinteg: E2, E4, E5, E9, E10 of `monitor.c`'s view) | Complete xf86EdidModes.c. Remove unused Xatom/property/propertyst includes; replace the unused xf86Crtc include by shared xddx_modes declarations. Check detailed-mode and HDTV CVT allocations. Pass explicit standard-timing counts: eight base records; six raw descriptor records in a temporary array, or the five stored records when rawData is absent. This fixes the original eight-record read through the five-record ABI union and recovers the sixth raw record without changing its ABI. Established-III visits bit zero and bounds reserved tail bits to its actual table. CVT iteration skips empty entries and marks its returned modes M_T_DRIVER, matching the other EDID paths. |
+| native_edid.c (additional changes; now D7 and E9's `xddx_decode_standard_timings`) | CVT descriptor codes start at byte 6; height high nibble shifts by four; aspect uses bits 3:2 (00/04/08/0c); nonempty means any nonzero byte and empty codes do not stop later ones. The original base standard decoder is also rendered under xddx_decode_standard_timings with explicit count for the temporary descriptor array. Layout/count checks follow Linux v6.1 drm_edid.h and drm_edid.c drm_cvt_modes/drm_est3_modes/do_standard_modes; no Linux timing code is imported. |
+| native_modes.c (removed: E1/E2/E6 mode helpers; `xf86SetModeDefaultName` in `monitor.c`) | Complete named routines from xf86Modes.c: xf86ModeHSync, xf86ModeVRefresh, xf86SetModeDefaultName, xf86DuplicateMode, xf86ModesEqual, xf86ModeIsReduced, xf86ModesAdd, xf86PruneDuplicateModes, xf86ValidateModesSync; xf86DeleteMode from xf86Mode.c. Original notices/#line locations retained; prepend shared declarations and check duplicate-mode allocation. Names are optional diagnostic allocations. |
+| native_xf86cvt.c (removed: E2/E7 of `monitor.c`'s view) | Complete xf86cvt.c. Use shared declarations in place of xf86Modes.h's unused parser/RandR dependencies. Check the mode allocation; do not memcpy a diagnostic name when its allocation failed. Original byte encoding in notices is preserved. |
+| native_xf86gtf.c (removed: E2/E7 of `monitor.c`'s view) | Complete xf86gtf.c. Same shared declarations and mode-allocation check. Its rint was the fdlibm s_rint.c of the lane's duplicate newlib import; GTF uses the one `xddx_rint`, which since fx-xddxinteg round 2 is that same s_rint.c from the single import (`xddx/math/rint.c`), see third_party/newlib-xddx-math/PATCHES.md. |
+
+The native server supplies bounded integer XNFprintf/xnfstrdup for mode
+names. Since fx-xddxinteg the i810 VBE path uses the shared
+`xf86SetDDCproperties` (ddcProperty.c view P1 and E3 staging, which also
+notifies the platform's `monitor_edid` catalogue first) and `monitor.c`'s
+`xf86PrintModeline`; mode selection prefers monitor timings to defaults at
+the same requested rounded rate (server.c `find_mode`).
+Primary decoder references:
+https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/drm_edid.c
+and https://raw.githubusercontent.com/torvalds/linux/v6.1/include/drm/drm_edid.h.
+
+## Native CPU pixmap and object privates (fx-ddxintel round 4)
+
+Additional pristine imports from the same archive: `dix/privates.c`,
+`dix/dixutils.c`, `dix/pixmap.c`, `fb/fbpixmap.c`, `mi/miscrinit.c` in `src/`;
+`include/{privates,pixmapstr,dix,dixstruct}.h` in `reference/`. The latter
+directory keeps quoted includes in the original DDX headers from selecting
+unadapted internal server headers. All source bytes/notices and hashes are
+retained. Views are separate translation units; no new C-including library.
+
+| View | Complete adaptation |
+| --- | --- |
+| native_privates.h / native_callbacks.h | Original private API header uses shared native vocabulary instead of full dix.h; duplicate key/forward typedefs already supplied there are omitted. The callback records are copied from dixstruct.h, with its notice. Native DevPrivateKey is the original int pointer, selected by Intel's old-server compatibility path. |
+| native_privates.c | Complete privates.c, substituting shared declarations for server includes. Start key numbering at 1 without an allocating initialization pass. Reject NULL, negative, out-of-table and copied/stale keys; reject NULL private-table addresses. Repeated AllocatePrivate returns the existing slot, avoiding duplicate requested storage/init callbacks. Publish slot state only after successful storage allocation, allowing OOM retry. Offset defaults for unsupported Window/GC/Cursor/Colormap objects become -1; Pixmap offset remains real. Replace offset growth by bounded (4096 types), failure-atomic global-owner growth, preserving original default offsets and -1 entries. Unknown offsets return -1 instead of asserting. Reset frees offsets lazily and clears descriptors as well as key values, preventing stale size/callback reuse on reopen. |
+| native_callbacks.c | Exact generic callback-manager section of dixutils.c, with all original notices and shared declarations. Skip callbacks already deleted during dispatch, prevent double-deletion count inflation. Replace unchecked xnfrealloc of the tracking table with failure-atomic allocation and unwind the newly created list on failure. Lists/nodes/tracking arrays use the instance-global heap owner so screen-cache eviction cannot invalidate descriptor callbacks. Deferred list deletion, recursive dispatch and insertion order otherwise remain upstream. |
+| native_pixmap.c | Complete dix/pixmap.c with shared includes. Validate AllocatePixmap arguments before size arithmetic; register each allocation with the native screen lifetime, unwinding both allocation and tracking OOM. FreeScratchPixmapsForScreen detaches and actually destroys the cached header, avoiding the pinned dangling pointer. Scratch reuse/borrowed-pointer detachment otherwise stays upstream. |
+| native_fbpixmap.c | Original complete fbCreatePixmapBpp/fbCreatePixmap/fbDestroyPixmap section before ADDRECT (fbPixmapToRegion is not imported into this profile). Shared includes, 32-bit FbBits/padding, checked negative/oversized geometry, valid native depth/bpp, total-header size and int allocation-size conversion before allocation. Destroy rejects NULL/nonpositive refs, clears freed privates and frees only tracked heap pixmaps; the native embedded screen header and externally borrowed pixel pointer are never freed. Original pixel allocation, metadata, alignment, hint and reference-count behavior remain. |
+| native_mipixmap.c | Original complete miModifyPixmapHeader plus notice and shared includes. Prevalidate the complete resulting geometry/depth/bpp/pitch before changing any field. Keep original full/partial update semantics, negative sentinels, pointer borrowing, inferred bpp/pitch and serial updates. |
+
+Shared `objects.c` adds only native heap ownership, format/serial vocabulary
+(NEXT_SERIAL_NUMBER follows include/gc.h), per-screen pixmap tracking and
+end-of-generation cleanup. `fbScreenInit` installs the actual create/destroy/
+modify callbacks and populates the full pinned DrawableRec/PixmapRec. The
+screen header is embedded and borrows framebuffer memory. A stopped
+generation releases all tracked CPU pixmaps and object privates before
+screen-cache eviction; descriptors reset only after every screen is cleaned.
+Format padding rejects arithmetic overflow. An independent oracle compiles
+all record sizes/offsets against the pristine pixmapstr.h at both pointer
+widths. Render/GC/window/resource-database/GEM services and full UXA remain
+unimplemented and are not represented by success stubs here.
+
+The shared no-client `xf86XVListGenericAdaptors` now initializes its output
+to NULL before returning zero, as the pinned xf86xv.c does before its
+enumeration loop. This fixes the invalid free exposed in Mach64's
+ATIInitializeXVideo/ATIXVFreeAdaptorInfo when stack layouts changed; the
+native server still advertises no generic XVideo clients/adaptors.
+
+## fx-ddxintel round 5: complete integer region services
+
+`src/miregion.c` and `reference/regionstr.h` are pristine X server 1.7.7
+imports, tracked in UPSTREAM.json/SHA256SUMS. `ciuki/generate.py` creates:
+
+- `native_regions.h`: all original macros and declarations, using the
+  native Box/Region/RegData records instead of pixman's opaque typedefs;
+  omit the redundant miscstruct include. No field changes.
+- `native_regions.c`: whole miregion.c, including append, validation and
+  span clipping. Substitute native includes and prefix the delegated pixman
+  calls `xddx_region16_*`. Check rectangle/growth counts and allocation
+  sizes, invalid input arrays, empty reset rectangles, extreme translations
+  and invalid span arrays/counts; clamp positive span end arithmetic before
+  signed overflow. Add no panic/fatal path.
+- Allocation sweeps expose two pinned OOM defects. Match the existing
+  pixman 0.46.4 validator/operation ownership: detach `badreg` immediately
+  when ri[0] takes its storage; stop after a failed union round; check all
+  append/overlap returns; route operation allocation failures (including
+  AppendRegions) through one bail path that frees oldData and breaks the
+  destination. Leave the band/sort/coalesce/overlap algorithms unchanged.
+- `native_region16.c`: derive from the existing, unchanged
+  `third_party/pixman/pixman-region.c`, SHA-256
+  `d1b9ed3adfbc7565eda1c18e00490bc705b0d8fbe595c869827dfbf0487429e4`
+  (0.46.4 pin, license and archive provenance in its README.md). Preserve
+  copyright, replace library includes with the native header/configuration,
+  instantiate BoxRec/RegionRec/RegDataRec with signed 16-bit coordinates and
+  32-bit overflow temporaries, prefix exported functions `xddx_region16_*`,
+  and map malloc/realloc/free to the shared tracked heap. Exclude `_print`,
+  `_init_rectf`, `_intersect_rectf`, `_union_rectf`, `_translatef`,
+  `_contains_pointf`, `_init_from_image` and its bitmap-only helper, which
+  the integer server API never references. Supply recoverable assertion
+  macros and one setter for X server empty/broken static pointers.
+  No integer algorithm is changed and no new .c-including library is added.
+
+The private native `xddx_regions.h` supplies the delegated prototypes,
+integer configuration and span declaration. InitRegions binds the distinct
+empty/broken sentinels on instance creation. Native DDX macros now implement
+deep copy, real release, real empty state and region equality; the old
+extent-only xddx_region_equal helper is removed. Region storage uses the
+existing instance/screen heap ledger, so abandoned driver-private clips are
+released at screen-cache eviction/instance teardown. There is no per-card
+region algorithm and no new public SDK/syscall record or constant.
+
+The region header's REGION_SZOF uses a checked inline byte-size calculation
+before any capacity allocation, including REGION_INIT. An oversized request
+returns zero bytes and the pinned optional-capacity macro falls back to the
+empty sentinel. No native heap limit is changed.
+
+`src/xf86xv.c` is a third pristine import from the same server archive.
+`native_xvclip.c` selects only its complete xf86XVClipVideoHelper and original
+notice. Replace its includes with xddx_regions.h; reject invalid/nonoverlapping
+source/destination/region inputs before division or 16.16 arithmetic; replace
+signed shifts with multiplication; widen the source-limit delta to an exact
+double to avoid signed overflow while using the existing soft-float runtime;
+propagate intersection failure and return actual region nonemptiness. Original
+scaling/clipping/rounding formulas remain. This replaces the native TRUE stub;
+it does not add an XVideo client path or color-key GC renderer. It compiles as
+an independent unit and passes the target no-FPU/undefined-symbol audit.
+
+Mixed degenerate YXBANDED input: when miRectsToRegion retains exactly one
+valid box, select its compact (data == NULL) representation and free the
+array, matching pixman's init_rects normalization. Its original YXBANDED
+branch otherwise keeps an allocated single-box region that fails the
+upstream canonical-region invariant. Test that case and append-to-self.
+
+`reference/gc.h` is a fourth pristine import in this round. Generate its
+exact CT_* definitions into the native region header: these are X server
+internal clip-order tags (CT_UNSORTED=6, CT_YXBANDED=18), distinct from X
+protocol rectangle-order values. The host test asserts the pinned constants.
+
+## fx-xddxinteg round 5: one server for every port (no view change)
+
+No compilation view changes in this round. The hooks the views call
+(`xddx_driver_i2c` in I5, `xddx_driver_ddc`, `xddx_driver_halt_on_fault`,
+`xddx_wait_answer`, ...) keep their names and defaults; they are no longer
+replaced at link time by a port's own definition but dispatch to the hook the
+running port registers in its descriptor (`src/kernel/drivers/video/xddx/
+include/xddx.h` `struct xddx_hooks`), because the kernel now links one server
+for every native port (`xddx/build.py` `link_ports`, `docs/design/xddx.md`).
+The server is compiled with the default `xorg-server.h` configuration
+(`RENDER`, `PANORAMIX`; `include/cursor.h` 57-60 then defines `ARGB_CURSOR`).
+
+## fx-ddxmga round 7: native XAA scanline images (no view change)
+
+The one native server dispatches registered scanline image callbacks using
+the pinned 1.7.7 `xaaImage.c:XAAWritePixmapScanline` contract. Buffer-index
+rotation, a pointer reread per row and final synchronization remain shared.
+Unaligned native input is staged bytewise with zero dword padding without
+reading past its final pixel. Device buffers use checked 32-bit MMIO in both
+aperture profiles; RAM buffers use ordinary writes. Honor `NO_GXCOPY` and
+`GXCOPY_ONLY` before calling the selected direct or scanline callback family.
+This adds no upstream source, compilation view or public ABI changes and no
+X GC or EXA migration implementation. Host tests check callback order,
+rotated/replaced buffers, tails, device transfers and fault suppression.
+
+## fx-ddxmga round 8: native resident EXA uploads (no view change)
+
+The shared native image service dispatches the existing UploadToScreen
+callback on the resident screen pixmap for GXcopy/full planemask, following
+pinned 1.7.7 exa_accel.c:exaDoPutImage. Source span/address and signed pitch
+checks precede dispatch; missing/refused callbacks return unsupported, faults
+take precedence and success uses the existing synchronous mark/wait path.
+The existing pristine exa.h callback layout is unchanged. This supplies no
+pixmap migration, X GC or software-success placeholder. Shared host tests
+exercise ordering, callback refusal/faults and rejected inputs.
+
+## Intel continuation on the unified server: CPU bit engines
+
+The retained `xorg-server-1.7.7.tar.bz2` has SHA-256
+`54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff`.
+The shared generator checks this archive separately from the extracted
+file inventory; it excludes only this exact archive name from source paths.
+Eight additional pristine files are in the same inventory: `fb/fb.h`,
+`fb/fbrop.h`, and complete `fbsolid.c`, `fbblt.c`, `fbbltone.c`, `fbtile.c`,
+`fbstipple.c`, `fbutil.c`. Their original notices are retained.
+
+- `native_fbbits.h` selects fb.h's complete bit-engine vocabulary before
+  the dash/GC/server definitions, plus FbPowerOfTwo/FbEvenTile/FbEvenStip
+  and the verbatim prototypes for all imported engines. Replace includes
+  with the shared `xddx.h`, use a private include guard, select 32-bit
+  bitmap padding and four-byte glyph padding for the native little-endian
+  profile, and supply the usual positive-modulus macro. `native_fbrop.h`
+  is byte-identical to fbrop.h. There is no replacement ROP table/algorithm.
+- All six C views change only `#include "fb.h"` to `native_fbbits.h`,
+  except fbblt: its two MEMCPY_WRAPPED calls become memmove. A forward copy
+  can have an overlapping source above/right of its destination while
+  reverse is FALSE. The original memcpy spelling violates C's aliasing
+  contract; memmove retains the intended source bytes. Both directions and
+  all masks/ROPs are checked against an independent snapshot oracle.
+- All six views compile as separate translation units, once in the shared
+  server. No .c-including library or external pixman dependency is added.
+  The private xddx_objects.h now uses the same FB word vocabulary instead
+  of redeclaring FbBits/FB_MASK/FB_SHIFT.
+
+Native `xddx/fb.c` validates storage/bounds/format and invokes these original
+engines; it does not replace their pixel algorithms. It uses the upstream
+generic odd-tile/odd-stipple path for unpadded borrowed sub-word patterns:
+GC validation's replicated word padding is not implied. It masks writes to
+the drawable depth, preserves row padding/other planes, normalizes pattern
+origins before arithmetic and refuses aliased patterns or copy aliases
+without a common base/stride. Framebuffer aliases additionally require the
+exact native view, active VT ownership, the driver's shared writes_allowed
+gate and successful engine synchronization (gate rechecked after the sync);
+the existing shadow damage hooks bracket writes. Fault, timeout, away or
+3D-borrowed states prevent writes. Recheck the gate after a pre-damage
+callback too. Resolve the active screen before cached inactive layouts:
+several cached headers can name the same aperture without gaining ownership.
+
+The two former no-op XVideo color-key entry points call the same shared
+GXcopy bitmap operation. This is the native equivalent of xf86xv.c's
+IncludeInferiors screen-pixmap fill. It has no root-window/GC cache and
+never translates/mutates the caller's clip. The Drawable variant accepts
+native pixmaps only; no window GC, XVideo client or UXA admission is claimed.
+
+
+## Shared GC rectangle/span dispatch (fx-ddxintel round 6)
+
+Three byte-pristine paths join the existing 1.7.7 archive inventory:
+`include/gcstruct.h` as `reference/gcstruct.h`, and `fb/fbfillrect.c`,
+`fb/fbfillsp.c` as `src/`. `ciuki/generate.py` writes their views:
+
+- `native_gcstruct.h`: preserve the original copyright, GCFuncs, GCOps
+  and complete GC declarations verbatim, replacing only the include/guard
+  preamble with the shared shim's existing vocabulary and the PixUnion
+  declaration from pinned `include/pixmap.h` (PixmapPtr / unsigned long).
+  The old reduced GC/GCOps shim is removed. The DIX privates view now
+  retains the actual GC devPrivates offset; window/cursor/colormap offsets
+  remain unavailable. Existing XAA fallback registration uses designated
+  members and the pinned DDXPointPtr PolyPoint signature.
+- `native_fbfillrect.c`, `native_fbfillsp.c`: replace `fb.h` with
+  `xddx_gc.h`; rename the two exported routines to the internal
+  `xddx_gc_raw_*` names and change their return type to int. Add a local
+  error variable and a final zero return. Replace both `fbFill` calls
+  in each routine with `xddx_gc_fill_box`, returning its error immediately.
+  No clipping/order/coordinate code is changed.
+
+`xddx/gc.c` provides the normal void FB symbols and checked errno-returning
+native entry points. It validates bounded batches, GC/depth, pixmap storage
+and pattern compatibility, intersects a temporary composite clip with
+storage bounds and dispatches clipped boxes to the single FB bitmap engine.
+The caller lends all GC/pattern/clip records synchronously; no record is
+retained or mutated. Tile pixels, all GX/plane masks and origins use the
+existing bitmap services. No GC/Window lifecycle or other GC operation is
+claimed. Unsupported/malformed calls through the void FB entry latch the
+existing server fault rather than returning fabricated success. No partial
+GC ops table is installed. All new C views are separate translation units;
+none includes another C file or adds another library/server instance.
+
+The strict MGA model also exposed a pre-existing shim type split: pinned
+`include/miscstruct.h:55` defines `DDXPointRec` as `xPoint`, whereas the
+native shim had two separate anonymous records with equal storage. Restore
+that exact alias so the complete GCOps PolyPoint signature agrees with
+MGA's original callback. Neither the layout nor the upstream MGA source is
+changed. The layout oracle also checks type compatibility explicitly.
+
+
+## Shared scratch GC/client clips (fx-ddxintel round 7)
+
+Import `mi/migc.c` byte-for-byte as `src/migc.c` from the retained original
+1.7.7 archive. `ciuki/generate.py` creates `native_migc.c` with its complete
+copyright, the unchanged `miDestroyGC` and `miDestroyClip` routines, and the
+pixmap branch of `miComputeCompositeClip` under the private int-returning
+`xddx_gc_raw_composite` name. Replace original includes with `xddx_gc.h`;
+add a pScreen local, a final zero return, NULL/broken-region allocation checks and checks
+of both REGION_INTERSECT return values. Preserve its clipping/origin logic.
+The Window branch and other routines are not selected: they require the
+actual Window/protocol services, not an extent-only substitute.
+
+`xddx/gcstate.c` supplies the private native boundary: per-screen tracked
+scratch GCs, default solid GXcopy values, cloning borrowed client regions
+or X rectangle arrays, independent clip copies, failure-atomic composite
+recomputation before every fill, and explicit/generation destruction of
+regions and DIX privates. Recompute on temporary GC state with local pixmap
+coordinates, so failed validation retains the old composite and client
+region bytes. Validate the full ordering enum and bounded rectangle count.
+Always canonicalize rectangle lists through CT_UNSORTED because native calls
+have no DIX VerifyRectOrder pass, including claimed YXBANDED input. Reject
+the shared broken-region OOM sentinel before copying into it.
+An empty client region remains distinct from no client clip. Normal borrowed
+GC fill callers remain synchronous and unchanged. The managed scratch API
+borrows patterns/fonts/dashes; it installs no GCOps/GCFuncs table and claims
+no complete protocol GC or Window dispatch. Cleanup runs before pixmaps in
+the stopped generation. There is one shared server/library, no included C
+file, no new panic path and no public SDK/syscall record change.
+
+## Shared bitmap client clips (fx-ddxintel round 8)
+
+The already byte-pristine `src/fbpixmap.c` also provides `fbPixmapToRegion`.
+`ciuki/generate.py` selects its complete ADDRECT macro and bitmap conversion
+routine, retaining the original copyright, into separately compiled
+`native_fbbitmap.c`. Replace includes with `xddx_fb.h`; rename the routine
+`xddx_fb_raw_bitmap_region`; check NULL/broken REGION_CREATE results and
+ADDRECT's miRectAlloc result, destroying temporary regions on failure.
+Remove fbPrepareAccess/fbFinishAccess (the checked wrapper performs shared
+access validation/synchronization before conversion) and the DEBUG-only
+FatalError block. Bit scans, run transitions, padding handling, extents and
+vertical coalescing remain unchanged. No new pristine import or source hash
+is needed: the whole original FB file was already retained and attested.
+
+`xddx/fb.c` validates local padded depth/bpp-1 storage and ownership before
+calling the converter; the checked API leaves the output untouched on error.
+The normal `fbPixmapToRegion` entry returns NULL on error, and fbScreenInit
+registers it as BitmapToRegion. `gcstate.c` snapshots borrowed bitmap clips
+into managed GC regions and replaces old state only on success. It neither
+changes source pixels/refcounts nor consumes a pixmap reference. NULL clears
+the clip; zero bits install an empty region. Complete protocol ChangeClip
+and other GC/Window operations remain unfinished. There is one shared
+server, no included C file, new panic or public SDK/syscall ABI change.
