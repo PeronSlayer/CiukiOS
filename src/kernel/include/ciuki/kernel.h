@@ -33,8 +33,13 @@ int ksnprintf(char *buf, size_t size, const char *fmt, ...);
 int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
 uint32_t fnv1a32(const void *data, size_t len, uint32_t seed);
 
-/* boot info (copied, validated) */
+/* boot info (copied, validated). Built-in code reads g_boot; modules read it
+ * through the read-only accessor bootinfo_get (KM4 prefers an accessor to a
+ * mutable data export; fx-xddxinteg round 5, lead decision: CIRRUS.CKM's
+ * DDX glue reads the kernel image range, the E820 map and the VRAM size, as
+ * the built-in display registry's owns() does). */
 extern struct ciuki_boot_info g_boot;
+CKM_EXPORT const struct ciuki_boot_info *bootinfo_get(void);
 int bootinfo_validate(const struct ciuki_boot_info *bi, const char **why);
 
 /* output sinks */

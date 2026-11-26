@@ -298,6 +298,7 @@ static int links_starting;   /* the shell thread's desk_launch_starting, read by
 #pragma weak desk_launch_starting   /* input.c; harnesses without it never hold */
 #define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
 static uint64_t input_settings_retry_ns;
+static uint64_t mouse_registry_deadline(const struct desktop *d);
 static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsigned reason)
 {
     if (deadline==UINT64_MAX) return;
@@ -344,6 +345,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
+    loop_deadline(now,mouse_registry_deadline(d),&wait);
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
     if(!d->v3_lease_state && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
@@ -1857,6 +1859,7 @@ static void fg_registry_service(struct desktop *d)
     if (cp_job_start(&fg_registry.job,fg_registry_work,NULL,d->wake,d->wake_ctx)) { fg_registry.retry_ns=d->now_ns+2000000000ull; return; }
     f->registry_dirty&=~fg_registry.mask;
 }
+#include "mouse_registry.inc"
 static void settings_save_failed(struct desktop *d,int error);
 static void settings_load(struct desktop *d)
 {
@@ -1868,16 +1871,19 @@ static void settings_load(struct desktop *d)
         settings_snapshot_error=error;
         snprintf(d->notice,sizeof(d->notice),"%s",_("Settings could not be read; saved preferences have been kept."));
         if (error==EISDIR) settings_save_failed(d,error);
+        mouse_registry_logon(d); /* HKCU remains authoritative when desktop.cfg cannot be read. */
         return;
     }
     settings_snapshot_error=0;
     if (user_worker.settings_present) settings_snapshot_loaded=1;
     d->sh.cfg=user_worker.settings;
+    d->input_volatile_mask=0; /* a new session replaces the input configuration */
     desk_spi_durable_end(d);   /* fx-xprocwin round 5: a new session has no session-only SPI write */
     /* fx-xprocwin round 2: the saved foreground lock settings, else the Windows defaults. */
     d->fg.timeout_ms=d->sh.cfg.foreground_lock_set ? (uint32_t)d->sh.cfg.foreground_lock_timeout : DESK_FG_LOCK_TIMEOUT_MS;
     d->fg.flash_count=d->sh.cfg.foreground_flash_set ? (uint32_t)d->sh.cfg.foreground_flash_count : DESK_NOTICE_FLASH_COUNT;
     /* fx-xprocwin round 3: the user's HKCU\Control Panel\Desktop values follow (fg_registry_service). */
+    mouse_registry_logon(d);
     d->fg.registry_logon=1; d->fg.registry_dirty=0; fg_registry.attempts=0; fg_registry.retry_ns=0;
     desk_syscolors_end(d);   /* fx-sshchk round 8: SetSysColors lasts one session (Microsoft Learn) */
     int rejected=user_worker.settings_rejected;
@@ -1967,9 +1973,10 @@ static int custom_busy(void);
 static void custom_stop(void);
 static int shutdown_wait(struct desktop *d)
 {
+    mouse_registry_service(d); /* reap an already completed job during power handling */
     master_candidate_latest(d); /* fx-9b: a press after the last mixer poll too */
     if (d->mixer_reply_active || master_candidate_save(d->mixer_fd)) return 0; /* fx-9b: the last key change first */
-    if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started || fg_registry.job.started) return 0;
+    if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started || fg_registry.job.started || mouse_registry.job.started) return 0;
     if (desk_autoplay_busy(d)) return 0;
     if (desk_folder_busy(d)) return 0;
     if (wallpaper_worker_started && desk_wall_worker_busy(&wallpaper_worker)) return 0;
@@ -3611,6 +3618,7 @@ static void *session_flush_worker(void *arg)
  * alive; client.c bounds retries and offers Cancel or an explicit Force. */
 static int session_flush(struct desktop *d)
 {
+    if (mouse_registry_drain(d)) return -EAGAIN;
     if (!run_history_drain(d)) return -EAGAIN;
     if (!d->logon_session && !SESSION_UNDO_END) return 0;
     if (d->logon_session && settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
@@ -3704,6 +3712,7 @@ static void user_service(struct desktop *d)
         user_switch_saving=1;
     }
     if (launcher_inflight() || (settings_writer_started && cfg_writer_busy(&settings_writer)) || desk_folder_busy(d)) return;
+    if (mouse_registry_drain(d)) return; /* the old user's HKCU before changing profiles */
     /* The shortcut worker retains a complete snapshot until its current scan
      * is over; update its profile only at the next worker boundary. */
     struct user_profile old=s->profile;
@@ -3721,6 +3730,7 @@ static void user_service(struct desktop *d)
     desk_folder_destroy(d);
     settings_reload_pending=settings_reload_request=settings_reload_wallpaper=theme_read_pending=0;
     s->cfg=user_worker.settings;
+    d->input_volatile_mask=0;
     s->cfg.keyboard=s->cfg.keyboard_default;
     d->layout_shell=0;
     for(int i=0;i<DESK_CLIENTS;i++)d->clients[i].input_layout=0;
@@ -3741,6 +3751,7 @@ static void user_service(struct desktop *d)
         }
     }
     s->icon_count=0; desk_shell_apply(d);
+    mouse_registry_logon(d); /* import this profile's hive before mirroring its settings */
     int error=d->autoplay_fs ? desk_folder_init_async(d,d->autoplay_fs) : -ENOSYS;
     settings_writer_started=!cfg_writer_start(&settings_writer,s->profile.settings,s->profile.temporary);
     wallpaper_load(d); wallpaper_update(d);
@@ -3879,6 +3890,7 @@ static void shell_service(struct desktop *d)
     }
     if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=sh->want_power_force=sh->want_standby=0; sh->want_reload&=~1; sh->want_run[0]=0; }
     if (d->power.state) {
+        mouse_registry_service(d); /* normal shell service below is suspended */
         links_service(d);
         custom_service(d);
         if (sh->want_save && !custom_busy()) {
@@ -3956,6 +3968,7 @@ static void shell_service(struct desktop *d)
             int previous_default=sh->cfg.keyboard_default;
             cfg_defaults(&sh->cfg);
             int rejected=reload_error ? 0 : cfg_parse(&sh->cfg,reload_text,reload_size);
+            d->input_volatile_mask=0; /* the file supplies the complete input configuration */
             desk_spi_durable_end(d);   /* fx-xprocwin round 5: the file's appearance is the session's again */
             desk_layout_reload(d,previous_default);
             if (keep) desk_shell_positions_keep(d,&unsaved);
@@ -4066,6 +4079,7 @@ static void shell_service(struct desktop *d)
     }
     if (!sh->gate) links_service(d); /* submit new Run/Browse work before sleeping */
     shell_reads_service(d);
+    mouse_registry_service(d);
     fg_registry_service(d);   /* fx-xprocwin round 3 */
     desktop_wait("shell-done");
 }

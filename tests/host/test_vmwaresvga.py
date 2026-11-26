@@ -88,7 +88,11 @@ class SvgaTests(unittest.TestCase):
             self.assertIn('"vmwaresvga/' + name + '"', builder)
         # fx-svga round 3: the DDX port object and the vmwgfx port object are
         # linked (decision S11.8), the latter with its caller (driver.c).
-        self.assertIn('objs.append(vmware_ddx_recipe["combine"]', builder)
+        # fx-xddxinteg round 5: the VMware DDX is one of the native ports of
+        # the kernel's one X server object (xddx_ports.o, link_ports).
+        self.assertIn('"drivers/video/vmwaresvga/ddx/build.py"', builder)
+        self.assertIn('objs.append(xddx_recipe["link_ports"](run, xddx_server_objects(OBJ), xddx_ports, OBJ / "xddx_ports.o"))',
+                      builder)
         self.assertIn('objs.append(vmwgfx_recipe["combine"]', builder)
         self.assertIn('vmw_port_preflight(', (DRIVER / 'driver.c').read_text())
         # fx-svga round 4: the shared layer's build step, vmwgfx combined

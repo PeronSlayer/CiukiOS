@@ -85,6 +85,9 @@ struct pci_dev *ciuki_i915_pci_get(unsigned int vendor, unsigned int device, uns
 }
 #define CIUKI_I915_IFPADDR 0x60
 #define CIUKI_I915_GDRST 0xc0
+/* drivers/char/agp/intel-agp.h 16-17 (I830_GMCH_CTRL, I830_GMCH_ENABLED). */
+#define CIUKI_I830_GMCH_CTRL 0x52
+#define CIUKI_I830_GMCH_ENABLED 0x4u
 int ciuki_i915_pci_read(const struct pci_dev *d, int where, u32 *v, unsigned bytes)
 {
     struct i915_port *p = ciuki_i915_current;
@@ -117,6 +120,28 @@ int ciuki_i915_pci_write(const struct pci_dev *d, int where, u32 v, unsigned byt
     if (!p || p->abandoned) return -ENODEV;
     bool gen3 = p->i915 && GRAPHICS_VER(p->i915) == 3;
     bool admitted = false;
+    /* Round 11 (contract 22.2 P4.7a, 22.11), gen2 with the display lent:
+     * intel-gtt.c intel_gmch_enable_gtt (744-786; i915_ggtt_enable_hw at
+     * the probe and at the return from the firmware) sets
+     * I830_GMCH_ENABLED in the host bridge's I830_GMCH_CTRL word and reads
+     * it back. Admitted: that word with exactly this bit added to what the
+     * register holds. When the bit is already set (the firmware's enabled
+     * GTT, which the owner requires at its start) the write changes nothing
+     * and is not made; a firmware session that cleared it is the case the
+     * write exists for, and it then needs the owner's configuration write
+     * (io.pci_write). */
+    if (!gen3 && ciuki_i915_has_display(p) && !p->fault && d == &p->bridge && where == CIUKI_I830_GMCH_CTRL &&
+        bytes == 2 && p->io.pci_read) {
+        u32 now = 0;
+        if (!p->io.pci_read(p->io.ctx, 1u, CIUKI_I830_GMCH_CTRL, &now, 2) &&
+            v == ((now & 0xffffu) | CIUKI_I830_GMCH_ENABLED)) {
+            if (v == (now & 0xffffu)) return 0;
+            if (p->io.pci_write) {
+                p->stats.gmch_enables++;
+                return p->io.pci_write(p->io.ctx, 1u, CIUKI_I830_GMCH_CTRL, v, 2);
+            }
+        }
+    }
     if (gen3 && p->io.pci_write && !p->fault) {
         if (d == &p->bridge && where == CIUKI_I915_IFPADDR && bytes == 4 && p->cfg.ifp_bus &&
             v == (p->cfg.ifp_bus | 1u)) admitted = true;
@@ -191,6 +216,9 @@ u32 ciuki_i915_mmio_read(const volatile void __iomem *a, unsigned bytes)
     u32 off;
     struct ciuki_i915_map *m = find_map(a, &off);
     if (!m) {
+        /* Round 11: the video BIOS image (pci_map_rom, display.c). */
+        u32 rom;
+        if (ciuki_i915_rom_read(a, bytes, &rom)) return rom;
         ciuki_i915_log("[i915] read of an unmapped address %p\n", (const void *)a);
         ciuki_i915_fault("mmio_unmapped");
         return 0;
@@ -383,6 +411,7 @@ void __iomem *ciuki_i915_aperture_map(struct io_mapping *m, unsigned long offset
     if (!p || p->abandoned || !size || offset + size > p->cfg.aperture_bytes) goto refuse;
     char *first = NULL;
     unsigned long pages = 0, stolen = 0;
+    bool scattered = false;
     for (unsigned long at = offset & PAGE_MASK; at < offset + size; at += PAGE_SIZE, pages++) {
         u32 pte = p->io.pte_read(p->io.ctx, (unsigned)(at >> PAGE_SHIFT));
         if (!(pte & 1u)) goto refuse;
@@ -391,10 +420,18 @@ void __iomem *ciuki_i915_aperture_map(struct io_mapping *m, unsigned long offset
         if (!pg) goto refuse;
         char *v = (char *)page_address(pg);
         if (!first) first = v;
-        else if (v != first + (at - (offset & PAGE_MASK))) goto refuse;
+        else if (v != first + (at - (offset & PAGE_MASK))) {
+            /* Round 11: pages that are not one run of the direct map. With
+             * the display lent the whole aperture is the module's and the
+             * owner's view reaches any of it (a console framebuffer of
+             * system pages: display/intel_fbdev.c i915_vma_pin_iomap);
+             * on the window lease it stays refused. */
+            if (!ciuki_i915_has_display(p)) goto refuse;
+            scattered = true;
+        }
     }
-    if (!stolen) return (void __iomem *)(first + offset_in_page(offset));
-    if (stolen == pages) {
+    if (!stolen && !scattered) return (void __iomem *)(first + offset_in_page(offset));
+    if (stolen == pages || ciuki_i915_has_display(p)) {
         void __iomem *v = stolen_view(p, offset, size);
         if (v) return v;
     }

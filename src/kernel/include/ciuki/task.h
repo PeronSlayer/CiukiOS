@@ -323,7 +323,7 @@ void schedule(void);
 void sched_tick(void);
 void task_yield(void);
 bool task_yield_process(void); /* fx-scperf round 2: yields only while a thread of the same process is ready */
-void kpreempt_point(void); /* IF=1, outside IRQ/unsafe publication sections */
+CKM_EXPORT void kpreempt_point(void); /* IF=1, outside IRQ/unsafe publication sections */
 static inline void kpreempt_hold(void) { if (g_current) g_current->preempt_holds++; }
 static inline void kpreempt_release(void) { if (g_current) g_current->preempt_holds--; }
 /* Only traverse with interrupts disabled; no pointer survives that section. */

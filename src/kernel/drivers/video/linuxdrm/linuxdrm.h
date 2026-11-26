@@ -425,6 +425,13 @@ uint32_t linuxdrm_ioctl_out(const struct linuxdrm_device *, uint32_t cmd, uint32
  * bind (a library unit's module_init) and for host tests. Returns fn's
  * result, or -EIO/-ETIMEDOUT when it was unwound (BUG, hung wait). */
 int linuxdrm_call(int (*fn)(void *), void *arg);
+/* fx-i915 round 11 (listed for fx-gpuplat): linuxdrm_call for an in-kernel
+ * DRM client (upstream drm_client.c: a drm_file on dev->filelist_internal,
+ * whose requests are the ioctl functions called in the kernel with that
+ * file, as drm_client_buffer_create calls drm_mode_create_dumb). `user`
+ * serves the user pointers those functions read and write during fn (a
+ * kernel client's name kernel memory); it is in force for fn only. */
+int linuxdrm_call_user(int (*fn)(void *), void *arg, const struct linuxdrm_user *user);
 /* Polled progress: the owner's step, due timers, irq work and work items.
  * Nonzero (-EIO) once the device is quarantined. */
 int linuxdrm_poll(struct linuxdrm_device *);

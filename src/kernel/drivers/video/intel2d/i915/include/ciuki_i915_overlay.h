@@ -891,4 +891,6 @@ static inline struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned lon
 
 /* ---- the port's own seam into this header (glue.c) ----------------------- */
 void ciuki_i915_fault(const char *why);
+/* Round 11 (port plan P4a): the display units' services. */
+#include <ciuki_i915_display.h>
 #endif

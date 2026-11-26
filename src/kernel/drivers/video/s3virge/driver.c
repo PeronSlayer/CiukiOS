@@ -8,9 +8,10 @@
  * driver in third_party/xf86-video-s3virge-1.10.4 (see ddx.h for the event
  * mapping and docs/design/f7-family-s3-virge.md for the port).
  *
- * 3D: none. Upstream has no working 3D driver for this family (the Mesa
- * s3v DRI driver was removed before Mesa 7.11.2 and never had a kernel DRM
- * module in Linux), so render3d stays NULL and OpenGL is software. */
+ * 3D: software. fx-gpuhist recovered the partial Mesa 6.5.3 client and its
+ * historical DRI DRM/DDX branches. They still lack an admitted complete
+ * verifier/owner transport here; render3d remains NULL. See the historical
+ * source and completion ledger in docs/design/gpu-historical-ports.md. */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/display.h>

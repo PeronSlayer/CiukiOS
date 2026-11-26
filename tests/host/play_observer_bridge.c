@@ -29,7 +29,8 @@
 #define play_runtime_stream counter_stream
 #define play_runtime_window counter_window
 #define play_runtime_sample counter_sample
-#define play_runtime counter_runtime
+#define play_runtime_get counter_runtime_get
+#define play_buffers_reserve counter_buffers_reserve
 #include <ciuki/kernel.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/audio.h>
@@ -49,8 +50,12 @@ void counter_backend(struct audio_transport *b) { (void)b;assert(0); }
 int counter_backend_progress(void) { assert(0);return 0; }
 void counter_audio_sample(void (*sample)(void)) { (void)sample;assert(0); }
 #include "../../src/kernel/probes/play_observer.c"
+static struct play_observation counter_observation;
 void observer_bridge_begin(unsigned renderer,unsigned message,unsigned key)
 {
+    /* The observer's resident slot is now allocated in production. The host
+     * fixture supplies its storage without invoking the kernel allocator. */
+    play_runtime_storage=&counter_observation;
     struct play_config config={.duration_ms=180000,.progress_address=0x401000,
         .progress_start=1,.renderer=renderer,.input_count=1};
     strcpy(config.exe,"C:\\Fixture\\APP.EXE");strcpy(config.checkpoint,"score");

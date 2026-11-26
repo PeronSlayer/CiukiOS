@@ -110,6 +110,21 @@ struct model {
     unsigned char run_used[RAM_PAGES];
     unsigned runs_live, run_pages, run_refusals;
     bool run_fail;
+    unsigned run_limit;                  /* round 11: 0, or the most pages the owner lends at once */
+    /* Round 11: pages that vanish after a first allocation was given back
+     * (the console's growth preflight passed, the framebuffer's own
+     * allocation then fails). 1: armed; 2: a run was allocated since; 3:
+     * one was freed since, every allocation fails from here. With
+     * run_fail_until_log the failing ends when the port logs a line that
+     * contains it (the rollback's notice: the pages are there again). */
+    unsigned run_fail_after_free;
+    const char *run_fail_until_log;
+    /* Round 11: the host bridge's I830_GMCH_CTRL word (bit 2:
+     * I830_GMCH_ENABLED) and how often it was written; PGETBL_CTL refuses
+     * its enable bit (a firmware that left the GTT un-enableable). */
+    uint32_t gmch_ctrl;
+    unsigned gmch_writes;
+    bool pgtbl_stuck;
     uint32_t win_first, win_pages;
     unsigned long relaxes;
     unsigned ifp_writes, resets;   /* gen3: chipset flush page writes, GDRST resets */
@@ -155,6 +170,8 @@ struct model {
     const char *error;
 };
 static struct model M;
+/* fx-i915 round 11 (i915_display_model.h): MI_USER_INTERRUPT reaches IIR. */
+static void dm_user_interrupt(void);
 
 static uint8_t *bus_ptr(uint32_t bus, uint32_t bytes)
 {
@@ -944,7 +961,7 @@ static int command(uint32_t at, bool in_batch)
     if (type == 0) {
         switch ((dw0 >> 23) & 0x3f) {
         case 0x00: return 1;                                           /* MI_NOOP */
-        case 0x02: M.user_irq++; return 1;                             /* MI_USER_INTERRUPT */
+        case 0x02: M.user_irq++; dm_user_interrupt(); return 1;        /* MI_USER_INTERRUPT */
         case 0x04: M.mi_flush++; return 1;                             /* MI_FLUSH */
         case 0x0a: return in_batch ? 0 : -1;                           /* MI_BATCH_BUFFER_END */
         case 0x12:                                                     /* MI_LOAD_SCAN_LINES_INCL (round 9) */
@@ -1029,6 +1046,11 @@ static void cs_step(void)
     M.regs[R_HEAD / 4] = head;
 }
 
+/* fx-i915 round 11: the display half (pipes, PIPESTAT and the interrupt
+ * registers, GMBUS, the panel sequencer, VGA ports, the ROM); inert until a
+ * scenario lends the display (DM.on). */
+#include "i915_display_model.h"
+
 /* ---- the lease ------------------------------------------------------------ */
 /* fx-i915 round 5: accesses outside the intel2d owner's register lease
  * (driver.c intel2d_i915_mmio_ok: [0, 0x10000), reads also [0x70000,
@@ -1036,6 +1058,7 @@ static void cs_step(void)
  * 0x10000 is the GTT map's. */
 static bool lease_ok(uint32_t off, unsigned bytes, bool write)
 {
+    if (DM.on) return true;                 /* round 11: the display lease is the whole BAR */
     if (off + bytes <= 0x10000u) return true;
     if (M.gen3 && !write && off >= 0x10200u && off + bytes <= 0x10204u) return true;
     return !write && off >= 0x70000u && off + bytes <= 0x72000u;
@@ -1044,6 +1067,7 @@ static uint32_t mmio_read(void *ctx, uint32_t off, unsigned bytes)
 {
     if (off >= MMIO_BYTES) { M.error = "mmio read beyond the BAR"; return 0; }
     if (!lease_ok(off, bytes, false)) { M.outside_lease++; M.outside_last = off; }
+    { uint32_t dv; if (dm_read(off, bytes, &dv)) return dv; }
     if (off == R_HIC && (M.regs[R_HIC / 4] & (1u << 31)) && !M.hic_stuck && M.hic_reads_left-- <= 0) {
         M.regs[R_HIC / 4] &= ~(1u << 31);               /* the chipset completes the flush */
         M.hic_flushes++;
@@ -1065,6 +1089,8 @@ static void mmio_write(void *ctx, uint32_t off, uint32_t value, unsigned bytes)
 {
     if (off >= MMIO_BYTES) { M.error = "mmio write beyond the BAR"; return; }
     if (!lease_ok(off, bytes, true)) { M.outside_lease++; M.outside_last = off | 0x80000000u; }
+    if (dm_write(off, value, bytes)) return;
+    if (off == R_PGETBL && M.pgtbl_stuck) value &= ~1u;  /* round 11: the enable bit does not take */
     if (off == R_TAIL && (value & 0x1ffff8u) != (M.regs[R_HEAD / 4] & 0x1ffffcu)) {
         M.tail_writes++;
         /* Publication rule: a completed chipset flush and a cache write-back
@@ -1087,7 +1113,7 @@ static void mmio_write(void *ctx, uint32_t off, uint32_t value, unsigned bytes)
 static int pci_read(void *ctx, unsigned function, unsigned where, uint32_t *value, unsigned bytes)
 {
     uint32_t v = 0;
-    if (function == 1 && where == 0x52) v = 0x0030;      /* GMCH_CTRL: 128 MiB aperture (bit 0 clear) */
+    if (function == 1 && where == 0x52) v = M.gmch_ctrl; /* GMCH_CTRL: 128 MiB aperture (bit 0 clear), GTT enabled */
     if (function == 0 && where == 0x00) v = 0x8086u | ((uint32_t)M.device << 16);
     if (function == 1 && where == 0x00) v = 0x8086u | ((uint32_t)M.bridge << 16);
     if (function == 1 && where == 0x60) v = M.ifpaddr;   /* gen3 I915_IFPADDR (0: the firmware left it disabled) */
@@ -1113,7 +1139,7 @@ static linuxdrm_u64 ldrm_now(void *ctx) { return now_ns(ctx); }
  * the trap), never a hang. */
 static void relax(void *ctx)
 {
-    M.clock += 10000; cs_step();
+    M.clock += 10000; cs_step(); dm_tick();
     if (++M.relaxes > 20000000u) { fprintf(stderr, "model: runaway wait\n"); __builtin_trap(); }
 }
 static void delay_us(void *ctx, unsigned us) { M.clock += (uint64_t)us * 1000u; cs_step(); }
@@ -1181,11 +1207,16 @@ static void xfree(void *ctx, void *p)
     fprintf(stderr, "model: free of an unknown block\n");
     __builtin_trap();
 }
+static unsigned model_error_logs;
 static void xlog(void *ctx, const char *line)
 {
     snprintf(M.lastlog, sizeof(M.lastlog), "%s", line); M.logs++;
     if (strstr(line, "allocations left") || strstr(line, "pages in")) M.leftover_logs++;
     if (strstr(line, "WARN")) M.warns++;                 /* an upstream WARN_ON/drm_WARN_ON fired */
+    /* Diagnosis: I915_PORT_TRAP_WARN=1 with ASAN_OPTIONS=handle_abort=1 prints the stack of a WARN. */
+    if ((strstr(line, "WARN") || strstr(line, "refcount_t")) && getenv("I915_PORT_TRAP_WARN")) abort();
+    if (strstr(line, "*ERROR*")) model_error_logs++;     /* round 11: drm_err (a timed-out wait, an underrun) */
+    if (M.run_fail_until_log && strstr(line, M.run_fail_until_log)) { M.run_fail_after_free = 0; M.run_fail_until_log = NULL; }
     if (getenv("I915_PORT_VERBOSE")) fprintf(stderr, "%s%s", line, line[0] && line[strlen(line) - 1] == '\n' ? "" : "\n");
 }
 static bool valid(void *ctx) { return !M.lost; }
@@ -1193,7 +1224,11 @@ static bool valid(void *ctx) { return !M.lost; }
  * over the model's RAM, zeroed, physically contiguous, below `limit`. */
 static void *run_alloc(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus)
 {
-    if (M.run_fail) { M.run_refusals++; return NULL; }
+    if (M.run_fail || M.run_fail_after_free == 3 || (M.run_limit && M.run_pages + pages > M.run_limit)) {
+        M.run_refusals++;
+        return NULL;
+    }
+    if (M.run_fail_after_free == 1) M.run_fail_after_free = 2;
     for (uint32_t first = 0; pages && first + pages <= RAM_PAGES; first++) {
         uint32_t n = 0;
         while (n < pages && !M.run_used[first + n]) n++;
@@ -1224,6 +1259,7 @@ static void run_free(void *ctx, void *cpu, uint32_t bus, uint32_t pages)
     }
     memset(M.window + (size_t)first * 4096u, 0xa5, (size_t)pages * 4096u);   /* freed memory is garbage */
     M.runs_live--; M.run_pages -= pages;
+    if (M.run_fail_after_free == 2) M.run_fail_after_free = 3;
 }
 static linuxdrm_u64 ram_bytes(void *ctx) { return 256ull << 20; }
 static unsigned long irq_save(void *ctx) { return 0; }
@@ -1234,6 +1270,11 @@ static void ifp_write(void *ctx, uint32_t offset, uint32_t value) { M.ifp_writes
 static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes)
 {
     if (function == 1 && where == 0x60 && bytes == 4) { M.ifpaddr = value; return 0; }
+    /* Round 11: intel_gmch_enable_gtt's I830_GMCH_ENABLED (gen2, the display lease). */
+    if (function == 1 && where == 0x52 && bytes == 2 && !M.gen3 && DM.on && value == (M.gmch_ctrl | 4u)) {
+        M.gmch_ctrl = value; M.gmch_writes++;
+        return 0;
+    }
     if (function == 0 && where == 0xc0 && bytes == 1) { M.gdrst = value; M.resets += value & 1u; return 0; }
     M.error = "unexpected configuration write";
     return -EPERM;
@@ -1286,6 +1327,13 @@ static const struct i915_port_io IO = {
     .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
     .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
     .aperture_map = model_aperture_map, .aperture_unmap = model_aperture_unmap,
+};
+/* Round 11: the same lease with the display's hooks (VGA ports, ROM). */
+static const struct i915_port_io IO_DISPLAY = {
+    .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
+    .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
+    .aperture_map = model_aperture_map, .aperture_unmap = model_aperture_unmap,
+    .port_read = dm_port_read, .port_write = dm_port_write, .rom = dm_rom,
 };
 /* Round 8: the platform's user memory (linuxdrm.h user_pin/user_unpin/
  * user_plain, mm/gup.c pin_user_pages_fast): a process's pages are the
@@ -1382,11 +1430,13 @@ static void model_reset(uint16_t device, uint16_t bridge, bool gen3)
     uint8_t *w = M.window, *scan = M.scan;
     uint64_t clock = M.clock;                            /* time never runs backwards */
     memset(&M, 0, sizeof(M));
+    dm_reset();
     M.window = w; M.scan = scan; M.clock = clock; memset(M.window, 0xa5, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
     M.regs[0x2090 / 4] = 0x01ffffc0u;                    /* INSTDONE: idle */
     M.device = device; M.bridge = bridge; M.gen3 = gen3;
     M.win_first = WINDOW_FIRST; M.win_pages = WINDOW_PAGES;
     M.regs[R_PGETBL / 4] = 0x1ff00001u;                  /* firmware-enabled GTT */
+    M.gmch_ctrl = 0x0034u;                               /* I830_GMCH_ENABLED, as the 2D owner requires at its start */
     M.regs[R_HWS_PGA / 4] = OWNER_HWS;
     M.regs[R_HWSTAM / 4] = OWNER_HWSTAM;
     for (unsigned i = 0; i < 0x200; i++) M.gtt[i] = SCAN_BUS + i * 4096u + 1u;   /* the firmware's scanout */

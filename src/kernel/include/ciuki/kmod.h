@@ -93,12 +93,22 @@ struct ckm_meta_provider {          /* kind CKM_META_PROVIDER */
     uint32_t attempt_3d_mask;
     uint32_t reserved[3];
 };
+/* Display PCI records may name the framebuffer BAR of their device when it
+ * differs from the provider's (fx-xddxinteg round 4: the X.Org Cirrus DDX's
+ * framebuffer_bar_for; upstream lg_driver.c 492-499: the Laguna GD5462,
+ * GD5464 and GD5464BD decode the frame in BAR 1, the GD5465 and the Alpine
+ * chips in BAR 0). The registry's stub
+ * owns() reads it before the load; the class verify (KM9 step 15.1) proves
+ * the loaded driver's framebuffer_bar_for agrees. */
+#define CKM_FB_BAR_PROVIDER 0u      /* the provider's framebuffer_bar */
+#define CKM_FB_BAR(n) ((uint8_t)((n) + 1u))   /* BAR n, 0..5 */
 struct ckm_meta_device {            /* kind CKM_META_PCI or CKM_META_ISAPNP */
     uint32_t kind, provider;        /* provider: index within the module */
     uint16_t vendor, device;        /* PCI vendor/device; ISA PnP: EISA vendor (compressed) / product */
     uint16_t subvendor, subdevice;  /* CKM_ANY16: any */
     uint8_t class_code, class_mask, subclass, subclass_mask, prog_if, prog_if_mask;
-    uint8_t reserved8[2];
+    uint8_t framebuffer_bar;        /* display PCI only: CKM_FB_BAR_PROVIDER or CKM_FB_BAR(n) */
+    uint8_t reserved8[1];
     uint32_t reserved[42];
 };
 struct ckm_meta_companion {         /* kind CKM_META_COMPANION (KM8) */
@@ -122,6 +132,11 @@ _Static_assert(sizeof(struct ckm_meta_companion) == CKM_META_BYTES, "meta compan
 #define CKM_PCI_ID(provider_, vendor_, device_, class_, class_mask_) \
     { .kind = CKM_META_PCI, .provider = (provider_), .vendor = (vendor_), .device = (device_), \
       .subvendor = CKM_ANY16, .subdevice = CKM_ANY16, .class_code = (class_), .class_mask = (class_mask_) }
+/* A display PCI id whose device decodes its framebuffer in BAR `bar_` instead of the provider's. */
+#define CKM_PCI_ID_BAR(provider_, vendor_, device_, class_, class_mask_, bar_) \
+    { .kind = CKM_META_PCI, .provider = (provider_), .vendor = (vendor_), .device = (device_), \
+      .subvendor = CKM_ANY16, .subdevice = CKM_ANY16, .class_code = (class_), .class_mask = (class_mask_), \
+      .framebuffer_bar = CKM_FB_BAR(bar_) }
 #define CKM_ISAPNP_IDS(tag, ...) CKM__META(tag) struct ckm_meta_device ckm_meta_isapnp_##tag[] = { __VA_ARGS__ }
 #define CKM_ISAPNP_ID(provider_, vendor_, product_) \
     { .kind = CKM_META_ISAPNP, .provider = (provider_), .vendor = (vendor_), .device = (product_), \
@@ -212,7 +227,9 @@ struct kmod_manifest_device {
     uint32_t kind;                  /* CKM_META_PCI or CKM_META_ISAPNP */
     uint32_t provider;              /* manifest provider index (KM8 policy) */
     uint16_t vendor, device, subvendor, subdevice;
-    uint8_t class_code, class_mask, subclass, subclass_mask, prog_if, prog_if_mask, reserved[2];
+    uint8_t class_code, class_mask, subclass, subclass_mask, prog_if, prog_if_mask;
+    uint8_t framebuffer_bar;        /* the meta record's: CKM_FB_BAR_PROVIDER or CKM_FB_BAR(n) */
+    uint8_t reserved[1];
 };
 struct kmod_manifest_companion {
     uint32_t provider;              /* manifest provider index */

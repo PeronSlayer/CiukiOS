@@ -42,7 +42,12 @@ SCENARIOS = ('submit-830', 'submit-845', 'submit-855', 'submit-865', 'faults', '
              'gtt-mmap', 'gtt-mmap-945', 'gtt-mmap-gen2', 'gtt-mmap-unknown',
              # Round 8: USERPTR as the Linux module supports it on these chips.
              # Round 9: the present by the blitter (port plan P4).
-             'userptr', 'present-blt', 'lost')
+             'userptr', 'present-blt',
+             # Round 11 (port plan P4a): the display lent with the device.
+             'display-gen2', 'display-gen3',
+             # Round 11: hotplug across the console and the DOS hand-over;
+             # partial probe and the containment of a failed return.
+             'display-hotplug', 'display-biosfb', 'display-fail', 'lost')
 
 
 def load(name, path):

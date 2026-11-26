@@ -120,6 +120,7 @@ static void fresh(void)
     g_boot.e820[0] = (struct ciuki_e820){.base = 0, .length = 128u << 20, .type = 1};
     g_boot.e820[1] = (struct ciuki_e820){.base = 0xE0000000, .length = 256u << 20, .type = 2};
     memset(ram, 0, sizeof(ram)); kpd_phys = 0x1000; kpd = P2V(kpd_phys); mmio_next = MMIO_REGION;
+    mmio_released_count = 0;
     for (unsigned i = 768; i < 1023; i++) kpd[i] = (0x10000u + (i - 768) * PAGE_SIZE) | PTE_P | PTE_W;
 }
 static struct mtrr_state snapshot(void)
@@ -596,8 +597,43 @@ static void pat_tests(void)
     pat_state = 0;
 }
 
+/* fx-xddxinteg round 4 (kernel-modules.md KM10.5): a loadable module gives
+ * the windows of its load back (CIRRUS.CKM's exit); a reload reuses them, so
+ * load/unload cycles do not grow the MMIO region. */
+static void window_release_tests(void)
+{
+    fresh();
+    void *a = vmm_reserve_mmio(4u << 20), *b = vmm_reserve_mmio(0x1000), *c = vmm_reserve_mmio(0x10000);
+    uint32_t next = mmio_next;
+    CHECK(a && b && c && next == MMIO_REGION + (4u << 20) + 0x1000 + 0x10000 + 3 * PAGE_SIZE);
+    CHECK(vmm_replace_mmio(b, 0x1000, 0xE1000000, 0x1000) == b && vmm_kernel_pte((uint32_t)(uintptr_t)b));
+    vmm_release_mmio(b, 0x1000);
+    CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)b) && mmio_released_count == 1 && mmio_next == next);
+    vmm_release_mmio(b, 0x1000);                                   /* twice: ignored */
+    CHECK(mmio_released_count == 1);
+    vmm_release_mmio(c, 0x10000);                                  /* the top window returns to the bump pointer */
+    CHECK(mmio_next == (uint32_t)(uintptr_t)c && mmio_released_count == 1);
+    CHECK(vmm_reserve_mmio(0x1000) == b && !mmio_released_count);   /* same span: reused */
+    CHECK(vmm_reserve_mmio(0x10000) == c && mmio_next == next);
+    vmm_release_mmio(0, 0x1000); vmm_release_mmio((char *)a + 1, 4u << 20);
+    vmm_release_mmio((void *)(uintptr_t)(MMIO_REGION - PAGE_SIZE), PAGE_SIZE);
+    vmm_release_mmio((void *)(uintptr_t)next, PAGE_SIZE);          /* never reserved */
+    vmm_release_mmio(a, 0);
+    CHECK(!mmio_released_count && mmio_next == next);
+    /* Thirty-two unload/reload cycles of a three-window module: the region does not grow. */
+    vmm_release_mmio(a, 4u << 20); vmm_release_mmio(b, 0x1000); vmm_release_mmio(c, 0x10000);
+    uint32_t settled = mmio_next;
+    for (unsigned i = 0; i < 32; i++) {
+        void *x = vmm_reserve_mmio(4u << 20), *y = vmm_reserve_mmio(0x1000), *z = vmm_reserve_mmio(0x10000);
+        CHECK(x && y && z && mmio_next <= next);
+        vmm_release_mmio(x, 4u << 20); vmm_release_mmio(y, 0x1000); vmm_release_mmio(z, 0x10000);
+    }
+    CHECK(mmio_next == settled && mmio_next <= next);
+}
+
 int main(void)
 {
+    window_release_tests();
     pat_tests();
     arithmetic_tests();
     for (unsigned g = 0; g < 2; g++) for (unsigned i = 0; i < 2; i++) for (unsigned s = 0; s < 2; s++)

@@ -1726,6 +1726,1214 @@ static void scenario_userptr(void)
     userptr_run(0x3582, 0x3580, false, "855GM");
 }
 
+/* ---- round 11 (port plan P4a; contract section 22): the display -------------
+ * The owner lends the display (cfg.display, the whole GTT, the VGA ports
+ * and the ROM): the module runs upstream's probe with the display stages on
+ * what the firmware left (i915_display_model.h dm_firmware: 1024x768 16 bpp
+ * at GGTT 0 in stolen memory, on the CRT through pipe A or on the panel
+ * through pipe B). Functional gates (plan P4.12a): the mode objects of the
+ * chip exist and are reachable through the DRM ioctls a client uses
+ * (libdrm drmModeGetResources/GetCrtc/GetConnector/GetEncoder), the
+ * firmware's mode and framebuffer are inherited on its pipe, connected
+ * outputs report modes (EDID over GMBUS, the panel's fixed mode), the
+ * polled interrupt service delivers vertical blanks, no path of another
+ * generation is reached, and a clean removal turns every pipe off and puts
+ * the firmware's GTT entries back. Register values are not compared. */
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+#define MODE_CONNECTED 1u            /* drm_mode_get_connector.connection (libdrm's DRM_MODE_CONNECTED) */
+struct display_chip {
+    uint16_t device, bridge;
+    bool gen3, lvds;
+    unsigned pipes, connectors;
+    const char *what;
+};
+/* An ioctl without an argument (drmSetMaster, drmDropMaster). */
+static int ioc0(struct linuxdrm_file *f, uint32_t cmd) { int none = 0; return ioc(f, cmd, &none); }
+static unsigned modes_of(struct linuxdrm_file *f, uint32_t connector, bool probe, struct drm_mode_get_connector *out,
+                         struct drm_mode_modeinfo *modes, unsigned max)
+{
+    struct drm_mode_get_connector c = { .connector_id = connector };
+    uint32_t encoders[8];
+    if (probe) {
+        /* drmModeGetConnector: a first call without arrays is the forced
+         * probe (drm_mode_getconnector: count_modes 0 from the master). */
+        CHECK(!ioc(f, DRM_IOCTL_MODE_GETCONNECTOR, &c));
+    } else {
+        /* drmModeGetConnectorCurrent: a mode array given, no probe. */
+        c.count_modes = 1;
+        c.modes_ptr = (uintptr_t)modes;
+        CHECK(!ioc(f, DRM_IOCTL_MODE_GETCONNECTOR, &c));
+    }
+    unsigned n = c.count_modes < max ? c.count_modes : max;
+    struct drm_mode_get_connector d = { .connector_id = connector, .count_modes = n, .modes_ptr = (uintptr_t)modes,
+                                        .count_encoders = c.count_encoders < 8 ? c.count_encoders : 8,
+                                        .encoders_ptr = (uintptr_t)encoders };
+    if (!n) { d.count_modes = 1; }                          /* keep it a read-only call */
+    CHECK(!ioc(f, DRM_IOCTL_MODE_GETCONNECTOR, &d));
+    *out = d;
+    return n;
+}
+/* What a DOS session's firmware leaves behind (plan P4.7a): a VGA mode on
+ * pipe A (the VGA plane on, its own timings and PLL), the panel power
+ * registers locked, the render ring and the status page address rewritten,
+ * and stolen memory drawn over (the linear framebuffer of a VBE mode). */
+static void dos_session(const struct display_chip *chip)
+{
+    M.regs[D_VGACNTRL / 4] = 0;                                   /* the VGA plane displays */
+    dm_set_timings(0);
+    M.regs[D_HTOTAL(0) / 4] = (640u - 1) | ((800u - 1) << 16);
+    M.regs[D_VTOTAL(0) / 4] = (480u - 1) | ((525u - 1) << 16);
+    M.regs[D_VBLANK(0) / 4] = (480u - 1) | ((525u - 1) << 16);
+    M.regs[D_PIPESRC(0) / 4] = ((640u - 1) << 16) | (480u - 1);
+    if (!chip->gen3) {
+        M.regs[D_FP0(0) / 4] = (4u << 16) | (22u << 8) | 8u;
+        M.regs[D_DPLL(0) / 4] = D_DPLL_VCO | (2u << 16) | (1u << 23);      /* VGA mode not disabled */
+    } else {
+        M.regs[D_FP0(0) / 4] = (2u << 16) | (13u << 8) | 4u;
+        M.regs[D_DPLL(0) / 4] = D_DPLL_VCO | (1u << 26) | (4u << 16);
+    }
+    M.regs[D_PIPECONF(0) / 4] = D_PIPE_ENABLE;
+    M.regs[D_ADPA / 4] = 1u << 31;
+    M.regs[D_PP_CONTROL / 4] &= 0xffffu;                          /* the panel registers locked again */
+    M.regs[R_CTL / 4] = 0; M.regs[R_HEAD / 4] = 0x1230; M.regs[R_TAIL / 4] = 0x1230; M.regs[R_START / 4] = 0x00345000u;
+    M.regs[R_HWS_PGA / 4] = 0x00777000u;
+    /* The page table left disabled: PGETBL_CTL's enable bit and, on gen2,
+     * I830_GMCH_ENABLED in the bridge (what intel_gmch_enable_gtt puts
+     * back at the return, i915_drm_resume 1312). */
+    M.regs[R_PGETBL / 4] &= ~1u;
+    if (!chip->gen3) M.gmch_ctrl &= ~4u;
+    memset(M.scan, 0x33, SCAN_BYTES);
+    dm_tick();
+}
+static void display_run(const struct display_chip *chip, bool rom)
+{
+    const uint32_t W = 1024, H = 768, PITCH = 2048;          /* RGB565: 1.5 MiB of the 2 MiB of stolen memory */
+    model_reset(chip->device, chip->bridge, chip->gen3);
+    if (chip->gen3) M.ifpaddr = IFP_BUS | 1u;
+    struct i915_port_config cfg = config(chip->device, chip->bridge, chip->gen3);
+    if (chip->gen3) cfg.ifp_bus = 0;
+    cfg.gtt_first = 0; cfg.gtt_count = ENTRIES;              /* the whole table comes with the display */
+    cfg.ram_pages = RAM_PAGES - 1024;
+    M.win_first = 0; M.win_pages = ENTRIES;
+    cfg.stolen_bus = SCAN_BUS; cfg.stolen_bytes = SCAN_BYTES;
+    cfg.display = 1;
+    dm_firmware(chip->lvds, PITCH);
+    M.regs[D_DSPCNTR(0) / 4] = (M.regs[D_DSPCNTR(0) / 4] & ~(0xfu << 26)) | (5u << 26);   /* BGRX565 */
+    dm_make_edid(DM.edid[0], false);
+    DM.has_edid[0] = true;                                   /* a monitor on the VGA connector */
+    DM.crt_load = true;                                      /* which loads the DAC */
+    if (chip->lvds) { dm_make_edid(DM.edid[1], true); DM.has_edid[1] = true; }
+    if (rom) dm_make_rom(true, true);
+    for (uint32_t i = 0; i < PITCH * H; i++) M.scan[i] = (uint8_t)(i * 7u + (i >> 11));   /* the firmware's picture */
+    /* A whole-table lease must be the whole table. */
+    struct i915_port *p = NULL;
+    struct i915_port_config bad = cfg;
+    bad.gtt_first = WINDOW_FIRST; bad.gtt_count = WINDOW_PAGES;
+    CHECK(i915_port_create(&IO_DISPLAY, &bad, &p) == -EINVAL && !p);
+    int e = i915_port_create(&IO_DISPLAY, &cfg, &p);
+    if (e) fprintf(stderr, "display create %04x: %d (%s) %s\n", chip->device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e && p);
+    struct i915_port_stats st;
+    i915_port_stats(p, &st);
+    if (st.fault || st.crtcs != chip->pipes || st.connectors != chip->connectors)
+        fprintf(stderr, "display %04x: fault %s crtcs %u planes %u encoders %u connectors %u vbt %u %s\n", chip->device,
+                st.fault ? st.fault : "-", st.crtcs, st.planes, st.encoders, st.connectors, st.vbt, M.lastlog);
+    CHECK(!st.fault && !M.error);
+    CHECK(st.display == 1 && st.engine);
+    /* The chip's pipes (i915_pci.c pipe_mask), a primary and a cursor plane
+     * each, and its outputs (intel_display.c intel_setup_outputs). */
+    CHECK(st.crtcs == chip->pipes && st.planes == 2 * chip->pipes);
+    CHECK(st.connectors == chip->connectors && st.encoders == chip->connectors);
+    CHECK(rom ? (st.rom_bytes == DM.rom_bytes && st.vbt == 155 && DM.rom_maps == 1) : (!st.rom_bytes && !st.vbt));
+    CHECK(st.backlights == (chip->lvds ? 1u : 0u));
+    CHECK(!st.vga_port_refused);
+    /* Polled: IER is never set on the hardware, upstream's handler ran. */
+    CHECK(!DM.ier_nonzero && st.irq_upstream > 0 && DM.iir_reads > 0);
+    /* The firmware's picture is still there (the plane was taken over, not
+     * reallocated or cleared). */
+    for (uint32_t i = 0; i < PITCH * H; i += 4099) CHECK(M.scan[i] == (uint8_t)(i * 7u + (i >> 11)));
+    /* ---- plan P4b: the console is upstream's fbdev emulation ----
+     * intel_fbdev reuses the firmware's framebuffer (every active pipe fits
+     * in it) and registers its fb_info: the view is the scanout itself,
+     * write-combined through the aperture, with the firmware's picture. */
+    struct i915_port_console con;
+    CHECK(!i915_port_console(p, &con) && st.console_registered == 1);
+    CHECK(con.pixels && con.width == W && con.height == H && con.pitch == PITCH && con.bpp == 16 &&
+          con.bytes >= PITCH * H && !con.suspended);
+    CHECK(con.red_offset == 11 && con.red_length == 5 && con.green_offset == 5 && con.green_length == 6 &&
+          con.blue_offset == 0 && con.blue_length == 5);
+    CHECK((uint8_t *)con.pixels == M.scan);                  /* the firmware framebuffer, not a copy */
+    ((uint8_t *)con.pixels)[PITCH * (H - 1) + 6] ^= 0xff;    /* the console draws */
+    CHECK(M.scan[PITCH * (H - 1) + 6] == (uint8_t)(((PITCH * (H - 1) + 6) * 7u + ((PITCH * (H - 1) + 6) >> 11)) ^ 0xffu));
+    ((uint8_t *)con.pixels)[PITCH * (H - 1) + 6] ^= 0xff;
+    /* ---- plan P4c: the panel backlight, as Linux's backlight class sets it ----
+     * (BLC_PWM_CTL: the duty cycle in bits 15:1 before gen4,
+     * display/intel_backlight.c i9xx_set_backlight). */
+    uint32_t level = 0, bl_max = 0, dimmed = 0;
+    if (chip->lvds) {
+        CHECK(!i915_port_backlight(p, &level, &bl_max) && bl_max > 16 && level && level <= bl_max);
+        CHECK(level == ((M.regs[D_BLC_PWM_CTL / 4] & 0xfffeu) >> 1));
+        dimmed = bl_max / 4;
+        CHECK(!i915_port_backlight_set(p, dimmed));
+        CHECK(!i915_port_backlight(p, &level, &bl_max) && level == dimmed);
+        CHECK(((M.regs[D_BLC_PWM_CTL / 4] & 0xfffeu) >> 1) == dimmed);
+        CHECK(i915_port_backlight_set(p, bl_max + 1) == -EINVAL);
+        CHECK(!i915_port_backlight(p, &level, &bl_max) && level == dimmed);
+        i915_port_stats(p, &st);
+        CHECK(st.backlight_sets == 1);
+    } else {
+        CHECK(i915_port_backlight(p, &level, &bl_max) == -ENODEV && i915_port_backlight_set(p, 1) == -ENODEV);
+    }
+    /* DPMS through the fbdev's blank: every output off (the panel's power
+     * and its backlight with it), then on again at the level set. */
+    CHECK(!i915_port_console_blank(p, 1));
+    CHECK(!(M.regs[D_ADPA / 4] & (1u << 31)));
+    if (chip->lvds) CHECK(!(M.regs[D_LVDS / 4] & (1u << 31)) && !(M.regs[D_PP_CONTROL / 4] & 1u) &&
+                          !(M.regs[D_BLC_PWM_CTL / 4] & 0xfffeu));
+    CHECK(i915_port_present_blt(NULL, 0, 0, PITCH, W, 1, 2) == -EINVAL);
+    CHECK(!i915_port_console_blank(p, 0));
+    CHECK(M.regs[D_ADPA / 4] & (1u << 31));
+    if (chip->lvds) {
+        CHECK((M.regs[D_LVDS / 4] & (1u << 31)) && (M.regs[D_PP_CONTROL / 4] & 1u));
+        CHECK(!i915_port_backlight(p, &level, &bl_max) && level == dimmed);
+        CHECK(((M.regs[D_BLC_PWM_CTL / 4] & 0xfffeu) >> 1) == dimmed);
+    }
+    /* ---- plan P4.1a, P4.10a: a GL session presents on the committed scanout ----
+     * Its file is a render-node file (never a master, as Mesa's on Linux).
+     * The module's present client is internal: no character-device file is
+     * open before this one, and none is the master. */
+    struct linuxdrm_stats ls0;
+    linuxdrm_get_stats(i915_port_device(p), &ls0);
+    CHECK(ls0.files_open == 0);
+    struct linuxdrm_file *r = NULL;
+    CHECK(!linuxdrm_open(i915_port_device(p), 90, 1, &r));
+    const uint32_t ROWS = 64;
+    static uint8_t picture[2048 * 64];
+    for (uint32_t i = 0; i < sizeof(picture); i++) picture[i] = (uint8_t)(i * 13u + 5u + (i >> 9));
+    uint32_t src = bo_create(r, sizeof(picture));
+    CHECK(src && !bo_pwrite(r, src, 0, picture, sizeof(picture)));
+    unsigned waits0 = M.scanline_waits;
+    e = i915_port_present_blt(r, src, 0, PITCH, W, ROWS, 2);
+    if (e) fprintf(stderr, "present %04x: %d %s %s\n", chip->device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e && !M.error);
+    for (uint32_t i = 0; i < PITCH * ROWS; i += 61) CHECK(M.scan[i] == picture[i]);
+    for (uint32_t i = PITCH * ROWS; i < PITCH * H; i += 4099) CHECK(M.scan[i] == (uint8_t)(i * 7u + (i >> 11)));
+    /* The scan-line wait names the pipe that scans the framebuffer out. */
+    CHECK(M.scanline_waits == waits0 + 1 && M.scanline_pipe == 0);
+    /* (the console lights every connected output: on the panel chips the VGA
+     * monitor is a clone on pipe A, the first active CRTC) */
+    i915_port_stats(p, &st);
+    CHECK(st.kms_presents == 1 && st.kms_present_pipe == 0 && !st.kms_present_refused);
+    CHECK(i915_port_present_blt(r, src, 0, PITCH, W / 2, ROWS, 4) == -EINVAL);   /* not the scanout's pixel size */
+    /* ---- a client, as libdrm's mode API calls the device ---- */
+    struct linuxdrm_file *f = NULL;
+    CHECK(!file_open(p, 77, &f));
+    /* The first primary file is the DRM master: it owns the display and
+     * the desktop's PRESENT waits (drm_master_internal_acquire). */
+    CHECK(i915_port_present_blt(r, src, 0, PITCH, W, ROWS, 2) == -EAGAIN);
+    uint32_t crtcs[4], connectors[8], encoders[8];
+    struct drm_mode_card_res res = { 0 };
+    CHECK(!ioc(f, DRM_IOCTL_MODE_GETRESOURCES, &res));
+    CHECK(res.count_crtcs == chip->pipes && res.count_connectors == chip->connectors &&
+          res.count_encoders == chip->connectors);
+    CHECK(res.max_width >= 2048 && res.max_height >= 1536);
+    res.crtc_id_ptr = (uintptr_t)crtcs; res.connector_id_ptr = (uintptr_t)connectors;
+    res.encoder_id_ptr = (uintptr_t)encoders; res.count_fbs = 0;
+    CHECK(!ioc(f, DRM_IOCTL_MODE_GETRESOURCES, &res));
+    /* The console's configuration: every connected output at its preferred
+     * mode on a CRTC of its own (the panel on pipe B and the VGA monitor on
+     * pipe A where both exist), one framebuffer, the firmware's. */
+    const unsigned expected_active = chip->lvds ? 2 : 1;
+    unsigned active = 0;
+    uint32_t console_fb = 0;
+    for (unsigned i = 0; i < res.count_crtcs; i++) {
+        struct drm_mode_crtc c = { .crtc_id = crtcs[i] };
+        CHECK(!ioc(f, DRM_IOCTL_MODE_GETCRTC, &c));
+        if (!c.mode_valid) continue;
+        active++;
+        CHECK(c.mode.hdisplay == W && c.mode.vdisplay == H);
+        CHECK(c.fb_id != 0 && (!console_fb || console_fb == c.fb_id));
+        console_fb = c.fb_id;
+        struct drm_mode_fb_cmd fb = { .fb_id = c.fb_id };
+        CHECK(!ioc(f, DRM_IOCTL_MODE_GETFB, &fb));
+        CHECK(fb.width == W && fb.height == H && fb.pitch == PITCH && fb.bpp == 16);
+    }
+    if (active != expected_active) fprintf(stderr, "console %04x: %u active CRTCs %s\n", chip->device, active, M.lastlog);
+    CHECK(active == expected_active);
+    /* Outputs: what is connected reports modes. */
+    unsigned vga = 0, lvds = 0, tv = 0, connected = 0;
+    for (unsigned i = 0; i < res.count_connectors; i++) {
+        struct drm_mode_get_connector c;
+        struct drm_mode_modeinfo modes[32];
+        struct drm_mode_get_connector peek = { .connector_id = connectors[i], .count_modes = 1, .modes_ptr = (uintptr_t)modes };
+        CHECK(!ioc(f, DRM_IOCTL_MODE_GETCONNECTOR, &peek));
+        bool is_tv = peek.connector_type == DRM_MODE_CONNECTOR_SVIDEO || peek.connector_type == DRM_MODE_CONNECTOR_Composite ||
+                     peek.connector_type == DRM_MODE_CONNECTOR_Component || peek.connector_type == DRM_MODE_CONNECTOR_Unknown;
+        /* The TV connector's forced probe is a load detection, a mode set
+         * on a free pipe (display/intel_tv.c intel_tv_detect 1699-1736):
+         * with both pipes showing the console none is free and the status
+         * stays unknown; the hotplug scenario runs it with a free pipe. */
+        unsigned n = modes_of(f, connectors[i], true, &c, modes, 32);
+        if (is_tv) CHECK(c.connection != MODE_CONNECTED);
+        if (c.connector_type == DRM_MODE_CONNECTOR_VGA) {
+            vga++;
+            /* The 830M's DDC is bit-banged (intel_gmbus.c force_bit) and the
+             * model's GPIO lines have no slave: not detected by DDC. */
+            if (chip->device != 0x3577) {
+                if (c.connection != MODE_CONNECTED || n < 3)
+                    fprintf(stderr, "VGA %04x: connection %u modes %u gmbus reads %u naks %u gpio %u %s\n", chip->device,
+                            c.connection, n, DM.gmbus_reads, DM.gmbus_naks, DM.gpio_reads, M.lastlog);
+                CHECK(c.connection == MODE_CONNECTED && n >= 3);
+                CHECK(modes[0].hdisplay == W && modes[0].vdisplay == H && (modes[0].type & DRM_MODE_TYPE_PREFERRED));
+                connected++;
+            }
+        } else if (c.connector_type == DRM_MODE_CONNECTOR_LVDS) {
+            lvds++;
+            CHECK(c.connection == MODE_CONNECTED && n >= 1);
+            CHECK(modes[0].hdisplay == W && modes[0].vdisplay == H);
+            CHECK(c.encoder_id != 0);                         /* the panel is the active output */
+            connected++;
+        } else {
+            tv++;
+        }
+    }
+    CHECK(vga == 1 && lvds == (chip->lvds ? 1u : 0u) && vga + lvds + tv == chip->connectors);
+    /* EDID over GMBUS; the 830M bit-bangs its buses (GPIO), and every gen2
+     * chip bit-bangs the DVO transmitter probe (display/intel_dvo.c). */
+    if (chip->device != 0x3577) CHECK(DM.gmbus_reads > 0);
+    if (!chip->gen3) CHECK(DM.gpio_reads > 0);
+    /* Plan P4.1a: the first primary open is the DRM master; it may drop and
+     * take the display back (drmDropMaster/drmSetMaster, the DDX's
+     * LeaveVT/EnterVT). A second primary open is not the master and, never
+     * having been one and holding no CAP_SYS_ADMIN, may not become it
+     * (drm_auth.c drm_master_check_perm 236-245), nor drop what it does
+     * not hold. */
+    struct linuxdrm_file *g = NULL;
+    CHECK(!file_open(p, 78, &g));
+    CHECK(ioc0(g, DRM_IOCTL_SET_MASTER) == -EACCES);
+    CHECK(ioc0(g, DRM_IOCTL_DROP_MASTER) == -EACCES);
+    CHECK(!ioc0(f, DRM_IOCTL_SET_MASTER));                   /* already the master: 0 */
+    CHECK(!ioc0(f, DRM_IOCTL_DROP_MASTER));
+    CHECK(ioc0(f, DRM_IOCTL_DROP_MASTER) == -EINVAL);        /* no longer the master */
+    CHECK(!i915_port_present_blt(r, src, 0, PITCH, W, ROWS, 2));   /* LeaveVT: the desktop presents again */
+    CHECK(ioc0(g, DRM_IOCTL_SET_MASTER) == -EACCES);
+    CHECK(!ioc0(f, DRM_IOCTL_SET_MASTER));                   /* the former master takes it back */
+    CHECK(i915_port_present_blt(r, src, 0, PITCH, W, ROWS, 2) == -EAGAIN);
+    CHECK(!linuxdrm_close(g));
+    /* Vertical blanks reach the DRM core through the polled handler
+     * (drmWaitVBlank's relative wait on the active pipe). The handler runs
+     * only at the layer's wait steps, so the core's count can be behind the
+     * display when a wait starts and catch up at its first step: the first
+     * wait synchronises, the second must then last real frames. */
+    unsigned vp = chip->lvds ? 1 : 0;
+    union drm_wait_vblank wv = { .request = { .type = _DRM_VBLANK_RELATIVE | (chip->lvds ? _DRM_VBLANK_SECONDARY : 0),
+                                              .sequence = 1 } };
+    e = ioc(f, DRM_IOCTL_WAIT_VBLANK, &wv);
+    unsigned vbl0 = DM.vblanks[vp], seq0 = wv.reply.sequence;
+    union drm_wait_vblank wv2 = { .request = { .type = _DRM_VBLANK_RELATIVE | (chip->lvds ? _DRM_VBLANK_SECONDARY : 0),
+                                               .sequence = 3 } };
+    if (!e) e = ioc(f, DRM_IOCTL_WAIT_VBLANK, &wv2);
+    if (e || DM.vblanks[vp] < vbl0 + 2 || wv2.reply.sequence < seq0 + 3)
+        fprintf(stderr, "wait vblank %04x: %d, model vblanks %u -> %u, sequences %u -> %u, iir reads %u: %s\n", chip->device,
+                e, vbl0, DM.vblanks[vp], seq0, wv2.reply.sequence, DM.iir_reads, M.lastlog);
+    CHECK(!e && DM.vblanks[vp] >= vbl0 + 2 && wv2.reply.sequence >= seq0 + 3);
+    /* GEM still works beside the display: a blit through the engine. */
+    uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
+    CHECK(target && batch);
+    CHECK(!exec_blit(f, target, batch, 0x11223344u, false));
+    CHECK(!bo_wait(f, target, 1000000000ll));
+    uint32_t px = 0;
+    CHECK(!bo_pread(f, target, 0x100, &px, 4) && px == 0x11223344u);   /* the helper's blit lands at +0x100 */
+    bo_close(f, target); bo_close(f, batch);
+    /* The master (a DDX) changes the configuration, here: every CRTC off,
+     * and exits without restoring it. Its close is the last close:
+     * i915_driver_lastclose -> intel_fbdev_restore_mode commits the
+     * console's configuration again. A console blank is refused while the
+     * master owns the display. */
+    CHECK(i915_port_console_blank(p, 1) == -EBUSY);
+    CHECK(!linuxdrm_close(r));                               /* the GL session ends first: the master's is the last close */
+    for (unsigned i = 0; i < res.count_crtcs; i++) {
+        struct drm_mode_crtc off = { .crtc_id = crtcs[i] };
+        e = ioc(f, DRM_IOCTL_MODE_SETCRTC, &off);
+        if (e) fprintf(stderr, "SETCRTC off %04x: %d %s\n", chip->device, e, M.lastlog);
+        CHECK(!e);
+    }
+    CHECK(!(M.regs[D_ADPA / 4] & (1u << 31)));
+    if (chip->lvds) CHECK(!(M.regs[D_LVDS / 4] & (1u << 31)));
+    CHECK(!linuxdrm_close(f));
+    CHECK(M.regs[D_ADPA / 4] & (1u << 31));                  /* the console is back */
+    if (chip->lvds) CHECK(M.regs[D_LVDS / 4] & (1u << 31));
+    CHECK(!linuxdrm_open(i915_port_device(p), 90, 1, &r));
+    src = bo_create(r, sizeof(picture));
+    CHECK(src && !bo_pwrite(r, src, 0, picture, sizeof(picture)));
+    /* The master's exit: the desktop presents again; GL sessions come and
+     * go (each last close runs drm_lastclose) with the module bound, and
+     * none of them is ever the master. */
+    CHECK(!i915_port_present_blt(r, src, 0, PITCH, W, ROWS, 2));
+    bo_close(r, src);
+    CHECK(!linuxdrm_close(r));
+    for (unsigned k = 0; k < 3; k++) {
+        struct linuxdrm_file *s = NULL;
+        CHECK(!linuxdrm_open(i915_port_device(p), 91 + k, 1, &s));
+        uint32_t h = bo_create(s, sizeof(picture));
+        CHECK(h && !bo_pwrite(s, h, 0, picture, sizeof(picture)));
+        CHECK(ioc0(s, DRM_IOCTL_SET_MASTER) == -EACCES);     /* a render file: master ioctls are not its */
+        CHECK(!i915_port_present_blt(s, h, 0, PITCH, W, ROWS, 2));
+        bo_close(s, h);
+        CHECK(!linuxdrm_close(s));
+    }
+    i915_port_stats(p, &st);
+    CHECK(st.kms_presents == 6 && st.kms_present_refused == 2);
+    linuxdrm_get_stats(i915_port_device(p), &ls0);
+    CHECK(ls0.files_open == 0);                              /* only the internal client's file is left */
+    /* ---- plan P4.7a: the DOS/firmware hand-over as one transaction, twice ---- */
+    for (unsigned round = 0; round < 2; round++) {
+        struct linuxdrm_file *s = NULL, *m = NULL, *x = NULL;
+        CHECK(!linuxdrm_open(i915_port_device(p), 95, 1, &s));
+        uint32_t h = bo_create(s, sizeof(picture)), tgt = bo_create(s, 4096), bat = bo_create(s, 4096);
+        for (uint32_t i = 0; i < sizeof(picture); i++) picture[i] = (uint8_t)(i * 17u + 3u + round);
+        CHECK(h && tgt && bat && !bo_pwrite(s, h, 0, picture, sizeof(picture)));
+        /* GPU work still pending when the hand-over begins. */
+        CHECK(!exec_blit(s, tgt, bat, 0x0bad0000u + round, false));
+        /* A master (the DDX) owns the display: no hand-over until it left
+         * (LeaveVT: drmDropMaster; its file stays open). */
+        CHECK(!file_open(p, 60, &m));
+        CHECK(i915_port_display_suspend(p) == -EBUSY);
+        CHECK(!ioc0(m, DRM_IOCTL_DROP_MASTER));
+        e = i915_port_display_suspend(p);
+        if (e) fprintf(stderr, "display suspend %04x round %u: %d %s\n", chip->device, round, e, M.lastlog);
+        CHECK(!e && !M.error);
+        /* The display is the firmware's: every CRTC off (the 830M's pipes
+         * stay on), its GTT entries back, no present, no new file. */
+        for (unsigned q = 0; q < chip->pipes; q++) {
+            if (chip->device != 0x3577) CHECK(!(M.regs[D_PIPECONF(q) / 4] & D_PIPE_ENABLE));
+            CHECK(!(M.regs[D_DSPCNTR(q) / 4] & (1u << 31)));
+        }
+        for (unsigned i = 0; i < 0x200; i++) CHECK(M.gtt[i] == SCAN_BUS + i * 4096u + 1u);
+        CHECK(M.regs[D_VGACNTRL / 4] == (1u << 31));           /* as the firmware had it at the bind */
+        CHECK(i915_port_present_blt(s, h, 0, PITCH, W, ROWS, 2) == -EAGAIN);
+        CHECK(i915_port_display_suspend(p) == -EBUSY);
+        CHECK(linuxdrm_open(i915_port_device(p), 96, 0, &x) == -EBUSY && !x);
+        /* No request of a client runs under the firmware: the DDX cannot
+         * take the master back (EnterVT) while DOS owns the display, and a
+         * GL client's ioctl is refused whole; the console is suspended. */
+        unsigned refused0;
+        i915_port_stats(p, &st);
+        refused0 = st.handover_refused;
+        CHECK(ioc0(m, DRM_IOCTL_SET_MASTER) == -EBUSY);
+        CHECK(ioc(s, DRM_IOCTL_I915_GEM_BUSY, &(struct drm_i915_gem_busy){ .handle = tgt }) == -EBUSY);
+        CHECK(i915_port_console_mode(p, 800, 600, 60) == -ENODEV && i915_port_console_blank(p, 1) == -ENODEV);
+        CHECK(i915_port_backlight_set(p, 1) == -ENODEV);
+        CHECK(!i915_port_console(p, &con) && con.suspended);
+        /* The polled service reads and writes nothing meanwhile, however
+         * long the session lasts. */
+        unsigned irq0 = DM.iir_reads, enables0 = DM.pipe_enables;
+        M.clock += 12ull * 1000000000ull;
+        CHECK(!i915_port_poll(p));
+        CHECK(DM.iir_reads == irq0 && DM.pipe_enables == enables0);
+        i915_port_stats(p, &st);
+        CHECK(st.display_suspended == 1 && st.display_suspends == round + 1 && !st.fault);
+        CHECK(st.handover_refused == refused0 + 2);
+        dos_session(chip);
+        if (round == 1) {
+            /* A firmware that left the page table un-enableable: the
+             * return stops at intel_gmch_enable_gtt with nothing else
+             * touched (the display still the firmware's), and may be called
+             * again. */
+            unsigned errs = model_error_logs;
+            M.pgtbl_stuck = true;
+            CHECK(i915_port_display_resume(p) == -EIO);
+            CHECK(i915_port_display_resume(p) == -EIO);
+            M.pgtbl_stuck = false;
+            i915_port_stats(p, &st);
+            CHECK(st.display_suspended == 1 && st.display_resume_failures == 2 && !st.fault && !st.quarantined);
+            CHECK(model_error_logs >= errs + 2);                /* "failed to re-enable GGTT", twice */
+            model_error_logs = errs;
+            for (unsigned q = 0; q < chip->pipes; q++) CHECK(!(M.regs[D_DSPCNTR(q) / 4] & (1u << 31)));
+            CHECK(i915_port_present_blt(s, h, 0, PITCH, W, ROWS, 2) == -EAGAIN);
+            CHECK(ioc0(m, DRM_IOCTL_SET_MASTER) == -EBUSY);
+        }
+        e = i915_port_display_resume(p);
+        if (e) fprintf(stderr, "display resume %04x round %u: %d %s\n", chip->device, round, e, M.lastlog);
+        CHECK(!e && !M.error);
+        CHECK(i915_port_display_resume(p) == -EINVAL);
+        i915_port_stats(p, &st);
+        CHECK(!st.display_suspended && st.display_resumes == round + 1 && st.display_resume_failures == (round ? 2u : 0u) &&
+              !st.fault);
+        /* The page table is enabled again (on gen2 through the owner's one
+         * admitted configuration write). */
+        CHECK(M.regs[R_PGETBL / 4] & 1u);
+        if (!chip->gen3) CHECK((M.gmch_ctrl & 4u) && M.gmch_writes == round + 1 && st.gmch_enables == round + 1);
+        else CHECK(!M.gmch_writes && !st.gmch_enables);
+        /* Recovered: the saved mode on its pipe, the VGA plane off again,
+         * the work that was pending done, rendering and PRESENT working;
+         * the DDX takes the display back (EnterVT) and leaves again. */
+        CHECK(M.regs[D_VGACNTRL / 4] & (1u << 31));
+        CHECK(!ioc0(m, DRM_IOCTL_SET_MASTER));
+        CHECK(i915_port_present_blt(s, h, 0, PITCH, W, ROWS, 2) == -EAGAIN);
+        CHECK(!ioc0(m, DRM_IOCTL_DROP_MASTER));
+        unsigned live = 0;
+        for (unsigned i = 0; i < res.count_crtcs; i++) {
+            struct drm_mode_crtc c = { .crtc_id = crtcs[i] };
+            CHECK(!ioc(m, DRM_IOCTL_MODE_GETCRTC, &c));
+            if (!c.mode_valid) continue;
+            live++;
+            CHECK(c.mode.hdisplay == W && c.mode.vdisplay == H && c.fb_id != 0);
+        }
+        CHECK(live == expected_active);
+        CHECK(!linuxdrm_close(m));
+        px = 0;
+        CHECK(!bo_wait(s, tgt, 1000000000ll) && !bo_pread(s, tgt, 0x100, &px, 4) && px == 0x0bad0000u + round);
+        CHECK(!exec_blit(s, tgt, bat, 0x600d0000u + round, false) && !bo_wait(s, tgt, 1000000000ll));
+        CHECK(!bo_pread(s, tgt, 0x100, &px, 4) && px == 0x600d0000u + round);
+        e = i915_port_present_blt(s, h, 0, PITCH, W, ROWS, 2);
+        if (e) fprintf(stderr, "present after resume %04x: %d %s\n", chip->device, e, M.lastlog);
+        CHECK(!e);
+        for (uint32_t i = 0; i < PITCH * ROWS; i += 61) CHECK(M.scan[i] == picture[i]);
+        bo_close(s, h); bo_close(s, tgt); bo_close(s, bat);
+        CHECK(!linuxdrm_close(s));
+    }
+    /* ---- plan P4.8a: a removal with a client file open is refused whole ---- */
+    {
+        struct linuxdrm_file *s = NULL;
+        CHECK(!linuxdrm_open(i915_port_device(p), 97, 1, &s));
+        CHECK(i915_port_destroy(p) == -EBUSY);
+        uint32_t h = bo_create(s, sizeof(picture));
+        CHECK(h && !bo_pwrite(s, h, 0, picture, sizeof(picture)));
+        CHECK(!i915_port_present_blt(s, h, 0, PITCH, W, ROWS, 2));      /* nothing was torn down */
+        CHECK(M.regs[D_PIPECONF(chip->lvds ? 1 : 0) / 4] & D_PIPE_ENABLE);
+        bo_close(s, h);
+        CHECK(!linuxdrm_close(s));
+    }
+    /* ---- plan P4.6a (contract 22.9): Display Properties mode changes ---- */
+    {
+        struct linuxdrm_file *m = NULL, *s = NULL;
+        unsigned regs0;
+        i915_port_stats(p, &st);
+        regs0 = st.console_registered;
+        /* A master owns the modes: refused, nothing touched. */
+        CHECK(!file_open(p, 62, &m));
+        CHECK(i915_port_console_mode(p, 800, 600, 60) == -EBUSY);
+        CHECK(!linuxdrm_close(m));
+        /* (1) A smaller mode in the same framebuffer: every output that
+         * reaches it shows 800x600 (the panel scales it up). */
+        e = i915_port_console_mode(p, 800, 600, 60);
+        if (e) fprintf(stderr, "mode 800x600 %04x: %d %s\n", chip->device, e, M.lastlog);
+        CHECK(!e && !M.error);
+        CHECK(!i915_port_console(p, &con) && con.width == 800 && con.height == 600 && con.pitch == PITCH &&
+              con.bpp == 16 && (uint8_t *)con.pixels == M.scan);
+        CHECK(!file_open(p, 63, &m));
+        unsigned shown = 0;
+        for (unsigned i = 0; i < res.count_crtcs; i++) {
+            struct drm_mode_crtc c = { .crtc_id = crtcs[i] };
+            CHECK(!ioc(m, DRM_IOCTL_MODE_GETCRTC, &c));
+            if (!c.mode_valid) continue;
+            shown++;
+            if (c.mode.hdisplay != 800 || c.mode.vdisplay != 600)
+                fprintf(stderr, "mode 800x600 %04x: CRTC %u shows %ux%u\n", chip->device, i, c.mode.hdisplay, c.mode.vdisplay);
+            CHECK(c.mode.hdisplay == 800 && c.mode.vdisplay == 600);
+        }
+        CHECK(shown == expected_active);
+        CHECK(!linuxdrm_close(m));
+        CHECK(!linuxdrm_open(i915_port_device(p), 98, 1, &s));
+        uint32_t h16 = bo_create(s, sizeof(picture));
+        CHECK(h16 && !bo_pwrite(s, h16, 0, picture, sizeof(picture)));
+        M.nblits = 0;                                                      /* the model logs its first 32 blits */
+        CHECK(!i915_port_present_blt(s, h16, 0, PITCH, W, ROWS, 2));       /* clipped to the 800 visible columns */
+        CHECK(M.nblits && M.blits[M.nblits - 1].width == 800 * 2u && M.blits[M.nblits - 1].height == ROWS);
+        /* (2) A size beyond every connected output is refused before
+         * anything changes: the same mode, the same framebuffer. */
+        e = i915_port_console_mode(p, 4000, 3000, 60);
+        CHECK(e == -EINVAL);
+        i915_port_stats(p, &st);
+        CHECK(st.mode_sets == 1 && st.mode_refused == 1 && !st.mode_rollbacks && !st.fault);
+        CHECK(!i915_port_console(p, &con) && con.width == 800 && con.height == 600 && (uint8_t *)con.pixels == M.scan);
+        CHECK(!i915_port_present_blt(s, h16, 0, PITCH, W, ROWS, 2));
+        /* (3) A framebuffer that must grow. First without the memory for
+         * it: 1280x1024 needs 1280 pages (stolen memory is too small for
+         * it, intelfb_alloc) while the owner lends 1000 more. The memory
+         * is asked for before anything is reconfigured (the DDX's order):
+         * refused, the same mode on the same framebuffer. */
+        if (chip->device != 0x3577) {
+            M.run_limit = M.run_pages + 1000;
+            e = i915_port_console_mode(p, 1280, 1024, 60);
+            M.run_limit = 0;
+            i915_port_stats(p, &st);
+            if (e != -ENOMEM || st.mode_rollbacks)
+                fprintf(stderr, "growth without memory %04x: %d rollbacks %u sets %u registered %u refusals %u: %s\n",
+                        chip->device, e, st.mode_rollbacks, st.mode_sets, st.console_registered, M.run_refusals, M.lastlog);
+            CHECK(e == -ENOMEM && M.run_refusals);
+            CHECK(st.mode_sets == 1 && st.mode_refused == 2 && !st.mode_rollbacks && st.console_registered == regs0 &&
+                  !st.console_regrown && !st.fault && !st.quarantined);
+            CHECK(!i915_port_console(p, &con) && con.width == 800 && con.height == 600 && con.bpp == 16 &&
+                  (uint8_t *)con.pixels == M.scan && !con.suspended);
+            CHECK(!i915_port_present_blt(s, h16, 0, PITCH, W, ROWS, 2));
+            CHECK(M.regs[D_PIPECONF(chip->lvds ? 1 : 0) / 4] & D_PIPE_ENABLE);   /* nothing went off */
+            /* Then a change that fails after the reconfiguration began, and
+             * its rollback: the memory was there when it was asked for and
+             * is gone when the framebuffer itself is allocated (the
+             * firmware's framebuffer is released by then). The rollback
+             * sets the previous size up again on a framebuffer of its own
+             * and the request answers the failure. */
+            M.run_fail_after_free = 1;
+            M.run_fail_until_log = "the previous mode is put back";
+            e = i915_port_console_mode(p, 1280, 1024, 60);
+            CHECK(!M.run_fail_after_free && !M.run_fail_until_log);   /* the pages went and came back */
+            i915_port_stats(p, &st);
+            if (e >= 0 || st.mode_rollbacks != 1)
+                fprintf(stderr, "failed growth %04x: %d rollbacks %u sets %u registered %u refusals %u: %s\n", chip->device, e,
+                        st.mode_rollbacks, st.mode_sets, st.console_registered, M.run_refusals, M.lastlog);
+            CHECK(e == -ENODEV && M.run_refusals);            /* no console came up for the new size */
+            CHECK(st.mode_rollbacks == 1 && st.mode_sets == 1 && st.mode_refused == 2 && !st.fault && !st.quarantined);
+            e = i915_port_console(p, &con);
+            if (e || con.width != 800 || con.height != 600)
+                fprintf(stderr, "console after rollback %04x: %d %ux%u (surface %ux%u) bpp %u: %s\n", chip->device, e, con.width,
+                        con.height, con.surface_width, con.surface_height, con.bpp, M.lastlog);
+            CHECK(!e && con.width == 800 && con.height == 600 && con.bpp == 32 && con.pixels &&
+                  (uint8_t *)con.pixels != M.scan && !con.suspended);
+            CHECK(!file_open(p, 65, &m));
+            unsigned back = 0;
+            for (unsigned i = 0; i < res.count_crtcs; i++) {
+                struct drm_mode_crtc c = { .crtc_id = crtcs[i] };
+                CHECK(!ioc(m, DRM_IOCTL_MODE_GETCRTC, &c));
+                if (!c.mode_valid) continue;
+                back++;
+                CHECK(c.mode.hdisplay == 800 && c.mode.vdisplay == 600);
+            }
+            CHECK(back == expected_active);
+            CHECK(!linuxdrm_close(m));
+            /* PRESENT follows the rollback's framebuffer (32 bpp now). */
+            static uint8_t rollback32[800 * 4 * 8];
+            for (uint32_t i = 0; i < sizeof(rollback32); i++) rollback32[i] = (uint8_t)(i * 5u + 3u);
+            uint32_t hr = bo_create(s, sizeof(rollback32));
+            CHECK(hr && !bo_pwrite(s, hr, 0, rollback32, sizeof(rollback32)));
+            M.nblits = 0;
+            e = i915_port_present_blt(s, hr, 0, 800 * 4, 800, 8, 4);
+            if (e) fprintf(stderr, "present after rollback %04x: %d %s\n", chip->device, e, M.lastlog);
+            CHECK(!e && M.nblits && M.blits[M.nblits - 1].dpitch == con.pitch && M.blits[M.nblits - 1].width == 800 * 4u);
+            /* The same with the pages gone for good: the rollback's
+             * framebuffer cannot be had either. The request answers the
+             * failure, no console exists (the owner's containment case,
+             * plan P4.8a), PRESENT is refused; a later request with pages
+             * brings the console back. */
+            M.run_fail_after_free = 1;
+            e = i915_port_console_mode(p, 1280, 1024, 60);
+            CHECK(M.run_fail_after_free == 3);
+            M.run_fail_after_free = 0;
+            i915_port_stats(p, &st);
+            CHECK(e == -ENODEV && st.mode_rollbacks == 2 && !st.fault && !st.quarantined);
+            CHECK(i915_port_console(p, &con) == -ENODEV);
+            CHECK(i915_port_present_blt(s, hr, 0, 800 * 4, 800, 8, 4) == -EAGAIN);
+            e = i915_port_console_mode(p, 800, 600, 60);
+            if (e) fprintf(stderr, "console back %04x: %d %s\n", chip->device, e, M.lastlog);
+            CHECK(!e && !i915_port_console(p, &con) && con.width == 800 && con.height == 600 && con.bpp == 32);
+            CHECK(!i915_port_present_blt(s, hr, 0, 800 * 4, 800, 8, 4));
+            bo_close(s, hr);
+            i915_port_stats(p, &st);
+            CHECK(st.mode_sets == 2 && !st.fault && !st.quarantined && !M.error);
+            regs0 = st.console_registered;
+        }
+        /* (4) Growth beyond the firmware framebuffer: 1280x1024 on the
+         * monitor (its EDID lists it); a new, larger console framebuffer
+         * (intelfb_alloc), the panel keeps its own mode on the same one. */
+        e = i915_port_console_mode(p, 1280, 1024, 60);
+        i915_port_stats(p, &st);
+        if (e) fprintf(stderr, "mode 1280x1024 %04x: %d refused %u rollbacks %u regrown %u registered %u: %s\n", chip->device, e,
+                       st.mode_refused, st.mode_rollbacks, st.console_regrown, st.console_registered, M.lastlog);
+        if (chip->device == 0x3577) {
+            /* The 830M's monitor has no DDC answer (bit-banged bus without a
+             * slave): its mode list stops at 1024x768, so the change is
+             * refused and rolled back. */
+            CHECK(e == -EINVAL);
+            CHECK(!i915_port_console(p, &con) && con.width == 800 && con.height == 600);
+        } else {
+            CHECK(!e && !M.error);
+            i915_port_stats(p, &st);
+            CHECK(st.console_registered == regs0 + 1 && st.console_regrown >= 1);
+            e = i915_port_console(p, &con);
+            if (e || con.surface_width != 1280 || con.bpp != 32)
+                fprintf(stderr, "console after growth %04x: %d %ux%u bpp %u pitch %u pixels %p (scan %p) %s\n", chip->device, e,
+                        con.width, con.height, con.bpp, con.pitch, con.pixels, (void *)M.scan, M.lastlog);
+            /* The surface is 1280x1024; the console's own size is what
+             * every output shows: the panel's 1024x768 where there is one. */
+            CHECK(!e && con.surface_width == 1280 && con.surface_height == 1024 && con.bpp == 32 &&
+                  con.pitch >= 1280 * 4 && con.pixels && (uint8_t *)con.pixels != M.scan);
+            CHECK(con.width == (chip->lvds ? W : 1280u) && con.height == (chip->lvds ? H : 1024u));
+            CHECK(!file_open(p, 64, &m));
+            unsigned big = 0, any = 0;
+            for (unsigned i = 0; i < res.count_crtcs; i++) {
+                struct drm_mode_crtc c = { .crtc_id = crtcs[i] };
+                CHECK(!ioc(m, DRM_IOCTL_MODE_GETCRTC, &c));
+                if (!c.mode_valid) continue;
+                any++;
+                if (c.mode.hdisplay == 1280 && c.mode.vdisplay == 1024) big++;
+                else CHECK(c.mode.hdisplay == W && c.mode.vdisplay == H);   /* the panel */
+            }
+            CHECK(big == 1 && any == expected_active);
+            CHECK(!linuxdrm_close(m));
+            /* PRESENT follows the new framebuffer: its pixel size and pitch. */
+            CHECK(i915_port_present_blt(s, h16, 0, PITCH, W, ROWS, 2) == -EINVAL);
+            static uint8_t picture32[1280 * 4 * 16];
+            for (uint32_t i = 0; i < sizeof(picture32); i++) picture32[i] = (uint8_t)(i * 3u + 1u);
+            uint32_t h32 = bo_create(s, sizeof(picture32));
+            CHECK(h32 && !bo_pwrite(s, h32, 0, picture32, sizeof(picture32)));
+            M.nblits = 0;
+            e = i915_port_present_blt(s, h32, 0, 1280 * 4, 1280, 16, 4);
+            if (e) fprintf(stderr, "present 1280 %04x: %d %s\n", chip->device, e, M.lastlog);
+            CHECK(!e);
+            CHECK(M.blits[M.nblits - 1].dpitch == con.pitch && M.blits[M.nblits - 1].width == 1280 * 4u &&
+                  M.blits[M.nblits - 1].height == 16);
+            bo_close(s, h32);
+            /* (5) Back to 1024x768 in the larger framebuffer. */
+            CHECK(!i915_port_console_mode(p, W, H, 60));
+            CHECK(!i915_port_console(p, &con) && con.width == W && con.height == H && con.bpp == 32);
+        }
+        bo_close(s, h16);
+        CHECK(!linuxdrm_close(s));
+        i915_port_stats(p, &st);
+        CHECK(!st.fault && !st.quarantined);
+    }
+    i915_port_stats(p, &st);
+    CHECK(!st.fault && !st.quarantined && !M.error);
+    /* ---- clean removal (plan P4.8a): every pipe, plane and port off, the
+     * firmware's GTT entries back ---- */
+    e = i915_port_destroy(p);
+    if (e) fprintf(stderr, "display destroy %04x: %d %s\n", chip->device, e, M.lastlog);
+    CHECK(!e);
+    for (unsigned q = 0; q < chip->pipes; q++) {
+        /* The 830M keeps both pipes running (the "pipes" power well,
+         * intel_display_power_well.c 1032-1051). */
+        if (chip->device != 0x3577) CHECK(!(M.regs[D_PIPECONF(q) / 4] & D_PIPE_ENABLE));
+        CHECK(!(M.regs[D_DSPCNTR(q) / 4] & (1u << 31)));
+    }
+    CHECK(!(M.regs[D_ADPA / 4] & (1u << 31)));
+    if (chip->lvds) CHECK(!(M.regs[D_LVDS / 4] & (1u << 31)) && !(M.regs[D_PP_CONTROL / 4] & 1u));
+    CHECK(!DM.ier_nonzero);
+    /* No drm_err from the display units (a wait that timed out, a FIFO
+     * underrun, a state mismatch at the modeset verification). */
+    if (model_error_logs) fprintf(stderr, "display %04x: %u upstream error line(s), last log: %s\n", chip->device,
+                                  model_error_logs, M.lastlog);
+    CHECK(!model_error_logs);
+    DM.on = false;                                           /* the lease is over */
+    if (!chip->gen3) {
+        /* Upstream leak, suppressed here and not patched (directive rule for
+         * upstream leaks): display/intel_dvo.c intel_dvo_init (397-549)
+         * allocates its connector with intel_connector_alloc, whose
+         * intel_connector_init (intel_connector.c 40-59) allocates the
+         * connector state, and when no DVO transmitter answers frees the
+         * connector alone (548). One block of sizeof(struct
+         * intel_digital_connector_state) per bind of a gen2 chip without a
+         * transmitter; exactly one here. */
+        if (M.allocs != M.frees + 1) model_dump_live();
+        CHECK(M.allocs == M.frees + 1);
+        M.frees++;
+    }
+    if (M.allocs != M.frees) model_dump_live();              /* diagnosis before check_handback's verdict */
+    check_handback();
+    printf("PASS i915 display %04x (%s%s): DRIVER_MODESET with %u CRTC(s), %u planes, %u connector(s) (VGA%s%s), "
+           "VBT %s; upstream's fbdev console on the firmware's framebuffer (reused, its picture kept, drawn through "
+           "the aperture view, blanked and unblanked%s, restored after a master turned every CRTC off and exited), "
+           "first on pipe %c; %u connected output(s) report modes (EDID over GMBUS%s); Display Properties: 800x600 in "
+           "the same framebuffer%s, a size no output reaches refused untouched, %s; "
+           "PRESENT by the internal client on the committed scanout (the "
+           "pipe's scan-line wait), refused while a file is the master, across master drop/set, the master's exit "
+           "and three more GL sessions on the render node; two DOS/firmware hand-overs (refused with a master, begun after its "
+           "DROPMASTER; pending GPU work finished first; every CRTC off, the firmware's GTT entries and VGA state back; "
+           "meanwhile SETMASTER, a GL ioctl, a new file, the console requests and the polled service all refused or idle; "
+           "after the firmware rewrote pipe A, the ring, the status page and stolen memory and disabled the page table: "
+           "the GTT enabled again%s, the saved mode, rendering and PRESENT again, the former master back by SETMASTER; a "
+           "return on a page table that will not enable answered -EIO twice with the display still handed over, then "
+           "succeeded); "
+           "a removal refused whole with a client file open; master drop/set between two primary files; vertical blanks "
+           "through the polled upstream handler (IER never set); a blit beside the display; clean removal with every "
+           "pipe, plane and port off and the firmware's GTT entries back\n", chip->device, chip->what,
+           rom ? ", VBT in the ROM" : "", chip->pipes, 2 * chip->pipes, chip->connectors, chip->lvds ? ", LVDS" : "",
+           tv ? ", TV" : "", rom ? "from the ROM image (BDB 155)" : "defaults",
+           chip->lvds ? " with the panel's power and backlight, the backlight set through the class device and kept" : "",
+           'A', connected,
+           chip->lvds ? ", the panel's fixed mode" : "", chip->lvds ? " (the panel scales it)" : "",
+           chip->device == 0x3577 ? "1280x1024 refused (its monitor answers no DDC)"
+                                  : "a growth to 1280x1024 without the memory refused untouched (-ENOMEM, the memory asked "
+                                    "for first), one whose pages vanish afterwards answered -ENODEV and rolled back to 800x600 on a "
+                                    "framebuffer of its own with PRESENT following it, the same with the pages gone for good leaving "
+                                    "no console until the next request, then growth to 1280x1024 on a new 32 bpp "
+                                    "framebuffer with PRESENT following it, and back",
+           chip->gen3 ? "" : " (the bridge's I830_GMCH_ENABLED through the owner)");
+}
+static const struct display_chip display_gen2[] = {
+    { 0x3577, 0x3575, false, false, 2, 1, "830M" },
+    { 0x2562, 0x2560, false, false, 1, 1, "845G" },
+    { 0x3582, 0x3580, false, true, 2, 2, "855GM, panel on pipe B" },
+    { 0x2572, 0x2570, false, false, 1, 1, "865G" },
+};
+static const struct display_chip display_gen3[] = {
+    { 0x2582, 0x2580, true, false, 2, 1, "915G" },
+    { 0x258a, 0x2588, true, false, 2, 1, "E7221" },
+    { 0x2592, 0x2590, true, true, 2, 3, "915GM, panel on pipe B" },
+    { 0x2772, 0x2770, true, false, 2, 1, "945G" },
+    { 0x27a2, 0x27a0, true, true, 2, 3, "945GM, panel on pipe B" },
+    { 0x27ae, 0x27ac, true, true, 2, 3, "945GME, panel on pipe B" },
+};
+static void scenario_display_gen2(void)
+{
+    for (unsigned i = 0; i < sizeof(display_gen2) / sizeof(display_gen2[0]); i++) display_run(&display_gen2[i], i == 2);
+}
+static void scenario_display_gen3(void)
+{
+    for (unsigned i = 0; i < sizeof(display_gen3) / sizeof(display_gen3[0]); i++) display_run(&display_gen3[i], i == 0 || i == 4);
+}
+
+/* A step's name in the verbose log (I915_PORT_VERBOSE), for diagnosis. */
+static void mark(const char *what) { if (getenv("I915_PORT_VERBOSE")) fprintf(stderr, "---- %s\n", what); }
+/* ---- round 11: the display lent, shared set-up of the scenarios below -------- */
+static struct i915_port_config display_config(const struct display_chip *chip, bool monitor, uint32_t pitch)
+{
+    model_reset(chip->device, chip->bridge, chip->gen3);
+    if (chip->gen3) M.ifpaddr = IFP_BUS | 1u;
+    struct i915_port_config cfg = config(chip->device, chip->bridge, chip->gen3);
+    if (chip->gen3) cfg.ifp_bus = 0;
+    cfg.gtt_first = 0; cfg.gtt_count = ENTRIES;
+    cfg.ram_pages = RAM_PAGES - 1024;
+    M.win_first = 0; M.win_pages = ENTRIES;
+    cfg.stolen_bus = SCAN_BUS; cfg.stolen_bytes = SCAN_BYTES;
+    cfg.display = 1;
+    dm_firmware(chip->lvds, pitch);
+    M.regs[D_DSPCNTR(0) / 4] = (M.regs[D_DSPCNTR(0) / 4] & ~(0xfu << 26)) | (5u << 26);   /* BGRX565 */
+    if (monitor) { dm_make_edid(DM.edid[0], false); DM.has_edid[0] = true; DM.crt_load = true; }
+    if (chip->lvds) { dm_make_edid(DM.edid[1], true); DM.has_edid[1] = true; }
+    for (uint32_t i = 0; i < pitch * 768u; i++) M.scan[i] = (uint8_t)(i * 7u + (i >> 11));
+    return cfg;
+}
+/* The pipes that show a picture now, as a mask (bit 0 pipe A, bit 1 pipe
+ * B): the pipe enabled with a primary plane enabled on it. The hardware
+ * state is the functional answer (GETRESOURCES is not a render-node
+ * request, and a primary file opened to ask would be the DRM master). */
+static unsigned crtcs_showing(void)
+{
+    unsigned mask = 0;
+    for (unsigned pipe = 0; pipe < 2; pipe++)
+        if ((M.regs[D_PIPECONF(pipe) / 4] & D_PIPE_ENABLE) &&
+            ((M.regs[D_DSPCNTR(0) / 4] & (1u << 31) && ((M.regs[D_DSPCNTR(0) / 4] >> 24) & 1u) == pipe) ||
+             (M.regs[D_DSPCNTR(1) / 4] & (1u << 31) && ((M.regs[D_DSPCNTR(1) / 4] >> 24) & 1u) == pipe)))
+            mask |= 1u << pipe;
+    return mask;
+}
+/* Model time passes and the layer's polled service runs (timers, work
+ * items, the interrupt handler), as the kernel's idle loop gives it. */
+static void display_settle(struct i915_port *p, uint64_t ns)
+{
+    for (unsigned i = 0; i < 6; i++) {
+        M.clock += ns / 6u;
+        CHECK(!i915_port_poll(p));
+    }
+}
+/* One present of 8 rows by a GL session; the pipe its scan-line wait named. */
+static int display_present(struct i915_port *p, uint32_t pid, uint32_t pitch, uint32_t width, unsigned *pipe)
+{
+    static uint8_t rows[2048 * 8];
+    struct linuxdrm_file *s = NULL;
+    CHECK(!linuxdrm_open(i915_port_device(p), pid, 1, &s));
+    uint32_t h = bo_create(s, sizeof(rows));
+    for (uint32_t i = 0; i < sizeof(rows); i++) rows[i] = (uint8_t)(i * 11u + pid);
+    CHECK(h && !bo_pwrite(s, h, 0, rows, sizeof(rows)));
+    int e = i915_port_present_blt(s, h, 0, pitch, width, 8, 2);
+    if (!e) {
+        struct i915_port_stats st;
+        i915_port_stats(p, &st);
+        *pipe = st.kms_present_pipe;
+        CHECK(M.scanline_pipe == st.kms_present_pipe);
+    }
+    bo_close(s, h);
+    CHECK(!linuxdrm_close(s));
+    return e;
+}
+
+/* ---- round 11 (plan P4.10a, P4.7a; review items 3 and 4): hotplug -------------
+ * A panel chip boots without a monitor on the VGA connector: the console is
+ * the panel alone, on pipe B, and PRESENT waits on pipe B. The monitor is
+ * plugged in: the 945GM finds it by the CRT hotplug interrupt through the
+ * polled handler (has_hotplug, i915_pci.c 295; i915_irq.c
+ * i9xx_hpd_irq_handler -> display/intel_hotplug.c i915_hotplug_work_func);
+ * the 855GM has no CRT hotplug and upstream does not poll its VGA connector
+ * (connector->polled reaches the DRM core only for connectors with a
+ * hotplug pin, display/intel_hotplug.c 623-632), so it is found by the
+ * outputs' forced probe (i915_port_output), whose status change fires
+ * upstream's delayed hotplug event (drm_probe_helper.c 556-573).
+ * Upstream's fbdev emulation then lights the monitor as a clone on pipe A
+ * and PRESENT follows the committed state: its wait names pipe A. On the
+ * 945GM the monitor is pulled again right before a DOS hand-over begins: the
+ * queued event commits nothing under the firmware, the saved state comes
+ * back at the return, and the event is processed afterwards (the console is
+ * the panel alone again, PRESENT on pipe B). Its TV connector's forced
+ * probe (a load detection: a mode set on the free pipe A, intel_tv.c
+ * intel_tv_detect 1699-1736) runs while pipe A is free. */
+static void hotplug_run(const struct display_chip *chip)
+{
+    const uint32_t W = 1024, PITCH = 2048;
+    struct i915_port_config cfg = display_config(chip, false, PITCH);
+    struct i915_port *p = NULL;
+    struct i915_port_stats st;
+    struct i915_port_console con;
+    unsigned pipe = 9;
+    int e = i915_port_create(&IO_DISPLAY, &cfg, &p);
+    if (e) fprintf(stderr, "hotplug create %04x: %d %s\n", chip->device, e, M.lastlog);
+    CHECK(!e && p && chip->lvds);
+    /* No monitor: the panel alone, pipe B (the firmware's own state). */
+    CHECK(crtcs_showing() == 2u);
+    CHECK(!i915_port_console(p, &con) && con.width == W && (uint8_t *)con.pixels == M.scan);
+    CHECK(!display_present(p, 71, PITCH, W, &pipe) && pipe == 1);
+    CHECK(!(M.regs[D_ADPA / 4] & (1u << 31)));
+    mark("tv probe");
+    unsigned tv_probes = 0;
+    if (chip->connectors == 3) {
+        /* The TV connector's forced probe with pipe A free: the load
+         * detection's mode set and its undoing; no TV set loads the DACs. */
+        struct linuxdrm_file *f = NULL;
+        uint32_t connectors[8];
+        CHECK(!file_open(p, 72, &f));
+        struct drm_mode_card_res res = { .count_connectors = 8, .connector_id_ptr = (uintptr_t)connectors };
+        CHECK(!ioc(f, DRM_IOCTL_MODE_GETRESOURCES, &res) && res.count_connectors == 3);
+        unsigned enables0 = DM.pipe_enables;
+        for (unsigned i = 0; i < res.count_connectors; i++) {
+            struct drm_mode_modeinfo modes[32];
+            struct drm_mode_get_connector c;
+            struct drm_mode_get_connector peek = { .connector_id = connectors[i], .count_modes = 1, .modes_ptr = (uintptr_t)modes };
+            CHECK(!ioc(f, DRM_IOCTL_MODE_GETCONNECTOR, &peek));
+            if (peek.connector_type == DRM_MODE_CONNECTOR_VGA || peek.connector_type == DRM_MODE_CONNECTOR_LVDS) continue;
+            (void)modes_of(f, connectors[i], true, &c, modes, 32);
+            CHECK(c.connection == 2u);                        /* DRM_MODE_DISCONNECTED: sensed, nothing attached */
+            tv_probes++;
+        }
+        CHECK(tv_probes == 1 && DM.pipe_enables > enables0);  /* pipe A ran for the detection */
+        CHECK(!linuxdrm_close(f));                            /* lastclose: the console's configuration again */
+        CHECK(crtcs_showing() == 2u);
+        CHECK(!display_present(p, 74, PITCH, W, &pipe) && pipe == 1);
+    }
+    mark("plug");
+    /* The monitor is plugged in. */
+    i915_port_stats(p, &st);
+    dm_crt_plug(true);
+    CHECK(DM.hotplug_irqs == (chip->device == 0x27a2 ? 1u : 0u));
+    display_settle(p, 12ull * 1000000000ull);
+    unsigned rescanned = 0;
+    if (chip->device != 0x27a2) {
+        /* No CRT hotplug on this chip, and upstream polls only connectors
+         * with a hotplug pin (display/intel_hotplug.c 623-632): the monitor
+         * is found by the next forced probe, Display Properties' rescan
+         * (i915_port_output, a client's drmModeGetConnector on Linux). */
+        CHECK(crtcs_showing() == 2u);
+        for (unsigned i = 0;; i++) {
+            struct linuxdrm_kms_output o;
+            struct linuxdrm_kms_mode modes[16];
+            e = i915_port_output(p, i, &o, modes, 16);
+            if (e == -ENOENT) break;
+            CHECK(!e);
+            rescanned++;
+            if (o.connector_type == DRM_MODE_CONNECTOR_VGA) {
+                CHECK(o.status == 1u && o.modes >= 3 && modes[0].hdisplay == W && modes[0].vdisplay == 768);
+                unsigned big = 0;
+                for (unsigned m = 0; m < o.modes && m < 16; m++) if (modes[m].hdisplay == 1280 && modes[m].vdisplay == 1024) big++;
+                CHECK(big);                                   /* the monitor's EDID lists it */
+            } else {
+                CHECK(o.connector_type == DRM_MODE_CONNECTOR_LVDS && o.status == 1u && o.modes >= 1 &&
+                      modes[0].hdisplay == W);
+            }
+        }
+        CHECK(rescanned == chip->connectors);
+        display_settle(p, 1000000000ull);
+    }
+    if (crtcs_showing() != 3u)
+        fprintf(stderr, "plug %04x: CRTCs %x ADPA %08x hotplug irqs %u stat %08x: %s\n", chip->device, crtcs_showing(),
+                M.regs[D_ADPA / 4], DM.hotplug_irqs, DM.hotplug_stat, M.lastlog);
+    CHECK(crtcs_showing() == 3u && (M.regs[D_ADPA / 4] & (1u << 31)));
+    CHECK(!i915_port_console(p, &con) && con.width == W && (uint8_t *)con.pixels == M.scan && !con.suspended);
+    CHECK(!display_present(p, 76, PITCH, W, &pipe) && pipe == 0);   /* the first active CRTC is pipe A now */
+    unsigned queued = 0;
+    if (chip->device == 0x27a2) {
+    mark("unplug + suspend");
+        /* Pulled again, and the DOS hand-over begins before anything
+         * processed the event. */
+        dm_crt_plug(false);
+        queued = DM.hotplug_irqs;
+        CHECK(queued == 2);
+        e = i915_port_display_suspend(p);
+        if (e) fprintf(stderr, "hotplug suspend %04x: %d %s\n", chip->device, e, M.lastlog);
+        CHECK(!e);
+        unsigned enables0 = DM.pipe_enables, reads0 = DM.iir_reads;
+        for (unsigned q = 0; q < chip->pipes; q++)
+            CHECK(!(M.regs[D_PIPECONF(q) / 4] & D_PIPE_ENABLE) && !(M.regs[D_DSPCNTR(q) / 4] & (1u << 31)));
+        display_settle(p, 30ull * 1000000000ull);             /* three poll periods under the firmware */
+        CHECK(DM.pipe_enables == enables0 && DM.iir_reads == reads0);
+        for (unsigned q = 0; q < chip->pipes; q++)
+            CHECK(!(M.regs[D_PIPECONF(q) / 4] & D_PIPE_ENABLE) && !(M.regs[D_DSPCNTR(q) / 4] & (1u << 31)));
+    mark("resume");
+        dos_session(chip);
+        e = i915_port_display_resume(p);
+        if (e) fprintf(stderr, "hotplug resume %04x: %d %s\n", chip->device, e, M.lastlog);
+        CHECK(!e && !M.error);
+    mark("settle after resume");
+        /* The event is processed after the return: the panel alone. */
+        display_settle(p, 12ull * 1000000000ull);
+        if (crtcs_showing() != 2u)
+            fprintf(stderr, "unplug %04x: CRTCs %x ADPA %08x: %s\n", chip->device, crtcs_showing(), M.regs[D_ADPA / 4],
+                    M.lastlog);
+        CHECK(crtcs_showing() == 2u && !(M.regs[D_ADPA / 4] & (1u << 31)));
+        CHECK(!display_present(p, 78, PITCH, W, &pipe) && pipe == 1);
+    }
+    mark("destroy");
+    i915_port_stats(p, &st);
+    CHECK(!st.fault && !st.quarantined && !M.error);
+    e = i915_port_destroy(p);
+    if (e) fprintf(stderr, "hotplug destroy %04x: %d %s\n", chip->device, e, M.lastlog);
+    CHECK(!e);
+    if (model_error_logs) fprintf(stderr, "hotplug %04x: %u upstream error line(s): %s\n", chip->device, model_error_logs, M.lastlog);
+    CHECK(!model_error_logs);
+    DM.on = false;
+    if (!chip->gen3) { CHECK(M.allocs == M.frees + 1); M.frees++; }   /* intel_dvo_init's leak (display_run) */
+    if (M.allocs != M.frees) model_dump_live();
+    check_handback();
+    printf("PASS i915 display hotplug %04x (%s): no monitor at the bind: the console on the panel alone, PRESENT's "
+           "scan-line wait on pipe B%s; the monitor plugged in (%s): upstream's fbdev lights it as a clone on pipe A, "
+           "the same framebuffer, PRESENT's wait on pipe A%s\n", chip->device, chip->what,
+           tv_probes ? "; the TV connector's forced probe (load detection on the free pipe A) answers disconnected and "
+                       "the console's configuration returns at the last close" : "",
+           chip->device == 0x27a2 ? "the CRT hotplug interrupt through the polled handler"
+                                  : "no hotplug pin, never polled by upstream: found by the outputs' forced probe",
+           queued ? "; pulled again right before a DOS hand-over: nothing committed or read under the firmware for 30 s, "
+                    "the saved state back at the return, then the event processed (the panel alone, PRESENT on pipe B)" : "");
+}
+static void scenario_display_hotplug(void)
+{
+    hotplug_run(&display_gen2[2]);          /* 855GM: output polling */
+    hotplug_run(&display_gen3[4]);          /* 945GM: the hotplug interrupt, TV */
+}
+
+/* ---- round 11 (plan P4.10a; review item 4): the firmware framebuffer rejected --
+ * The firmware left 800x600 on a monitor whose EDID prefers 1024x768.
+ * intel_fbdev_init_bios takes the firmware framebuffer (the active pipe
+ * fits in it) and its depth (display/intel_fbdev.c 486: preferred_bpp), and
+ * intelfb_create then releases it because the console's configuration
+ * needs more (219-230: "BIOS fb too small ... releasing it") and allocates
+ * its own at that depth (intelfb_alloc). PRESENT therefore meets a scanout
+ * that is not the firmware's memory from the first frame. */
+static void scenario_display_biosfb(void)
+{
+    const struct display_chip *chip = &display_gen3[3];          /* 945G */
+    const uint32_t PITCH = 2048;
+    struct i915_port_config cfg = display_config(chip, true, PITCH);
+    /* VESA DMT 800x600@60: 40 MHz, 1056 x 628 total; the DAC's PLL at
+     * 96 MHz * 100 / 4 / 60 (n 2, m1 17, m2 3, p1 6, p2 10). */
+    M.regs[D_HTOTAL(0) / 4] = (800u - 1) | ((1056u - 1) << 16);
+    M.regs[D_HBLANK(0) / 4] = (800u - 1) | ((1056u - 1) << 16);
+    M.regs[D_HSYNC(0) / 4] = (840u - 1) | ((968u - 1) << 16);
+    M.regs[D_VTOTAL(0) / 4] = (600u - 1) | ((628u - 1) << 16);
+    M.regs[D_VBLANK(0) / 4] = (600u - 1) | ((628u - 1) << 16);
+    M.regs[D_VSYNC(0) / 4] = (601u - 1) | ((605u - 1) << 16);
+    M.regs[D_PIPESRC(0) / 4] = ((800u - 1) << 16) | (600u - 1);
+    M.regs[D_DSPSIZE(0) / 4] = ((600u - 1) << 16) | (800u - 1);
+    M.regs[D_FP0(0) / 4] = M.regs[D_FP1(0) / 4] = (2u << 16) | (17u << 8) | 3u;
+    M.regs[D_DPLL(0) / 4] = D_DPLL_VCO | (1u << 28) | (1u << 26) | (32u << 16);
+    dm_tick();
+    struct i915_port *p = NULL;
+    struct i915_port_stats st;
+    struct i915_port_console con;
+    int e = i915_port_create(&IO_DISPLAY, &cfg, &p);
+    if (e) fprintf(stderr, "biosfb create: %d %s\n", e, M.lastlog);
+    CHECK(!e && p);
+    i915_port_stats(p, &st);
+    CHECK(st.display == 1 && st.console_registered == 1 && !st.fault);
+    e = i915_port_console(p, &con);
+    if (e || con.width != 1024 || con.bpp != 16)
+        fprintf(stderr, "biosfb console: %d %ux%u bpp %u pitch %u pixels %p (firmware %p): %s\n", e, con.width, con.height,
+                con.bpp, con.pitch, con.pixels, (void *)M.scan, M.lastlog);
+    CHECK(!e && con.width == 1024 && con.height == 768 && con.bpp == 16 && con.pitch >= 1024 * 2 && con.pixels &&
+          (uint8_t *)con.pixels != M.scan && !con.suspended);
+    CHECK(((M.regs[D_PIPESRC(0) / 4] >> 16) & 0xfffu) == 1024u - 1);     /* the monitor's preferred mode is shown */
+    /* A present lands in the console's framebuffer, not in the firmware's
+     * memory; another pixel size than the console's is refused. */
+    struct linuxdrm_file *s = NULL;
+    static uint8_t rows16[2048 * 8], rows32[1024 * 4 * 8];
+    CHECK(!linuxdrm_open(i915_port_device(p), 85, 1, &s));
+    uint32_t h16 = bo_create(s, sizeof(rows16)), h32 = bo_create(s, sizeof(rows32));
+    for (uint32_t i = 0; i < sizeof(rows16); i++) rows16[i] = (uint8_t)(i * 9u + 7u);
+    CHECK(h16 && h32 && !bo_pwrite(s, h16, 0, rows16, sizeof(rows16)) && !bo_pwrite(s, h32, 0, rows32, sizeof(rows32)));
+    CHECK(i915_port_present_blt(s, h32, 0, 1024 * 4, 1024, 8, 4) == -EINVAL);
+    uint8_t firmware_row[64];
+    memcpy(firmware_row, M.scan, sizeof(firmware_row));
+    M.nblits = 0;
+    e = i915_port_present_blt(s, h16, 0, PITCH, 1024, 8, 2);
+    if (e) fprintf(stderr, "biosfb present: %d %s\n", e, M.lastlog);
+    CHECK(!e && M.nblits && M.blits[M.nblits - 1].dpitch == con.pitch && M.blits[M.nblits - 1].width == 1024 * 2u);
+    for (uint32_t i = 0; i < 1024 * 2; i += 7) CHECK(((const uint8_t *)con.pixels)[i] == rows16[i]);
+    CHECK(!memcmp(firmware_row, M.scan, sizeof(firmware_row)));
+    /* The firmware's size again, in the console's framebuffer. */
+    CHECK(!i915_port_console_mode(p, 800, 600, 60));
+    CHECK(!i915_port_console(p, &con) && con.width == 800 && con.height == 600 && con.bpp == 16 &&
+          (uint8_t *)con.pixels != M.scan);
+    CHECK(!i915_port_present_blt(s, h16, 0, PITCH, 800, 8, 2));
+    bo_close(s, h16); bo_close(s, h32);
+    CHECK(!linuxdrm_close(s));
+    i915_port_stats(p, &st);
+    CHECK(st.console_registered == 1 && !st.console_regrown && st.mode_sets == 1 && !st.fault && !M.error);
+    e = i915_port_destroy(p);
+    if (e) fprintf(stderr, "biosfb destroy: %d %s\n", e, M.lastlog);
+    CHECK(!e && !model_error_logs);
+    DM.on = false;
+    check_handback();
+    printf("PASS i915 display firmware framebuffer rejected %04x (%s): the firmware's 800x600 framebuffer is too small for "
+           "the monitor's preferred 1024x768: released by upstream's fbdev, the console on a framebuffer of its own at the "
+           "firmware's depth from the bind; PRESENT lands in it and leaves the firmware's memory alone, another pixel size "
+           "refused; 800x600 again in that framebuffer; clean removal\n", chip->device, chip->what);
+}
+
+/* ---- round 11 (plan P4.8a; review item 5): partial probe, failed return -------
+ * (1) A bind whose GT cannot get its pages fails after the display stages
+ * ran: everything is unwound in upstream's order, the firmware's GTT
+ * entries and picture are intact, nothing is retained, and the next bind
+ * succeeds. (2) A return from the firmware that cannot enable the page
+ * table answers -EIO with the display still the firmware's; the owner gives
+ * the device up (its lease revoked, i915_port_abandon): quarantined, every
+ * page retained, no register or GTT access afterwards, every later entry
+ * refused. Last scenario of its process (the device stays quarantined). */
+static void scenario_display_fail(void)
+{
+    const struct display_chip *chips[] = { &display_gen2[2], &display_gen3[2] };   /* 855GM, 915GM */
+    const uint32_t W = 1024, PITCH = 2048;
+    struct i915_port_stats st;
+    struct i915_port_console con;
+    struct i915_port *p = NULL;
+    for (unsigned k = 0; k < 2; k++) {
+        const struct display_chip *chip = chips[k];
+        struct i915_port_config cfg = display_config(chip, true, PITCH);
+        unsigned plane_pipe = chip->lvds ? 1 : 0;
+        /* One page (the GMCH scratch page), then none: the first page the
+         * GT asks for after the display stages is refused. */
+        M.run_limit = 1;
+        int e = i915_port_create(&IO_DISPLAY, &cfg, &p);
+        M.run_limit = 0;
+        if (e >= 0 || p || M.error || !DM.vga_port_writes)
+            fprintf(stderr, "partial probe %04x: %d port %p refusals %u VGA port writes %u %s %s\n", chip->device, e, (void *)p,
+                    M.run_refusals, DM.vga_port_writes, M.error ? M.error : "", M.lastlog);
+        CHECK(e < 0 && !p && M.run_refusals && !M.error);
+        CHECK(DM.vga_port_writes);                            /* intel_modeset_init_nogem ran (intel_vga_disable) */
+        CHECK(!M.runs_live && !M.run_pages);
+        /* The firmware's display as it was: its pipe and plane on, its
+         * picture and its GTT entries (the generic driver goes on). */
+        CHECK((M.regs[D_PIPECONF(plane_pipe) / 4] & D_PIPE_ENABLE) && (M.regs[D_DSPCNTR(0) / 4] & (1u << 31)));
+        for (uint32_t i = 0; i < PITCH * 768u; i += 4099) CHECK(M.scan[i] == (uint8_t)(i * 7u + (i >> 11)));
+        for (unsigned i = 0; i < 0x200; i++) CHECK(M.gtt[i] == SCAN_BUS + i * 4096u + 1u);
+        if (!chip->gen3 && M.allocs == M.frees + 1) M.frees++;      /* intel_dvo_init's leak, when the stage ran */
+        if (M.allocs != M.frees) { fprintf(stderr, "partial probe %04x: allocs %u frees %u\n", chip->device, M.allocs, M.frees); model_dump_live(); }
+        CHECK(M.allocs == M.frees && !DM.ier_nonzero);
+        model_error_logs = 0;                                 /* the failed bind's own error lines */
+        if (M.warns) fprintf(stderr, "partial probe %04x: upstream WARN in the unwinding: %s\n", chip->device, M.lastlog);
+        CHECK(!M.warns);
+        /* The next bind (a later mode generation) works on what is there. */
+        e = i915_port_create(&IO_DISPLAY, &cfg, &p);
+        if (e) fprintf(stderr, "bind after a partial probe %04x: %d %s\n", chip->device, e, M.lastlog);
+        CHECK(!e && p);
+        i915_port_stats(p, &st);
+        CHECK(st.display == 1 && st.engine && st.crtcs == chip->pipes && !st.fault);
+        CHECK(!i915_port_console(p, &con) && con.width == W && (uint8_t *)con.pixels == M.scan);
+        if (k == 0) {
+            /* A hand-over that begins while the engine hangs: upstream's
+             * i915_gem_suspend waits its bound and wedges the GT (the
+             * request is cancelled), the display goes to the firmware, and
+             * the return brings the saved mode and a working engine back. */
+            struct linuxdrm_file *g = NULL;
+            CHECK(!linuxdrm_open(i915_port_device(p), 83, 1, &g));
+            uint32_t tg = bo_create(g, 4096), bt = bo_create(g, 4096);
+            M.hang = true;
+            CHECK(!exec_blit(g, tg, bt, 6, false));
+            mark("suspend with a hung engine");
+            e = i915_port_display_suspend(p);
+            if (e) fprintf(stderr, "suspend with a hung engine %04x: %d %s\n", chip->device, e, M.lastlog);
+            CHECK(!e);
+            M.hang = false;
+            dos_session(chip);
+            mark("resume after a hung engine");
+            e = i915_port_display_resume(p);
+            if (e) fprintf(stderr, "resume after a hung engine %04x: %d %s\n", chip->device, e, M.lastlog);
+            CHECK(!e);
+            i915_port_stats(p, &st);
+            CHECK(!st.fault && !st.quarantined && st.display_suspends == 1 && st.display_resumes == 1 && !M.warns);
+            CHECK(M.regs[D_PIPECONF(plane_pipe) / 4] & D_PIPE_ENABLE);
+            CHECK(!exec_blit(g, tg, bt, 0x00c0ffee, false) && !bo_wait(g, tg, 1000000000ll));
+            uint32_t got = 0;
+            CHECK(!bo_pread(g, tg, 0x100, &got, 4) && got == 0x00c0ffeeu);
+            bo_close(g, tg); bo_close(g, bt);
+            CHECK(!linuxdrm_close(g));
+            /* A removal while the engine is not proven idle is refused
+             * whole: the display and the console stay as they are. */
+            struct linuxdrm_file *f = NULL;
+            CHECK(!linuxdrm_open(i915_port_device(p), 82, 1, &f));
+            uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
+            M.hang = true;
+            CHECK(!exec_blit(f, target, batch, 5, false));
+            CHECK(bo_wait(f, target, 5000000) == -ETIME);
+            bo_close(f, batch); bo_close(f, target);
+            CHECK(!linuxdrm_close(f));
+            CHECK(i915_port_destroy(p) == -EBUSY);
+            CHECK((M.regs[R_CTL / 4] & 1u) && (M.regs[D_PIPECONF(plane_pipe) / 4] & D_PIPE_ENABLE) &&
+                  (M.regs[D_DSPCNTR(0) / 4] & (1u << 31)));
+            CHECK(!i915_port_console(p, &con) && con.width == W && !con.suspended);
+            M.hang = false;
+            CHECK(!i915_port_poll(p));
+            e = i915_port_destroy(p);
+            if (e) fprintf(stderr, "destroy after a partial probe %04x: %d %s\n", chip->device, e, M.lastlog);
+            CHECK(!e && !model_error_logs);
+            DM.on = false;
+            if (!chip->gen3) { CHECK(M.allocs == M.frees + 1); M.frees++; }
+            check_handback();
+            printf("PASS i915 display partial probe %04x (%s): a bind refused its pages after the display stages is "
+                   "unwound whole (the firmware's pipe, plane, picture and GTT entries intact, nothing retained); the "
+                   "next bind works; a DOS hand-over begun with the engine hung (upstream's bounded idle wait, then the GT "
+                   "wedged) returns to the saved mode and a working engine; a removal with the engine not proven idle is "
+                   "refused whole (pipe, plane and console kept) and succeeds once it retired\n", chip->device, chip->what);
+            p = NULL;
+        }
+    }
+    /* (2) on the 915GM, still bound. */
+    const struct display_chip *chip = chips[1];
+    struct linuxdrm_file *s = NULL;
+    unsigned pipe = 9;
+    CHECK(!display_present(p, 80, PITCH, W, &pipe));
+    CHECK(!linuxdrm_open(i915_port_device(p), 81, 1, &s));
+    uint32_t h = bo_create(s, 8192);
+    CHECK(h);
+    CHECK(!i915_port_display_suspend(p));
+    dos_session(chip);
+    M.pgtbl_stuck = true;
+    CHECK(i915_port_display_resume(p) == -EIO);
+    i915_port_stats(p, &st);
+    CHECK(st.display_suspended == 1 && st.display_resume_failures == 1 && !st.quarantined);
+    /* The owner gives up: the lease is revoked, the device abandoned. The
+     * display stays as the firmware set it. */
+    M.lost = true;
+    unsigned ptes = M.pte_writes, runs = M.runs_live, vga = DM.vga_port_writes;
+    uint32_t pipeconf = M.regs[D_PIPECONF(0) / 4], vgacntrl = M.regs[D_VGACNTRL / 4], pgtbl = M.regs[R_PGETBL / 4];
+    CHECK(i915_port_destroy(p) == -ENODEV);
+    CHECK(!i915_port_abandon(p));
+    i915_port_stats(p, &st);
+    CHECK(st.quarantined && runs && M.runs_live == runs && M.pte_writes == ptes && DM.vga_port_writes == vga);
+    CHECK(M.regs[D_PIPECONF(0) / 4] == pipeconf && M.regs[D_VGACNTRL / 4] == vgacntrl && M.regs[R_PGETBL / 4] == pgtbl);
+    CHECK(i915_port_display_resume(p) < 0 && i915_port_display_suspend(p) < 0);
+    CHECK(i915_port_console(p, &con) < 0 && i915_port_console_mode(p, 800, 600, 60) < 0 && i915_port_console_blank(p, 0) < 0);
+    uint32_t level, max;
+    CHECK(i915_port_backlight(p, &level, &max) < 0 && i915_port_backlight_set(p, 1) < 0);
+    CHECK(i915_port_present_blt(s, h, 0, PITCH, W, 8, 2) < 0);
+    CHECK(ioc(s, DRM_IOCTL_I915_GEM_BUSY, &(struct drm_i915_gem_busy){ .handle = h }) == -EIO);
+    CHECK(M.runs_live == runs && M.pte_writes == ptes && M.regs[D_PIPECONF(0) / 4] == pipeconf);
+    struct i915_port *again = NULL;
+    struct i915_port_config cfg2 = config(chip->device, chip->bridge, chip->gen3);
+    CHECK(i915_port_create(&IO, &cfg2, &again) == -EBUSY);
+    printf("PASS i915 display containment %04x (%s): a return from the firmware on a page table that will not enable "
+           "answers -EIO with the display still the firmware's; the owner revokes the lease and abandons: quarantined, "
+           "%u runs retained, no register, VGA port or GTT write afterwards, every later entry refused\n", chip->device,
+           chip->what, runs);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1755,6 +2963,11 @@ int main(int argc, char **argv)
     RUN("gtt-mmap-unknown", scenario_gtt_mmap_unknown());
     RUN("userptr", scenario_userptr());
     RUN("present-blt", scenario_present_blt());
+    RUN("display-gen2", scenario_display_gen2());
+    RUN("display-gen3", scenario_display_gen3());
+    RUN("display-hotplug", scenario_display_hotplug());
+    RUN("display-biosfb", scenario_display_biosfb());
+    if (only && !strcmp(only, "display-fail")) scenario_display_fail();   /* leaves the device quarantined */
     if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */
 #undef RUN
     free(w); free(scan);

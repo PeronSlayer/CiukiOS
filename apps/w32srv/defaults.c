@@ -327,6 +327,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     static const char *const user[][3]={{"Desktop","Wallpaper",""},{"Desktop","ScreenSaveActive","0"},
         {"International","Locale","00000409"},{"International","sCountry","United States"},{"International","sLanguage","ENU"},
         {"International","sShortDate","M/d/yy"},{"International","sTimeFormat","h:mm:ss tt"},
+        {"Mouse","MouseThreshold1","6"},{"Mouse","MouseThreshold2","10"},{"Mouse","MouseSpeed","1"},
         {"Mouse","MouseSensitivity","10"},{"Mouse","DoubleClickSpeed","500"},{"Mouse","SwapMouseButtons","0"}};
     for(unsigned i=0;i<sizeof(user)/sizeof(*user);i++){
         char path[256];snprintf(path,sizeof(path),".DEFAULT\\Control Panel\\%s",user[i][0]);if(!string(s,ensure(s,1,path),user[i][1],user[i][2],0))return 0;

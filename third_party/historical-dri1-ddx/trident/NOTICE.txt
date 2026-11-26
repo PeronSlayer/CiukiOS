@@ -1,0 +1,22 @@
+Historical XFree86 DRI trident-0-0-2 branch
+
+Preserved upstream repository: https://github.com/hatarch/dri-xc
+Commit: 5311402930543531922c1dc7517f59086236178d
+Upstream commit date: 2003-05-09T09:02:51Z
+Original path: xc/programs/Xserver/hw/xfree86/drivers/trident
+
+All 22 family files plus their matching xf86drm.h (23 files total) are
+preserved byte for byte. UPSTREAM.json
+records every Git blob identity. SHA256SUMS covers the exposed files and
+the deterministic, locally packed snapshot; it is not an original release
+tarball. The original upstream release archive has not been recovered.
+
+Original per-file copyright and permission notices are retained in full.
+trident_dri.c grants use, copy, modification, distribution and sale with
+attribution, notice preservation and Alan Hourihane's no-publicity condition,
+and its original warranty disclaimer. Other files retain their respective
+authors and notices. Headers with no individual notice remain accompanied
+by the original directory and its attributed source; no new SPDX assignment
+or blanket project licence is asserted.
+
+Source recovery does not qualify runtime support or exact-chip acceleration.

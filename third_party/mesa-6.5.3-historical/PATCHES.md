@@ -1,0 +1,198 @@
+# Upstream preservation
+
+No changes to the original archive or the exposed upstream files.
+`sdk/mesa-historical/build.py` applies these checked adaptations only to a
+build-directory copy, retaining all notices:
+
+1. `s3v_tritmp.h`: four negative colour-delta shifts become multiplication by
+   128; eight packed signed high-half shifts become unsigned shifts; four
+   flat colour/alpha high-half shifts become unsigned shifts. These preserve
+   the original 32-bit register bits while removing C shift undefined behaviour
+   on the reached colour-triangle path. Texture/line paths are not qualified.
+2. `s3v_regs.h`: the command's bit 31 uses an unsigned literal. With the
+   original signed shift, nonrecovering UBSan necessarily terminates context
+   creation and the optimizer removes everything after that operation.
+3. `s3v_context.c`: remove the stale `s3vInitSpanFuncs` call. Its replacement
+   already exists upstream: `s3v_xmesa.c` calls `s3vSetSpanFunctions` for each
+   renderbuffer. No empty span implementation is supplied.
+4. `s3v_screen.c`: release the region descriptor allocation on every screen
+   failure/close path, check its allocation and clear the destroyed pointer.
+   The upstream mapping/unmapping loop remains disabled.
+5. `s3v_xmesa.c`: destroy the texture heap after the Mesa context.
+6. `s3v_tex.c`: call the matching core's `_mesa_delete_texture_object` after
+   releasing the driver data, including objects that have no driver data.
+   This restores the Mesa 6 callback lifetime contract. The original callback
+   retained ten default/proxy texture objects per context. Add `texobj.h` for
+   its original declaration.
+7. `s3v_vb.c`: initialize the vertex stride for every context, keeping only the
+   shared setup-table initialization behind the original first-time guard.
+8. `trident_context.h`: route both 32-bit and byte MMIO helpers to an opaque
+   copied capture. Records retain width as well as register/value. No GPU
+   mapping is exposed or opened by these probes.
+9. `trident_context.c`: invoke the existing `tridentFreeVB` during context
+   teardown. The private loader shim supplies its missing prototype.
+10. The primitive probes include the complete original `*_tris.c` units once.
+    Private loader shims likewise replace `s3v_xmesa.c`/`trident_context.c`
+    compilation with one complete inclusion and expose their existing static
+    driver tables. ViRGE's original obsolete screen bootstrap was disabled;
+    preserving only its unused static table let the compiler discard its
+    callbacks even without linker section removal.
+11. Build all 180 matching C core units plus seven common DRI units from their
+    upstream source lists. The full core includes its C GLAPI dispatcher
+    (`IN_DRI_DRIVER` is unset for core compilation); driver/common units use
+    the DRI remap table. Reuse `sdk/mesa/dri_platform.c`'s device services with
+    `CIUKI_MESA_DRI6`; only its Mesa 7 drawable wrappers are excluded. Complete
+    original libdrm hash/PRNG utilities and recorded allocator glue close the
+    remaining DRI utility symbols (their patches are recorded separately).
+12. `s3v_context.h` adds private sticky transport-error and packet-reservation
+    fields and includes `s3v_transport.h` after the complete context record.
+    The private glue overrides only DMA staging macros; the original setup
+    arithmetic and register packing remain. Each buffer acquisition is one
+    shared `drmDMA` call; validate the reply and RAM-map bounds/alignment and
+    refuse duplicate/overlapping buffers. Check every packet write and retain
+    failed staging data. Reset and simple lock/flush/unlock use the shared
+    `drmCommandNone` indices from the **module** header (1/10/11/12), with
+    sticky failures and the matching Mesa core's GL error service. No raw
+    `ioctl` remains in the complete ViRGE module's undefined symbols.
+13. `s3v_context.c` replaces the two unbounded `GET_FIRST_DMA` expansions with
+    checked staging initialization and calls the original complete destructor
+    on either DMA or reset failure. `s3v_inithw.c` returns immediately on a
+    failed shared reset; the loader shim exposes the original destructor for
+    this unwind. The primitive probe also uses the checked staging transport
+    and links its actual namespaced core/error service.
+14. `s3v_span.c`: check flush/lock before the original templates compute
+    framebuffer addresses or access pixels/readback output. A failed begin
+    returns from the void callback. Cast the ARGB8888 alpha high-half shift
+    to unsigned (including the monochrome pack), preserving its bits without
+    signed-shift undefined behaviour.
+15. `s3v_texmem.c`: refuse an already-failed context before allocation/LRU
+    changes; check flush/lock before upload and unlock before clearing dirty
+    images. Cast all six packed second-texel shifts to unsigned. The original
+    texel conversions and allocation/LRU algorithm stay.
+    This is client error propagation, not verified texture/resource admission.
+16. `s3v_tex.c`: report `GL_OUT_OF_MEMORY` and return before using a failed
+    private texture-object allocation. Preserve the old binding state.
+17. Both original driver constructors check all four matching-core helper
+    creation results and the driver vertex store; ViRGE additionally checks
+    its texture heap. Publish the private context before helper creation and
+    use the original destructor to unwind the initialized subset, guarding
+    each helper destructor. Existing complete successful teardown is retained.
+18. Matching core `vbo_context.c`: check the first allocation before use;
+    release that provisional object and clear `swtnl_im` if arrayelt creation
+    fails. No replacement VBO implementation or stub is added. These checks
+    do not establish exhaustive nested-allocation OOM safety of Mesa 6.5.3.
+19. Both drawable factories check framebuffer/front/back/depth allocations
+    before dereferencing them, releasing the partially attached framebuffer
+    on failure. Trident's screen initializer also copies the existing `cpp`
+    field from its original DDX record; without that omitted assignment its
+    ordinary drawable factory asserts on every valid screen. No Trident
+    span callback or new renderer is supplied.
+20. Both drawable factories use the existing fallible software stencil and
+    accumulation attachment helpers directly, instead of the void wrapper
+    which discards allocation failures. Release the partial framebuffer on
+    either failure. Original attachment storage/rendering is unchanged.
+21. `s3v_xmesa.c`: handle a null current context before accessing its drawable.
+    Use the matching core's original null-context binding service. No new
+    context-binding implementation or public ABI is introduced.
+22. Matching core `vbo_context.c`: check the existing execution vertex buffer
+    after `vbo_exec_init` and run `_vbo_DestroyContext` on allocation failure.
+    This covers the third nested VBO allocation, which was previously ignored.
+23. Matching core `context.c`: after attributes have initialized successfully,
+    unwind either dispatch-table allocation failure through the original
+    `_mesa_free_context_data` and return failure. The upstream path freed
+    shared state and continued into dispatch initialization; complete cleanup
+    releases the attributes/tables and decrements shared ownership, preserving
+    an existing context's group. Earlier attribute-init failures remain a
+    separate audit item; no exhaustive core OOM claim is made.
+24. Matching core `context.c`: check all provisional shared hash tables before
+    use, and include the missing ATI shader table in the original partial
+    cleanup. No shared group is published if any constructor allocation fails.
+25. Matching core `texobj.c`: return NULL before initializing a failed texture
+    object allocation. This is the original factory for both shared default
+    objects and per-context proxies; its callers already test its return value.
+26. Matching core `texstate.c`: check texenv cache storage, clear deleted proxy
+    pointers after partial cleanup, and guard absent proxy/cache storage in
+    destruction. At the original failed-attribute boundary, `context.c` calls
+    the full context-data destructor, preserving an existing sharing group.
+27. Matching core `texstate.c`: release the actual five bindings of each
+    texture unit at context close, balancing `_mesa_init_texture` and the
+    original BindTexture references. The original code never released these
+    references. Shared default-texture counts must survive successful, proxy/
+    cache OOM and dispatch OOM creation/close roundtrips unchanged. Shared
+    resident ViRGE texture ownership remains a separate unresolved boundary.
+28. Matching core `vbo_exec_array.c`: bound `bind_array_obj`'s generic mirror
+    copy by that array's actual element count. The original loop writes 32
+    entries into the 16-element mirror on an ordinary `glDrawArrays`, corrupting
+    the following state. Preserve all 16 original attribute mappings and retain
+    nonrecovering sanitizer checks; no new renderer or API is introduced.
+29. Matching core attribute initialization: propagate evaluator-map, lighting
+    table and matrix-stack/vector/inverse allocation failure through checked
+    private initializer results (with matching build-copy declarations).
+    Check buffer-object factories before initialization, and required buffer,
+    program-string, query-table, default-array and viewport storage at the
+    original context boundary. Guard absent lighting lists, matrix stacks,
+    query tables and buffer objects during existing complete cleanup. The
+    whole-module oracle fails every actual `_mesa_create_context` allocation
+    in both shared and unshared construction. This does not cover nested
+    allocations after the core constructor, resident textures or arbitrary GL
+    calls. Original archive/exposed bytes and public SDK headers stay intact.
+30. Matching core `t_pipeline.c`: return the original stage-constructor
+    boolean result, destroy the failed stage and every completed predecessor,
+    and propagate failure through TNL and Trident context construction. Check
+    original normal/lighting/fog/texgen/texmat/point/vertex-program vector and
+    temporary storage. The vertex stage already checked its nested allocations.
+    Private extracted `t_pipeline.h` agrees with its fallible result. Complete
+    driver construction is allocation-swept with every original stage retained,
+    including Trident's second installation. Successful pipeline/rendering
+    behavior is preserved; no alternative renderer or public ABI is added.
+31. Matching core `imports.c`: accept NULL in `_mesa_align_free` before its
+    fallback address-header arithmetic. Partial TNL destruction calls it after
+    failed aligned-vector allocation; non-NULL allocation/free is unchanged.
+32. Matching core `ss_context.c`: check the original TNL clipspace vertex
+    buffer after `_tnl_init_vertices`; return failure to the driver's subset
+    cleanup if it is absent. The original software-setup constructor otherwise
+    accepted a NULL buffer. No successful allocation or renderer is changed.
+33. `s3v_context.c`: check the matching core's error after original default
+    texture-function initialization. Its void bind callback already reports
+    driver-private OOM; unwind through the original destructor before DMA
+    rather than publishing an incompletely initialized context.
+34. `s3v_texmem.c`: call private all-level extent preflight before original
+    heap allocation/LRU work and after the selected block is known, before
+    flush-lock or texel writes. Validate the declared framebuffer/heap/block,
+    positive total size, level bounds, each selected image and rounded
+    destination. Keep all six original packed converters. Refuse colour-index
+    upload (its original destination is an absolute pointer) and odd texel
+    counts (the original loop truncates the tail). No replacement converter,
+    heap, shared residency, renderer or kernel resource policy is introduced.
+    Failures retain dirty images and destination metadata with the existing
+    sticky transport/GL error. The private helper is compiled on host and i386.
+35. `s3v_span.c`: the existing template lock macro calls a private extent
+    guard before original pointer arithmetic and CPU entry. Use the original
+    front/back/depth row formulas, check declared mapping/alignment, drawable
+    containment and every absolute clip rectangle. Preserve all callbacks and
+    pixel formats. Invalid metadata cannot write pixels/readback buffers or
+    acquire the CPU lock. This trusts loader-owned clip arrays and matching
+    core GL arguments; it does not claim arbitrary pointer ownership or D5.
+
+The private `s3v_records.c` glue converts the **original** incompatible SAREA
+records field by field, including every clip rectangle and the texture-list
+sentinel, with zero padding. Module-only `dirty` and `vertex_prim` are explicit
+caller inputs; no shared-memory alias, ownership policy, verifier or wire ABI
+is invented. Source mismatch detection remains in the oracle. The converter
+is not bound to a production module.
+
+`nm` checks every strong definition before each archive is packed and across
+both complete modules. `objcopy` isolates all driver/core/utility/platform
+definitions and references per family. Clang's coalescible common ASan
+registration flag is instrumentation, not a duplicated driver symbol. No
+included `.c` file is also compiled separately.
+
+Source recovery and host linkage do not qualify runtime admission. The
+primitive executable still uses section removal; separate complete-module
+executables retain every section and resolve all historical private symbols,
+without host libGL/libdrm. Target/WGL packaging, old xddx/DRM services,
+safe submission, full verifiers and real-board evidence remain open. The
+host context test now aborts on **any** raw ioctl. It tests reset refusal
+through the actual shared callback and requires full constructor rollback;
+successful resets only reach the RAM-only model callback. This does not
+authorize a runtime reset or establish idle-proved release/quarantine.

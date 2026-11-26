@@ -41,9 +41,19 @@
  *    init_ggtt), the balloon leaves the lease and a colour guard page on
  *    each side free, the gate admits only the leased values there, and a
  *    clear of the lease writes those values back.
- *  - i915_ggtt_enable_hw and intel_setup_mchbar are not called: PCI
- *    configuration writes are refused except the two gen3 writes the lead
- *    admitted (glue.c); the firmware's enabled GTT stays.
+ *  - i915_ggtt_enable_hw and intel_setup_mchbar are not called on the
+ *    window lease: PCI configuration writes are refused except the two gen3
+ *    writes the lead admitted (glue.c); the firmware's enabled GTT stays.
+ *    Round 11, with the display lent: i915_ggtt_enable_hw runs where
+ *    upstream runs it (i915_driver_hw_probe 638; intel-gtt.c
+ *    intel_gmch_enable_gtt: PGETBL_CTL rewritten with the value read at the
+ *    probe, on gen2 I830_GMCH_ENABLED in the bridge's I830_GMCH_CTRL, which
+ *    the gate admits and does not write when it is already set), as it does
+ *    at the return from the firmware (display.c). intel_setup_mchbar stays
+ *    uncalled: when the firmware left MCHBAR disabled upstream allocates
+ *    bus space for it and writes the bridge's configuration (i915_driver.c
+ *    177-214); here the mirror then reads as the firmware left it and
+ *    i9xx_hrawclk's default applies (display/intel_cdclk.c).
  *  - Interrupts are polled: GEN2_IER is never written (glue.c refuses it);
  *    irq_mask starts all-masked as gen2_irq_reset leaves IMR; the
  *    breadcrumbs' user-interrupt unmask is harmless with IER clear, and IMR
@@ -87,6 +97,7 @@
 #include "i915_drm_client.h"
 #include "i915_gem.h"
 #include "i915_irq.h"
+#include "intel_pm.h"
 #include "intel_pci_config.h"
 #include "gt/intel_gt_regs.h"
 #include "gt/gen2_engine_cs.h"
@@ -107,9 +118,22 @@ irqreturn_t ciuki_i915_irq_handler(int irq, void *arg)
     struct intel_engine_cs *engine;
     enum intel_engine_id id;
     bool armed = false;
-    (void)irq; (void)arg;
-    if (!p || !p->i915 || !p->gt_init || p->abandoned) return IRQ_NONE;
+    (void)arg;
+    if (!p || !p->i915 || p->abandoned) return IRQ_NONE;
+    /* Round 11: while the firmware has the display the polled service
+     * reads no register (upstream's handlers return at once then too:
+     * intel_irqs_enabled is false after intel_runtime_pm_disable_interrupts,
+     * i915_irq.c 4053, 4156). */
+    if (p->firmware_turn) return IRQ_NONE;
     p->stats.irq_polls++;
+    /* Round 11 (display.c header 2): the handler intel_irq_install
+     * registered (i8xx_irq_handler/i915_irq_handler: IIR, PIPESTAT vblank
+     * and underrun, hotplug, errors), then the breadcrumbs as before. */
+    if (p->upstream_irq) {
+        p->stats.irq_upstream++;
+        if (p->upstream_irq(irq, p->upstream_irq_arg) == IRQ_HANDLED) armed = true;
+    }
+    if (!p->gt_init) return armed ? IRQ_HANDLED : IRQ_NONE;
     for_each_engine(engine, to_gt(p->i915), id)
         if (engine->breadcrumbs && READ_ONCE(engine->breadcrumbs->irq_armed)) {
             intel_engine_signal_breadcrumbs(engine);
@@ -298,6 +322,49 @@ static void module_exit_all(void)
 {
     while (modules_up) module_funcs[--modules_up].exit();
 }
+/* i915_gem_init's GT half (i915_gem.c 1161-1175) and the engine's
+ * registration, as rounds 2-10 ran it. */
+static int gt_bringup(struct i915_port *p)
+{
+    struct drm_i915_private *i915 = p->i915;
+    struct intel_gt *gt = to_gt(i915);
+    int err;
+    /* Gen3 (decision 5): no request without a chipset flush page
+     * (intel-gtt.c i9xx_setup_flush found or was given one: p->ifp_page). */
+    if (GRAPHICS_VER(i915) == 3 && !p->ifp_page) {
+        ciuki_i915_log("[i915] gen3 without a chipset flush page: GEM only, no engine\n");
+        return 0;
+    }
+    if (ciuki_i915_has_display(p)) {
+        /* i915_gem_init 1161: the display's and the GT's clock gating
+         * (intel_pm.c i830/i85x/gen3_init_clock_gating). */
+        intel_init_clock_gating(i915);
+    } else {
+        i915->irq_mask = ~0u;                 /* gen2_irq_reset/i9xx_irq_reset leave IMR all masked */
+    }
+    err = intel_gt_init(gt);
+    if (err) return err;
+    p->gt_init = true;
+    if (!ciuki_i915_has_display(p)) {
+        /* intel_irq_install: the polled handler (the owner's line is 0);
+         * with the display, intel_irq_install itself ran above. */
+        err = request_irq(0, ciuki_i915_irq_handler, IRQF_SHARED, DRIVER_NAME, i915);
+        if (err) return err;
+        p->irq = true;
+    }
+    /* i915_driver_register -> i915_gem_driver_register (i915_gem.c): the
+     * uAPI engine list and legacy ring map EXECBUFFER2 selects from. */
+    intel_engines_driver_register(i915);
+    struct intel_engine_cs *engine = gt->engine[RCS0];
+    if (!engine) return -ENODEV;
+    p->stats.engine = true;
+    p->stats.i830_cs_workaround = engine->emit_bb_start == i830_emit_bb_start;
+    p->stats.ring_bytes = engine->legacy.ring ? engine->legacy.ring->size : 0;
+    /* Round 10: where create_ring_vma and intel_gt_init_scratch put them. */
+    p->stats.ring_stolen = engine->legacy.ring && i915_gem_object_is_stolen(engine->legacy.ring->vma->obj);
+    p->stats.scratch_stolen = gt->scratch && i915_gem_object_is_stolen(gt->scratch->obj);
+    return ciuki_i915_verifier_install(engine);
+}
 static int probe(struct i915_port *p)
 {
     int err = 0;
@@ -317,14 +384,46 @@ static int probe(struct i915_port *p)
     memcpy(mkwrite_device_info(i915), info, sizeof(*info));
     memcpy(RUNTIME_INFO(i915), &INTEL_INFO(i915)->__runtime, sizeof(*RUNTIME_INFO(i915)));
     RUNTIME_INFO(i915)->device_id = p->cfg.pci_device;
+    /* i915_driver_probe 883-885: "Disable nuclear pageflip by default on
+     * pre-ILK". */
+    if (!i915->params.nuclear_pageflip && DISPLAY_VER(i915) < 5)
+        i915->drm.driver_features &= ~DRIVER_ATOMIC;
+    if (!ciuki_i915_has_display(p)) {
+        /* Round 11: the owner keeps the display: a device without display
+         * as upstream defines one (HAS_DISPLAY: no pipe), with what
+         * intel_device_info_runtime_init does for it (intel_device_info.c
+         * 432-444); that function itself is not called here, it reads the
+         * display's raw clock through registers the window lease does not
+         * hold. The mode configuration's lists exist and stay empty
+         * (intel_has_pending_fb_unpin walks the CRTCs from the fence code,
+         * gt/intel_ggtt_fencing.c 354). */
+        struct intel_runtime_info *runtime = RUNTIME_INFO(i915);
+        runtime->pipe_mask = 0;
+        i915->drm.driver_features &= ~(DRIVER_MODESET | DRIVER_ATOMIC);
+        memset(&mkwrite_device_info(i915)->display, 0, sizeof(INTEL_INFO(i915)->display));
+        runtime->cpu_transcoder_mask = 0;
+        memset(runtime->num_sprites, 0, sizeof(runtime->num_sprites));
+        memset(runtime->num_scalers, 0, sizeof(runtime->num_scalers));
+        runtime->fbc_mask = 0;
+        runtime->has_hdcp = false;
+        runtime->has_dmc = false;
+        runtime->has_dsc = false;
+        err = drmm_mode_config_init(&i915->drm);
+        if (err) return err;
+    }
     /* i915_driver_early_probe */
     intel_device_info_subplatform_init(i915);
     /* i915_driver_probe: disable_rpm_wakeref_asserts for the probe; the
      * leased device stays powered for the port's life, so they stay off. */
+    intel_pm_setup(i915);                     /* round 11: early probe 382 (the wakeref count starts at 0) */
     disable_rpm_wakeref_asserts(&i915->runtime_pm);
+    /* Round 11: early probe 340 (the unclaimed-register check's record,
+     * which the mode-setting code arms after a modeset). */
+    intel_uncore_mmio_debug_init_early(i915);
     spin_lock_init(&i915->irq_lock);
     spin_lock_init(&i915->gpu_error.lock);
     mutex_init(&i915->sb_lock);
+    ciuki_i915_display_early(p);              /* round 11: the display's locks (345-354) */
     /* Round 8: i915_driver_early_probe (i915_driver.c 359): the runtime-PM
      * record, whose userfault wakeref the GTT fault handler extends
      * (i915_gem_mman.c 416-418). */
@@ -339,6 +438,11 @@ static int probe(struct i915_port *p)
     i915_drm_clients_init(&i915->clients, i915);
     i915_gem_init_early(i915);
     p->probed_early = true;
+    /* Round 11: i915_driver_early_probe 383-397, software state only (the
+     * power-domain records intel_display_power_get counts in, the interrupt
+     * and hotplug records, the display and clock-gating function tables). */
+    err = ciuki_i915_display_early_late(p);
+    if (err) return err;
     /* intel_gt_probe_all (one tile) */
     struct intel_gt *gt = to_gt(i915);
     gt->name = "Primary GT";
@@ -353,6 +457,9 @@ static int probe(struct i915_port *p)
     if (err) return err;
     err = drmm_add_action_or_reset(&i915->drm, intel_uncore_fini_mmio, gt->uncore);
     if (err) return err;
+    /* Round 11: i915_driver_mmio_probe 462 (the raw clock of the display;
+     * a device without display was set up above). */
+    if (ciuki_i915_has_display(p)) intel_device_info_runtime_init(i915);
     err = intel_gt_init_mmio(gt);
     if (err) return err;
     p->probed_mmio = true;
@@ -376,13 +483,37 @@ static int probe(struct i915_port *p)
     err = intel_memory_regions_hw_probe(i915);
     if (err) return err;
     p->regions = true;
+    /* Round 11 (i915_driver_hw_probe 638-642), with the display lent. */
+    if (ciuki_i915_has_display(p)) {
+        err = i915_ggtt_enable_hw(i915);
+        if (err) {
+            drm_err(&i915->drm, "failed to enable GGTT\n");
+            return err;
+        }
+    }
     p->stats.stolen_usable_pages = drm_mm_initialized(&i915->mm.stolen) ? (u32)(i915->stolen_usable_size >> PAGE_SHIFT) : 0;
     /* Round 9 (P4): intel_modeset_init_nogem's initial plane takeover runs
      * before i915_gem_init (i915_driver.c i915_driver_probe), so the
      * firmware scanout is reserved in stolen before the rings and the
      * scratch take stolen pages (present.c); round 10: pinned at its fixed
      * GGTT address, before the balloon (init_ggtt's intel_vgt_balloon). */
-    ciuki_i915_takeover(p);
+    p->saved_imr = GRAPHICS_VER(i915) == 2 ? intel_uncore_read16(gt->uncore, GEN2_IMR)
+                                           : intel_uncore_read(gt->uncore, GEN2_IMR);
+    if (ciuki_i915_has_display(p)) {
+        /* Round 11 (i915_driver_probe 916-926): intel_modeset_init_noirq,
+         * intel_irq_install, intel_modeset_init_nogem, whose
+         * intel_crtc_initial_plane_config is upstream's own takeover of
+         * the firmware plane (display/intel_plane_initial.c), in place of
+         * the round 9-10 stand-in built from cfg.scan_*. */
+        err = ciuki_i915_display_noirq(p);
+        if (err) return err;
+        err = ciuki_i915_display_irq(p);
+        if (err) return err;
+        err = ciuki_i915_display_nogem(p);
+        if (err) return err;
+    } else {
+        ciuki_i915_takeover(p);
+    }
     err = balloon(p, ggtt);
     if (err) return err;
     p->stats.platform = intel_platform_name(INTEL_INFO(i915)->platform);
@@ -394,34 +525,12 @@ static int probe(struct i915_port *p)
     err = i915_init_ggtt(i915);
     if (err) return err;
     p->gem_init = true;
-    /* Gen3 (decision 5): no request without a chipset flush page
-     * (intel-gtt.c i9xx_setup_flush found or was given one: p->ifp_page). */
-    if (GRAPHICS_VER(i915) == 3 && !p->ifp_page) {
-        ciuki_i915_log("[i915] gen3 without a chipset flush page: GEM only, no engine\n");
-        return 0;
-    }
-    i915->irq_mask = ~0u;                     /* gen2_irq_reset/i9xx_irq_reset leave IMR all masked */
-    p->saved_imr = GRAPHICS_VER(i915) == 2 ? intel_uncore_read16(gt->uncore, GEN2_IMR)
-                                           : intel_uncore_read(gt->uncore, GEN2_IMR);
-    err = intel_gt_init(gt);
+    err = gt_bringup(p);
     if (err) return err;
-    p->gt_init = true;
-    /* intel_irq_install: the polled handler (the owner's line is 0). */
-    err = request_irq(0, ciuki_i915_irq_handler, IRQF_SHARED, DRIVER_NAME, i915);
-    if (err) return err;
-    p->irq = true;
-    /* i915_driver_register -> i915_gem_driver_register (i915_gem.c): the
-     * uAPI engine list and legacy ring map EXECBUFFER2 selects from. */
-    intel_engines_driver_register(i915);
-    struct intel_engine_cs *engine = gt->engine[RCS0];
-    if (!engine) return -ENODEV;
-    p->stats.engine = true;
-    p->stats.i830_cs_workaround = engine->emit_bb_start == i830_emit_bb_start;
-    p->stats.ring_bytes = engine->legacy.ring ? engine->legacy.ring->size : 0;
-    /* Round 10: where create_ring_vma and intel_gt_init_scratch put them. */
-    p->stats.ring_stolen = engine->legacy.ring && i915_gem_object_is_stolen(engine->legacy.ring->vma->obj);
-    p->stats.scratch_stolen = gt->scratch && i915_gem_object_is_stolen(gt->scratch->obj);
-    return ciuki_i915_verifier_install(engine);
+    /* Round 11 (i915_driver_probe 932): intel_modeset_init, the initial
+     * commit of the inherited state and hotplug. */
+    if (ciuki_i915_has_display(p)) err = ciuki_i915_display_init(p);
+    return err;
 }
 
 /* ---- teardown ------------------------------------------------------------- */
@@ -433,9 +542,18 @@ static void teardown(struct i915_port *p)
     struct intel_gt *gt = to_gt(i915);
     if (p->irq) { free_irq(0, i915); p->irq = false; }
     ciuki_i915_takeover_release(p);           /* round 9: before the GEM and region teardown */
+    /* Round 11: i915_driver_remove 985-997 with the display:
+     * intel_modeset_driver_remove, intel_irq_uninstall,
+     * intel_modeset_driver_remove_noirq, i915_gem_driver_remove,
+     * intel_modeset_driver_remove_nogem; then the release. */
+    ciuki_i915_display_remove(p);
+    ciuki_i915_display_remove_noirq(p);
     if (p->gt_init) {
         ciuki_i915_verifier_fini(gt->engine[RCS0]);
         i915_gem_driver_remove(i915);        /* intel_gt_driver_remove: wedge on fini, suspend, rings stopped */
+    }
+    ciuki_i915_display_remove_nogem(p);
+    if (p->gt_init) {
         i915_gem_driver_release(i915);       /* intel_gt_driver_release */
         p->gt_init = false;
     }
@@ -448,7 +566,23 @@ static void teardown(struct i915_port *p)
         else if (p->stats.engine) intel_uncore_write(gt->uncore, GEN2_IMR, p->saved_imr);
         if (intel_uncore_read(gt->uncore, HWS_PGA) != p->cfg.hws_pga) ciuki_i915_fault("hws_restore");
     }
-    if (p->regions) { intel_memory_regions_driver_release(i915); p->regions = false; }
+    if (p->regions) {
+        /* Round 11: a probe that failed in i915_gem_init reaches here
+         * without i915_gem_driver_release, whose
+         * i915_gem_drain_freed_objects (i915_gem.c 1238) frees the objects
+         * the display's removal put (the firmware plane's stolen object:
+         * its release takes its region's lock). Upstream unwinds that
+         * failure in the same order (i915_driver_probe 922-924 ->
+         * out_cleanup_modeset2 944-948 -> out_cleanup_hw 954-958: the
+         * regions released, then the drain); on Linux the deferred free
+         * has run on its worker by then (i915_gem_free_object queues it on
+         * i915->wq), here queued work runs at wait steps only, so the
+         * objects are freed before their regions go. Nothing is pending
+         * after a complete GEM release. */
+        i915_gem_drain_freed_objects(i915);
+        intel_memory_regions_driver_release(i915);
+        p->regions = false;
+    }
     if (p->ggtt_init) {
         i915_ggtt_driver_release(i915);      /* ggtt_cleanup_hw -> window_cleanup */
         i915_gem_drain_freed_objects(i915);
@@ -475,6 +609,7 @@ static void teardown(struct i915_port *p)
         destroy_workqueue(i915->wq);
         i915->wq = NULL;
     }
+    ciuki_i915_display_late_release(p);       /* round 11: intel_irq_fini, intel_power_domains_cleanup */
     if (p->probed_early) {
         /* i915_driver_late_release */
         i915_gem_cleanup_early(i915);
@@ -541,9 +676,12 @@ int ciuki_i915_probe(struct i915_port *p, struct device *parent)
     if (!p->saved_pte) return -ENOMEM;
     for (u32 i = 0; i < p->cfg.gtt_count; i++) {
         p->saved_pte[i] = p->io.pte_read(p->io.ctx, p->cfg.gtt_first + i);
-        if (p->saved_pte[i] & 1u) return -EBUSY;
+        /* Round 11: with the display the whole table is lent with the
+         * firmware's entries (its 1:1 stolen map), which go back at the
+         * hand-back like every other entry. */
+        if ((p->saved_pte[i] & 1u) && !ciuki_i915_has_display(p)) return -EBUSY;
     }
-    int lerr = lease_record(p);
+    int lerr = ciuki_i915_has_display(p) ? 0 : lease_record(p);
     if (lerr) return lerr;
     setup_pci(p, parent);
     p->devres = true;

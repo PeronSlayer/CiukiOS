@@ -3141,3 +3141,125 @@ by KM10.1's mapping: "continue as before" applies only to the reversible
 steps, and `CONFIG_REMOVE` to the point of no return.
 
 The owner's decisions of 15:10 are recorded in section 7.2.
+
+## 11. Amendment: `CIRRUS.CKM` is the X.Org Cirrus DDX (fx-xddxinteg round 4, 2026-11-25)
+
+The lead's round-4 directive applies KM1 ("the 2D driver, DDX port, 3D owner
+... one module per family") and KM17 (DDX ports grow their module, not the
+image) to the family K1 moved first. Round 1 of fx-xddxinteg had replaced the
+native `cirrus/engine.c` with the xf86-video-cirrus 1.5.3 DDX on the shared
+xddx server (`docs/design/cirrus-ddx-port.md`). `CIRRUS.CKM` is therefore that
+DDX. No decision of sections 4-10 changes; the points below are what the
+DDX inside the module needed. Validation: `docs/validation/fx-xddxinteg.md`,
+"Round 4".
+
+- **Build (KM14).** A module record may name DDX port `recipes`
+  (`scripts/build_kernel.py` `MODULES`, `MODULE_RECIPES`,
+  `module_port_object`). Each recipe is compiled exactly as the kernel loop
+  compiles a built-in family's port: the kernel `CFLAGS`, the recipe's flags
+  at the 4 KiB frame limit, its includes, and the xddx combine that keeps
+  only `<family>_port_*` global. The combined object joins the module's
+  `ld -r` link, whose objcopy then localizes every global but `ckm_module`
+  (KM2). The kernel's DDX recipe loop skips a module recipe, so the port, its
+  private xddx server and soft-float runtime leave `VMM.ELF`. `CIRRUS.CKM` =
+  `cirrus/driver.c` + `cirrus/ddx.c` + `cirrus/module.c` + `cirrus_ddxport.o`.
+  Every KM2/KM14 check applies unchanged and passes: the section whitelist,
+  `R_386_32`/`PC32` only, every import exported and versioned, the FPU/SIMD
+  audit, the descriptor and the band guard.
+- **A display PCI record's own framebuffer BAR (KM3, KM7, KM8, KM9).** The
+  DDX provider answers `framebuffer_bar_for`: upstream `lg_driver.c` 492-499
+  decodes the frame of the Laguna GD5462, GD5464 and GD5464BD in BAR 1 and of
+  the GD5465 in BAR 0, and the Alpine chips use BAR 0. A stub has no code, so
+  KM8's `owns()` before the load needs it as data. `struct ckm_meta_device`
+  and `struct kmod_manifest_device` name the first of their reserved bytes
+  `framebuffer_bar`: `CKM_FB_BAR_PROVIDER` (0) keeps the provider's BAR, and
+  `CKM_FB_BAR(n)` (n + 1) names BAR n. `CKM_PCI_ID_BAR` declares it. Record
+  sizes, offsets and the manifest version are unchanged, and a zero byte
+  means what the reserved byte meant before. The build accepts it on display
+  PCI records only, at most `CKM_FB_BAR(5)`. The registry's stub resolves
+  each match's BAR from its record (`stub_bars`, first matching record as
+  `match()`). The display class `verify` (KM9 step 15.1, the first module
+  code of a load) compares the loaded driver's `framebuffer_bar_for` (or
+  `framebuffer_bar`) for the bound function with that record, so nomination
+  before the load and selection after it read the same BAR. A disagreement
+  refuses the load with `meta field=framebuffer_bar`. This is the Linux
+  `pci_device_id.driver_data` role (KM3) for this one display field.
+- **Exports (KM4).** The module imports 53 symbols: 17 the native provider
+  did not import, and none of its 3 `crit_*`. The new `CKM_EXPORT` markers are
+  `pci_count`, `pci_get` (`registry.h`), `udelay` (`sync.h`),
+  `kpreempt_point` (`task.h`, through `hw_delay.h`), `vmm_reserve_mmio`,
+  `vmm_replace_mmio`, `vmm_replace_framebuffer`, `vmm_revoke_mmio`,
+  `vmm_cache_alias_ok`, the new `vmm_release_mmio` (`mm.h`),
+  `dos_video_hardware_mode` and `dos_video_firmware_mode`
+  (`dos_video_modes.h`, defined by `core/display.c`). `memcmp`, `memmove`,
+  `strlen` and `__divdi3` were already in the libc set. `g_boot` is mutable
+  data and joins the reviewed list (`kmod_exports.py` `REVIEWED_DATA`): the
+  glue reads the kernel image range, the E820 map and the VRAM size, as the
+  built-in registry's `owns()` does, and never writes it. No kernel accessor
+  exists for these fields.
+- **Unload returns the MMIO windows (KM10.5).** The DDX provider reserves
+  three kernel MMIO windows once per load (frame buffer, registers, VGA
+  window) and reuses them across starts. `vmm_reserve_mmio` was a bump
+  allocator, so every reload of the module would have consumed about 4.1 MiB
+  of the 120 MiB MMIO region. `vmm_release_mmio(window, capacity)` revokes
+  the window's pages and gives it back: the window at the top returns to the
+  bump pointer, others go to a 32-entry table that a later reservation of the
+  same span reuses (a full table keeps the window reserved, the behaviour
+  before). Invalid and repeated releases are ignored. `CIRRUS.CKM`'s `exit`
+  (`cirrus_module_exit`, no `init`, which KM3 allows) releases its windows
+  when no alias is live; the provider's settled stop has already revoked the
+  aliases and released the claims and the pool. A stop that did not settle
+  keeps the binding `QUARANTINED` (KM10.4), so `exit` never runs with a live
+  alias.
+- **Hand-back (KM10.6) and the provider contract (KM10.4 step 3).** The
+  ladder sets desktop modes only through the video BIOS (`display.c`
+  `apply`); the DDX's mode provider serves DOS full screens, which the query
+  refuses as `busy_fullscreen`. The DDX `stop` ends with upstream LeaveVT,
+  which restores the saved firmware state, then revokes its aliases and
+  releases its claims. It returns 0, `-EIO` or `-ETIMEDOUT` and never a
+  transient code (`tests/host/cirrus_driver_test.c` `hang`). The DDX has no
+  `display_reset`, like the native provider, so an unsafe stop ends the
+  hand-back `BLOCKED` as KM10.6 step 4 states.
+- **Sizes (KM17).** `CIRRUS.CKM` on this source state: 324,800 bytes, RO run
+  252,056 bytes (62 pages), RW run 7,808 bytes (2 pages), 53 imports, 6,103
+  relocations, band guard 62 of 1,024 pages. The native module was 3 + 1
+  pages. The 1998 desktop twin's resident module memory becomes 262,144
+  bytes instead of 16,384; the DDX's 2 MiB NORMAL pool is reserved at start
+  and returned at stop, as when it was built in. The kernel image loses the
+  Cirrus port, its private xddx server and soft-float copy.
+
+## 12. Amendment: the boot record accessor and the shared X server objects (fx-xddxinteg round 5, 2026-11-25)
+
+The lead accepted section 11's contract additions (the per-device
+framebuffer BAR, `vmm_release_mmio`) and ruled on `g_boot`: KM4 prefers a
+read-only accessor to a mutable data export.
+
+- **`bootinfo_get` (KM4).** `kernel.h` declares
+  `CKM_EXPORT const struct ciuki_boot_info *bootinfo_get(void);`, defined in
+  `core/main.c` beside `g_boot`. `g_boot` loses its `CKM_EXPORT` marker and
+  leaves `kmod_exports.py` `REVIEWED_DATA`, which is back to the four names
+  of the first list. `cirrus/driver.c` reads the kernel image range, the
+  E820 map and the VRAM size through the accessor. `CIRRUS.CKM` still has 53
+  imports: `bootinfo_get` replaces `g_boot`.
+- **The DDX port links the shared server objects (KM1, "Shared layers").**
+  The kernel now links one X server for its native DDX ports
+  ([xddx.md](xddx.md), "One X server for every native port"). A module does
+  not import it: the contract has no module-to-module imports, the server's
+  names are not kernel exports (they are declared in the pristine X headers,
+  which cannot carry `CKM_EXPORT`, and the soft-float names must stay
+  private), and KM1 links a shared layer privately into each module that
+  uses it. `module_port_object` links the same server objects the kernel
+  uses (compiled once per output directory) with the Cirrus port through
+  `xddx/build.py` `link_ports`: only `cirrus_port_*` stays global, the
+  sections no export reaches are dropped (`-r --gc-sections` rooted at the
+  exports), and the rest is merged into `.text`, `.rodata`, `.data` and
+  `.bss`, far inside `KMOD_ELF_SECTIONS_MAX` (256).
+- **Sizes (KM17), this source state.** `CIRRUS.CKM` 244,508 bytes (was
+  324,800); RO run 183,364 bytes, 45 pages (was 62); RW run 7,513 bytes,
+  2 pages; 53 imports; 4,913 relocations (was 6,103); band guard 45 of
+  1,024 pages.
+- **Importing the kernel's server instead** would save the private copy in
+  every display module once more families become modules. It needs a KM4
+  extension: an exported X server ABI versioned over the pristine headers'
+  type graph, and the soft-float runtime visible to modules. It is a
+  decision for the lead, not part of this contract.

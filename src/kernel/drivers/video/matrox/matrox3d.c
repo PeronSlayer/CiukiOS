@@ -427,7 +427,9 @@ static int restore_state(struct matrox3d_device *d)
     for (unsigned i=0;i<sizeof(set)/sizeof(set[0]);i++) { int e=emit(d,set[i].reg,set[i].value); if (e) return e; }
     int e=flush(d); if (e) return e;
     d->engine->io.write32(d->engine->io.ctx,M_OPMODE,4);
-    return sync(d);
+    e=sync(d);
+    if(!e && d->engine->ddx_restore)e=d->engine->ddx_restore(d->engine);
+    return e;
 }
 
 /* ---- CPU transfers ------------------------------------------------------- */

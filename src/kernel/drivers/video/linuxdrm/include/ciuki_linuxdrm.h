@@ -1106,7 +1106,9 @@ void ldrm_udelay(unsigned long us);
 #define TASK_WAKEKILL 0x0100
 #define TASK_NORMAL (TASK_INTERRUPTIBLE | TASK_UNINTERRUPTIBLE)
 #define TASK_IDLE 0x0402
-struct pid { refcount_t count; int nr; };
+/* fx-i915 round 11 (listed for fx-gpuplat): next_ciuki links the live pid
+ * objects, one per pid number while referenced (port.c ldrm_set_pid). */
+struct pid { refcount_t count; int nr; struct pid *next_ciuki; };
 struct cred;
 struct mm_struct;
 struct task_struct { int state; int pid, tgid; char comm[TASK_COMM_LEN]; struct pid *thread_pid; struct mm_struct *mm;
@@ -1238,7 +1240,18 @@ int ldrm_del_timer(struct timer_list *);
 #define timer_pending(t) ((t)->pending)
 struct work_struct;
 typedef void (*work_func_t)(struct work_struct *work);
-struct work_struct { struct list_head entry; work_func_t func; int pending; };
+/* fx-i915 round 11 (listed for fx-gpuplat): wq_ciuki is the queue the item
+ * was queued on (flush_workqueue flushes that queue's items only).
+ * after_locks_ciuki (ldrm_work_after_locks): the item takes sleeping locks a
+ * waiter may hold while it waits (a hotplug or output-poll work that takes
+ * the mode-setting and fbdev mutexes after probing): at a wait step of a
+ * thread that holds a mutex it stays queued, and runs at the next wait step
+ * without one or at the operation's end, where Linux's worker thread would
+ * have got the lock. Items a waiter waits for under its mutex (amendment
+ * 13) are not marked and run as before. */
+struct work_struct { struct list_head entry; work_func_t func; int pending; struct workqueue_struct *wq_ciuki;
+                     int after_locks_ciuki; };
+static inline void ldrm_work_after_locks(struct work_struct *w) { w->after_locks_ciuki = 1; }
 struct delayed_work { struct work_struct work; struct timer_list timer; struct workqueue_struct *wq; };
 struct workqueue_struct { const char *name; };
 struct rcu_work { struct work_struct work; struct rcu_head rcu; struct workqueue_struct *wq; };
@@ -1430,7 +1443,9 @@ typedef struct poll_table_struct { int unused; } poll_table;
 #define nonseekable_open(i, f) 0
 #define noop_llseek NULL
 #define no_llseek NULL
-struct seq_file { int unused; };
+/* fx-i915 round 11 (listed for fx-gpuplat): `private` as include/linux/
+ * seq_file.h 27 (a unit's debugfs show function reads it; never called). */
+struct seq_file { int unused; void *private; };
 #define seq_printf(m, fmt, ...) do { (void)(m); } while (0)
 #define seq_puts(m, s) do { (void)(m); (void)(s); } while (0)
 #define seq_putc(m, c) do { (void)(m); } while (0)
@@ -1455,7 +1470,11 @@ struct device { const char *init_name; void *driver_data; struct device *parent;
                 struct device_driver *driver;
                 /* round 5: mm/dmapool.c's pools of the device (device_initialize
                  * initialises the list, drivers/base/core.c:3152) */
-                struct list_head dma_pools; };
+                struct list_head dma_pools;
+                /* fx-i915 round 11 (listed for fx-gpuplat): include/linux/pm.h
+                 * dev_pm_info.is_suspended, which i915's display power code
+                 * reads (no system suspend: always false) */
+                struct { bool is_suspended; } power; };
 /* drivers/base/core.c reference counting: device_initialize takes the
  * first reference; the last put_device calls release. */
 void ldrm_device_initialize(struct device *);

@@ -4,6 +4,7 @@ import runpy
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
 XDDX = runpy.run_path(str(HERE.parent / 'xddx/build.py'))
+EXPORTS = 'savage_ddx_*'
 ALLOWED_UNDEFINED = XDDX['ALLOWED_UNDEFINED']
 def sources():
     return XDDX['sources']([HERE / 'ddx.c'], [HERE.parent / 'xddx/services.c'])
@@ -12,4 +13,4 @@ def includes(freestanding=True):
 def flags(frame_limit):
     return XDDX['flags'](frame_limit)
 def combine(run, objects, output):
-    return XDDX['combine'](run, objects, output, 'savage_ddx_*')
+    return XDDX['combine'](run, objects, output, EXPORTS)

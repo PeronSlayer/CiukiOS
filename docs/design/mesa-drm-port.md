@@ -1459,6 +1459,14 @@ start/end), 247-387 (freelist), 897-934 (`mga_do_init_dma`'s primary setup), `mg
   original freelist against a late engine with intact texels, PRESENT releasing first, the original wrap around the
   ring, a stuck engine's release kept pinned); `mesa_mga_test.c` (real Mesa G200/G400 through the asynchronous host).
   No QEMU model: a real G200/G400 board.
+- Amendment (fx-xddxinteg round 3, 2026-11-25): the 2D owner is the xf86-video-mga 2.0.1 DDX (fx-ddxmga,
+  `docs/design/mga-ddx-port.md` "The DDX beside the Mesa client's retained DMA"). The release's "2D state restored"
+  is `restore_state` followed by the DDX's return (`ddx_restore`: `MGAStormSync`, `MGAStormEngineInit`), in the order
+  of upstream's `MGAGetQuiescence` (DMA idle, then the 2D state). No DDX return happens while the ring is retained or
+  parked, and none after a failed idle proof. The DDX's hardware cursor operations, which fbdev passes through the
+  parked claim, no longer synchronise the drawing engine, as upstream's cursor callbacks don't. Evidence:
+  `mesa_mga_owner_test.c` (the DDX returns counted and checked at each release), `mga_ddx_platform_test.c` (the
+  cursor with the primary DMA running).
 
 #### L.12.3 R5-2: the Radeon GART heap (implemented)
 

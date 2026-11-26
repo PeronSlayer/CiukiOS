@@ -80,6 +80,9 @@ struct stub {
 static struct stub stubs[DISPLAY_STUB_MAX];
 static unsigned stub_count, table_count, stub_match_used;
 static struct display_match stub_matches[DISPLAY_STUB_MATCH_MAX];
+/* fx-xddxinteg round 4: the framebuffer BAR of each stub match, resolved
+ * from the manifest record (its own CKM_FB_BAR, else the provider's). */
+static uint8_t stub_bars[DISPLAY_STUB_MATCH_MAX];
 static const struct display_driver *drivers[DISPLAY_TABLE_MAX];
 static const struct kmod_manifest_header *table_for;
 static bool table_built;
@@ -99,6 +102,7 @@ static bool make_stub(const struct kmod_manifest *m, unsigned pidx)
         const struct kmod_manifest_device *dv=&m->devices[i];
         if (dv->provider!=pidx || dv->kind!=CKM_META_PCI) continue;
         if (stub_match_used==DISPLAY_STUB_MATCH_MAX) { stub_match_used=first; return false; }
+        stub_bars[stub_match_used]=(uint8_t)(dv->framebuffer_bar ? dv->framebuffer_bar-1u : pr->framebuffer_bar);
         stub_matches[stub_match_used++]=(struct display_match){dv->vendor,dv->device,dv->class_code,dv->class_mask};
     }
     struct stub *s=&stubs[stub_count++];
@@ -214,18 +218,30 @@ bool display_accel_disabled(const char **reason)
     }
     return false;
 }
+static bool match_one(const struct display_match *m, const struct pci_func *p)
+{ return p->vendor == m->vendor && p->device == m->device && (p->class_code & m->class_mask) == m->class_code; }
 static bool match(const struct display_driver *d, const struct pci_func *p)
 {
-    for (unsigned i = 0; i < d->match_count; i++) {
-        const struct display_match *m = &d->matches[i];
-        if (p->vendor == m->vendor && p->device == m->device &&
-            (p->class_code & m->class_mask) == m->class_code) return true;
-    }
+    for (unsigned i = 0; i < d->match_count; i++)
+        if (match_one(&d->matches[i], p)) return true;
     return false;
+}
+/* The framebuffer BAR of `p` for `d`: a stub answers from the manifest (no
+ * module code exists yet), a driver from its framebuffer_bar_for or its one
+ * BAR. The first matching record decides, as match() does. */
+static unsigned framebuffer_bar(const struct display_driver *d, const struct pci_func *p)
+{
+    const struct stub *s = stub_of(d);
+    if (s && &s->driver == d) {
+        for (unsigned i = 0; i < d->match_count; i++)
+            if (match_one(&d->matches[i], p)) return stub_bars[(unsigned)(d->matches - stub_matches) + i];
+        return d->framebuffer_bar;
+    }
+    return d->framebuffer_bar_for ? d->framebuffer_bar_for(p) : d->framebuffer_bar;
 }
 static bool owns(const struct display_driver *d, const struct pci_func *p, const struct fb_device *fb)
 {
-    unsigned bar = d->framebuffer_bar_for ? d->framebuffer_bar_for(p) : d->framebuffer_bar;
+    unsigned bar = framebuffer_bar(d, p);
     /* Firmware-configured 32-bit memory BAR plus the validated VBE extent.
      * No destructive PCI BAR sizing, decode changes or resource claims.
      * A BAR base alone is insufficient: reject RAM aliases, overflow,
@@ -318,6 +334,32 @@ int display_driver_verify_companion(uint32_t provider, const void *ops, const st
             bool mine=real->companion && real->companion(master,f);
             if (mine!=manifest_companion((int)provider,master,f)) return -1;
         }
+    }
+    return 0;
+}
+/* KM9 step 15.1, fx-xddxinteg round 4: the loaded driver's framebuffer BAR
+ * for the bound function (framebuffer_bar_for, else framebuffer_bar) equals
+ * the manifest record the stub owned it through, so nomination before the
+ * load and selection after it read the same BAR. 0, or -1: refuse the load
+ * with meta field=framebuffer_bar. */
+int display_driver_verify_bar(uint32_t provider, const void *ops, const struct kmod_device *dev)
+{
+    const struct display_driver *real=ops;
+    const struct kmod_manifest *m=kmod_manifest ? kmod_manifest() : 0;
+    if (!real || !dev || !m || !m->header || provider>=m->header->provider_count) return -1;
+    const struct kmod_manifest_provider *pr=&m->providers[provider];
+    for (unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *f=pci_get(i);
+        if (!f || f->bus!=dev->bus || f->dev!=dev->dev || f->fn!=dev->fn) continue;
+        for (unsigned d=0;d<m->header->device_count;d++) {
+            const struct kmod_manifest_device *dv=&m->devices[d];
+            if (dv->provider!=provider || dv->kind!=CKM_META_PCI ||
+                !match_one(&(struct display_match){dv->vendor,dv->device,dv->class_code,dv->class_mask},f)) continue;
+            unsigned declared=dv->framebuffer_bar ? dv->framebuffer_bar-1u : pr->framebuffer_bar;
+            unsigned actual=real->framebuffer_bar_for ? real->framebuffer_bar_for(f) : real->framebuffer_bar;
+            return declared==actual ? 0 : -1;
+        }
+        return 0;   /* not a device of this provider's records: nothing to compare */
     }
     return 0;
 }

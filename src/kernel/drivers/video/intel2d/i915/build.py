@@ -70,10 +70,47 @@ UPSTREAM_I915 = (
     # display owner's decode, glue.c), the firmware scanout taken over as
     # the initial plane object (create_region_at) for the blitter present.
     "gem/i915_gem_stolen.c")
-UPSTREAM_OTHER = ("drivers/char/agp/intel-gtt.c",)
+# Round 11 (port plan P4a; contract section 22): the display of gen2/gen3 as
+# drivers/gpu/drm/i915/Makefile v6.1.100 builds it (i915-y display core,
+# modesetting and outputs), less the units of later generations and of
+# options CiukiOS builds without (excluded_display.c holds what they
+# reference): the mode-setting core, planes and cursors, framebuffers, DPLL,
+# cdclk, power domains, hotplug, VGA, VBT, GMBUS, the gen2/gen3 encoders
+# (LVDS, CRT, DVO with its six transmitter drivers, SDVO, TV-out), panels and
+# backlight, FBC (off by upstream's default on these chips), with the
+# watermarks (intel_pm.c), the display interrupts (i915_irq.c), the saved
+# display registers (i915_suspend.c), physical objects for cursors
+# (gem/i915_gem_phys.c) and the GEM suspend/resume halves (gem/i915_gem_pm.c).
+DISPLAY = (
+    "display/intel_display.c", "display/intel_modeset_setup.c", "display/intel_modeset_verify.c",
+    "display/intel_atomic.c", "display/intel_atomic_plane.c", "display/intel_crtc.c",
+    "display/intel_crtc_state_dump.c", "display/i9xx_plane.c", "display/intel_sprite.c", "display/intel_cursor.c",
+    "display/intel_fb.c",
+    "display/intel_fb_pin.c", "display/intel_frontbuffer.c", "display/intel_plane_initial.c",
+    "display/intel_dpll.c", "display/intel_cdclk.c", "display/intel_display_power.c",
+    "display/intel_display_power_map.c", "display/intel_display_power_well.c", "display/intel_fifo_underrun.c",
+    "display/intel_hotplug.c", "display/intel_vga.c", "display/intel_bios.c", "display/intel_gmbus.c",
+    "display/intel_quirks.c", "display/intel_connector.c", "display/intel_color.c",
+    "display/intel_global_state.c", "display/intel_bw.c", "display/intel_lvds.c", "display/intel_crt.c",
+    "display/intel_dvo.c",
+    "display/dvo_ch7017.c", "display/dvo_ch7xxx.c", "display/dvo_ivch.c", "display/dvo_ns2501.c",
+    "display/dvo_sil164.c", "display/dvo_tfp410.c", "display/intel_sdvo.c", "display/intel_tv.c",
+    "display/intel_panel.c", "display/intel_backlight.c", "display/intel_fbc.c",
+    "intel_pm.c", "i915_irq.c", "i915_suspend.c", "gem/i915_gem_phys.c", "gem/i915_gem_pm.c")
+UPSTREAM_I915 += DISPLAY
+# Round 11 (port plan P4b): upstream's fbdev emulation for this module
+# (drivers/gpu/drm/Makefile: drm_kms_helper-$(CONFIG_DRM_FBDEV_EMULATION) +=
+# drm_fb_helper.o; the shared layer leaves it out, gpu-platform-complete.md
+# 13.2), compiled into the module's own namespace, with display/intel_fbdev.c.
+FBDEV = ("display/intel_fbdev.c",)
+UPSTREAM_I915 += FBDEV
+UPSTREAM_OTHER = ("drivers/char/agp/intel-gtt.c", "drivers/gpu/drm/drm_fb_helper.c")
 # Round 4: lib/rbtree.c and drivers/gpu/drm/drm_mm.c are the layer's units
 # (linuxdrm/build.py CORE_UNITS/LIB_UNITS; byte-identical in both imports).
-GLUE = ("glue.c", "device.c", "probe.c", "region.c", "verifier.c", "excluded.c", "selftest.c", "present.c")
+# Round 11: display.c (the display stages, leases and interrupt wrapper),
+# excluded_display.c (what the display units reference in units not compiled).
+GLUE = ("glue.c", "device.c", "probe.c", "region.c", "verifier.c", "excluded.c", "selftest.c", "present.c",
+        "display.c", "excluded_display.c", "fbdev.c")
 EXPORTS = ("i915_port_*",)
 OVERLAY = HERE / "include/ciuki_i915_overlay.h"
 LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
@@ -96,7 +133,11 @@ def layer():
 # "Patches"; round 4): unified diffs against the vendored tree, applied
 # exactly (--fuzz=0) to a copy in build/external, as fx-svga's vmwgfx recipe
 # does; the vendored files stay byte-identical to the release archive.
-PATCHES = {"drivers/char/agp/intel-gtt.c": ("0001-intel-gtt-scratch-page-teardown-once.patch",)}
+PATCHES = {"drivers/char/agp/intel-gtt.c": ("0001-intel-gtt-scratch-page-teardown-once.patch",),
+           # Round 11: i830_enable_pipe runs from intel_power_domains_init_hw
+           # before any CRTC exists on an 830M whose firmware left a pipe off
+           # and then waits on a NULL crtc (PATCHES.md, round 11).
+           "drivers/gpu/drm/i915/display/intel_display.c": ("0002-i830-enable-pipe-before-crtc-init.patch",)}
 PATCHED = ROOT / "build/external/linux-i915-6.1.100-ciuki"
 
 
@@ -149,7 +190,8 @@ def includes():
     # The patched copy of drivers/char/agp/intel-gtt.c (build/external)
     # includes "intel-agp.h" from its own directory, which only the
     # vendored tree carries.
-    return ["-include", str(OVERLAY), "-I", str(HERE / "include"), "-I", str(HERE), *layer().includes(),
+    return ["-include", str(OVERLAY), f'-DCIUKI_I915_LINUX_FB_H="{LINUX / "include/linux/fb.h"}"',
+            "-I", str(HERE / "include"), "-I", str(HERE), *layer().includes(),
             "-isystem", str(I915), "-isystem", str(LINUX / "include"),
             "-isystem", str(LINUX / "include/uapi"), "-isystem", str(LINUX / "drivers/char/agp")]
 
@@ -161,6 +203,19 @@ def unit_name(source) -> str:
     path = Path(source)
     stem = path.stem.replace("-", "_")
     return "agp_" + stem if path.parent.name == "agp" else stem
+
+
+# Round 11: build-level renames of references in one unit (listed in
+# third_party/linux-i915-6.1.100/PATCHES.md, round 11). gt/intel_reset.c
+# intel_gt_reset (1150-1161) resets and reinstalls the interrupts around a
+# gen2/gen3 GPU reset ("gpu_reset_clobbers_display"): through display.c's
+# wrappers, which run upstream's functions when the owner lent the display
+# and nothing on the window lease of rounds 1-10 (whose reset wrote no
+# interrupt, error-mask or PIPESTAT register).
+UNIT_RENAMES = {
+    "intel_reset": ["-Dintel_runtime_pm_disable_interrupts=ciuki_i915_reset_irq_disable",
+                    "-Dintel_runtime_pm_enable_interrupts=ciuki_i915_reset_irq_enable"],
+}
 
 
 def is_glue(source) -> bool:
@@ -205,6 +260,11 @@ def flags(source=None):
     if source is None:
         return out
     out.append(f"-DCIUKI_LDRM_UNIT={unit_name(source)}")
+    out += UNIT_RENAMES.get(unit_name(source), [])
+    # A patched copy (build/external) includes its sibling headers by name
+    # ("intel_de.h"): its own vendored directory, after the copy's.
+    if PATCHED in Path(source).parents:
+        out += ["-iquote", str(LINUX / Path(source).parent.relative_to(PATCHED))]
     if is_glue(source):
         return out + ["-Wno-missing-field-initializers"]
     return out + UPSTREAM_WARNINGS_OFF

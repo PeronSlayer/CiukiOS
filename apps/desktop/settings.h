@@ -104,6 +104,7 @@ struct ciuki_settings {
     int icon_auto_arrange, icon_sort; /* G19: persisted desktop view state */
     int icon_spacing_x, icon_spacing_y; /* icon-cell width and height, pixels */
     int icon_font;                  /* DESK_FONT_* caption font */
+    int mouse_threshold1, mouse_threshold2, mouse_acceleration;
     int mouse_speed;                /* 1..10, 5 = one screen pixel per mouse count */
     int double_click_ms;            /* 1..5000; Control Panel slider 200..900 */
     uint32_t display_refresh;      /* millihertz; 0 firmware default */

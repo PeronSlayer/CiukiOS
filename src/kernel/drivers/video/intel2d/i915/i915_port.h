@@ -105,6 +105,17 @@ struct i915_port_io {
      * io_mapping_unmap; thread context. */
     const void *(*aperture_map)(void *ctx, uint32_t offset, uint32_t bytes);
     void (*aperture_unmap)(void *ctx, const void *view, uint32_t bytes);
+    /* Round 11 (appended, optional; port plan P4, contract 22.2 P4.10: the
+     * display lease). port_read/port_write: one byte of a legacy VGA port
+     * in 0x3c0-0x3df (display/intel_vga.c: the sequencer's SR01 and the
+     * miscellaneous output register around VGACNTRL); NULL: reads answer
+     * 0xff, writes are dropped and counted. rom: the owner's copy of the
+     * shadowed video BIOS image and its size (drivers/pci/rom.c
+     * pci_map_rom for display/intel_bios.c's VBT search), valid for the
+     * port's life; NULL or 0 bytes: no ROM, the VBT defaults apply. */
+    uint8_t (*port_read)(void *ctx, uint16_t port);
+    void (*port_write)(void *ctx, uint16_t port, uint8_t value);
+    const void *(*rom)(void *ctx, uint32_t *bytes);
 };
 struct i915_port_config {
     uint16_t pci_device, bridge_device, subsystem_vendor, subsystem_device;
@@ -158,6 +169,24 @@ struct i915_port_config {
      * (the bind of the stolen pages 1:1), and a clear of the lease puts the
      * leased values back (the plane keeps scanning them out). */
     uint32_t scan_gtt, scan_pitch, scan_width, scan_height, scan_cpp, scan_pipe;
+    /* ---- round 11 (appended; port plan P4a, contract section 22) ----------
+     * Nonzero: the owner lends the display with the device, as Linux owns
+     * it: every register of the BAR (pipes, planes, PLLs, outputs, GMBUS
+     * and GPIO, panel and backlight, hotplug), the whole GTT ([gtt_first,
+     * gtt_first + gtt_count) must then be the whole table; entries the
+     * firmware left valid are recorded and put back at destroy instead of
+     * being refused, and no entry is ballooned or leased apart), the VGA
+     * ports and the ROM (io.port_read/port_write/rom). The module then runs
+     * upstream's probe with the display stages (intel_modeset_init_noirq,
+     * intel_irq_install, intel_modeset_init_nogem, i915_gem_init,
+     * intel_modeset_init, intel_display_driver_register), its drm_device
+     * keeps DRIVER_MODESET, and scan_* above are ignored (upstream's own
+     * readout, display/i9xx_plane.c i9xx_get_initial_plane_config and
+     * display/intel_plane_initial.c, takes the firmware plane over).
+     * Zero: a device without display as upstream defines one (no pipe:
+     * intel_device_info_runtime_init clears DRIVER_MODESET), on the window
+     * lease of rounds 1-10. */
+    uint32_t display;
 };
 struct i915_port_stats {
     uint32_t requests, retired, seqno, ring_bytes, window_pages, pages_used;
@@ -196,6 +225,38 @@ struct i915_port_stats {
     uint32_t front_gtt;
     bool front_fixed, ring_stolen, scratch_stolen;
     uint32_t stolen_views, stolen_views_live, lease_writes, lease_restores, stolen_usable_pages;
+    /* round 11 (appended): the display (cfg.display): whether the bound
+     * device has DRIVER_MODESET; the mode objects upstream's probe created
+     * (CRTCs, planes, encoders, connectors); VGA port accesses without a
+     * port lease; ROM bytes handed to the VBT search; the BDB version of
+     * the VBT found (0: upstream's defaults); backlight class devices
+     * registered; the upstream interrupt handler's runs (the polled
+     * service calls it before the breadcrumb signalling) */
+    uint32_t display, crtcs, planes, encoders, connectors;
+    uint32_t vga_port_refused, rom_bytes, vbt, backlights, irq_upstream;
+    /* round 11 (appended): presents on the committed scanout (the internal
+     * client), those refused because a master owned the display or no CRTC
+     * was active, and the pipe of the last one */
+    uint32_t kms_presents, kms_present_refused, kms_present_pipe;
+    /* round 11 (appended): completed hand-overs of the display to the
+     * firmware and back (i915_port_display_suspend/resume), whether it is
+     * handed over now, and resumes that did not restore the saved state */
+    uint32_t display_suspends, display_resumes, display_suspended, display_resume_failures;
+    /* round 11 (appended): console framebuffers the fbdev emulation
+     * registered */
+    uint32_t console_registered;
+    /* round 11 (appended): Display Properties mode changes committed, those
+     * refused before any change (no connected output reaches the size, or
+     * no memory for a framebuffer that must grow), those rolled back after
+     * a failed attempt, and console framebuffers set up again for growth */
+    uint32_t mode_sets, mode_refused, mode_rollbacks, console_regrown;
+    /* round 11 (appended): gen2 I830_GMCH_ENABLED writes that reached the
+     * owner (intel_gmch_enable_gtt after a firmware session cleared it);
+     * requests refused because the firmware had the display (a new file,
+     * an ioctl); backlight levels set */
+    uint32_t gmch_enables, handover_refused, backlight_sets;
+    /* round 11 (appended): connectors probed through i915_port_output */
+    uint32_t output_probes;
 };
 struct i915_port;
 
@@ -241,9 +302,127 @@ int i915_port_present_gtt(struct linuxdrm_file *, uint32_t handle, uint64_t offs
  * plane (intel_uxa_copy's clip); then the copy's completion is awaited
  * (GEM_WAIT on the front object). -ENODEV: no initial plane object (the
  * caller uses i915_port_present_gtt); -ENOENT, -EINVAL, or the ioctls'
- * errors. */
+ * errors.
+ * Round 11 (contract 22.2 P4.1a, P4.10a), with the display lent: the
+ * destination is the framebuffer the committed primary plane of the active
+ * CRTC scans out at the time of the call (its pitch, size, tiling and pipe;
+ * `cpp` must be its bytes per pixel), read under the mode-setting locks in
+ * the same layer operation as the copy and its wait, so no present spans a
+ * commit; the present client is an internal DRM client of the module.
+ * -EAGAIN: a file is the DRM master (it owns the display and presents its
+ * own clients), or no CRTC is active (the display is the firmware's);
+ * -ENODEV: no present client. */
 int i915_port_present_blt(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t width,
                           uint32_t height, uint32_t cpp);
+/* Round 11 (contract 22.2 P4.7a): the DOS/firmware hand-over of the display
+ * as one transaction, upstream's system suspend and resume around the
+ * firmware's use of the device, with the PCI function powered.
+ * i915_port_display_suspend is `begin`: i915_pm_prepare, i915_pm_suspend
+ * and i915_pm_suspend_late's steps (i915_driver.c 1154-1278: GEM idle,
+ * output polling off, every CRTC off with the state saved, interrupts
+ * reset, hotplug work cancelled, the GGTT suspended, DSPARB and the SWF
+ * registers saved, the GT suspended), then the firmware's GTT entries and
+ * the VGA plane state the module found at its bind. -EBUSY: a file is the
+ * DRM master (it owns the display) or the display is already handed over;
+ * -ENODEV: no display; an error before the CRTCs went off leaves the
+ * display untouched. Between the two calls the device is the firmware's:
+ * the owner dispatches no client request, mapping fault or close for it
+ * (its reservation, the part Linux's process freezer plays), and what
+ * arrives anyway is refused whole: PRESENT -EAGAIN, a new client file and
+ * every ioctl of an open one -EBUSY (so no file becomes the DRM master
+ * while DOS owns the display), the console requests -ENODEV.
+ * i915_port_display_resume is `end`: i915_pm_resume_early and
+ * i915_pm_resume's steps (1299-1440: the GTT enabled again as the firmware
+ * may have left it, the GGTT's bound entries rewritten, SWF/DSPARB and the
+ * VGA plane disable, interrupts before any batch or mode set, the mode
+ * configuration reset, GEM and the engine restarted from reset state,
+ * clock gating, hotplug, the saved state committed, output polling). 0
+ * only when the configuration saved by `begin` is committed again; -EIO
+ * otherwise: when the GTT could not be enabled nothing else was touched,
+ * the display is still handed over and the call may be repeated; after a
+ * failed restore the hand-over is over and the owner contains the device
+ * (contract 22.2 P4.8a). -EINVAL without a `begin`. */
+int i915_port_display_suspend(struct i915_port *);
+int i915_port_display_resume(struct i915_port *);
+/* Round 11 (port plan P4b; contract 22.2 P4.6a): the console. With the
+ * display lent, upstream's fbdev emulation (display/intel_fbdev.c on
+ * drm_fb_helper.c) owns the console framebuffer: the firmware's when every
+ * active pipe fits in it (intel_fbdev_init_bios), else a new object
+ * (intelfb_alloc: stolen memory when twice its size fits, else system
+ * pages), pinned and mapped through the aperture, write-combined
+ * (intelfb_create). i915_port_console reports the framebuffer the fbdev
+ * registered: a kernel view of its pixels (valid until the next mode
+ * change, hand-over or destroy), its layout, and whether it is suspended
+ * (the display handed to the firmware); -ENODEV when no console exists.
+ * i915_port_console_blank is the fbdev's fb_blank (DPMS off for a nonzero
+ * argument, on for 0: drm_client_modeset_dpms), -EBUSY while a file is the
+ * DRM master. Mode changes are not made through this view (contract 22.2
+ * P4.6a).
+ * i915_port_backlight reports the panel backlight's level and maximum as
+ * Linux's backlight class does (actual_brightness, max_brightness of the
+ * device display/intel_backlight.c registers for the LVDS panel);
+ * i915_port_backlight_set is a write of its `brightness` (0..max; -EINVAL
+ * beyond). -ENODEV: no panel backlight (a chip without a panel, or the VBT
+ * says none), or the display is handed over. */
+struct i915_port_console {
+    void *pixels;
+    /* width x height: the area every active output shows (upstream's
+     * console size: the smallest output's mode); surface_width x
+     * surface_height: the framebuffer (an output with a larger mode shows
+     * more of it). */
+    uint32_t bytes, pitch, width, height, bpp;
+    uint32_t surface_width, surface_height;
+    uint32_t red_offset, red_length, green_offset, green_length, blue_offset, blue_length;
+    uint32_t suspended;
+};
+int i915_port_console(struct i915_port *, struct i915_port_console *);
+int i915_port_console_blank(struct i915_port *, int blank);
+int i915_port_backlight(struct i915_port *, uint32_t *level, uint32_t *max);
+int i915_port_backlight_set(struct i915_port *, uint32_t level);
+/* Round 11 (contract 22.9): the outputs, for Display Properties' list of
+ * modes and its rescan. The index-th connector is probed as a DRM client's
+ * forced probe probes it (drmModeGetConnector; the layer's own records,
+ * linuxdrm_kms_output): its type, status (1 connected, 2 disconnected, 3
+ * unknown) and up to `max` modes, the preferred one first. -ENOENT past the
+ * last connector; -EBUSY while a file is the DRM master (it probes its
+ * outputs itself); -ENODEV without the display or while it is handed over.
+ * A status that changed reconfigures the console at once (upstream's
+ * delayed hotplug event: an output that appeared is lit, one that went is
+ * dropped; the owner fetches the console's view again). Upstream polls
+ * only connectors with a hotplug pin, so on every chip but the 945 family a
+ * monitor plugged in after the bind is found by this probe. */
+int i915_port_output(struct i915_port *, uint32_t index, struct linuxdrm_kms_output *out, struct linuxdrm_kms_mode *modes,
+                     uint32_t max);
+/* Round 11 (contract 22.2 P4.6a, 22.9): a Display Properties mode change,
+ * as a KMS commit of the console's in-kernel DRM client. The requested size
+ * (and refresh rate, 0: any) becomes every connector's selected mode the
+ * way a `video=` option selects it (struct drm_cmdline_mode, which
+ * drm_client_modeset_probe honours: a connector's own mode of that size,
+ * else a CVT mode, which a fixed panel scales); the fbdev emulation is
+ * reconfigured (drm_fb_helper_hotplug_event) or, when the framebuffer must
+ * grow, set up again with a new framebuffer (intel_fbdev_fini/_init/
+ * _initial_config: intelfb_alloc), and the commit's own result is taken
+ * from drm_fb_helper_restore_fbdev_mode_unlocked. 0: the mode is
+ * committed; the console's view changed (i915_port_console). Without any
+ * change: -EBUSY, a file is the DRM master; -EINVAL, no connected output
+ * reaches the size (a fixed panel scales a smaller mode up but shows
+ * nothing larger than itself); -ENOMEM, the framebuffer must grow and
+ * there is no memory for the new one beside the current one (taken and
+ * given back before anything is reconfigured, the DDX's order:
+ * intel_xf86crtc_resize allocates the new front buffer first). Any other
+ * error: the previous selection is put back the same way and committed
+ * again (rollback); the error is the failed attempt's: the commit's, or
+ * -ENODEV when no console came up for a new framebuffer (upstream drops
+ * the cause, which is in the log).
+ * The owner stops drawing before the call and fetches the view again
+ * after it whatever it answered, except the three refusals above: a
+ * change that needs a larger framebuffer releases the old one once its
+ * memory is assured (its CRTCs go off, as upstream's intel_fbdev_fini does
+ * it), so a rollback from there comes back on a new framebuffer whose
+ * pixels the owner repaints, and should that not be had either
+ * i915_port_console answers -ENODEV until a later request succeeds (the
+ * owner's containment case, contract 22.2 P4.8a). */
+int i915_port_console_mode(struct i915_port *, uint32_t width, uint32_t height, uint32_t refresh);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test
  * check (selftest.c): one DRM file, two COLOR_BLT batches through
  * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,

@@ -197,7 +197,7 @@ bool ktime_elapsed_us(uint64_t start, uint32_t us);
 /* 0..1000 us, at most 50 us with IF=0. Returns -EINVAL for an invalid
  * bound, -ENOSYS before TSC calibration, -EFAULT for a stalled TSC. Does
  * not change IF. Callers must include pacing in their total IRQ budget. */
-int udelay(uint32_t us);
+CKM_EXPORT int udelay(uint32_t us);
 
 /* fx-kmod (KM10.7 scanners and KM10.7.1 copy on retain), shared by the
  * services that keep text or addresses a module supplied. */

@@ -394,6 +394,19 @@ int linuxdrm_call(int (*fn)(void *), void *arg)
     return ret;
 }
 
+int linuxdrm_call_user(int (*fn)(void *), void *arg, const struct linuxdrm_user *user)
+{
+    struct ldrm_frame f;
+    if (!fn || !user) return -EINVAL;
+    int ret = ldrm_enter(&f, NULL);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ldrm_set_window(user, 0, NULL, 0);          /* restored by ldrm_leave (the frame's saved window) */
+    ret = fn(arg);
+    ldrm_leave(&f);
+    return ret;
+}
+
 /* ---- polled progress, statistics ------------------------------------------ */
 int linuxdrm_poll(struct linuxdrm_device *dev)
 {

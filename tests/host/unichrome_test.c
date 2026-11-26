@@ -201,7 +201,7 @@ static void reset(unsigned bpp)
     test_now=0; time_step=1; g_ticks=0; g_cpu_tsc=false; g_tsc_per_ms=0;
     registers=0; register_window=scratch_window=0; scratch_mapping=0;
     register_claim=scratch_claim=-1; engine_stop=0;
-    blocked=marker_persisted=marker_retained=false; recoveries=0; decision=software_reason="pending"; bound=0; owner=0;
+    blocked=marker_persisted=marker_retained=false; recoveries=0; decision="pending"; snprintf(software_reason,sizeof(software_reason),"%s","pending"); bound=0; owner=0; /* a copy since fx-kmod K1 */
     memset(native_count,0,sizeof(native_count)); memset(software_count,0,sizeof(software_count));
     marker_size=legacy_size=file_writes=commits=closes=truncates=0;
     stat_failure=open_failure=short_write=commit_failure=close_failure=false;

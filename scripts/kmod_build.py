@@ -39,6 +39,7 @@ CKM_PROVIDERS_MAX = 8
 CKM_META_BYTES = 192
 CKM_META_PROVIDER, CKM_META_PCI, CKM_META_ISAPNP, CKM_META_COMPANION = 1, 2, 3, 4
 CKM_ANY16 = 0xFFFF
+CKM_FB_BAR_MAX = 6                   # CKM_FB_BAR(5): a display PCI record's own BAR + 1 (0 = the provider's)
 CKM_CLASS = {"display": 1, "audio": 2, "net": 3}
 CKM_VERSION_NAME_BYTES = 60
 MANIFEST_MAGIC = 0x314D4D4B
@@ -385,14 +386,20 @@ def parse_meta(blob: bytes, class_id: int) -> Meta:
             m.providers.append({"index": index, "class_id": cls, "framebuffer_bar": bar, "id": ident, "name": name,
                                 "attempt_files": files, "attempt_3d_mask": mask})
         elif kind in (CKM_META_PCI, CKM_META_ISAPNP):
-            _, prov, vendor, device, sv, sd, cc, cm, sc, sm, pi, pm = struct.unpack_from("<IIHHHH6B", rec, 0)
-            if any(rec[24:]) or any(rec[22:24]):
+            _, prov, vendor, device, sv, sd, cc, cm, sc, sm, pi, pm, fb = struct.unpack_from("<IIHHHH7B", rec, 0)
+            if any(rec[24:]) or rec[23]:
                 raise ModuleError(".ckm.meta device: reserved fields must be zero")
             if kind == CKM_META_PCI and not vendor:
                 raise ModuleError(".ckm.meta PCI id with vendor 0")
+            # fx-xddxinteg round 4: a display PCI record's own framebuffer BAR
+            # (CKM_FB_BAR(n) = n + 1; 0 = the provider's), kmod.h.
+            if fb and (kind != CKM_META_PCI or class_id != CKM_CLASS["display"]):
+                raise ModuleError(".ckm.meta device: framebuffer_bar is a display PCI field")
+            if fb > CKM_FB_BAR_MAX:
+                raise ModuleError(f".ckm.meta device {vendor:04x}:{device:04x}: framebuffer_bar {fb - 1}")
             m.devices.append({"kind": kind, "provider": prov, "vendor": vendor, "device": device, "subvendor": sv,
                               "subdevice": sd, "class_code": cc, "class_mask": cm, "subclass": sc,
-                              "subclass_mask": sm, "prog_if": pi, "prog_if_mask": pm})
+                              "subclass_mask": sm, "prog_if": pi, "prog_if_mask": pm, "framebuffer_bar": fb})
         elif kind == CKM_META_COMPANION:
             _, prov, mv, md, sv, sd, f0, f1 = struct.unpack_from("<IIHHHHBB", rec, 0)
             if any(rec[18:]):
@@ -635,9 +642,9 @@ def pack_manifest(modules: list[ModuleBuild], exports_version: int, layout_versi
                                      b"".join(f.encode().ljust(32, b"\0") for f in p["attempt_files"]),
                                      p["class_id"], mi, p["index"], p["framebuffer_bar"], p["attempt_3d_mask"])
         for d in m.meta.devices:
-            devices += struct.pack("<IIHHHH6B2x", d["kind"], first[0] + d["provider"], d["vendor"], d["device"],
+            devices += struct.pack("<IIHHHH7Bx", d["kind"], first[0] + d["provider"], d["vendor"], d["device"],
                                    d["subvendor"], d["subdevice"], d["class_code"], d["class_mask"], d["subclass"],
-                                   d["subclass_mask"], d["prog_if"], d["prog_if_mask"])
+                                   d["subclass_mask"], d["prog_if"], d["prog_if_mask"], d.get("framebuffer_bar", 0))
         for c in m.meta.companions:
             companions += struct.pack("<IHHHHBB2x", first[0] + c["provider"], c["master_vendor"], c["master_device"],
                                       c["sub_vendor"], c["sub_device"], c["fn_first"], c["fn_last"])
@@ -686,7 +693,7 @@ def parse_manifest(blob: bytes) -> dict:
         provs.append({"id": f[0].split(b"\0")[0].decode(), "name": f[1].split(b"\0")[0].decode(),
                       "attempt_files": [f[2][i * 32:(i + 1) * 32].split(b"\0")[0].decode() for i in range(3)],
                       "class_id": f[3], "module": f[4], "index": f[5], "framebuffer_bar": f[6], "attempt_3d_mask": f[7]})
-    devs = [struct.unpack("<IIHHHH6B2x", r) for r in table(od, nd, MANIFEST_DEVICE)]
+    devs = [struct.unpack("<IIHHHH7Bx", r) for r in table(od, nd, MANIFEST_DEVICE)]
     comps = [struct.unpack("<IHHHHBB2x", r) for r in table(oc, nc, MANIFEST_COMPANION)]
     for m in mods:
         if m["first_provider"] + m["provider_count"] > np_ or m["first_device"] + m["device_count"] > nd \

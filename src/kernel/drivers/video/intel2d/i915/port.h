@@ -29,6 +29,7 @@
 #pragma clang diagnostic ignored "-Wsign-compare"
 #include "i915_drv.h"
 #pragma clang diagnostic pop
+#include <drm/drm_client.h>
 #include "i915_port.h"
 
 /* The register BAR is 512 KiB on gen2/gen3 (intel-gtt.c maps
@@ -84,6 +85,48 @@ struct i915_port {
     u32 lease_first, lease_count;
     u32 *saved_lease;
     struct i915_vma *front_vma;
+    /* Round 11 (port plan P4a; contract section 22): the display the owner
+     * lent (cfg.display). The stages of upstream's probe that ran (each
+     * undone in reverse by the teardown), the upstream interrupt handler
+     * intel_irq_install registered (the polled service's wrapper calls it:
+     * display.c), the owner's ROM image (io.rom) the VBT search reads
+     * through the MMIO accessors, and the backlight class devices. */
+    bool display_early, display_noirq, display_irq, display_nogem, display_init, display_registered;
+    irq_handler_t upstream_irq;
+    void *upstream_irq_arg;
+    const u8 *rom;
+    u32 rom_bytes;
+    struct list_head backlights;
+    /* Round 11 (contract 22.2 P4.1a): with the display, the present client
+     * is an internal DRM client (drm_client_init: a file on
+     * dev->filelist_internal, no open count, never the master), released
+     * by its unregister callback at drm_dev_unregister. */
+    struct drm_client_dev present_client;
+    bool present_internal;
+    /* The pipe and visible lines of the scanout the running present copies
+     * into (contract 22.2 P4.10a): what the verifier admits the present
+     * client's scan-line wait for (ciuki_i915_present_scanout). */
+    u32 present_pipe, present_lines;
+    /* Round 11 (contract 22.2 P4.7a): the display is handed to the
+     * firmware (between i915_port_display_suspend and _resume); the VGA
+     * plane state the firmware had before the module's first
+     * intel_vga_disable (VGACNTRL, sequencer SR01); the CRTCs that were
+     * active when the hand-over began. */
+    bool display_suspended, vga_saved;
+    u32 fw_vgacntrl, suspended_crtcs;
+    u8 fw_sr01;
+    /* The early half of the return ran (display.c resume_fn: a return
+     * that stopped at the GTT enable is called again). firmware_turn: from
+     * the end of `begin` to the GTT enable of `end`, when the module itself
+     * runs nothing on the device (the polled interrupt service included;
+     * display_suspended lasts until `end` has committed the saved state). */
+    bool resume_early, firmware_turn;
+    /* Round 11 (port plan P4b): the console framebuffer upstream's fbdev
+     * emulation registered (fbdev.c register_framebuffer). */
+    struct fb_info *console;
+    /* The last Display Properties selection committed (fbdev.c; 0: the
+     * outputs' own preferred modes, the bind's configuration). */
+    struct mode_args { u32 width, height, refresh; } console_mode;
 };
 /* The one port (one display owner and one bound layer device per boot). */
 extern struct i915_port *ciuki_i915_current;
@@ -130,6 +173,43 @@ void ciuki_i915_takeover_release(struct i915_port *);
 int ciuki_i915_present_open(struct i915_port *);
 void ciuki_i915_present_close(struct i915_port *);
 bool ciuki_i915_present_client(const struct drm_file *);
+/* The pipe and visible lines the present client's scan-line wait may name:
+ * the firmware plane's on the window lease (cfg.scan_*), the committed
+ * scanout's of the running present with the display (round 11). */
+static inline void ciuki_i915_present_scanout(const struct i915_port *p, u32 *pipe, u32 *lines)
+{
+    *pipe = p->cfg.display ? p->present_pipe : p->cfg.scan_pipe;
+    *lines = p->cfg.display ? p->present_lines : p->cfg.scan_height;
+}
+/* display.c (round 11, port plan P4a): whether the owner lent the display;
+ * the display halves of the probe and of the teardown in upstream's order
+ * (i915_driver.c i915_driver_probe 873-970, i915_driver_remove 972-1001);
+ * a ROM address answered from the owner's image (the MMIO read gate asks
+ * for addresses no register cookie names); the interrupt registration that
+ * keeps the breadcrumb signalling behind upstream's handler. */
+static inline bool ciuki_i915_has_display(const struct i915_port *p) { return p->cfg.display != 0; }
+void ciuki_i915_display_early(struct i915_port *);
+int ciuki_i915_display_early_late(struct i915_port *);
+void ciuki_i915_mark_works(struct i915_port *);
+/* fbdev.c: the console's part of a hotplug event (the panel's scaled mode
+ * put back after the fbdev emulation probed again). */
+int ciuki_i915_console_hotplug(struct i915_port *);
+int ciuki_i915_display_noirq(struct i915_port *);
+int ciuki_i915_display_irq(struct i915_port *);
+int ciuki_i915_display_nogem(struct i915_port *);
+int ciuki_i915_display_init(struct i915_port *);
+void ciuki_i915_display_register(struct i915_port *);
+void ciuki_i915_display_unregister(struct i915_port *);
+void ciuki_i915_display_remove(struct i915_port *);
+void ciuki_i915_display_remove_noirq(struct i915_port *);
+void ciuki_i915_display_remove_nogem(struct i915_port *);
+void ciuki_i915_display_late_release(struct i915_port *);
+/* display.c: whether the display is handed to the firmware now; the
+ * request gate of the hand-over (true: refuse the request, counted). */
+static inline bool ciuki_i915_display_suspended(const struct i915_port *p) { return p->display_suspended; }
+bool ciuki_i915_handover_refuses(struct i915_port *);
+bool ciuki_i915_rom_read(const volatile void __iomem *address, unsigned bytes, u32 *value);
+int ciuki_i915_request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, const char *name, void *dev);
 /* Upstream entry points of units compiled unchanged that have no header
  * declaration the glue can include. */
 int i915_pci_register_driver(void);

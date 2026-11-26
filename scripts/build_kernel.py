@@ -640,11 +640,93 @@ def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dic
 # module sources are NOT compiled into the kernel: the kernel loop skips them.
 # drivers/video/cirrus/module.c is the descriptor (CKM_MODULE, CKM_PROVIDER,
 # CKM_PCI_IDS) of the display lane.
+# fx-xddxinteg round 4 (KM1: "the 2D driver, DDX port, ... one module per
+# family"): a module's "recipes" are DDX port recipes (drivers/video/<family>/
+# build.py, the xddx combine) whose combined object joins the module instead
+# of VMM.ELF; CIRRUS.CKM is the X.Org Cirrus DDX: its port object, its glue
+# ddx.c, the provider driver.c and the descriptor module.c.
 MODULES = [
     {"name": "CIRRUS.CKM", "class": "display",
-     "sources": ["drivers/video/cirrus/engine.c", "drivers/video/cirrus/driver.c", "drivers/video/cirrus/module.c"]},
+     "sources": ["drivers/video/cirrus/driver.c", "drivers/video/cirrus/ddx.c", "drivers/video/cirrus/module.c"],
+     "recipes": ["drivers/video/cirrus/build.py"]},
 ]
 MODULE_SOURCES = {rel for module in MODULES for rel in module["sources"]}
+MODULE_RECIPES = {rel for module in MODULES for rel in module.get("recipes", ())}
+
+
+# fx-xddxinteg round 5 (directive items B and C): ONE X server for every
+# native DDX port, as one Xorg server process loads several driver modules.
+# drivers/video/xddx/build.py compiles the server once (server_sources,
+# server_flags: xorg-server.h's RENDER/PANORAMIX configuration, one section
+# per function/object), each port's own sources once (its recipe's flags,
+# the same section flags), and link_ports joins them in one relocatable
+# object whose only globals are the ports' exports, collected with
+# --gc-sections from those exports. Firmware-profile ports (VESA, Savage:
+# their server views are in their own translation unit) are linked alone
+# through the same step. A module's port (KM1 "Shared layers": a module links
+# a shared layer privately) links the same server objects into the module.
+# The shared layer's build module (not a port recipe: the recipe paths of
+# this script are the drivers/video/<family>/build.py literals).
+XDDX_BUILD = SRC / "drivers/video/xddx" / "build.py"
+XDDX_SERVER: dict[Path, list[Path]] = {}
+
+
+def xddx_family(recipe_path: str) -> str:
+    """The object-name prefix of a DDX recipe: its family directory
+    (vmwaresvga/ddx/build.py -> vmwaresvga)."""
+    parent = Path(recipe_path).parent
+    return parent.parent.name if parent.name == "ddx" else parent.name
+
+
+def xddx_server_objects(obj_dir: Path, run_cmd=None) -> list[Path]:
+    """The shared X server's objects, compiled once per output directory
+    into obj_dir/xddx-server (the module stage and the kernel loop reuse them)."""
+    if obj_dir in XDDX_SERVER:
+        return XDDX_SERVER[obj_dir]
+    run_cmd = run_cmd or run
+    xddx = runpy.run_path(str(XDDX_BUILD))
+    out = obj_dir / "xddx-server"
+    out.mkdir(parents=True, exist_ok=True)
+    objects = []
+    for c in xddx["server_sources"]():
+        o = out / ("xddxsrv_" + c.parent.name + "_" + c.stem + ".o")
+        run_cmd(["clang", *CFLAGS, *xddx["server_flags"](KERNEL_FRAME_LIMIT), *xddx["server_includes"](),
+                 "-c", str(c), "-o", str(o)])
+        objects.append(o)
+    XDDX_SERVER[obj_dir] = objects
+    return objects
+
+
+def ddx_port_objects(recipe_path: str, obj_dir: Path, run_cmd=None) -> tuple[list[Path], str, bool]:
+    """A DDX recipe's own objects (kernel CFLAGS, the recipe's flags at the
+    kernel frame limit and its includes, plus one section per function and
+    object): (objects, exports wildcard, native profile). A native port's
+    server sources are left to xddx_server_objects."""
+    run_cmd = run_cmd or run
+    xddx = runpy.run_path(str(XDDX_BUILD))
+    recipe = runpy.run_path(str(SRC / recipe_path))
+    family = xddx_family(recipe_path)
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    files = recipe["sources"]()
+    native = xddx["uses_server"](files)
+    port_objs = []
+    for c in (xddx["driver_sources"](files) if native else files):
+        o = obj_dir / (family + "ddx_" + c.stem + ".o")
+        run_cmd(["clang", *CFLAGS, *recipe["flags"](KERNEL_FRAME_LIMIT), *xddx["SECTION_FLAGS"], *recipe["includes"](),
+                 "-c", str(c), "-o", str(o)])
+        port_objs.append(o)
+    return port_objs, recipe["EXPORTS"], native
+
+
+def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir: Path | None = None) -> Path:
+    """A module's DDX port: its own objects (ddx_port_objects) linked with the
+    shared X server's objects (compiled once in server_dir, default obj_dir)
+    by link_ports, keeping only <family>_port_*, into obj_dir/<family>_ddxport.o."""
+    run_cmd = run_cmd or run
+    xddx = runpy.run_path(str(XDDX_BUILD))
+    objects, exports, native = ddx_port_objects(recipe_path, obj_dir, run_cmd)
+    server = xddx_server_objects(server_dir or obj_dir, run_cmd) if native else []
+    return xddx["link_ports"](run_cmd, server, [(objects, exports)], obj_dir / (xddx_family(recipe_path) + "_ddxport.o"))
 
 
 def kernel_weak_undefined(objects) -> set[str]:
@@ -706,6 +788,8 @@ def build_modules(out: Path, obj: Path, ident: dict, kernel_objects=None, work: 
             run(["clang", *CFLAGS, *includes, "-I", str(SRC / "net/lwip/libc"), *frame_flags(c), *defines,
                  "-I", str(SRC / "include"), "-I", str(gen), "-c", str(c), "-o", str(o)])
             objects.append(o)
+        for recipe_path in spec.get("recipes", ()):      # fx-xddxinteg round 4: the family's DDX port
+            objects.append(module_port_object(recipe_path, mobj, server_dir=obj))   # round 5: the shared server objects
         built.append(kmod_build.link_module(spec["name"], spec["class"], objects, mods, exports, ev, lv,
                                             audit=audit_disassembly))
     kmod_build.check_cross_module(built)
@@ -941,34 +1025,36 @@ def main(argv: list[str] | None = None) -> int:
         mkfs_objs.append(o)
     objs.append(mkfs_recipe["combine"](run, mkfs_objs, OBJ / "exfat_mkfs.o"))
     # fx-s3virge: the X.Org S3 ViRGE DDX and the shared X server service layer
-    # (drivers/video/xddx), compiled with the kernel's code-generation flags
-    # into one object that exports only the driver's port interface.
+    # (drivers/video/xddx), compiled with the kernel's code-generation flags.
     # fx-gap61 (mach64ddx): xf86-video-mach64 6.9.7 the same way (m64_port_*).
     # fx-gap61 (tdfxddx): the X.Org 3dfx DDX (xf86-video-tdfx 1.5.0) on the
     # same layer, exporting only tdfx_port_*.
-    for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py", "drivers/video/s3savage/build.py",
-                        "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py", "drivers/video/sis/build.py"):
-        recipe = runpy.run_path(str(SRC / recipe_path))
-        family = Path(recipe_path).parent.name
-        port_objs = []
-        for c in recipe["sources"]():
-            o = OBJ / (family + "ddx_" + c.stem + ".o")
-            run(["clang", *CFLAGS, *recipe["flags"](KERNEL_FRAME_LIMIT), *recipe["includes"](), "-c", str(c), "-o", str(o)])
-            port_objs.append(o)
-        # "<family>_ddxport.o": "<family>_ddx.o" is the object name of the
-        # family's own drivers/video/<family>/ddx.c glue in the list below.
-        objs.append(recipe["combine"](run, port_objs, OBJ / (family + "_ddxport.o")))
     # fx-svga round 3: the X.Org VMware DDX (xf86-video-vmware 13.4.0, legacy
-    # path) on the same xddx layer, the SVGA II 2D owner (lead decision S11.3,
-    # drivers/video/vmwaresvga/ddx.c), exporting only vmware_port_*. Its
-    # recipe lives in vmwaresvga/ddx/, so the objects carry the family name.
-    vmware_ddx_recipe = runpy.run_path(str(SRC / "drivers/video/vmwaresvga/ddx/build.py"))
-    vmware_ddx_objs = []
-    for c in vmware_ddx_recipe["sources"]():
-        o = OBJ / ("vmwareddx_" + c.stem + ".o")
-        run(["clang", *CFLAGS, *vmware_ddx_recipe["flags"](KERNEL_FRAME_LIMIT), *vmware_ddx_recipe["includes"](), "-c", str(c), "-o", str(o)])
-        vmware_ddx_objs.append(o)
-    objs.append(vmware_ddx_recipe["combine"](run, vmware_ddx_objs, OBJ / "vmwaresvga_ddxport.o"))
+    # path), the SVGA II 2D owner (lead decision S11.3,
+    # drivers/video/vmwaresvga/ddx.c), exporting only vmware_port_*; its
+    # recipe lives in vmwaresvga/ddx/, the objects carry the family name.
+    # fx-xddxinteg round 5: every native port and ONE X server in one object,
+    # OBJ/xddx_ports.o (link_ports; see xddx_server_objects); VESA and Savage
+    # (firmware profile) each alone in <family>_ddxport.o ("<family>_ddx.o" is
+    # the object name of the family's own ddx.c glue in the list below).
+    xddx_recipe = runpy.run_path(str(XDDX_BUILD))
+    xddx_ports = []
+    for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py", "drivers/video/s3savage/build.py",
+                        "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py", "drivers/video/sis/build.py",
+                        "drivers/video/rage128/build.py", "drivers/video/trident/build.py",
+                        "drivers/video/cirrus/build.py", "drivers/video/matrox/build.py",
+                        "drivers/video/riva128/build.py", "drivers/video/vmwaresvga/ddx/build.py"):
+        if recipe_path in MODULE_RECIPES:   # fx-xddxinteg round 4: linked into its <NAME>.CKM (build_modules)
+            continue
+        port_objs, exports, native = ddx_port_objects(recipe_path, OBJ)
+        if native:
+            xddx_ports.append((port_objs, exports))
+        else:
+            objs.append(xddx_recipe["link_ports"](run, [], [(port_objs, exports)],
+                                                  OBJ / (xddx_family(recipe_path) + "_ddxport.o")))
+    objs.append(xddx_recipe["link_ports"](run, xddx_server_objects(OBJ), xddx_ports, OBJ / "xddx_ports.o"))
+    print(f"[build-kernel] xddx: one X server, {len(xddx_ports)} native DDX ports in xddx_ports.o, text/data/bss "
+          f"{'/'.join(subprocess.check_output(['llvm-size', str(OBJ / 'xddx_ports.o')], text=True).splitlines()[-1].split()[:3])}")
     # fx-svga round 4: the shared Linux v6.1.100 DRM service layer
     # (drivers/video/linuxdrm, fx-gpuplat; docs/design/gpu-platform-complete.md
     # sections 4, 5 and 12) gets its kernel build step with its first whole
@@ -1097,7 +1183,7 @@ def main(argv: list[str] | None = None) -> int:
                         "unichrome/unichrome3d_backend.c", "unichrome/unichrome3d_probe.c", "unichrome/unichrome3d_owner.c", "unichrome/mesa_drm.c", "unichrome/mesa_owner.c", "sis/engine.c",
                         "sis/cursor.c", "sis/ddx.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c", "vmwaresvga/ddx.c",
                         "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "vmwaresvga/vmwgfx_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/ddx.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c", "mach64/mesa_owner.c", "mach64/mesa_platform.c",
-                        "rage128/driver.c", "rage128/engine.c", "rage128/rage3d.c", "rage128/mesa_drm.c", "rage128/mesa_owner.c", "rage128/mesa_cce.c", "rage128/mesa_platform.c", "cirrus/engine.c", "cirrus/driver.c", "tdfx/driver.c", "tdfx/ddx.c", "tdfx/tdfx3d.c",
+                        "rage128/driver.c", "rage128/engine.c", "rage128/ddx.c", "rage128/rage3d.c", "rage128/mesa_drm.c", "rage128/mesa_owner.c", "rage128/mesa_cce.c", "rage128/mesa_platform.c", "cirrus/ddx.c", "cirrus/driver.c", "tdfx/driver.c", "tdfx/ddx.c", "tdfx/tdfx3d.c",
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
@@ -1109,8 +1195,8 @@ def main(argv: list[str] | None = None) -> int:
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c")] +
                     [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "mesa_owner.c", "mesa_platform.c")] +
                     [SRC / "drivers/video/riva128" / name for name in ("driver.c", "engine.c")] +
-                    [SRC / "drivers/video/matrox" / name for name in ("engine.c", "driver.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_dma.c", "mesa_owner.c")] +
-                    [SRC / "drivers/video/trident" / name for name in ("engine.c", "driver.c")] +
+                    [SRC / "drivers/video/matrox" / name for name in ("engine.c", "driver.c", "ddx.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_dma.c", "mesa_owner.c")] +
+                    [SRC / "drivers/video/trident" / name for name in ("ddx.c", "driver.c")] +
                     [SRC / "drivers/video/neomagic" / name for name in ("driver.c", "engine.c", "cursor.c")] +
                     [SRC / "drivers/video/chipshiqv" / name for name in ("hiqv_engine.c", "chipshiqv.c")] +
                     list((SRC / "fs").glob("*.c")) +

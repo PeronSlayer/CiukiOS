@@ -625,10 +625,25 @@ static void pop_lock(struct spinlock *l)
     BUG();    /* released a lock this thread does not hold */
 }
 
+/* fx-i915 round 11 (listed for fx-gpuplat): a work item run at a wait step
+ * while the waiting thread holds a mutex (amendment 13 below) may need that
+ * very mutex. On Linux the worker thread then blocks until the waiter
+ * releases it; here the item is postponed: put back on the queue and run at
+ * a later wait step or at the operation's end, when the mutex is free. Only
+ * while the item has taken no lock of its own (its first blocking
+ * acquisition: nothing it did before can have been observed through a
+ * lock); after that a held mutex stays the self-deadlock it was. Met with
+ * i915's hotplug works (display/intel_hotplug.c i915_hpd_poll_init_work,
+ * i915_hotplug_work_func: mutex_lock(&dev->mode_config.mutex) first), queued
+ * by the probe or the interrupt handler while a connector probe holds that
+ * mutex across its DDC waits. */
+static struct { void *jmp[5]; int armed; unsigned postponed; } work_postpone;
+
 static void acquire(struct spinlock *l, int sleeping)
 {
     if (l->held) BUG();      /* self-deadlock: Linux would spin (or sleep) forever */
     l->held = 1;
+    work_postpone.armed = 0; /* the running work item took a lock: no longer postponable */
     push_lock(l, sleeping);
 }
 
@@ -673,7 +688,9 @@ void ldrm_mutex_lock(struct mutex *m)
     /* A held mutex can only be the caller's own: sleeping on it would
      * never end. (With amendment 13 it can also be the lock of a waiter
      * whose wait step runs this work item: the deadlock Linux would have
-     * when the waiter waits without a timeout.) */
+     * when the waiter waits without a timeout.) Round 11: a work item
+     * that has taken no lock yet is postponed instead (work_postpone). */
+    if (m->held && work_postpone.armed) __builtin_longjmp(work_postpone.jmp, 1);
     acquire((struct spinlock *)m, 1);
 }
 
@@ -835,9 +852,22 @@ struct pid *ldrm_get_pid(struct pid *p)
     return p;
 }
 
+/* fx-i915 round 11 (listed for fx-gpuplat): the live pid objects. Linux has
+ * one struct pid per process while anything references it, and the DRM core
+ * compares the pointers: drm_master_check_perm (drm_auth.c 236-245) lets a
+ * file set or drop the master without CAP_SYS_ADMIN only when
+ * file_priv->pid == task_pid(current) and the file was the master. A new
+ * object at every change of the calling client made a former master (a KMS
+ * DDX at EnterVT) a stranger to its own file as soon as another client had
+ * used the layer. */
+static struct pid *live_pids;
+
 void ldrm_put_pid(struct pid *p)
 {
-    if (p && refcount_dec_and_test(&p->count)) ldrm_kfree(p);
+    if (!p || !refcount_dec_and_test(&p->count)) return;
+    for (struct pid **at = &live_pids; *at; at = &(*at)->next_ciuki)
+        if (*at == p) { *at = p->next_ciuki; break; }
+    ldrm_kfree(p);
 }
 
 /* The calling client's pid for this operation (drm_file.pid takes a
@@ -848,10 +878,18 @@ void ldrm_set_pid(uint32_t pid)
     t->pid = t->tgid = (int)pid;
     t->mm = ldrm_mm_of(pid);             /* fx-i915 round 8: current->mm (mem.c) */
     if (t->thread_pid && t->thread_pid->nr == (int)pid) return;
-    struct pid *p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
-    if (!p) return;              /* keeps the previous pid object */
-    refcount_set(&p->count, 1);
-    p->nr = (int)pid;
+    struct pid *p;
+    for (p = live_pids; p; p = p->next_ciuki) if (p->nr == (int)pid) break;
+    if (p) {
+        refcount_inc(&p->count);          /* the process's one object, still held by a file of its */
+    } else {
+        p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
+        if (!p) return;          /* keeps the previous pid object */
+        refcount_set(&p->count, 1);
+        p->nr = (int)pid;
+        p->next_ciuki = live_pids;
+        live_pids = p;
+    }
     ldrm_put_pid(t->thread_pid);
     t->thread_pid = p;
 }
@@ -1011,6 +1049,8 @@ void ldrm_init_work(struct work_struct *w, work_func_t fn)
     INIT_LIST_HEAD(&w->entry);
     w->func = fn;
     w->pending = 0;
+    w->wq_ciuki = NULL;
+    w->after_locks_ciuki = 0;
 }
 
 static void delayed_work_timer(struct timer_list *t)
@@ -1028,11 +1068,11 @@ void ldrm_init_delayed_work(struct delayed_work *dw, work_func_t fn)
 
 bool ldrm_queue_work(struct workqueue_struct *wq, struct work_struct *w)
 {
-    (void)wq;
     unsigned long fl = ldrm_irq_save();
     bool queued = !w->pending;
     if (queued) {
         lists_ready();
+        w->wq_ciuki = wq;
         w->pending = 1;
         list_add_tail(&w->entry, &ldrm.works);
     }
@@ -1075,6 +1115,28 @@ static void run_work(struct work_struct *w)
     w->func(w);
     running_work = outer;
 }
+/* A work item at a wait step under the waiter's mutexes (work_postpone,
+ * above): true when it was postponed (requeued at the tail, nothing run). */
+static bool run_work_postponable(struct work_struct *w)
+{
+    struct work_struct *outer = running_work;
+    running_work = w;
+    work_postpone.armed = 1;
+    if (__builtin_setjmp(work_postpone.jmp)) {
+        work_postpone.armed = 0;
+        work_postpone.postponed++;
+        running_work = outer;
+        unsigned long fl = ldrm_irq_save();
+        w->pending = 1;
+        list_add_tail(&w->entry, &ldrm.works);
+        ldrm_irq_restore(fl);
+        return true;
+    }
+    w->func(w);
+    work_postpone.armed = 0;
+    running_work = outer;
+    return false;
+}
 
 /* flush_work: a queued item runs now, in the caller's thread. */
 bool ldrm_flush_work(struct work_struct *w)
@@ -1084,13 +1146,23 @@ bool ldrm_flush_work(struct work_struct *w)
     return true;
 }
 
+/* kernel/workqueue.c flush_workqueue: the items of this queue, not every
+ * pending item of the layer (fx-i915 round 11, listed for fx-gpuplat: a
+ * blocking atomic commit flushes its driver's modeset queue under the
+ * mode-setting locks, intel_display.c intel_atomic_commit 7799; a hotplug
+ * work pending on system_wq, which takes those locks itself, is not that
+ * queue's and must not run there). */
 void ldrm_flush_workqueue(struct workqueue_struct *wq)
 {
-    (void)wq;
     lists_ready();
-    for (unsigned n = 0; n < 4096 && !list_empty(&ldrm.works); n++) {
-        struct work_struct *w = list_first_entry(&ldrm.works, struct work_struct, entry);
-        ldrm_flush_work(w);
+    for (unsigned n = 0; n < 4096; n++) {
+        struct work_struct *w, *found = NULL;
+        unsigned long fl = ldrm_irq_save();
+        list_for_each_entry(w, &ldrm.works, entry)
+            if (w->wq_ciuki == wq) { found = w; break; }
+        ldrm_irq_restore(fl);
+        if (!found) break;
+        ldrm_flush_work(found);
     }
 }
 
@@ -1208,15 +1280,28 @@ static void run_deferred(int at_wait)
         if (due) { due->function(due); continue; }
         struct irq_work *iw = take_irq_work();
         if (iw) { iw->func(iw); continue; }
-        struct work_struct *w = NULL;
+        struct work_struct *w = NULL, *q;
         fl = ldrm_irq_save();
-        if (!list_empty(&ldrm.works)) {
-            w = list_first_entry(&ldrm.works, struct work_struct, entry);
+        list_for_each_entry(q, &ldrm.works, entry) {
+            /* Round 11: an item marked ldrm_work_after_locks waits for a
+             * step without the waiter's mutexes (ciuki_linuxdrm.h). */
+            if (at_wait && ldrm.nlocks && q->after_locks_ciuki) continue;
+            w = q;
+            break;
+        }
+        if (w) {
             list_del_init(&w->entry);
             w->pending = 0;
         }
         ldrm_irq_restore(fl);
-        if (w) { run_work(w); continue; }
+        if (w) {
+            /* Under the waiter's mutexes the item may be postponed; the
+             * rest of the queue then waits for the next step (the same
+             * item would come first again). */
+            if (at_wait && ldrm.nlocks) { if (run_work_postponable(w)) break; }
+            else run_work(w);
+            continue;
+        }
         struct kthread_work *kw = take_kthread_work();
         if (kw) {
             struct kthread_worker *worker = kw->worker;
