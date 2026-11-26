@@ -287,6 +287,15 @@ def read_version():
     return module.load()
 
 
+def voodoo_recipe():
+    """scripts/win32/voodoo.py, loaded by path like the other build helpers (this script runs as
+    python3 scripts/build_image.py, where the repository root is not on sys.path)."""
+    spec = importlib.util.spec_from_file_location("ciuki_voodoo_recipe", ROOT / "scripts/win32/voodoo.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def desktop_license_payloads(nouveau61_link=None):
     """Desktop dependencies' licence/notice/provenance inventory.
     nouveau61_link: the kernel switch the notices follow (None: the value in
@@ -446,7 +455,7 @@ def desktop_license_payloads(nouveau61_link=None):
     # fx-voodoo12 round 4: Mesa 6.2.1 (the second GL core, linked into the
     # Voodoo Graphics/Voodoo2 modules); Glide sst1/cvg and Glide2x share the
     # Glide3x notices above.
-    from scripts.win32 import voodoo
+    voodoo = voodoo_recipe()
     sources.update(voodoo.notice_sources())
     sources["/System/firmware/R100_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R100_cp.bin"
     sources["/System/firmware/R200_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R200_cp.bin"
@@ -1510,7 +1519,7 @@ def win32_payloads(folder=None):
     # GLIDE2X.DLL/GLIDE3X.DLL; plain system DLLs (not builtins), so a game's
     # own glide2x.dll beside its executable still comes first (verified
     # against build/apps/win32/voodoo/voodoo.json; scripts/win32/voodoo.py).
-    from scripts.win32 import voodoo
+    voodoo = voodoo_recipe()
     sources.update(voodoo.stage(folder / "voodoo"))
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
