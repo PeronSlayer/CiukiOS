@@ -266,7 +266,9 @@ int nlc_native_transmit(struct netif *d,const u8 *data,unsigned length)
 bool nlc_native_interrupt(struct netif *d)
 {
     struct nlc_linux *c=d ? d->driver_context : 0;
-    if(!c || !c->opened || c->closing)return false;
+    /* The registry lease outlives ndo_stop and the Linux allocations. Raw
+     * status/mask I/O needs neither a live netdev nor packet service. */
+    if(!c || ((!c->opened || c->closing) && !d->irq_attached))return false;
     const struct nlc_port_ops *p=c->port;
     if(p->irq_top)return p->irq_top(d);
     u32 status=nlc_linux_read_raw(c,p->status_reg,p->irq_width);

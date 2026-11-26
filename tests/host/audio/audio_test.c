@@ -2138,6 +2138,17 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
+    const char *irqack=getenv("CIUKI_IRQACK_ONLY");
+    if(irqack) {
+        if(!strcmp(irqack,"cmipci"))test_cmipci();
+        else if(!strcmp(irqack,"maestro"))test_maestro();
+        else if(!strcmp(irqack,"ali5451"))test_voice_engines();
+        else if(!strcmp(irqack,"emu10k1"))emu10k1_model_test();
+        else if(!strcmp(irqack,"crystal"))crystal_model_test();
+        else if(!strcmp(irqack,"ac97"))test_ac97_layout_matrix();
+        else CHECK(false);
+        goto security_done;
+    }
     if(getenv("CIUKI_AUDIOMORE_ONLY")) { audiomore_model_test(); audiomore_awe_model_test(); goto security_done; }
     if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
     if(getenv("CIUKI_AUDIOTRIDENT_ONLY")) { audiotrident_model_test(); goto security_done; }
