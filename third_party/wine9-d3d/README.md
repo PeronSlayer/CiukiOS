@@ -968,3 +968,76 @@ Patch `f5a3ca9789b01cf367f26cc937893ca28c5ccd634a3c25a800574ff148cc1058` ->
 `d3d9.dll` `2bfa35ac0cb4c3abc8cabdd0a084a11cb8bcf5c2e77e8db7e2acbe23ee936420`
 unchanged since B6/B3; bases unchanged; recipe
 `4617ffea71bc5f13d21722213922fb999c390b73661022bdcd0d72853a95da78`).
+
+## fx-voodoo12 round 3 changes (2026-11-26): the 3dfx board as a secondary adapter
+
+Directive `docs/directives/fx-voodoo12.md` round 3 ("the board appears to
+Direct3D as a secondary adapter as Windows 9x enumerates a Voodoo add-in");
+design record `docs/design/f7-family-3dfx-voodoo.md`, "Direct3D: the board as
+a secondary adapter". Same zero-fuzz patch; eleven sections regenerated, no
+new file. Windows 9x behaviour reproduced: DirectX 6 SDK `DirectDrawEnumerate`
+"enumerates the primary DirectDraw display device and a non-display device
+(such as a 3-D accelerator that has no 2-D capabilities) if one is
+installed"; `DirectDrawEnumerateEx` with `dwFlags` 0 "only the primary display
+device and a non-display device if one is installed",
+`DDENUM_NONDISPLAYDEVICES` "non-display devices, such as 3-D accelerators that
+have no 2-D capabilities"; the `DDEnumCallbackEx` monitor is NULL for such a
+device (Microsoft Learn `nc-ddraw-lpddenumcallbackexa`); Direct3D 8 on
+Windows 98 numbers the Voodoo2 adapter 1 beside the primary adapter 0.
+
+- `wined3d/directx.c` `wined3d_init`: when opengl32's private
+  `gl_board_query` reports a Voodoo Graphics (121a:0001) or Voodoo2
+  (121a:0002) board and the flags allow 3D (`WINED3D_NO3D` and the new
+  `WINED3D_CIUKI_NO_BOARD` clear, not the Vulkan renderer), a second GL
+  adapter (ordinal `WINED3D_CIUKI_BOARD_ORDINAL`, 1) is created after the
+  primary. Without GL on the primary display the primary becomes the no3d
+  adapter beside the board's (without the board the upstream `E_FAIL` stays,
+  so the callers' `WINED3D_NO3D` retry and the authored-DirectDraw fallback
+  are unchanged). The board's GL caps may lower the process-wide offscreen
+  rendering mode (no FBO: `ORM_BACKBUFFER`); the primary keeps its mode and
+  the board's applies when a device is created on the board
+  (`adapter_gl_create_device`, `wined3d_adapter.ciuki_board_orm`).
+  `wined3d_adapter_init` accepts ordinal 1 with private identifier 2 and the
+  display's outputs (the board drives the same monitor through its
+  pass-through cable). New `wined3d_adapter_is_no3d`.
+- `wined3d/directx.c` (`wined3d_check_device_format`), `surface.c`,
+  `swapchain.c` (`swapchain_is_no3d`): the three `wined3d->flags &
+  WINED3D_NO3D` tests become per adapter (`wined3d_adapter_is_no3d`); with
+  every adapter no3d (the upstream `WINED3D_NO3D` case) the answers are the
+  same.
+- `wined3d/wined3d_main.c`, `wined3d_private.h`: `struct wined3d` holds two
+  adapters; `wined3d_adapter.ciuki_board`, `ciuki_board_orm`.
+- `wined3d/adapter_gl.c`: the board's adapter takes its capability context
+  from `gl_caps_context_board` and its pixel formats from
+  `gl_caps_format_board` (16-bit depth, no stencil, no alpha); its identity is
+  the board's (PCI 121a:0001/0002, "Voodoo Graphics 3D Accelerator" /
+  "Voodoo2 3D Accelerator" as the 3dfx kit INF names the device, frame-buffer
+  plus TMU 0 memory) instead of a card guessed from fxMesa's strings.
+- `wined3d/context_gl.c`: the board's devices take their contexts from
+  `gl_board_context` and their formats from `gl_caps_format_board`.
+- `include/wine/wined3d.h`: `WINED3D_CIUKI_NO_BOARD` (0x8000).
+- `ddraw/main.c`, `ddraw_private.h`, `ddraw.c`: `CIUKI_VOODOO_DEVICE_GUID`
+  (CiukiOS's GUID, the same bytes as the authored DirectDraw's
+  `dd_voodoo_guid`) names the board's adapter in `DDRAW_Create`/`ddraw_init`
+  (no board: `DDERR_INVALIDDIRECTDRAWGUID`); `DirectDrawEnumerateExA` lists the
+  board after the primary for `dwFlags` 0 and `DDENUM_NONDISPLAYDEVICES`
+  (NULL monitor) and no longer lists its adapter as an attached display;
+  `DirectDrawCreate`/`Ex` with the board's GUID never forward to the authored
+  DirectDraw; `ddraw_ciuki_authored` asks about the primary display alone
+  (`WINED3D_CIUKI_NO_BOARD`).
+
+Evidence: two identical builds (`wine9_d3d.py`, then `--output` a second
+folder), `--record`; `tests/host/win32/d3d9` recipe/integration tests; the
+native fixture's Savage acceptance (D3D7/8/9) and GL-refused fallback without
+a board; `tests/host/test_voodoo_d3d.py` (opengl32 second adapter, authored
+DirectDraw enumeration/creation, the patch's private entries and GUID).
+
+Patch `a001f74adb111837a2893ca32cab376ad35c2ef06d4736502abeb4c44e670b86` ->
+`a2529ad5c0ac717eee188416db30f471979223d659722b712fa3808214eb774c`;
+`wined3d.dll` -> `f38dd3d00e2ad3053356c1733471c3ce08805b36848c3d946bd5ec6a22633a6b`
+(size of image 2293760 -> 2297856, so the following bases move by 64 KiB),
+`ddraw.dll` -> `44cf0ac41bddecfdea99562570b5d70e2e717e6fd60203f0f466c4cea6be8999`,
+`d3d8.dll` -> `d8d5ac8dafa80e02c664a2841a259ab5e3269111a803648ff9d8484d60c3b89d`,
+`d3d9.dll` -> `f1edcc918da57bd6c255cfbde13c59ab5049f1efb7866469c318f86fc8ad4bae`
+(both rebased only); recipe
+`20dcf48bd13d33415629cc3d9c064b7d2e80e2ecf046eae5402215256ba2c9c0`.

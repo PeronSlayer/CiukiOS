@@ -8,12 +8,20 @@
  *     used, the others are reported once and left alone (owner decision 5).
  *     No register or configuration access at boot (round 2 point 8: the
  *     full bring-up runs at the first session, as Glide's grSstWinOpen).
+ *     Round 3: the first CM_VOODOO_QUERY runs Glide's detection path
+ *     (grGlideInit: sst1InitRegisters with sst1InitFillDeviceInfo, then
+ *     sst1InitShutdown; voodoo_owner_detect) and later QUERYs answer from
+ *     its kept result.
  *   - The claim: BAR0's 16 MiB in the resource registry, mapped as Glide's
  *     sst1InitCaching splits it (cvg sst1init.c:1136-1215): the register
  *     range uncached; the command FIFO window, the LFB and texture space
- *     write-combined where the CPU's PAT gives WC (vmm_ioremap), uncached
- *     otherwise. Glide programs a variable MTRR; the kernel's MTRR planner
- *     belongs to the framebuffer, so the PAT alias is the CiukiOS form.
+ *     write-combined where the CPU's PAT gives WC (vmm_ioremap). Round 3:
+ *     on a CPU without PAT WC (Pentium II class) the variable MTRRs Glide
+ *     programs (mtrr_device_write_combining: sst1InitCachingOn's 16 MiB WC
+ *     on Voodoo Graphics; sst1InitCaching's 8 MiB WC + 4 KiB UC on
+ *     Voodoo2), under which the UC- alias vmm_ioremap then gives is WC; the
+ *     register alias stays UC (PCD|PWT; SDM Table 12-7). Linux sstfb maps
+ *     with plain ioremap and programs none (v6.1 sstfb.c:1371-1378).
  *   - PCI configuration: only the registers the upstream sequences write
  *     (initEnable 40h, busSnoop 44h/48h, siProcess 54h, VCLK C0h/E0h); any
  *     other write is refused and logged.
@@ -59,6 +67,7 @@ static int claim = -1;
 static gen_t claim_generation;
 static volatile uint8_t *uc, *wc;
 static int wc_applied;
+static int mtrr_wc;                       /* round 3: 1 MTRR WC (no PAT), -1 refused, 0 not asked */
 static uint32_t others;
 static bool lost_logged;
 bool display_present_holder(uint32_t pid);     /* core/display_present.c */
@@ -89,6 +98,10 @@ void voodoo_host_cfg_write(uint32_t offset, uint32_t value);
 uint32_t voodoo_host_read(uint32_t offset);
 void voodoo_host_write(uint32_t offset, uint32_t value);
 void voodoo_host_write16(uint32_t offset, uint32_t value);
+void voodoo_host_drain(void);
+#define wc_drain voodoo_host_drain
+#else
+#define wc_drain cpu_write_drain
 #endif
 static uint32_t cfg_address(uint32_t offset)
 {
@@ -136,7 +149,7 @@ static uint32_t io_read(void *ctx, uint32_t offset)
 {
     (void)ctx;
     if (offset >= BAR0_BYTES) return 0xffffffffu;
-    if (offset >= UC_BYTES) framebuffer_write_drain();   /* WC stores land before an LFB read */
+    if (offset >= UC_BYTES) wc_drain();            /* WC stores land before an LFB read (PAT or MTRR WC) */
 #ifdef VOODOO_BINDING_HOST
     return voodoo_host_read(offset & ~3u);
 #endif
@@ -226,6 +239,13 @@ void voodoo_boot(void)
         return;
     }
     claim_generation = registry_get((unsigned)claim)->generation;
+    /* Round 3: Glide's MTRR pairs where PAT cannot give WC, before the
+     * aliases are made (the order of Glide's sst1InitCaching before the
+     * board is used, and of Linux arch_phys_wc_add before ioremap_wc). */
+    if (!mtrr_pat_write_combining()) {
+        bool cvg = board.device == 0x0002u;
+        mtrr_wc = mtrr_device_write_combining(phys, cvg ? 8u << 20 : BAR0_BYTES, cvg ? 4096u : 0u) ? 1 : -1;
+    }
     uc = vmm_map_mmio(phys, UC_BYTES, true);
     wc = vmm_ioremap(phys + UC_BYTES, BAR0_BYTES - UC_BYTES, VMM_CACHE_WC, &wc_applied);
     if (!uc || !wc || registry_activate(claim, claim_generation) < 0) {
@@ -242,9 +262,10 @@ void voodoo_boot(void)
     const struct voodoo_display display = {0, display_acquire, display_release};
     if (voodoo_owner_claim(&owner, &io, board.device, board.revision, &display)) return;
     present = true;
-    klog("[voodoo] board pci=121a:%04x rev=%u at=%02x:%02x.%u bar0=%08x cache=%s others=%u bringup=first-session",
+    klog("[voodoo] board pci=121a:%04x rev=%u at=%02x:%02x.%u bar0=%08x cache=%s others=%u detect=first-query bringup=first-session",
          board.device, board.revision, board.bus, board.dev, board.fn, phys,
-         wc_applied == VMM_CACHE_WC ? "uc+wc" : "uc", others);
+         wc_applied == VMM_CACHE_WC ? "uc+wc" : mtrr_wc > 0 ? (board.device == 0x0002u ? "uc+mtrr-wc8" : "uc+mtrr-wc16")
+                                             : "uc", others);
 }
 
 /* ---- clients: CIUKI_DRM_VOODOO_TOKEN ---- */
@@ -272,6 +293,14 @@ static void log_open(int e, uint32_t pid, const struct cm_voodoo_info *i)
          i->refresh, b->video16 ? 16u : 24u, b->vid_pll.m, b->vid_pll.n, b->vid_pll.p, b->vid_pll.l, b->vid_pll.ib,
          b->nand_tree, b->nor_tree, b->ft_clkdel, b->tf_clkdel[0], b->tf_clkdel[1], i->fullscreen, b->monitor,
          b->texture_cleared, pid);
+}
+/* Round 3: Glide's detection at the first QUERY (voodoo_owner_detect). */
+static void log_detect(int e, uint32_t pid)
+{
+    const struct voodoo_found *f = &owner.found;
+    if (e) { klog("[voodoo] detect pid=%u result=%d reason=%s", pid, e, owner.board.reason ? owner.board.reason : "-"); return; }
+    klog("[voodoo] detect pci=121a:%04x dac=%u fbi=%uMB tmus=%u tmu=%u/%uMB pid=%u", owner.device, f->dac, f->fbi_mb,
+         f->tmus, f->tmu_mb[0], f->tmu_mb[1], pid);
 }
 /* READ and READ_BUFFER in bands: the record is x, y, width, height (and
  * the buffer), the 16-bit pixels follow it. The owner runs one band of rows
@@ -321,8 +350,10 @@ uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_a
         else if (ua_read(p->memory, k, a->address, bytes)) e = -EFAULT;
         else {
             kmutex_lock(&lock);
+            uint64_t detects = owner.stats.detects;
             e = voodoo_owner_control(&owner, pid, command, k, bytes);
             if (command == CM_VOODOO_OPEN) log_open(e, pid, k);
+            if (owner.stats.detects != detects) log_detect(e, pid);
             if (owner.state == VOODOO_LOST && owner.session == pid && !lost_logged) {
                 klog("[voodoo] lost pid=%u reason=%s", pid, owner.lost_reason ? owner.lost_reason : "-");
                 lost_logged = true;

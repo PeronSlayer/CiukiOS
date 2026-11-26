@@ -84,15 +84,30 @@ static unsigned write_reg(struct voodoo_verifier *v, uint32_t chip, uint32_t i, 
     } else if (k == K_SWAP) v->pending.swaps++;
     return k;
 }
-/* An LFB store of `bytes` at LFB offset `at` (bytes) under the shadow lfbMode. */
+/* fbzMode enable alpha planes (cvgdefs.h/sst.h SST_ENALPHABUFFER, bit 18):
+ * the aux buffer holds alpha, which raw 1555/8888 LFB stores write. */
+#define VD_ENALPHAPLANES_ (1u << 18)
+/* An LFB store of `bytes` at LFB offset `at` (bytes) under the shadow lfbMode.
+ * fx-voodoo12 round 3 (every lock type): a store reaches the aux buffer
+ * when its format carries depth (12-15) or, with alpha planes on, alpha
+ * (1555, 8888); through the pixel pipeline (lfbMode ENPIXPIPE) it is drawn
+ * like a triangle's pixel into fbzMode's draw buffer and, with ZAWRMASK,
+ * the aux buffer. Without an aux buffer (naux 0) such a store would land in
+ * the pages after the colour buffers (memory/command FIFO): refused, as
+ * check_draw refuses the same state for triangles. The pixel address is
+ * inside the visible buffer in both modes (lfbMode and fbzMode Y origin
+ * flip within the screen: fbiInit3 yOrigin = height - 1, voodoo_hw.c). */
 static int check_lfb(struct voodoo_verifier *v, uint32_t at, uint32_t bytes)
 {
-    uint32_t mode = v->next[0][VR_LFBMODE], format = mode & VD_LFB_FORMAT;
+    uint32_t mode = v->next[0][VR_LFBMODE], format = mode & VD_LFB_FORMAT, fbz = v->next[0][VR_FBZMODE];
     uint32_t wbuf = (mode >> VD_LFB_WRITEBUF_SHIFT) & 3u;
     bool wide = format == 4u || format == 5u || (format >= 12u && format <= 14u);
-    bool aux = format >= 12u;                        /* depth (+colour) formats */
+    bool pipe = (mode & VD_LFB_ENPIXPIPE) != 0;
+    bool aux = format >= 12u || (!pipe && (fbz & VD_ENALPHAPLANES_) && (format == 2u || format == 5u)) ||
+               (pipe && (fbz & VD_ZAWRMASK));
     if ((format > 5u && format < 12u) || format == 3u) return refuse(v, "lfb_format");
     if (wbuf > 1u) return refuse(v, "lfb_buffer");
+    if (pipe && ((fbz & VD_DRAWBUFFER) >> VD_DRAWBUFFER_SHIFT) > 1u) return refuse(v, "draw_buffer");
     if (aux && !v->l.naux) return refuse(v, "aux_absent");
     if (((at & 3u) && bytes == 4u) || (at & 1u)) return refuse(v, "lfb_align");
     uint32_t x = wide ? (at >> 2) & 0x3ffu : (at >> 1) & 0x3ffu, y = wide ? (at >> 12) & 0x3ffu : (at >> 11) & 0x3ffu;

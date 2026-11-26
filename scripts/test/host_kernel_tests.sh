@@ -216,8 +216,12 @@ python3 -B "$root/tests/host/test_tdfx3d.py"
 python3 -B "$root/tests/host/test_voodoo.py"
 # fx-voodoo12 round 2: Glide3x sst1/cvg client builds (store seam, glue) in real sessions on the chip model.
 python3 -B "$root/tests/host/test_voodoo_glide.py"
-# fx-voodoo12 round 2: the boards' GL provider (Mesa 7.7.1 core, frontend) and opengl32's selection.
+# fx-voodoo12 round 2: the boards' GL provider and opengl32's selection; round 3: the Mesa 6.2.1 core with fxMesa.
 python3 -B "$root/tests/host/test_voodoo_mesa.py"
+# fx-voodoo12 round 3: the 3D add-in board's Display Properties tab and its 3dfx registry values.
+python3 -B "$root/tests/host/test_voodoo_page.py"
+# fx-voodoo12 round 3: the board as Direct3D's secondary adapter (opengl32 per adapter, DirectDraw, WineD3D patch).
+python3 -B "$root/tests/host/test_voodoo_d3d.py"
 python3 -B "$root/tests/host/test_s3legacy.py"
 python3 -B "$root/tests/host/test_s3virge_ddx.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"

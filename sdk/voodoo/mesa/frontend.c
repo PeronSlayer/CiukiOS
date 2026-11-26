@@ -1,19 +1,21 @@
 /* SPDX-License-Identifier: MIT
- * fx-voodoo12 round 2: the cm_* boundary (sdk/mesa/ciuki_mesa.h, device.h)
- * of the 3dfx Voodoo Graphics / Voodoo2 module (ciukigl-voodoo1.dll with
- * Glide3x sst1, ciukigl-voodoo2.dll with Glide3x cvg) over Mesa's fxMesa
- * API (drivers/x11/fxmesa.h, drivers/glide/fxapi.c). It does for opengl32
- * what upstream's two fxMesa window-system bindings do:
+ * fx-voodoo12 round 2, Mesa 6.2.1 since round 3: the cm_* boundary
+ * (sdk/mesa/ciuki_mesa.h, device.h) of the 3dfx Voodoo Graphics / Voodoo2
+ * module (ciukigl-voodoo1.dll with Glide3x sst1, ciukigl-voodoo2.dll with
+ * Glide3x cvg) over Mesa 6.2.1's fxMesa API (include/GL/fxmesa.h,
+ * src/mesa/drivers/glide/fxapi.c). It does for opengl32 what upstream's two
+ * fxMesa window-system bindings do (third_party/mesa-6.2.1):
  *
- *   - drivers/windows/fx/fxwgl.c wglCreateContext (the Win32 fxMesa
+ *   - drivers/glide/fxwgl.c:313-377 wglCreateContext (the Win32 fxMesa
  *     opengl32): fxMesaCreateBestContext for the window's client size, the
  *     board full screen; MESA_GLX_FX=w only for a window that is not a
  *     popup;
- *   - drivers/x11/xm_glide.c: FXcreateContext (fxMesaCreateBestContext with
- *     the visual's depth/stencil/alpha/double-buffer attributes) and, for
- *     the window mode, FXgetImage after every swap: the front buffer read
- *     with grLfbReadRegion (bottom rows of the Glide screen, the window's
- *     height), RGB565 widened to the window's pixels.
+ *   - drivers/x11/xm_api.c:1808-1877 (XMesaCreateWindowBuffer2 with -DFX:
+ *     fxMesaCreateBestContext with the visual's depth/stencil/alpha/double-
+ *     buffer attributes) and :2259-2340 FXgetImage after every swap in the
+ *     window mode: the front buffer read with grLfbReadRegion (bottom rows
+ *     of the Glide screen, the window's height), RGB565 widened to the
+ *     window's pixels.
  *
  * The cm_display opengl32 passes (sdk/win32/opengl32/mesa.c voodoo_bind):
  *   driver   GL_MODULE_FAMILY_VOODOO (15); chipset the board's PCI device
@@ -152,9 +154,9 @@ struct cm_context *cm_create(const struct cm_display *d, struct cm_context *shar
     struct cm_voodoo_glide_io io = {.call = call, .board = c->board,
                                     .open_flags = d->page_flip ? CM_VOODOO_OPEN_FULLSCREEN : 0u};
     cm_voodoo_glide_bind(&io);
-    /* xm_glide.c FXcreateContext's attributes from the visual. The board
-     * renders 16-bit colour (GR_COLORFORMAT 565); FXMESA_COLORDEPTH is not
-     * passed, as there. */
+    /* xm_api.c:1812-1836's attributes from the visual. The board renders
+     * 16-bit colour (fxapi.c:314, 480-497: GR_PIXFMT_RGB_565 by default);
+     * FXMESA_COLORDEPTH is not passed, as there. */
     GLint attribs[16];
     unsigned n = 0;
     if (d->depth_bits) { attribs[n++] = FXMESA_DEPTH_SIZE; attribs[n++] = (GLint)d->depth_bits; }
@@ -198,11 +200,11 @@ int cm_make_current(struct cm_context *c) {
     return fxMesaGetCurrentContext() == c->fx;
 }
 
-/* xm_glide.c FXgetImage: the window's rows are the bottom rows of the Glide
- * screen (fxMesa draws with the lower-left origin), read with
- * grLfbReadRegion in the LFB's upper-left addressing; RGB565 widened as its
- * general case does (r = (p & 0xf800) >> 8, g = (p & 0x07e0) >> 3,
- * b = (p & 0x001f) << 3), opaque. */
+/* xm_api.c:2259-2340 FXgetImage: the window's rows are the bottom rows of
+ * the Glide screen (fxMesa opens with GR_ORIGIN_LOWER_LEFT, fxapi.c:580-588),
+ * read with grLfbReadRegion in the LFB's upper-left addressing; RGB565
+ * widened as its general case does (r = (p & 0xf800) >> 8, g = (p & 0x07e0)
+ * >> 3, b = (p & 0x001f) << 3), opaque. */
 static int window_copy(struct cm_context *c, GrBuffer_t buffer) {
     static FxU16 row[CMV_MAX_WIDTH];
     const struct cm_display *d = &c->display;

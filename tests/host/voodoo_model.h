@@ -71,7 +71,8 @@ struct vm {
     uint8_t *valid; uint32_t fifo_words;
     /* counters */
     uint64_t reads, writes, init_violations, fifo_violations, draws, pixels, outside, fifo_hits, beyond, packets,
-        jumps, swaps, fills, blits, lfb_writes, tex_writes, unknown_packets, reset_drops, lock_violations;
+        jumps, swaps, fills, blits, lfb_writes, tex_writes, unknown_packets, reset_drops, lock_violations,
+        lfb_pipeline;     /* round 3: LFB stores through the pixel pipeline */
     int check;          /* count outside/fifo hits (set after a session opens) */
     uint32_t tmu_config_word, tmu_rev_word;
     /* round 2 */
@@ -416,20 +417,143 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
 }
 
 /* ---- LFB / texture space ---- */
-static void vm_lfb_store(struct vm *m, uint32_t rel, uint32_t v, int bytes)
+/* fx-voodoo12 round 3 (every LFB lock type): a CPU store to the LFB as the
+ * Voodoo Graphics/Voodoo2 LFB write path takes it (cvgdefs.h/sst.h lfbMode
+ * fields; the field extraction, Y origin, aux-buffer rules and the order
+ * of the pixel-pipeline tests follow MAME's BSD-licensed voodoo.c lfb_w,
+ * consulted as a reference emulator, not copied): byte swizzle then word
+ * swap of the stored word and its byte lanes; the format with its RGBA
+ * lanes (5/6-bit fields widened by replication, 32-bit formats one pixel
+ * per word, depth in the upper half of the depth formats); x and y from
+ * the address (2048-byte rows for 16-bit formats, 4096 for 32-bit); a
+ * half-word store of a 32-bit format writes only the fields of its half.
+ * Raw stores: Y flipped by lfbMode YORIGIN about fbiInit3 yOrigin, colour
+ * to lfbMode's write buffer (16-bit formats as their fields, 888/8888
+ * truncated or with the model's dither under fbzMode ENDITHER), alpha (alpha planes on) or depth (off) to the aux buffer;
+ * write masks do not apply. Pixel-pipeline stores (lfbMode ENPIXPIPE), the
+ * model's subset of the pipeline: Y flipped by fbzMode YORIGIN, rectangle
+ * clip, chroma key (no range), depth test against the aux buffer (the
+ * store's depth or zaColor's), alpha blending with ZERO/SRC_ALPHA/ONE/
+ * ONE_MINUS_SRC_ALPHA factors (others as ONE), RGBWRMASK/ZAWRMASK; no
+ * colour combine, fog or alpha test. */
+static uint32_t vm_w5(uint32_t v) { return (v << 3) | (v >> 2); }
+static uint32_t vm_w6(uint32_t v) { return (v << 2) | (v >> 4); }
+static uint32_t vm_bswap(uint32_t v) { return (v >> 24) | ((v >> 8) & 0xff00u) | ((v << 8) & 0xff0000u) | (v << 24); }
+/* One pixel of 16 bits of a 16-bit colour format: rgb 24-bit, alpha */
+static void vm_lfb16(uint32_t format, uint32_t lanes, uint32_t d, uint32_t *rgb, uint32_t *a)
 {
-    uint32_t mode = m->fbi[VR_LFBMODE], format = mode & 15u;
-    int wide = format == 4u || format == 5u || (format >= 12u && format <= 14u);
-    int buffer = format >= 12u ? 2 : (int)((mode >> VD_LFB_WRITEBUF_SHIFT) & 3u);
-    m->lfb_writes++;
-    if (wide) {
-        uint32_t x = (rel >> 2) & 0x3ffu, y = (rel >> 12) & 0x3ffu;
-        vm_pixel(m, buffer, x, y, format >= 12u ? (v >> 16) : vm_565(v, 0, x, y));
+    uint32_t r, g, b;
+    *a = 0xffu;
+    if (format == 0u) { r = vm_w5((d >> 11) & 31u); g = vm_w6((d >> 5) & 63u); b = vm_w5(d & 31u); }
+    else if (lanes < 2u) {
+        r = vm_w5((d >> 10) & 31u); g = vm_w5((d >> 5) & 31u); b = vm_w5(d & 31u);
+        if (format == 2u) *a = (d & 0x8000u) ? 0xffu : 0u;
+    } else {
+        r = vm_w5((d >> 11) & 31u); g = vm_w5((d >> 6) & 31u); b = vm_w5((d >> 1) & 31u);
+        if (format == 2u) *a = (d & 1u) ? 0xffu : 0u;
+    }
+    if (lanes & 1u) { uint32_t t = r; r = b; b = t; }
+    *rgb = (r << 16) | (g << 8) | b;
+}
+static int vm_depth_pass(uint32_t func, uint32_t src, uint32_t dst)
+{
+    switch (func & 7u) {
+    case 0: return 0;
+    case 1: return src < dst;
+    case 2: return src == dst;
+    case 3: return src <= dst;
+    case 4: return src > dst;
+    case 5: return src != dst;
+    case 6: return src >= dst;
+    default: return 1;
+    }
+}
+static uint32_t vm_blend_factor(uint32_t f, uint32_t a, uint32_t c)
+{
+    switch (f) {
+    case 0: return 0;
+    case 1: return c * a / 255u;
+    case 5: return c * (255u - a) / 255u;
+    default: return c;                          /* 4 ONE; the others as ONE in this model */
+    }
+}
+static void vm_lfb_pixel(struct vm *m, uint32_t x, uint32_t y, uint32_t rgb, uint32_t a, int has_rgb, int has_a,
+                         int has_depth, uint32_t depth)
+{
+    uint32_t mode = m->fbi[VR_LFBMODE], fbz = m->fbi[VR_FBZMODE], yorigin = (m->fbi[VR_FBIINIT3] >> VD_YORIGIN_SHIFT) & 0x3ffu;
+    int buffer = (int)((mode >> VD_LFB_WRITEBUF_SHIFT) & 3u);
+    int planes = (fbz & (1u << 18)) != 0;
+    if (!(mode & VD_LFB_ENPIXPIPE)) {
+        uint32_t sy = (mode & VD_LFB_YORIGIN) ? (yorigin - y) & 0x3ffu : y;
+        /* 16-bit colours are stored as their fields (the round-2 model;
+         * MAME dithers them too, the glue reads dithered rows back either
+         * way); 888/8888 are reduced with the model's dither */
+        int fmt32 = (mode & 15u) == 4u || (mode & 15u) == 5u;
+        if (has_rgb) vm_pixel(m, buffer, x, sy, vm_565(rgb, fmt32 && (fbz & VD_ENDITHER), x, sy));
+        if (has_a && planes) vm_pixel(m, 2, x, sy, a);
+        else if (has_depth && !planes) vm_pixel(m, 2, x, sy, depth);
         return;
     }
-    uint32_t x = (rel >> 1) & 0x3ffu, y = (rel >> 11) & 0x3ffu;
-    vm_pixel(m, buffer, x, y, v & 0xffffu);
-    if (bytes == 4) vm_pixel(m, buffer, x + 1u, y, v >> 16);
+    m->lfb_pipeline++;
+    uint32_t sy = (fbz & (1u << 17)) ? (yorigin - y) & 0x3ffu : y, at;
+    uint32_t lr = m->fbi[VR_CLIPLEFTRIGHT], bt = m->fbi[VR_CLIPBOTTOMTOP];
+    if ((fbz & VD_ENRECTCLIP) && (x < ((lr >> 16) & 0x3ffu) || x >= (lr & 0x3ffu) || sy < ((bt >> 16) & 0x3ffu) ||
+                                  sy >= (bt & 0x3ffu))) return;
+    if (!has_depth) depth = m->fbi[VR_ZACOLOR] & 0xffffu;
+    if (!has_a) a = m->fbi[VR_ZACOLOR] >> 24;
+    if ((fbz & VD_ENCHROMAKEY) && ((rgb ^ m->fbi[VR_CHROMAKEY]) & 0xffffffu) == 0) { m->chroma_fail++; return; }
+    if ((fbz & (1u << 4)) && vm_phys(m, 2, x, sy, &at) && !vm_depth_pass(fbz >> 5, depth, vm_fb_load16(m, at))) return;
+    uint32_t am = m->fbi[VR_ALPHAMODE];
+    if ((am & (1u << 4)) && vm_phys(m, buffer, x, sy, &at)) {
+        uint32_t d = vm_fb_load16(m, at), dr = vm_w5(d >> 11), dg = vm_w6((d >> 5) & 63u), db = vm_w5(d & 31u);
+        uint32_t sf = (am >> 8) & 15u, df = (am >> 12) & 15u, out = 0;
+        for (int s = 16; s >= 0; s -= 8) {
+            uint32_t sc = (rgb >> s) & 0xffu, dc = s == 16 ? dr : s == 8 ? dg : db;
+            uint32_t c = vm_blend_factor(sf, a, sc) + vm_blend_factor(df, a, dc);
+            out |= (c > 255u ? 255u : c) << s;
+        }
+        rgb = out;
+    }
+    if (fbz & VD_RGBWRMASK) vm_pixel(m, buffer, x, sy, vm_565(rgb, (fbz & VD_ENDITHER) != 0, x, sy));
+    if (fbz & VD_ZAWRMASK) vm_pixel(m, 2, x, sy, planes ? a : depth);
+}
+static void vm_lfb_store(struct vm *m, uint32_t rel, uint32_t v, int bytes)
+{
+    uint32_t mode = m->fbi[VR_LFBMODE], format = mode & 15u, lanes = (mode >> 9) & 3u;
+    uint32_t data = v, mask = 0xffffffffu;
+    m->lfb_writes++;                          /* one per store (the round-2 count) */
+    if (bytes == 2) { mask = (rel & 2u) ? 0xffff0000u : 0xffffu; data = (rel & 2u) ? v << 16 : v & 0xffffu; }
+    rel &= ~3u;
+    if (mode & (1u << 12)) { data = vm_bswap(data); mask = vm_bswap(mask); }          /* WRITE_BYTESWAP */
+    if (mode & (1u << 11)) { data = (data << 16) | (data >> 16); mask = (mask << 16) | (mask >> 16); }   /* SWAP16 */
+    int lo = (mask & 0xffffu) != 0, hi = (mask >> 16) != 0;
+    if (format <= 2u || format == 15u) {
+        uint32_t x = (rel >> 1) & 0x3ffu, y = (rel >> 11) & 0x3ffu;
+        for (int p = 0; p < 2; p++) {
+            if (!(p ? hi : lo)) continue;
+            uint32_t d = p ? data >> 16 : data & 0xffffu, rgb, a;
+            if (format == 15u) vm_lfb_pixel(m, x + (uint32_t)p, y, 0, 0, 0, 0, 1, d);
+            else { vm_lfb16(format, lanes, d, &rgb, &a); vm_lfb_pixel(m, x + (uint32_t)p, y, rgb, a, 1, format == 2u, 0, 0); }
+        }
+        return;
+    }
+    uint32_t x = (rel >> 2) & 0x3ffu, y = (rel >> 12) & 0x3ffu;
+    if (format == 4u || format == 5u) {
+        if (!lo) return;
+        uint32_t r, g, b, a = 0xffu;
+        if (lanes < 2u) { a = data >> 24; r = (data >> 16) & 0xffu; g = (data >> 8) & 0xffu; b = data & 0xffu; }
+        else { r = data >> 24; g = (data >> 16) & 0xffu; b = (data >> 8) & 0xffu; a = data & 0xffu; }
+        if (lanes & 1u) { uint32_t t = r; r = b; b = t; }
+        vm_lfb_pixel(m, x, y, (r << 16) | (g << 8) | b, a, 1, format == 5u, 0, 0);
+        return;
+    }
+    if (format >= 12u && format <= 14u) {
+        uint32_t rgb, a;
+        vm_lfb16(format - 12u, lanes, data & 0xffffu, &rgb, &a);
+        vm_lfb_pixel(m, x, y, rgb, a, lo, lo && format == 14u, hi, data >> 16);
+        return;
+    }
+    m->unknown_packets++;                     /* reserved formats */
 }
 static uint32_t vm_lfb_load(struct vm *m, uint32_t rel)
 {

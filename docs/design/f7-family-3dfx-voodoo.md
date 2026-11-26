@@ -1563,3 +1563,246 @@ The Voodoo2 OPEN makes one `nopCMD` store while initEnable has PCI FIFO
 writes off: Glide's own `sst1InitCmdFifoDirect` (`util.c:767-784`) calls
 `sst1InitIdle` there; the kernel keeps upstream's sequence and the model
 counts it (tests compare the count before and after OPEN).
+
+## fx-voodoo12 round 3 (2026-11-25 22:47, lead)
+
+Lead decision (owner: "the best and complete"): the Voodoo GL provider uses the complete Mesa 6.2.1 core with its
+fxMesa driver, unmodified, vendored byte for byte as a second GL core used only for these boards; it replaces the
+Mesa 7.7.1 plan of rounds 1-2 (section "Second Mesa core: the finding that blocks decision 4"). Round 3 also covers
+the board as a Direct3D secondary adapter, the Display Properties page with 3dfx's registry keys, board memory from
+Glide's detection path, write combining through an MTRR on CPUs without PAT, every LFB lock type Glide and fxMesa use,
+the two GL modules and the Glide DLLs for Glide games.
+
+### Kernel: detection at QUERY and write combining without PAT
+
+**Board memory from Glide's own detection path, without a full bring-up.**
+Glide reads the board's memory at `grGlideInit`, before any window:
+cvg `glide3/src/gpci.c:432-476` (`_grSstDetectResources`) runs
+`sst1InitMapBoard`, `sst1InitCaching`, `sst1InitRegisters` (which calls
+`sst1InitFillDeviceInfo`, the memory and TMU detection by rendering,
+`cvg/init/info.c:566-636`) and `sst1InitGetDeviceInfo`, which only copies
+the board record (`info.c:550-557`); sst1 does the same three calls
+(`sst1/init/init.c:161-163` with `initMapBoard` at `:257-273`, `initvg/info.c:484-490`). The video timing,
+the relay switch and the command FIFO belong to `grSstWinOpen`
+(`sst1InitVideoBuffers`, `sst1InitCmdFifo`). The owner now does exactly
+that at the first `CM_VOODOO_QUERY` of an idle board
+(`voodoo_owner_detect`, `voodoo_owner.c`): `voodoo_board_init` (MapBoard
+defaults + Registers + FillDeviceInfo), the result kept
+(`struct voodoo_found`: DAC, FBI MiB, TMUs, TMU MiB), then
+`voodoo_board_shutdown` (`sst1InitShutdown` + sstfb's final VCLK/initEnable
+writes), the state every session close leaves. Later QUERYs answer from the
+kept result without a register or configuration access; during another
+program's session the OPEN's own detection answers (every OPEN refreshes
+the result). A failed detection gives the monitor back (`voodoo_exit`) and is
+kept as the QUERY's answer (no retry storm from each process's first GL
+context); the next OPEN brings the board up again. Round 2 point 8 stands:
+identity only at boot, the full bring-up at the first session. Deviation,
+recorded: Glide leaves the board initialised between `grGlideInit` and
+`grGlideShutdown`; the kernel has no owner between a QUERY and an OPEN, so
+it shuts the board down after detecting it. Log: `[voodoo] detect
+pci=121a:<dev> dac=<n> fbi=<MB> tmus=<n> tmu=<MB>/<MB> pid=<p>` (or
+`result=<errno> reason=<why>`); the boot line now ends
+`detect=first-query bringup=first-session`. The Glide glue's first-time
+windowed OPEN/CLOSE probe (round 2 decision 4) is replaced by QUERY (GLIDE
+section below).
+
+**Write combining through an MTRR on CPUs without PAT.** Upstream:
+
+| Source | Ranges | Rule |
+| --- | --- | --- |
+| Glide sst1 `sst1InitCachingOn` (`sst1/init/initvg/sst1init.c:872-904`, called by `vgdrvr.c:93`) | WC over BAR0's 16 MiB | an exact WC pair already present is reused (`pciFindMTRRMatch`), else a free pair |
+| Glide cvg `sst1InitCaching` (`cvg/init/sst1init.c:1135-1215`, called by `glide3/src/gpci.c:472`) | WC over the first 8 MiB (registers, command FIFO, LFB), UC over the first 4 KiB | "We only succeed if we have them both since having only uswc seems to cause problems" |
+| Linux v6.1 `sstfb.c:1371-1378` | none | plain `ioremap` of the registers and of the 4 MiB LFB; sstfb programs no MTRR and no WC (file SHA-256 `428410a7…eaaf`, torvalds/linux tag v6.1) |
+
+So the directive's "as Glide and Linux sstfb do" holds for Glide only;
+the kernel follows Glide. `mtrr_device_write_combining(phys, wc_bytes,
+uc_bytes)` (`core/mtrr.c`, `ciuki/mtrr.h`) programs Glide's pairs when the
+CPU's PAT cannot give WC (`mtrr_pat_write_combining()` false: no PAT,
+Pentium II class): Voodoo Graphics `(BAR0, 16 MiB, 0)`, Voodoo2 `(BAR0,
+8 MiB, 4 KiB)`, both pairs or nothing. It reuses an exact pair already there,
+refuses (nothing written) when the MTRRs or WC are unavailable, the caches are
+disabled, a valid pair overlaps the range without matching it (a BIOS UC pair
+over the PCI hole would win over WC anyway, SDM Vol. 3A 12.11.4.1), an E820
+descriptor other than reserved overlaps it, or too few pairs are free; it uses
+the framebuffer planner's SDM 12.11.8 sequence (`set_begin`/`set_end`, now
+shared with `program_wc`), interrupts off, and reads every written MSR back.
+The pairs are never retired (the board lives as long as the machine); the
+framebuffer's own pairs and later extensions use other free slots and leave
+them alone (host test), and suspend restores all variable pairs
+(`arch/sleep.c`). The binding asks for them before mapping the board (Glide's
+order; Linux `arch_phys_wc_add` before `ioremap_wc`): under the WC pair the
+UC- alias `vmm_ioremap` gives without PAT (`PTE_PCD`) is WC, while the
+register alias stays UC (`PCD|PWT`, SDM Table 12-7). On Voodoo2 the texture
+space (8-16 MiB) stays UC, as in Glide cvg, whose textures go through the
+command FIFO. The boot line reports `cache=uc+wc` (PAT), `cache=uc+mtrr-wc8`
+or `uc+mtrr-wc16` (MTRR) or `cache=uc`; mtrr.c logs `[mm] mtrr device wc
+base=... size=... uc=... result=... programmed=n reused=n`. LFB reads drain
+the write-combining buffers with `cpu_write_drain` (a locked add) instead of
+`framebuffer_write_drain`, which drains only when the framebuffer has a WC
+MTRR.
+
+### Mesa 6.2.1 core and fxMesa modules (`third_party/mesa-6.2.1`, `sdk/voodoo/mesa`)
+
+The Voodoo GL provider is the complete Mesa 6.2.1 core with its fxMesa driver, unmodified (round 2 bisect: the
+last official release whose `drivers/glide` builds against its own core).
+
+- **Vendored** (`third_party/mesa-6.2.1`, 320 files, `SHA256SUMS`, `UPSTREAM.json`, `NOTICE.txt`): archive
+  `https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.2.1.tar.gz`, SHA-256 `ba7b9cdb…8fbb` (fetched twice,
+  identical; upstream published no checksum, its `docs/news.html` says "tbd"). Every unit of `src/mesa/sources`
+  `CORE_SOURCES` and `COMMON_DRIVER_SOURCES` (135), all 17 files of `drivers/glide`, the header closure
+  (`clang -M`, both profiles, both chips), and as references `configs/{default,linux-glide,linux-x86-glide}`,
+  `src/mesa/{sources,Makefile,Makefile.mgw}`, `drivers/x11/xm_api.c`, `docs/{COPYING,license.html,README.3DFX}`.
+  Licences: MIT (core, fxMesa), LGPL-2+ (`include/GL/fxmesa.h`), SGI Free Software License B 1.1 (`glext.h`,
+  `glcore.h`).
+- **Recipe** (`sdk/voodoo/mesa/build.py`): `src/mesa/Makefile`'s stand-alone libGL (CORE + COMMON + GLIDE driver
+  sources) with `configs/linux-glide`'s C configuration (`-DFX -DPTHREADS`, no x86 assembly: the modules run on
+  every i686 of the baseline, and `Makefile.mgw` adds the assembly only with X86=1). `-O2` without upstream's
+  `-ffast-math` (exact IEEE, identical results on both profiles). No unit is adapted. Host `-m32` archives for the
+  tests; PE modules through the Gallium profile's `link_pe`: `ciukigl-voodoo1.dll` (Glide3x sst1) and
+  `ciukigl-voodoo2.dll` (Glide3x cvg), 26 `cm_*` exports, imports `msvcrt.dll` and `kernel32.dll` only. The PE
+  profile leaves `__WIN32__` undefined, so `fxdd.c:1626-1645`'s Win32-only WGL names are not in `GL_EXTENSIONS`
+  (opengl32 reports the WGL extensions itself); `fxapi.c`'s Linux signal handlers are host-only and switched off
+  in the tests with upstream's `MESA_FX_NO_SIGNALS`.
+- **Frontend** (`sdk/voodoo/mesa/frontend.c`): unchanged over the 6.2.1 fxMesa API (`include/GL/fxmesa.h`):
+  `fxMesaCreateBestContext` as `fxwgl.c:313-377` and `xm_api.c:1808-1877`; full screen through the relay, else
+  `FXgetImage`'s copy (`xm_api.c:2259-2340`).
+- **GL strings** (measured): `Brian Paul` / `Mesa Glide v0.62 Voodoo Graphics` or `Mesa Glide v0.62 Voodoo2` /
+  `1.2 Mesa 6.2.1`; 256 texels max; 2 texture units on Voodoo2 only (ARB_multitexture), none of ARB
+  texture_env_combine/dot3/cube_map/compression, FBO or fragment programs; software ARB/NV vertex programs and
+  VBOs from the core. 1.2, not 1.3: `main/get.c:6483-6547`.
+- **Known upstream leak** (unchanged code): 6768 bytes per context (`fxddtex.c:457-474` skips
+  `_mesa_delete_texture_object` for the core's default and proxy textures; `tnl/t_vertex.c:1283-1290` keeps the
+  codegen buffer).
+- `third_party/mesa-7.7.1` is removed: nothing builds it, and `tests/host/test_voodoo.py` checks the 6.2.1 tree (and that
+  the 7.7.1 tree is gone).
+
+### LFB locks and the Glide DLLs (`sdk/voodoo/glide`)
+
+**LFB locks: every type through the copy path.**
+
+- A write lock's window (`glue.c`) starts as a baseline. The units that differ from it are sent as LFB records with the lock's `lfbMode`, so the board converts them as it converts the application's stores (format, lanes, swap, swizzle, origin, pixel pipeline).
+- Raw locks: the baseline is the store the board turns into the pixel it holds. This is exact for 565, 888, 8888, depth halves and ZA16; 555/1555 use the nearest preimage (one green step).
+- Pixel-pipeline locks: per-lock sentinels, missing a written pixel with probability 2^-16 (16-bit) or 2^-32 (32-bit). The chroma key is used when keying is on, which is exact.
+- The only refusal is a second lock held at once on another buffer or origin (one shared pointer). fxMesa's `glBitmap`/`glDrawPixels` therefore take the hardware pipeline path again.
+- The verifier refuses LFB stores that would reach a missing aux buffer, and pipeline stores to a draw buffer other than front/back.
+- The window is 4-8 MiB (4096-byte rows for 32-bit formats).
+
+**Glide2x and the game DLLs.**
+
+- Glide2x sst1/cvg are vendored from the same commit (`third_party/glide3x/glide2x`, 123 files).
+- They are built as recipe chips `g2-sst1`/`g2-cvg` with listed changes 0005-0008 (the round-2 seam and hooks).
+- `dll.py` builds `glide{3,2}x-voodoo{1,2}.dll` (`__stdcall`, exports `_name@N` as MSVC gave 3dfx's `Makefile.win32` builds) and the front `glide3x.dll`/`glide2x.dll`, which load the board's build named by `CM_VOODOO_QUERY` at the first call. Without a board, every export returns 0.
+- Glide init uses QUERY alone; the kernel runs Glide's detection.
+
+**Voodoo2 control-panel settings.**
+
+- cvg's `sst1InitGetenv` order is environment, then `HKLM\Software\3Dfx Interactive\Voodoo2\Glide`, then `...\Voodoo2` (`parse.c:1100-1145`).
+- It feeds `SSTV2_REFRESH_<res>`/`SSTV2_SCREENREFRESH`/`SSTV2_SCREENREZ` (`video.c:1021-1245`, applied before the OPEN) and `SSTV2_*GAMMA`.
+- Voodoo Graphics has no registry path upstream; its glue is environment-only.
+
+**Video timings (parent, after the GLIDE lane's decision 5).** The glue asks for exactly the timing Glide's
+`sst1InitFindVideoTimingStruct` selects, so the kernel's table now holds every timing that routine can return
+without SLI (`voodoo_modes.inc`, regenerated from the vendored headers by the round's scratch generator, kept as
+`build/codex/v12r3-gen_modes.py.txt`; the 17 earlier rows are reproduced byte for byte): cvg 512x256@60,
+512x384@60/75/85/120, 640x400@70/75/85/120, 640x480@60/75/85/120, 800x600@60/75/85/120, 856x480@60,
+960x720@60/75/85, 1024x768@60/75/85 (`init/video.c:1082-1190`); sst1 512x256@60, 512x384@60/72/75/85/120,
+640x400@70/75/85/120, 640x480@60/75/85/120, 800x600@60/75/85, 856x480@60, 960x720@60 (`init/initvg/video.c:916-975`).
+The SLI-only rows (cvg 512x384@72, `*_NOSCANDOUBLE`) and the `H3D` entries are not reachable on one board. Glide's
+PLL table (`voodoo_clocks.inc`) was regenerated for the new clocks by `test_voodoo.py --write-clocks` (38 rows
+added, none changed). `voodoo_find_mode` also applies the routine's per-resolution fallback (a rate Glide lacks for
+the resolution gives its base timing: 70 Hz for 640x400, 72 Hz for sst1 512x384, 60 Hz otherwise), and the sst1 glue
+(`init_sst1.c`) applies the client's part of the routine: `SST_SCREENREZ`/`SST_SCREENREFRESH` and the 512x384 rule
+(60 Hz only with `SST_ARCADE`). The control panel's 120 Hz choice therefore opens the 120 Hz timing where Glide has
+one and the base timing where it has none (cvg 1024x768, sst1 800x600), as on Windows.
+
+### Direct3D: the board as a secondary adapter
+
+As Windows 9x with a 3dfx kit installed, the board is a DirectDraw **non-display device** and Direct3D's **second
+adapter** (DirectX 6 SDK: `DirectDrawEnumerate` lists "the primary DirectDraw display device and a non-display device
+(such as a 3-D accelerator that has no 2-D capabilities) if one is installed"; `DirectDrawEnumerateEx` lists it for
+`dwFlags` 0 and `DDENUM_NONDISPLAYDEVICES`, with a NULL monitor; Direct3D 8 on Windows 98 numbers the Voodoo2 adapter
+1). Kits: Voodoo2 3.02.02 (`3dfxV2.DRV`, D3D 4.12.01.1151, INF device "Voodoo2 3D Accelerator"), Voodoo Graphics
+3.01.00 (`MM3DFX.DRV`, DirectX 4.10.01.0017).
+
+- **opengl32, one module per adapter** (as the Windows ICD runtime keeps one dispatch table per context): the board's
+  module has its own slot beside the primary adapter's; the generated dispatch keeps one entry cache per slot
+  (`sdk/mesa/generate_dispatch.py`). Private entries for WineD3D: `gl_board_query` (device, revision, FBI and TMU 0
+  bytes; one QUERY; FALSE without a board or with the setting `d`), `gl_caps_context_board` (a windowed 640x480
+  board session for the probe), `gl_board_context` (the board or nothing), `gl_caps_format_board` (16-bit depth, no
+  stencil or alpha). The board's gamma and window answers are FALSE. Round 2's selection is unchanged.
+- **Authored DirectDraw**: enumerates the board (GUID `{3dfa0012-7c1b-4b1e-a12f-766f6f646f6f}`, CiukiOS's; "Voodoo2 3D
+  Accelerator"/"voodoo2", "Voodoo Graphics 3D Accelerator"/"voodoo"); creating it hands the program Wine's DirectDraw
+  on adapter 1.
+- **WineD3D** (platform patch, zero fuzz): adapter 1 for the board (also beside a no3d primary when the display has no
+  GL); its own capability context, formats, contexts and identity (121a:0001/0002); offscreen mode per adapter,
+  applied at device creation; per-adapter no3d tests; Wine DirectDraw maps the GUID to adapter 1 and lists it.
+- **Feature check** (measured fxMesa strings, patched sources): passes; feature level 6 (Voodoo2) / 5 (Voodoo
+  Graphics); legacy texture environment; backbuffer offscreen rendering; no windowed rendering. Direct3D tier:
+  `partial` proposed (runtime evidence pending).
+- Limits: desktop mode list on adapter 1; a full board session per probe; one fxMesa context per process.
+- Relation to the Display Properties page: CiukiOS's Direct3D on the board is WineD3D over the board's GL module and
+  Glide, so the refresh, gamma and vertical-sync values it follows are the Glide key's (the page writes the same
+  refresh and gamma into both keys; `SSTV2_SWAPINTERVAL` in the D3D key has no reader in CiukiOS yet).
+
+### Display Properties page and 3dfx registry keys
+
+3dfx's Windows driver for the Voodoo2 added a "3Dfx Voodoo2" tab to Display
+Properties (3dfx, Voodoo2 Support Guide and FAQ, T. Tamasi, 1998-02-27,
+groups.google.com/g/3dfx.products.voodoo2/c/5BFm3u-je6U: "right click on
+desktop to bring up display properties and click on the 3Dfx Voodoo2 Tab";
+the refresh rate under the resolution; Advanced: vertical sync off "in both
+Glide and D3D games"). The page is `3DFXV2PS.DLL`, "Voodoo 2 Display Control
+Page" (Creative 3D Blaster Voodoo2 CD README, 1998, archive.org item
+`3-dbvoodoo-2_202302`); the Voodoo2 INF registers it as the "3Dfx Voodoo2
+Property Sheet" (`{00BD7141-4A41-11d1-89EA-0020AFC43773}`, InProcServer32
+`3dfxv2ps.dll`) and writes `Software\3Dfx Interactive\Voodoo2\Glide`
+defaults `SSTV2_RGAMMA/GGAMMA/BGAMMA` "1.30" and `SSTV2_REFRESH_<res>` "60"
+(INF quoted in falconfly.vogonswiki.com YaBB thread 1112441319). The README's
+registry reference:
+
+| Key (HKLM) | Value | Type | Meaning |
+| --- | --- | --- | --- |
+| `SOFTWARE\3Dfx Interactive\Voodoo2\D3D` and `...\Glide` | `SSTV2_REFRESH_512x384`, `_640x400`, `_640x480`, `_800x600`, `_1024x768` | REG_SZ | "60", "75", "85", "120" (640x400 also "70") |
+| both | `SSTV2_RGAMMA`, `SSTV2_GGAMMA`, `SSTV2_BGAMMA` | REG_SZ | gamma per channel |
+| `...\D3D` | `SSTV2_SWAPINTERVAL` | REG_DWORD | 0 = "VSync OFF" |
+| `...\Glide` | `FX_GLIDE_SWAPINTERVAL` | REG_DWORD | 0 = "VSync OFF" |
+
+"Glide applications use the same Refresh Rate and Gamma settings as Direct3D
+applications." Glide reads every one of these through `sst1InitGetenv`: the
+environment, then `HKLM\Software\3Dfx Interactive\Voodoo2\Glide`, then
+`...\Voodoo2`, REG_DWORD as decimal text (cvg `init/parse.c:31-36,
+1028-1052, 1100-1125`; `fxglide.h:473` includes `sst1init.h`, whose
+`GETENV` is `sst1InitGetenv`, so `gpci.c:745-758`'s `FX_GLIDE_*` reads go the
+same way); the refresh override is `init/video.c:1082-1190` (75, 85, 120 Hz,
+anything else the mode's base rate), gamma `init/gamma.c:46,90-120` (default
+1.3, the user value scales the request). Voodoo Graphics' init library has
+no registry path (environment only, `SST_*` names), and no 3dfx page for it
+was found.
+
+CiukiOS (`apps/control/voodoo_page.inc`, `voodoo_settings.inc`,
+`voodoo_settings.h`): Display Properties gains a fifth tab, "3Dfx Voodoo2"
+(or "3Dfx Voodoo Graphics" for 121a:0001), only when the device snapshot has a
+board (`main.c voodoo_board`), as the tab appeared once the driver was
+installed. It offers: "Use the 3D board for: Full-screen programs /
+Full-screen and windowed programs / No programs" (`MESA_GLX_FX` "fullscreen",
+"window", "disable": the round 2 point 4 setting opengl32 reads in Glide's
+order, Mesa `docs/README.3DFX`); the refresh rate per resolution (the
+README's five, "Program default" removes the value); gamma (one slider for
+the three channels, 0.50-3.00, default 1.30); vertical sync for Glide and for
+Direct3D programs. Apply/OK writes through the Control Panel's Win32 registry
+exchange (`desk_w32_exchange`, as Fonts does): refresh and gamma into both the
+Glide and D3D keys, `FX_GLIDE_SWAPINTERVAL` (Glide key) and
+`SSTV2_SWAPINTERVAL` (D3D key) as REG_DWORD 0 when sync is off and removed
+when on, `MESA_GLX_FX` REG_SZ in the Glide key; the same names are removed
+from the `Voodoo2` key, which Glide reads second; then FLUSH. A
+non-administrator's write is refused (`-EACCES`: "Only administrators can
+change the 3D board settings.") and OK keeps the sheet open on the message.
+The page reads what Glide would read (Glide key, then Voodoo2 key, no
+environment). The Glide game DLLs (`glide2x.dll`/`glide3x.dll`) read these
+values as Glide does on Windows (GLIDE section). The GL modules' Glide reads
+the environment only: the module cannot import advapi32 under the Gallium
+`link_pe` review list and no registry reader crosses the `cm_*` boundary yet,
+so for OpenGL programs only `MESA_GLX_FX` (read by opengl32) applies (a
+remaining gap). The D3D key's values are written for fidelity, but
+CiukiOS's Direct3D on the board runs WineD3D over the board's GL module and
+Glide, which read the Glide key (D3D section).

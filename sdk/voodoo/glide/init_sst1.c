@@ -20,6 +20,10 @@
  *     sst1InitCachingOn)
  *   sst1InitSliPciOwner                                 nothing (one board, no SLI)
  * Line references are to the vendored sst1/init sources. */
+/* Glide's own units define FX_DLL_DEFINITION before fxdll.h (FX_CSTYLE,
+ * the convention of the functions they define); on the Linux build the
+ * macros are empty either way, on the game DLLs' (platform_dll.h) __stdcall. */
+#define FX_DLL_DEFINITION 1
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +67,31 @@ FxBool initDeviceSelect(FxU32 device) { return device == 0 && !cm_voodoo_glide_b
 FxU32 initNumBoardsInSystem(void) { return cm_voodoo_glide_board() ? 0 : 1; }
 void initClose(void) { cm_voodoo_glide_close(); }
 
+/* fx-voodoo12 round 3: the client's part of initvg/video.c:801-975
+ * sst1InitFindVideoTimingStruct, which reads the environment: the
+ * SST_SCREENREZ (:884-899, an unknown value is 640x480) and
+ * SST_SCREENREFRESH (:900-915, an unknown value is 60 Hz) overrides and the
+ * 512x384 rule (:922-931: 60 Hz only with SST_ARCADE, otherwise 72 Hz). The
+ * kernel picks the timing with Glide's per-resolution fallbacks
+ * (voodoo_hw.c voodoo_find_mode). */
+static void sst1_timing_overrides(uint32_t *w, uint32_t *h, uint32_t *hz)
+{
+    static const struct { int code; uint16_t w, h; } rez[] = {
+        {640, 640, 480}, {640400, 640, 400}, {800, 800, 600}, {512256, 512, 256}, {512, 512, 384}, {856, 856, 480},
+        {960, 960, 720}};
+    const char *e = getenv("SST_SCREENREZ");
+    if (e) {
+        int v = atoi(e);
+        *w = 640u; *h = 480u;
+        for (unsigned i = 0; i < sizeof(rez) / sizeof(rez[0]); i++)
+            if (rez[i].code == v) { *w = rez[i].w; *h = rez[i].h; }
+    }
+    if ((e = getenv("SST_SCREENREFRESH"))) {
+        int v = atoi(e);
+        *hz = v == 72 || v == 75 || v == 85 || v == 120 ? (uint32_t)v : 60u;
+    }
+    if (*w == 512u && *h == 384u && *hz == 60u && !getenv("SST_ARCADE")) *hz = 72u;
+}
 FxBool initSetVideo(FxU32 hWnd, GrScreenResolution_t res, GrScreenRefresh_t refresh, InitColorFormat_t format,
                     InitOriginLocation_t origin, int ncol, int naux, int *xres, int *yres, int *stride,
                     sst1VideoTimingStruct *timing)
@@ -72,6 +101,7 @@ FxBool initSetVideo(FxU32 hWnd, GrScreenResolution_t res, GrScreenRefresh_t refr
     if (cm_voodoo_glide_mode((uint32_t)res, (uint32_t)refresh, timing ? timing->xDimension : 0u,
                              timing ? timing->yDimension : 0u, 0u /* no refreshRate in SST-1's struct */, &w, &h, &hz))
         return FXFALSE;
+    if (!timing) sst1_timing_overrides(&w, &h, &hz);
     if (cm_voodoo_glide_opened) cm_voodoo_glide_close();
     if (cm_voodoo_glide_open(w, h, hz, 2, 1)) return FXFALSE;
     if (xres) *xres = (int)w;
@@ -131,3 +161,37 @@ FxBool initGammaTable(FxU32 n, FxU32 *r, FxU32 *g, FxU32 *b)
     if (!r || !g || !b) return FXFALSE;
     return cm_voodoo_glide_gamma_entries(n, r, g, b) ? FXFALSE : FXTRUE;
 }
+
+#if defined(CIUKI_GLIDE2)
+/* fx-voodoo12 round 3, Glide2x sst1 (glide2x/sst1/glide/src/Makefile.linux
+ * assembles cpuid.o from cpudtect.asm with nasm; the C client build has no
+ * assembler step): the three routines of cpudtect.asm, same results.
+ *   _cpu_detect_asm (:56-114): 4 without CPUID, -1 (0xffffffff) for a
+ *   vendor other than "GenuineIntel", else 5 for family < 6, 6 otherwise.
+ *   single/double_precision_asm (:121-156): fnclex, then the x87 control
+ *   word with precision control 00 (single) or, for double, bits 9:8 set to
+ *   10 and the low byte set to 0xff as upstream's "or eax, 2ffh" does. */
+#include <cpuid.h>
+int _cpu_detect_asm(void)
+{
+    unsigned a, b, c, d;
+    if (!__get_cpuid(0, &a, &b, &c, &d)) return 4;
+    if (b != 0x756e6547u || d != 0x49656e69u || c != 0x6c65746eu) return -1;
+    __get_cpuid(1, &a, &b, &c, &d);
+    return ((a >> 8) & 0xfu) < 6u ? 5 : 6;
+}
+void single_precision_asm(void)
+{
+    unsigned short cw;
+    __asm__ volatile("fnclex\n\tfnstcw %0" : "=m"(cw));
+    cw &= 0xfcffu;
+    __asm__ volatile("fldcw %0" : : "m"(cw));
+}
+void double_precision_asm(void)
+{
+    unsigned short cw;
+    __asm__ volatile("fnclex\n\tfnstcw %0" : "=m"(cw));
+    cw = (unsigned short)((cw & 0xfcffu) | 0x02ffu);
+    __asm__ volatile("fldcw %0" : : "m"(cw));
+}
+#endif

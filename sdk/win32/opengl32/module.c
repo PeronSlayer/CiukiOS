@@ -68,9 +68,18 @@ static const struct gl_module classic = {
 
 static const struct gl_module *selected;   /* NULL: nothing selected yet (classic answers) */
 static uint32_t selected_family;
-static void *selected_handle;              /* the loaded DLL (fx-voodoo12: released by a failed trial) */
 static struct gl_module loaded;             /* the Gallium DLL's table */
 static uint32_t refused_logged;
+/* fx-voodoo12 round 3: one module per adapter. The primary adapter's module
+ * (selected: classic or a Gallium DLL, one per process as before) and the
+ * 3D add-in board's module (board) live side by side; the boundary calls go
+ * to the active slot, which mesa.c sets for the context it serves
+ * (gl_module_use_board). The board's DLL stays loaded once a context of it
+ * was created: the dispatch caches its entry points (mesa_dispatch.inc). */
+static struct gl_module board;
+static void *board_handle;
+static uint32_t board_device;
+static unsigned board_active, board_created;
 
 const char *gl_module_dll(uint32_t family) {
     switch (family) {
@@ -207,8 +216,29 @@ static int select_dll(uint32_t family, const char *dll) {
     loaded = table;
     selected = &loaded;
     selected_family = family;
-    selected_handle = m;
     loaded.platform_initialize();
+    return 1;
+}
+/* The board's DLL into its own slot: the same all-or-nothing resolution. */
+static int load_board(const char *dll) {
+    void *m = load(dll);
+    if (!m) {
+        refusal(GL_MODULE_FAMILY_VOODOO, dll, "load", 0);
+        return 0;
+    }
+    struct gl_module table = {.name = dll};
+    void **slot = (void **)&table.platform_initialize;
+    for (unsigned i = 0; i < sizeof(exports) / sizeof(exports[0]); i++) {
+        slot[i] = symbol(m, exports[i]);
+        if (!slot[i]) {
+            refusal(GL_MODULE_FAMILY_VOODOO, dll, "export", exports[i]);
+            unload(m);
+            return 0;
+        }
+    }
+    board = table;
+    board_handle = m;
+    board.platform_initialize();
     return 1;
 }
 
@@ -226,28 +256,46 @@ const char *gl_module_voodoo_dll(uint32_t device) {
     }
 }
 
+/* fx-voodoo12 round 3: the board's module has its own slot (one module per
+ * adapter), so it no longer takes the primary adapter's place: 1 loaded (or
+ * already), 0 refused (load/export, recorded once; or an unknown device). */
 int gl_module_select_voodoo(uint32_t device) {
     const char *dll = gl_module_voodoo_dll(device);
-    return dll ? select_dll(GL_MODULE_FAMILY_VOODOO, dll) : 0;
+    if (!dll)
+        return 0;
+    if (board_handle)
+        return board_device == device ? 1 : 0;
+    if (!load_board(dll))
+        return 0;
+    board_device = device;
+    return 1;
 }
 
+/* A context of the board's module now exists: the DLL stays for the
+ * process (its entry points may be cached by the dispatch). */
+void gl_module_voodoo_created(void) { board_created = 1; }
+
 void gl_module_release_voodoo(void) {
-    if (selected != &loaded || selected_family != GL_MODULE_FAMILY_VOODOO)
+    if (!board_handle || board_created)
         return;
-    loaded.platform_shutdown();
-    if (selected_handle)
-        unload(selected_handle);
-    selected = 0;
-    selected_family = 0;
-    selected_handle = 0;
+    board_active = 0;
+    board.platform_shutdown();
+    unload(board_handle);
+    board_handle = 0;
+    board_device = 0;
 }
+
+int gl_module_voodoo_loaded(void) { return board_handle != 0; }
+const char *gl_module_voodoo_name(void) { return board_handle ? board.name : 0; }
+void gl_module_use_board(int on) { board_active = on && board_handle; }
+int gl_module_board_active(void) { return board_active != 0; }
 
 /* The 3D add-in board setting (module.h gl_module_voodoo_mode): the
  * environment first, then the 3dfx control panel's registry keys in Glide's
  * order (Glide3x cvg/init/parse.c:35-36 REGSTR_PATH_GLIDE, then
  * REGSTR_PATH_3DFXSW; sst1InitGetenv:1100-1125), then the default. Only the
- * first character counts, as in Mesa 7.7.1 drivers/x11/xm_glide.c:37-89
- * ('d' disable, 'w'/'W' window) and drivers/windows/fx/fxwgl.c:349. */
+ * first character counts, as in Mesa 6.2.1 drivers/x11/xm_api.c:1808-1877
+ * ('d' disable, 'w'/'W' window) and drivers/glide/fxwgl.c:350. */
 int gl_module_voodoo_mode(void) {
     static int answer;
     if (!answer) {
@@ -282,9 +330,13 @@ int gl_module_software_softpipe(void) {
     return answer;
 }
 
-#define M (selected ? selected : &classic)
+#define M (board_active ? &board : selected ? selected : &classic)
 void gl_module_platform_initialize(void) { M->platform_initialize(); }
-void gl_module_platform_shutdown(void) { M->platform_shutdown(); }
+/* Process shutdown (gl_mesa_shutdown): both adapters' modules. */
+void gl_module_platform_shutdown(void) {
+    if (board_handle) board.platform_shutdown();
+    (selected ? selected : &classic)->platform_shutdown();
+}
 struct cm_context *gl_module_create(const struct cm_display *d, struct cm_context *s) { return M->create(d, s); }
 void gl_module_destroy(struct cm_context *c) { M->destroy(c); }
 int gl_module_make_current(struct cm_context *c) { return M->make_current(c); }

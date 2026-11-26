@@ -121,11 +121,13 @@ class LedgerTests(unittest.TestCase):
         fid = "display.3dfx.voodoo-graphics"   # one row for both 3D-only add-in boards (fx-tdfxold)
         fam = fams[fid]
         # fx-voodoo12 round 2: the kernel binding owns both IDs (voodoo/driver.c
-        # matches, Linux sstfb_id_tbl); no GL module yet, so GL/D3D stay absent.
+        # matches, Linux sstfb_id_tbl). Round 3: the Mesa 6.2.1 fxMesa modules
+        # and Direct3D's second adapter exist, host-tested, not yet staged in
+        # the image and without board evidence: partial.
         self.assertEqual(fam["owner"]["driver"], "voodoo")
         self.assertEqual(fam["ids"], [hw.I("121a", "0001", "Voodoo Graphics"), hw.I("121a", "0002", "Voodoo2")])
         self.assertEqual([fam["functions"][n]["tier"] for n in ("2d", "opengl", "direct3d")],
-                         ["not-applicable", "absent", "absent"])
+                         ["not-applicable", "partial", "partial"])
         bad = copy.deepcopy(ledger)
         row = next(f for f in bad["families"] if f["id"] == fid)
         row["functions"]["opengl"]["tier"] = "implemented"

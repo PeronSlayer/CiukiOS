@@ -5,7 +5,9 @@
  * detection by the init library's method, PCI sequence), relay (second
  * display owner, revocation), triangle_cvg (packets through the verifier
  * into the command FIFO, refusals, ring wrap, window read), triangle_sst1
- * (records), fault (hung engine, bounded, monitor returned), pick, wire. */
+ * (records), fault (hung engine, bounded, monitor returned), pick, wire,
+ * query (round 3: Glide's detection at the first QUERY, kept), modes
+ * (round 3: every timing Glide can select, its fallbacks). */
 #include <stdio.h>
 #include <string.h>
 #include "voodoo_model.h"
@@ -411,6 +413,113 @@ static void test_fault(void)
     vm_free(&m);
 }
 
+/* ----------------------------------------------------------------- query */
+/* Round 3: board memory from Glide's own detection path at the first
+ * QUERY (grGlideInit: sst1InitRegisters with sst1InitFillDeviceInfo, then
+ * sst1InitShutdown), without video, relay or command FIFO; kept afterwards.
+ * A failed detection gives the monitor back and is kept too (QUERY does not
+ * retry); an OPEN brings the board up again. */
+static void query_case(int cvg, int dac, int fb, int tmus, int t0, int t1)
+{
+    struct vm m;
+    vm_init(&m, cvg, dac, fb, tmus, t0, t1);
+    struct voodoo_io io = io_of(&m);
+    struct desk d = {0};
+    struct voodoo_display disp = {&d, desk_acquire, desk_release};
+    uint16_t device = cvg ? 0x0002 : 0x0001;
+    CHECK(voodoo_owner_claim(&owner, &io, device, 2, &disp) == 0);
+    struct cm_voodoo_info info;
+    memset(&info, 0xee, sizeof(info));
+    CHECK(voodoo_owner_control(&owner, 3, CM_VOODOO_QUERY, &info, sizeof(info)) == 0);
+    CHECK(info.device == device && info.fbi_mb == (uint32_t)fb && info.tmus == (uint32_t)tmus);
+    CHECK(info.tmu_mb[0] == (uint32_t)t0 && info.tmu_mb[1] == (uint32_t)(tmus > 1 ? t1 : 0) && info.dac == (uint32_t)dac);
+    CHECK(info.width == 0 && info.fifo_bytes == 0 && !info.fullscreen && !info.lost);
+    CHECK(owner.detected && owner.stats.detects == 1 && owner.state == VOODOO_IDLE && !owner.board.mapped);
+    /* no video, relay or command FIFO; shut down as a session close leaves it */
+    CHECK(monitor_vga(&m) && d.acquires == 0 && m.vclk_enable_writes == 0 && m.enable_log[m.enable_log_n - 1] == 0);
+    CHECK(!(m.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO) && m.init_violations == 0);
+    uint64_t reads = m.reads, writes = m.writes, cfgw = m.init_enable_writes;
+    memset(&info, 0, sizeof(info));
+    CHECK(voodoo_owner_control(&owner, 4, CM_VOODOO_QUERY, &info, sizeof(info)) == 0);   /* kept */
+    CHECK(info.fbi_mb == (uint32_t)fb && m.reads == reads && m.writes == writes && m.init_enable_writes == cfgw);
+    /* a session after it: the OPEN's own bring-up; QUERY during it touches nothing */
+    struct cm_voodoo_open a = {640, 480, 60, 2, fb > 1 ? 1u : 0u, 0};
+    if (fb > 1) {
+        CHECK(voodoo_owner_open(&owner, 5, &a, &info) == 0 && info.fbi_mb == (uint32_t)fb);
+        reads = m.reads;
+        CHECK(voodoo_owner_control(&owner, 6, CM_VOODOO_QUERY, &info, sizeof(info)) == 0 && info.width == 640);
+        CHECK(m.reads == reads && owner.stats.detects == 1);
+        CHECK(voodoo_owner_close(&owner, 5) == 0);
+    }
+    fprintf(stderr, "  query %s: dac=%d fbi=%dMB tmus=%d tmu=%d/%dMB\n", cvg ? "voodoo2" : "voodoo1", dac, fb, tmus, t0,
+            tmus > 1 ? t1 : 0);
+    vm_free(&m);
+}
+static void test_query(void)
+{
+    query_case(1, DAC_ICS, 4, 2, 4, 4);
+    query_case(1, DAC_TI, 2, 1, 2, 0);
+    query_case(0, DAC_ATT, 2, 1, 2, 0);
+    query_case(0, DAC_ICS, 4, 2, 2, 2);
+    /* a hung engine: the detection fails bounded, the monitor stays on the
+     * VGA, the error is kept (no second run), an OPEN tries again */
+    struct vm m;
+    vm_init(&m, 1, DAC_ICS, 4, 2, 4, 4);
+    m.hang = 1;
+    struct voodoo_io io = io_of(&m);
+    struct desk d = {0};
+    struct voodoo_display disp = {&d, desk_acquire, desk_release};
+    CHECK(voodoo_owner_claim(&owner, &io, 0x0002, 2, &disp) == 0);
+    struct cm_voodoo_info info;
+    CHECK(voodoo_owner_control(&owner, 3, CM_VOODOO_QUERY, &info, sizeof(info)) == -110);
+    CHECK(monitor_vga(&m) && !owner.detected && owner.detect_error == -110 && owner.state == VOODOO_IDLE);
+    uint64_t reads = m.reads;
+    CHECK(voodoo_owner_control(&owner, 3, CM_VOODOO_QUERY, &info, sizeof(info)) == -110 && m.reads == reads);
+    CHECK(owner.stats.detects == 1);
+    m.hang = 0;
+    struct cm_voodoo_open a = {640, 480, 60, 2, 1, 0};
+    CHECK(voodoo_owner_open(&owner, 5, &a, &info) == 0 && owner.detected && !owner.detect_error);
+    CHECK(info.fbi_mb == 4 && info.tmus == 2);
+    CHECK(voodoo_owner_close(&owner, 5) == 0);
+    CHECK(voodoo_owner_control(&owner, 3, CM_VOODOO_QUERY, &info, sizeof(info)) == 0 && info.tmu_mb[1] == 4);
+    vm_free(&m);
+}
+
+/* ----------------------------------------------------------------- modes */
+/* Round 3: every timing Glide's sst1InitFindVideoTimingStruct can return
+ * without SLI, and its per-resolution fallback (voodoo_find_mode); an OPEN
+ * at a new 120 Hz timing programs that entry's clock. */
+static void test_modes(void)
+{
+    const struct voodoo_mode *m;
+    CHECK((m = voodoo_find_mode(VOODOO_CVG, 640, 480, 120)) && m->refresh == 120 && m->clk16_khz == 50820);
+    CHECK((m = voodoo_find_mode(VOODOO_CVG, 800, 600, 120)) && m->refresh == 120);
+    CHECK((m = voodoo_find_mode(VOODOO_CVG, 1024, 768, 120)) && m->refresh == 60);       /* no 120 Hz 1024x768 */
+    CHECK((m = voodoo_find_mode(VOODOO_CVG, 640, 400, 60)) && m->refresh == 70);         /* 640x400's base */
+    CHECK((m = voodoo_find_mode(VOODOO_CVG, 960, 720, 85)) && m->refresh == 85);
+    CHECK((m = voodoo_find_mode(VOODOO_CVG, 856, 480, 75)) && m->refresh == 60);
+    CHECK((m = voodoo_find_mode(VOODOO_CVG, 512, 384, 72)) && m->refresh == 60);         /* 72 Hz is SLI-only */
+    CHECK(!voodoo_find_mode(VOODOO_CVG, 1280, 1024, 60) && !voodoo_find_mode(VOODOO_CVG, 320, 240, 60));
+    CHECK((m = voodoo_find_mode(VOODOO_SST1, 512, 384, 60)) && m->refresh == 60);        /* SST_ARCADE, asked by the client */
+    CHECK((m = voodoo_find_mode(VOODOO_SST1, 512, 384, 100)) && m->refresh == 72);       /* sst1 512x384's base */
+    CHECK((m = voodoo_find_mode(VOODOO_SST1, 800, 600, 120)) && m->refresh == 60);       /* no 120 Hz 800x600 on SST-1 */
+    CHECK((m = voodoo_find_mode(VOODOO_SST1, 960, 720, 75)) && m->refresh == 60);
+    CHECK(!voodoo_find_mode(VOODOO_SST1, 1024, 768, 60) && !voodoo_find_mode(VOODOO_NONE, 640, 480, 60));
+    struct vm vm;
+    vm_init(&vm, 1, DAC_ICS, 4, 2, 4, 4);
+    struct voodoo_io io = io_of(&vm);
+    struct desk d = {0};
+    struct voodoo_display disp = {&d, desk_acquire, desk_release};
+    CHECK(voodoo_owner_claim(&owner, &io, 0x0002, 2, &disp) == 0);
+    struct cm_voodoo_open a = {640, 480, 120, 2, 1, 0};
+    struct cm_voodoo_info info;
+    CHECK(voodoo_owner_open(&owner, 5, &a, &info) == 0 && info.refresh == 120 && info.width == 640);
+    const struct voodoo_clk *c = voodoo_clock_params(VOODOO_CVG, VOODOO_DAC_ICS, owner.board.video16 ? 50820 : 101640);
+    CHECK(c && owner.board.vid_pll.m == c->m && owner.board.vid_pll.n == c->n && owner.board.vid_pll.p == c->p);
+    CHECK(voodoo_owner_close(&owner, 5) == 0 && vm.init_violations == 0);
+    vm_free(&vm);
+}
+
 /* ------------------------------------------------------------ pick, wire */
 static void test_pick(void)
 {
@@ -465,7 +574,8 @@ int main(int argc, char **argv)
     const char *name = argc > 1 ? argv[1] : "all";
     struct { const char *n; void (*f)(void); } t[] = {{"init", test_init}, {"relay", test_relay}, {"triangle_cvg", test_triangle_cvg},
                                                      {"triangle_sst1", test_triangle_sst1}, {"fault", test_fault},
-                                                     {"pick", test_pick}, {"wire", test_wire}};
+                                                     {"pick", test_pick}, {"wire", test_wire}, {"query", test_query},
+                                                     {"modes", test_modes}};
     int ran = 0;
     for (unsigned i = 0; i < sizeof(t) / sizeof(*t); i++)
         if (!strcmp(name, "all") || !strcmp(name, t[i].n)) {

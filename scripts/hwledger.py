@@ -365,16 +365,17 @@ FAMILIES = [
     F("display.3dfx.voodoo-graphics", "display", "3dfx Voodoo Graphics / Voodoo2 (3D-only pass-through add-in boards)", "voodoo",
       gpu("not-applicable", "3D-only add-in board, no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on "
           "the primary adapter (directive fx-tdfxold)",
-          "absent", "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; round 2 binds the kernel owner at boot "
-          "(identity and BAR claim; bring-up with Glide's clocks, delays and monitor sense at the first session) behind "
-          "CIUKI_DRM_VOODOO_TOKEN and runs Glide3x sst1/cvg clients through the verifier on the host model; the GL modules "
-          "ciukigl-voodoo1/2.dll are not built: Mesa 7.7.1 drivers/glide does not compile against its core (decision pending, "
-          "docs/design/f7-family-3dfx-voodoo.md fx-voodoo12 round 2)",
-          "absent", "measured on the host model (fx-voodoo12 round 2): WineD3D's adapter probe runs on the primary adapter's GL "
-          "(capability context), so Direct3D never reaches the board; no board GL to compare"),
+          "partial", "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory "
+          "from Glide's detection at the first query, bring-up with Glide's clocks, delays and monitor sense at the first session, "
+          "MTRR write combining without PAT) behind CIUKI_DRM_VOODOO_TOKEN; round 3: ciukigl-voodoo1/2.dll = complete Mesa 6.2.1 "
+          "fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); not yet staged "
+          "in the image; no board evidence",
+          "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
+          "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "
+          "legacy texture environment, backbuffer offscreen, full screen only; WineD3D-on-board runtime evidence pending"),
       source=T(V + "voodoo/driver.c", "matches"),
       ids=[I("121a", "0001", "Voodoo Graphics"), I("121a", "0002", "Voodoo2")],
-      upstream="Mesa 7.7.1 src/mesa/drivers/glide, Glide3x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"),
+      upstream="Mesa 6.2.1 src/mesa/drivers/glide, Glide3x/Glide2x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"),
     F("display.3dfx.voodoo3", "display", "3dfx Voodoo3", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX",
           "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)",

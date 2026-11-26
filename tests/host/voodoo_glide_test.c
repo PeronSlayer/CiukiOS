@@ -13,6 +13,7 @@
  * direct LFB write/read locks with deferred stores, aux lock, refused locks,
  * texture download and a textured triangle, gamma, ring wraps on Voodoo2,
  * close), windowed (no relay, the front-buffer copy of the windowed path). */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,8 +192,9 @@ static void scenario_fullscreen(void)
     open_fifo_violations = m.fifo_violations;
     CHECK(owner.state == VOODOO_SESSION && owner.fullscreen && monitor_3d());
     CHECK(desk.acquires == 1);
-    /* one OPEN, plus the glue's probe while the kernel answers QUERY before its bring-up */
-    CHECK(commands[CM_VOODOO_OPEN - 0x50] == 1 + cm_voodoo_glide_stats.probe_opens);
+    /* round 3: QUERY reports the memory from the kernel's detection, no probe OPEN */
+    CHECK(commands[CM_VOODOO_OPEN - 0x50] == 1 && cm_voodoo_glide_stats.probe_opens == 0);
+    CHECK(owner.stats.detects == 1 && commands[CM_VOODOO_QUERY - 0x50] >= 1);
 
     /* flat triangles (Glide 3 vertex layout, constant colour) */
     grVertexLayout(GR_PARAM_XY, 0, GR_PARAM_ENABLE);
@@ -263,19 +265,7 @@ static void scenario_fullscreen(void)
         grFinish();
         for (unsigned x = 0; x < 8; x++) CHECK(pixel(2, x, 40) == 0x1234u + x);
     }
-    /* locks the comparison cannot reproduce are refused before any store */
-    {
-        GrLfbInfo_t info;
-        info.size = sizeof(info);
-        uint64_t refused = cm_voodoo_glide_stats.lfb_refused, before = owner.stats.submits;
-        CHECK(!grLfbLock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_8888, GR_ORIGIN_UPPER_LEFT, FXFALSE,
-                         &info));
-        CHECK(!grLfbLock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXTRUE,
-                         &info));
-        CHECK(cm_voodoo_glide_stats.lfb_refused == refused + 2);
-        grFinish();
-        (void)before;
-    }
+    /* round 3: every other lock type is reproduced (scenario "locks") */
     safety("lfb");
 
     /* texture download (8x8 RGB565, one LOD) and a textured triangle */
@@ -454,6 +444,356 @@ static void scenario_splash(void)
     vm_free(&m);
 }
 
+
+/* fx-voodoo12 round 3: every LFB lock type Glide and fxMesa use, through
+ * the window copy path (glue.c baselines), against the model's LFB write
+ * path (voodoo_model.h vm_lfb_store): after each lock every pixel of the
+ * back and aux buffers is compared with the expected image (untouched
+ * pixels unchanged, written ones converted as the board converts them). */
+#define LW 640u
+#define LH 480u
+static uint16_t expect_px[3][LH][LW];
+static void snapshot(void)
+{
+    for (int b = 1; b < 3; b++)
+        for (uint32_t y = 0; y < LH; y++)
+            for (uint32_t x = 0; x < LW; x++) expect_px[b][y][x] = (uint16_t)pixel(b, x, y);
+}
+static void verify(const char *what)
+{
+    unsigned bad = 0;
+    for (int b = 1; b < 3; b++)
+        for (uint32_t y = 0; y < LH; y++)
+            for (uint32_t x = 0; x < LW; x++)
+                if (pixel(b, x, y) != expect_px[b][y][x]) {
+                    if (bad < 4)
+                        fprintf(stderr, "  %s %s: buffer %d (%u,%u) = 0x%04x, expected 0x%04x\n", CHIP_NAME, what, b, x, y,
+                                pixel(b, x, y), expect_px[b][y][x]);
+                    bad++;
+                }
+    if (bad) { fprintf(stderr, "  %s %s: %u pixels differ\n", CHIP_NAME, what, bad); failures++; }
+}
+static uint32_t w5(uint32_t v) { return (v << 3) | (v >> 2); }
+static uint32_t w6(uint32_t v) { return (v << 2) | (v >> 4); }
+static uint32_t hw565(uint32_t r8, uint32_t g8, uint32_t b8) { return ((r8 >> 3) << 11) | ((g8 >> 2) << 5) | (b8 >> 3); }
+static int lock(GrBuffer_t buffer, GrLfbWriteMode_t mode, GrOriginLocation_t origin, FxBool pipe, GrLfbInfo_t *info)
+{
+    info->size = sizeof(*info);
+    return grLfbLock(GR_LFB_WRITE_ONLY, buffer, mode, origin, pipe, info);
+}
+
+static void scenario_locks(void)
+{
+    setup(CHIP_CVG ? 4 : 2, 1, 2, 0);
+    unsigned char *w = window_map();
+    CHECK(w != NULL);
+    if (!w) return;
+    memset(&cm_voodoo_glide_stats, 0, sizeof(cm_voodoo_glide_stats));
+    struct cm_voodoo_glide_io gio = {transport, w, CM_VOODOO_OPEN_FULLSCREEN, NULL};
+    cm_voodoo_glide_bind(&gio);
+    grGlideInit();
+    grSstSelect(0);
+    GrContext_t ctx = grSstWinOpen(0, GR_RESOLUTION_640x480, GR_REFRESH_60Hz, GR_COLORFORMAT_ARGB,
+                                   GR_ORIGIN_UPPER_LEFT, 2, 1);
+    CHECK(ctx != 0);
+    if (!ctx) return;
+    m.check = 1;
+    open_fifo_violations = m.fifo_violations;
+    grVertexLayout(GR_PARAM_XY, 0, GR_PARAM_ENABLE);
+    grDitherMode(GR_DITHER_DISABLE);
+    grColorMask(FXTRUE, FXFALSE);
+    grDepthBufferMode(GR_DEPTHBUFFER_DISABLE);
+    grRenderBuffer(GR_BUFFER_BACKBUFFER);
+    grBufferClear(0xff204060u, 0, 0x4321);
+    grFinish();
+    snapshot();
+    GrLfbInfo_t info;
+
+    /* 1. raw 555 (x555, ARGB lanes): 16-bit units, green widened */
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_555, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+    CHECK(info.strideInBytes == 2048);
+    for (uint32_t x = 3; x < 40; x++) {
+        uint32_t d = (x & 31u) << 10 | ((x * 3u) & 31u) << 5 | ((x * 7u) & 31u);
+        ((uint16_t *)((char *)info.lfbPtr + 10 * info.strideInBytes))[x] = (uint16_t)d;
+        expect_px[1][10][x] = (uint16_t)hw565(w5(d >> 10 & 31u), w5(d >> 5 & 31u), w5(d & 31u));
+    }
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grFinish();
+    verify("555");
+
+    /* 2. raw 1555 with RGBA lanes (5551), alpha planes off: alpha ignored */
+    grLfbWriteColorFormat(GR_COLORFORMAT_RGBA);
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_1555, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+    for (uint32_t x = 100; x < 108; x++) {
+        uint32_t d = (31u << 11) | ((x & 31u) << 6) | (5u << 1) | (x & 1u);
+        ((uint16_t *)((char *)info.lfbPtr + 12 * info.strideInBytes))[x] = (uint16_t)d;
+        expect_px[1][12][x] = (uint16_t)hw565(w5(31), w5(x & 31u), w5(5));
+    }
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grLfbWriteColorFormat(GR_COLORFORMAT_ARGB);
+    grFinish();
+    verify("1555 rgba");
+
+    /* 3. raw 888 with ABGR lanes: 32-bit units, 4096-byte rows */
+    grLfbWriteColorFormat(GR_COLORFORMAT_ABGR);
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_888, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+    CHECK(info.strideInBytes == 4096);
+    for (uint32_t x = 200; x < 230; x++) {
+        uint32_t r = x & 0xffu, g = (x * 5u) & 0xffu, b = (x * 11u) & 0xffu;
+        ((uint32_t *)((char *)info.lfbPtr + 20 * info.strideInBytes))[x] = (b << 16) | (g << 8) | r;
+        expect_px[1][20][x] = (uint16_t)hw565(r, g, b);
+    }
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grLfbWriteColorFormat(GR_COLORFORMAT_ARGB);
+    grFinish();
+    verify("888 abgr");
+
+    /* 4. raw 8888, lower-left origin (rows flipped about yOrigin) */
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_8888, GR_ORIGIN_LOWER_LEFT, FXFALSE, &info));
+    for (uint32_t x = 300; x < 310; x++) {
+        ((uint32_t *)((char *)info.lfbPtr + 5 * info.strideInBytes))[x] = 0x80ff8000u | x;
+        expect_px[1][LH - 1u - 5u][x] = (uint16_t)hw565(0xff, 0x80, x & 0xffu);
+    }
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grFinish();
+    verify("8888 lower-left");
+
+    /* 5. raw 565+depth: colour to the back buffer, depth to aux; a
+     * half-word store writes only its half's fields */
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565_DEPTH, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+    for (uint32_t x = 400; x < 420; x++) {
+        ((uint32_t *)((char *)info.lfbPtr + 30 * info.strideInBytes))[x] = (0x1000u + x) << 16 | 0xf800u;
+        expect_px[1][30][x] = 0xf800u;
+        expect_px[2][30][x] = (uint16_t)(0x1000u + x);
+    }
+    ((uint16_t *)((char *)info.lfbPtr + 31 * info.strideInBytes))[2u * 450u] = 0x07e0u;     /* colour half only */
+    expect_px[1][31][450] = 0x07e0u;
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grFinish();
+    verify("565 depth");
+
+    /* 6. 565 with word swap (grLfbWriteColorSwizzle): pairs swapped */
+    grLfbWriteColorSwizzle(FXFALSE, FXTRUE);
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+    ((uint32_t *)((char *)info.lfbPtr + 40 * info.strideInBytes))[50] = 0x001f07e0u;   /* pixels 100, 101 */
+    expect_px[1][40][100] = 0x001fu;
+    expect_px[1][40][101] = 0x07e0u;
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grLfbWriteColorSwizzle(FXFALSE, FXFALSE);
+    grFinish();
+    verify("565 swap16");
+
+    /* 7. pixel pipeline, additive blending: the pixels written are blended,
+     * the others (sentinels) never reach the board */
+    uint64_t sentinel_locks = cm_voodoo_glide_stats.lfb_sentinel_locks, pipeline = m.lfb_pipeline;
+    grAlphaBlendFunction(GR_BLEND_ONE, GR_BLEND_ONE, GR_BLEND_ZERO, GR_BLEND_ZERO);
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_LOWER_LEFT, FXTRUE, &info));
+    for (uint32_t x = 0; x < 64; x += 3) {
+        ((uint16_t *)((char *)info.lfbPtr + 100 * info.strideInBytes))[x] = 0x0841u;   /* 1,2,1 */
+        uint32_t d = expect_px[1][LH - 1u - 100u][x];
+        uint32_t r = w5(d >> 11) + w5(1), g = w6((d >> 5) & 63u) + w6(2), b = w5(d & 31u) + w5(1);
+        expect_px[1][LH - 1u - 100u][x] = (uint16_t)hw565(r > 255u ? 255u : r, g > 255u ? 255u : g, b > 255u ? 255u : b);
+    }
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grAlphaBlendFunction(GR_BLEND_ONE, GR_BLEND_ZERO, GR_BLEND_ONE, GR_BLEND_ZERO);
+    grFinish();
+    verify("pipeline additive");
+    CHECK(cm_voodoo_glide_stats.lfb_sentinel_locks == sentinel_locks + 1);
+    CHECK(m.lfb_pipeline == pipeline + 22u);              /* exactly the stores made */
+
+    /* 8. pixel pipeline with chroma keying (gbanner.c's shameless plug):
+     * the key is the sentinel, its stores fail the chroma test */
+    uint64_t keyed = cm_voodoo_glide_stats.lfb_keyed_locks;
+    grChromakeyMode(GR_CHROMAKEY_ENABLE);
+    grChromakeyValue(0x00ff00ffu);
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXTRUE, &info));
+    for (uint32_t x = 0; x < 32; x++) {
+        uint16_t v = (x & 1u) ? 0xf81fu : 0x07ffu;
+        ((uint16_t *)((char *)info.lfbPtr + 120 * info.strideInBytes))[x] = v;
+        if (!(x & 1u)) expect_px[1][120][x] = 0x07ffu;
+    }
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grChromakeyMode(GR_CHROMAKEY_DISABLE);
+    grFinish();
+    verify("pipeline chroma key");
+    CHECK(cm_voodoo_glide_stats.lfb_keyed_locks == keyed + 1);
+
+    /* 9. pixel pipeline 8888, lower-left (fxMesa fxDDDrawPixels8888) */
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_8888, GR_ORIGIN_LOWER_LEFT, FXTRUE, &info));
+    for (uint32_t x = 500; x < 520; x++) {
+        ((uint32_t *)((char *)info.lfbPtr + 7 * info.strideInBytes))[x] = 0xff00ff00u | x;
+        expect_px[1][LH - 1u - 7u][x] = (uint16_t)hw565(0x00, 0xff, x & 0xffu);
+    }
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grFinish();
+    verify("pipeline 8888");
+
+    /* 10. a lock without stores sends nothing */
+    uint64_t records = cm_voodoo_glide_stats.lfb_records;
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXTRUE, &info));
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_555, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grFinish();
+    CHECK(cm_voodoo_glide_stats.lfb_records == records);
+    verify("empty locks");
+
+    /* 11. the one refusal: a write lock of another buffer while a read lock
+     * holds the shared pointer */
+    {
+        GrLfbInfo_t r;
+        r.size = sizeof(r);
+        uint64_t refused = cm_voodoo_glide_stats.lfb_refused;
+        CHECK(grLfbLock(GR_LFB_READ_ONLY, GR_BUFFER_FRONTBUFFER, GR_LFBWRITEMODE_ANY, GR_ORIGIN_UPPER_LEFT, FXFALSE, &r));
+        CHECK(!lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+        CHECK(cm_voodoo_glide_stats.lfb_refused == refused + 1);
+        grLfbUnlock(GR_LFB_READ_ONLY, GR_BUFFER_FRONTBUFFER);
+        /* a write lock of the same buffer and origin as a held read lock works */
+        CHECK(grLfbLock(GR_LFB_READ_ONLY, GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_ANY, GR_ORIGIN_UPPER_LEFT, FXFALSE, &r));
+        CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+        uint16_t *p = (uint16_t *)((char *)info.lfbPtr + 60 * info.strideInBytes);
+        CHECK(p[10] == expect_px[1][60][10]);
+        p[10] = 0x1234u;
+        expect_px[1][60][10] = 0x1234u;
+        grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+        grLfbUnlock(GR_LFB_READ_ONLY, GR_BUFFER_BACKBUFFER);
+        grFinish();
+        verify("read+write lock");
+    }
+    safety("locks");
+    fprintf(stderr, "  %s locks: converted=%llu sentinel=%llu keyed=%llu near=%llu records=%llu pipeline_stores=%llu "
+            "refused=%llu\n", CHIP_NAME, (unsigned long long)cm_voodoo_glide_stats.lfb_converted_locks,
+            (unsigned long long)cm_voodoo_glide_stats.lfb_sentinel_locks,
+            (unsigned long long)cm_voodoo_glide_stats.lfb_keyed_locks,
+            (unsigned long long)cm_voodoo_glide_stats.lfb_near_baselines,
+            (unsigned long long)cm_voodoo_glide_stats.lfb_records, (unsigned long long)m.lfb_pipeline,
+            (unsigned long long)cm_voodoo_glide_stats.lfb_refused);
+    grSstWinClose(ctx);
+    if (CHIP_CVG) {
+        /* 12. a 32-bit lock of an 800x600 screen: 600 rows of 4096 bytes,
+         * beyond the 2 MiB a 16-bit window needs (glue.h LFB window) */
+        ctx = grSstWinOpen(0, GR_RESOLUTION_800x600, GR_REFRESH_60Hz, GR_COLORFORMAT_ARGB, GR_ORIGIN_UPPER_LEFT, 2, 1);
+        CHECK(ctx != 0);
+        if (ctx) {
+            grRenderBuffer(GR_BUFFER_BACKBUFFER);
+            CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_8888, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+            ((uint32_t *)((char *)info.lfbPtr + 590 * info.strideInBytes))[790] = 0xff00ff00u;
+            grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+            grFinish();
+            CHECK(pixel(1, 790, 590) == 0x07e0u);
+            safety("locks 800x600");
+            grSstWinClose(ctx);
+        }
+    }
+    grGlideShutdown();
+    cm_voodoo_glide_bind(NULL);
+    munmap(w, CM_VOODOO_GLIDE_WINDOW_BYTES);
+    vm_free(&m);
+}
+
+
+/* fx-voodoo12 round 3: Glide3x cvg's sst1InitGetenv order (init/parse.c
+ * :1100-1145: environment, HKLM "Software\3Dfx Interactive\Voodoo2\Glide",
+ * then "...\Voodoo2", the Voodoo2 control panel's keys) and the settings it
+ * feeds: SSTV2_REFRESH_<res> and SSTV2_SCREENREFRESH in
+ * sst1InitFindVideoTimingStruct (video.c:1021-1245) before the OPEN, and
+ * SSTV2_*GAMMA in sst1InitGammaRGB (gamma.c:93-118). Voodoo Graphics
+ * (initvg) has no registry path upstream: its glue never asks. */
+struct reg_entry { const char *path, *name, *value; };
+static const struct reg_entry *reg_table;
+static unsigned reg_queries;
+static unsigned fake_registry(const char *path, const char *name, char *value, unsigned bytes)
+{
+    reg_queries++;
+    for (const struct reg_entry *e = reg_table; e && e->path; e++)
+        if (!strcmp(e->path, path) && !strcmp(e->name, name)) {
+            size_t n = strlen(e->value);
+            if (n + 1u > bytes) return 0;
+            memcpy(value, e->value, n + 1u);
+            return (unsigned)n;
+        }
+    return 0;
+}
+static uint32_t open_refresh(GrScreenResolution_t res, GrScreenRefresh_t refresh)
+{
+    /* 1024x768 with an aux buffer does not fit 4 MiB (sst1InitVideoBuffers
+     * refuses it too): two colour buffers only there */
+    int naux = res == GR_RESOLUTION_1024x768 ? 0 : 1;
+    GrContext_t ctx = grSstWinOpen(0, res, refresh, GR_COLORFORMAT_ARGB, GR_ORIGIN_UPPER_LEFT, 2, naux);
+    CHECK(ctx != 0);
+    if (!ctx) return 0;
+    uint32_t hz = owner.board.mode ? owner.board.mode->refresh : 0u;
+    grSstWinClose(ctx);
+    return hz;
+}
+static void scenario_env(void)
+{
+    static const char glide_key[] = "Software\\3Dfx Interactive\\Voodoo2\\Glide";
+    static const char v2_key[] = "Software\\3Dfx Interactive\\Voodoo2";
+    static const struct reg_entry table[] = {
+        {glide_key, "SSTV2_REFRESH_640x480", "75"},
+        {v2_key, "SSTV2_REFRESH_640x480", "85"},           /* shadowed by the Glide key */
+        {v2_key, "SSTV2_REFRESH_800x600", "85"},           /* only here */
+        {glide_key, "FX_GLIDE_SWAPINTERVAL", "0"},
+        {v2_key, "SSTV2_GAMMA", "2.6"},
+        {NULL, NULL, NULL},
+    };
+    setup(4, 2, 2, 2);
+    unsigned char *w = window_map();
+    CHECK(w != NULL);
+    if (!w) return;
+    unsetenv("SSTV2_REFRESH_640x480"); unsetenv("SSTV2_REFRESH_800x600"); unsetenv("SSTV2_SCREENREFRESH");
+    unsetenv("SSTV2_GAMMA"); unsetenv("FX_GLIDE_SWAPINTERVAL");
+    reg_table = table;
+    struct cm_voodoo_glide_io gio = {transport, w, CM_VOODOO_OPEN_FULLSCREEN, fake_registry};
+    cm_voodoo_glide_bind(&gio);
+    /* the order */
+    const char *v = cm_voodoo_glide_getenv("SSTV2_REFRESH_640x480");
+    CHECK(v && !strcmp(v, "75"));
+    v = cm_voodoo_glide_getenv("SSTV2_REFRESH_800x600");
+    CHECK(v && !strcmp(v, "85"));
+    setenv("SSTV2_REFRESH_800x600", "60", 1);
+    v = cm_voodoo_glide_getenv("SSTV2_REFRESH_800x600");
+    CHECK(v && !strcmp(v, "60"));                           /* the environment first */
+    unsetenv("SSTV2_REFRESH_800x600");
+    CHECK(cm_voodoo_glide_getenv("SSTV2_REFRESH_1024x768") == NULL);
+    grGlideInit();
+    grSstSelect(0);
+    if (CHIP_CVG) {
+        /* the refresh settings before the OPEN */
+        CHECK(open_refresh(GR_RESOLUTION_640x480, GR_REFRESH_60Hz) == 75);      /* Glide key */
+        CHECK(open_refresh(GR_RESOLUTION_800x600, GR_REFRESH_60Hz) == 85);      /* Voodoo2 key */
+        CHECK(open_refresh(GR_RESOLUTION_1024x768, GR_REFRESH_72Hz) == 60);     /* 72 Hz: the 60 Hz timing */
+        setenv("SSTV2_SCREENREFRESH", "85", 1);
+        CHECK(open_refresh(GR_RESOLUTION_1024x768, GR_REFRESH_60Hz) == 85);     /* global override */
+        setenv("SSTV2_REFRESH_640x480", "60", 1);
+        CHECK(open_refresh(GR_RESOLUTION_640x480, GR_REFRESH_75Hz) == 60);      /* per resolution wins */
+        unsetenv("SSTV2_SCREENREFRESH"); unsetenv("SSTV2_REFRESH_640x480");
+        /* SSTV2_GAMMA 2.6 from the Voodoo2 key scales Glide's request (1.3
+         * at grSstWinOpen) to gamma 2.6: CLUT entry 16 = (128/255)^(1/2.6) */
+        GrContext_t ctx = grSstWinOpen(0, GR_RESOLUTION_640x480, GR_REFRESH_60Hz, GR_COLORFORMAT_ARGB,
+                                       GR_ORIGIN_UPPER_LEFT, 2, 1);
+        CHECK(ctx != 0);
+        guGammaCorrectionRGB(1.3f, 1.3f, 1.3f);
+        uint32_t want = (uint32_t)(pow((16u << 3) / 255.0F, 1.0F / 2.6F) * 255.0F + 0.5F);
+        CHECK((m.clut[16] & 0xffu) == want && ((m.clut[16] >> 16) & 0xffu) == want);
+        if ((m.clut[16] & 0xffu) != want) fprintf(stderr, "  cvg env: clut[16]=0x%06x want %u\n", m.clut[16], want);
+        if (ctx) grSstWinClose(ctx);
+    } else {
+        /* initvg: environment only, and SST_* names; SSTV2_* is not read */
+        unsigned before = reg_queries;
+        CHECK(open_refresh(GR_RESOLUTION_640x480, GR_REFRESH_60Hz) == 60);
+        CHECK(reg_queries == before);
+    }
+    safety("env");
+    fprintf(stderr, "  %s env: registry queries=%u\n", CHIP_NAME, reg_queries);
+    grGlideShutdown();
+    cm_voodoo_glide_bind(NULL);
+    reg_table = NULL;
+    munmap(w, CM_VOODOO_GLIDE_WINDOW_BYTES);
+    vm_free(&m);
+}
+
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "all";
@@ -467,6 +807,16 @@ int main(int argc, char **argv)
     if (!strcmp(which, "all") || !strcmp(which, "fullscreen")) {
         scenario_fullscreen();
         fprintf(stderr, "voodoo-glide %s fullscreen: %s\n", CHIP_NAME, failures ? "FAIL" : "PASS");
+    }
+    if (!strcmp(which, "env")) {
+        scenario_env();
+        fprintf(stderr, "voodoo-glide %s env: %s\n", CHIP_NAME, failures ? "FAIL" : "PASS");
+        return failures ? 1 : 0;
+    }
+    if (!strcmp(which, "all") || !strcmp(which, "locks")) {
+        int was = failures;
+        scenario_locks();
+        fprintf(stderr, "voodoo-glide %s locks: %s\n", CHIP_NAME, failures != was ? "FAIL" : "PASS");
     }
     int before = failures;
     if (!strcmp(which, "all") || !strcmp(which, "windowed")) {

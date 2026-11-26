@@ -1,0 +1,492 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-voodoo12 round 3: Mesa 6.2.1's 3dfx driver (fxMesa, src/mesa/
+ * drivers/glide) on the host model. The module's host archives
+ * (sdk/voodoo/mesa/build.py: the Mesa 6.2.1 core, drivers/glide and the
+ * CiukiOS frontend, the cm_* boundary opengl32 calls) are linked with the
+ * Glide3x client build of the chip (sdk/voodoo/glide: the listed store seam
+ * and the glue in place of the init library), the kernel owner
+ * (src/kernel/drivers/video/voodoo/voodoo_{owner,verify,hw}.c, reached with
+ * a copied record as the kernel binding copies it) and the chip model of
+ * tests/host/voodoo_model.h. Every GL call goes through cm_get_proc, as
+ * opengl32 resolves them. One process per scenario (fxMesa and Glide keep
+ * their detection per process), chosen by argv[1]:
+ *   fullscreen  page_flip: the OPEN takes the relay; glClear, a flat, a
+ *               smooth-shaded and a textured triangle into the back buffer,
+ *               cm_swap answers 1 (the board shows the frame), the model's
+ *               front buffer holds them; the GL strings and the limits
+ *               WineD3D 9.0 reads at adapter initialisation are printed
+ *   windowed    no relay: the same frame, cm_swap answers 0 and the window
+ *               copy (xm_api.c FXgetImage) is in the RAM framebuffer
+ *   refused     the desktop refuses the relay: the session opens windowed
+ *               (round 2 point 9) and the swap copies
+ * Model limit (tests/host/voodoo_model.h): it does not apply fbzMode's
+ * Y-origin flip that fxMesa's GR_ORIGIN_LOWER_LEFT selects, nor colour
+ * iteration, perspective or texture filtering: pixels are checked in the
+ * model's raw rows (GL window y) and against the colour sets the flat
+ * rasterizer can produce (a vertex colour, a texel). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <GL/gl.h>
+#include <GL/glext.h>
+#include "ciuki_mesa.h"
+#include "glue.h"
+#include "voodoo_model.h"
+#include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
+
+#if CIUKI_VOODOO_CHIP_DEVICE == 2
+#define CHIP_CVG 1
+#define CHIP_NAME "cvg"
+#else
+#define CHIP_CVG 0
+#define CHIP_NAME "sst1"
+#endif
+#define PID 91u
+/* fbzColorPath fields (sst1/incsrc/sst.h:292-342, cvg/incsrc/cvgdefs.h:
+ * 481-533: the same bits on both chips). */
+#define SST_RGBSELECT 0x3u
+#define SST_LOCALSELECT (1u << 4)
+#define SST_LOCALSELECT_OVERRIDE_WITH_ATEX (1u << 7)
+#define SST_CC_ZERO_OTHER (1u << 8)
+#define SST_CC_SUB_CLOCAL (1u << 9)
+#define SST_CC_ADD_CLOCAL (1u << 14)
+#define SST_CC_ADD_ALOCAL (1u << 15)
+#define SST_CC_INVERT_OUTPUT (1u << 16)
+#define SST_ENTEXTUREMAP (1u << 27)
+#define W 640u
+#define H 480u
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+
+static struct vm m;
+static struct voodoo_owner owner;
+struct desk { int acquires, releases, refuse; };
+static struct desk desk;
+static unsigned commands[16];
+static int last_error;
+static uint64_t open_fifo_violations;
+static int desk_acquire(void *c) { struct desk *d = c; if (d->refuse) return -16; d->acquires++; return 0; }
+static void desk_release(void *c) { struct desk *d = c; d->releases++; }
+
+/* Voodoo2: the vertex colours of the last triangle packet the client sent
+ * (packet 3, cvg cvgdefs.h: x, y, then the RGB floats and alpha unless the
+ * packed-colour bit is set), read from the record before the owner gets it:
+ * the model's setup unit keeps no unpacked colour. */
+static float vertex_rgb[16][3];
+static unsigned vertex_count;
+static void capture_packets(const uint32_t *record, size_t bytes)
+{
+    if (bytes < 8u || record[0] > (bytes - 8u) / 4u) return;
+    const uint32_t *w = record + 2;
+    for (uint32_t at = 0, n; at < record[0]; at += n) {
+        n = voodoo_packet_words(w + at, record[0] - at);
+        if (!n) return;
+        uint32_t h = w[at];
+        if ((h & 7u) != 3u) continue;
+        uint32_t nv = VD_PKT3_NVERTEX(h), mask = VD_PKT3_PMASK(h), vw = vm_pkt3_vertex(h);
+        vertex_count = 0;
+        for (uint32_t k = 0; k < nv && k < 16u; k++) {
+            const uint32_t *v = w + at + 1u + k * vw;
+            if (h & VD_PKT3_PACKED) {
+                uint32_t argb = (mask & 3u) ? v[2] : 0xffffffffu;
+                for (int c = 0; c < 3; c++) vertex_rgb[k][c] = (float)((argb >> (16 - 8 * c)) & 0xffu);
+            } else if (mask & 1u) {
+                for (int c = 0; c < 3; c++) vertex_rgb[k][c] = vm_f(v[2 + c]);
+            } else for (int c = 0; c < 3; c++) vertex_rgb[k][c] = -1.0f;
+            vertex_count++;
+        }
+    }
+}
+
+/* The cm_display ioctl: the kernel binding's copy of the record in and back
+ * (abi.h CIUKI_DRM_VOODOO_TOKEN), the owner never sees the client's memory. */
+static int transport(void *opaque, unsigned command, void *record, size_t bytes)
+{
+    (void)opaque;
+    void *k = NULL;
+    if (command >= 0x50u && command < 0x60u) commands[command - 0x50u]++;
+    if (command == CM_VOODOO_PACKETS) capture_packets(record, bytes);
+    if (bytes) {
+        k = malloc(bytes);
+        memcpy(k, record, bytes);
+    }
+    if (command == CM_VOODOO_OPEN) m.check = 0;      /* the kernel's own bring-up renders anywhere */
+    int e = voodoo_owner_control(&owner, PID, command, k, (uint32_t)bytes);
+    if (command == CM_VOODOO_OPEN && !e) {
+        m.check = 1;
+        open_fifo_violations = m.fifo_violations;
+    }
+    if (bytes) {
+        memcpy(record, k, bytes);
+        free(k);
+    }
+    if (e && !last_error) {
+        last_error = e;
+        fprintf(stderr, "  refused command 0x%x bytes %zu error %d why=%s\n", command, bytes, e,
+                owner.verifier.why ? owner.verifier.why : "-");
+    }
+    return e;
+}
+
+static void setup(void)
+{
+    if (CHIP_CVG) vm_init(&m, 1, DAC_ICS, 4, 2, 4, 4);       /* Voodoo2 12 MiB */
+    else vm_init(&m, 0, DAC_ATT, 2, 1, 2, 0);                 /* Voodoo Graphics 4 MiB */
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_display d = {&desk, desk_acquire, desk_release};
+    memset(commands, 0, sizeof(commands));
+    last_error = 0;
+    CHECK(voodoo_owner_claim(&owner, &io, CHIP_CVG ? 0x0002 : 0x0001, 2, &d) == 0);
+}
+
+static uint32_t pixel(int buffer, uint32_t x, uint32_t y)
+{
+    uint32_t at;
+    return vm_phys(&m, buffer, x, y, &at) ? vm_fb_load16(&m, at) : 0xdeadu;
+}
+static int monitor_3d(void) { return (m.fbi[VR_FBIINIT0] & VD_EN_VGA_PASSTHRU) != 0; }
+
+static void safety(const char *when)
+{
+    const struct cm_voodoo_glide_stats *s = &cm_voodoo_glide_stats;
+    CHECK(m.outside == 0);
+    CHECK(m.fifo_hits == 0);
+    CHECK(m.lock_violations == 0);
+    CHECK(m.init_violations == 0);
+    CHECK(m.fifo_violations == open_fifo_violations);
+    CHECK(m.unknown_packets == 0);
+    CHECK(owner.stats.refused == 0);
+    CHECK(owner.verifier.stats.refused == 0);
+    CHECK(s->stray == 0);
+    CHECK(cm_voodoo_glide_error() == 0);
+    CHECK(last_error == 0);
+    if (owner.verifier.why || last_error || cm_voodoo_glide_error())
+        fprintf(stderr, "  %s %s: verifier=%s owner_error=%d glue_error=%d lost=%s\n", CHIP_NAME, when,
+                owner.verifier.why ? owner.verifier.why : "-", last_error, cm_voodoo_glide_error(),
+                owner.lost_reason ? owner.lost_reason : "-");
+}
+
+/* GL through the module boundary (cm_get_proc), as opengl32 resolves it. */
+#define GLFN(ret, name, args) static ret (*p_##name) args
+GLFN(const GLubyte *, glGetString, (GLenum));
+GLFN(void, glGetIntegerv, (GLenum, GLint *));
+GLFN(void, glGetFloatv, (GLenum, GLfloat *));
+GLFN(GLenum, glGetError, (void));
+GLFN(void, glViewport, (GLint, GLint, GLsizei, GLsizei));
+GLFN(void, glMatrixMode, (GLenum));
+GLFN(void, glLoadIdentity, (void));
+GLFN(void, glOrtho, (GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble));
+GLFN(void, glClearColor, (GLclampf, GLclampf, GLclampf, GLclampf));
+GLFN(void, glClear, (GLbitfield));
+GLFN(void, glDisable, (GLenum));
+GLFN(void, glEnable, (GLenum));
+GLFN(void, glShadeModel, (GLenum));
+GLFN(void, glBegin, (GLenum));
+GLFN(void, glEnd, (void));
+GLFN(void, glColor3f, (GLfloat, GLfloat, GLfloat));
+GLFN(void, glVertex2f, (GLfloat, GLfloat));
+GLFN(void, glTexCoord2f, (GLfloat, GLfloat));
+GLFN(void, glGenTextures, (GLsizei, GLuint *));
+GLFN(void, glBindTexture, (GLenum, GLuint));
+GLFN(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const GLvoid *));
+GLFN(void, glTexParameteri, (GLenum, GLenum, GLint));
+GLFN(void, glTexEnvi, (GLenum, GLenum, GLint));
+GLFN(void, glFinish, (void));
+static int resolve(void)
+{
+#define R(name) do { *(void **)&p_##name = cm_get_proc(#name); if (!p_##name) { fprintf(stderr, "  no %s\n", #name); return 0; } } while (0)
+    R(glGetString); R(glGetIntegerv); R(glGetFloatv); R(glGetError); R(glViewport); R(glMatrixMode); R(glLoadIdentity);
+    R(glOrtho); R(glClearColor); R(glClear); R(glDisable); R(glEnable); R(glShadeModel); R(glBegin); R(glEnd);
+    R(glColor3f); R(glVertex2f); R(glTexCoord2f); R(glGenTextures); R(glBindTexture); R(glTexImage2D);
+    R(glTexParameteri); R(glTexEnvi); R(glFinish);
+#undef R
+    return 1;
+}
+
+static int has_ext(const char *ext, const char *name)
+{
+    size_t n = strlen(name);
+    for (const char *p = ext; p && (p = strstr(p, name)); p += n)
+        if ((p == ext || p[-1] == ' ') && (p[n] == ' ' || !p[n])) return 1;
+    return 0;
+}
+
+/* The strings and the limits WineD3D 9.0 reads at adapter initialisation
+ * (third_party/wine9-d3d/dlls/wined3d/adapter_gl.c
+ * wined3d_adapter_init_gl_caps / wined3d_adapter_init_limits). */
+static void report_strings(void)
+{
+    const char *vendor = (const char *)p_glGetString(GL_VENDOR), *renderer = (const char *)p_glGetString(GL_RENDERER);
+    const char *version = (const char *)p_glGetString(GL_VERSION), *ext = (const char *)p_glGetString(GL_EXTENSIONS);
+    CHECK(vendor && renderer && version && ext);
+    if (!vendor || !renderer || !version || !ext) return;
+    printf("chip %s\nGL_VENDOR %s\nGL_RENDERER %s\nGL_VERSION %s\nGL_EXTENSIONS %s\n", CHIP_NAME, vendor, renderer,
+           version, ext);
+    static const struct { GLenum e; const char *name, *ext; } ints[] = {
+        {GL_MAX_TEXTURE_SIZE, "GL_MAX_TEXTURE_SIZE", 0},
+        {GL_MAX_TEXTURE_UNITS_ARB, "GL_MAX_TEXTURE_UNITS_ARB", "GL_ARB_multitexture"},
+        {GL_MAX_LIGHTS, "GL_MAX_LIGHTS", 0},
+        {GL_MAX_CLIP_PLANES, "GL_MAX_CLIP_PLANES (GL_MAX_CLIP_DISTANCES)", 0},
+        {GL_MAX_TEXTURE_STACK_DEPTH, "GL_MAX_TEXTURE_STACK_DEPTH", 0},
+        {GL_MAX_MODELVIEW_STACK_DEPTH, "GL_MAX_MODELVIEW_STACK_DEPTH", 0},
+        {GL_MAX_PROJECTION_STACK_DEPTH, "GL_MAX_PROJECTION_STACK_DEPTH", 0},
+        {GL_MAX_3D_TEXTURE_SIZE, "GL_MAX_3D_TEXTURE_SIZE", "GL_EXT_texture3D"},
+        {GL_MAX_CUBE_MAP_TEXTURE_SIZE_ARB, "GL_MAX_CUBE_MAP_TEXTURE_SIZE_ARB", "GL_ARB_texture_cube_map"},
+        {GL_MAX_ELEMENTS_VERTICES, "GL_MAX_ELEMENTS_VERTICES", "GL_EXT_draw_range_elements"},
+        {GL_MAX_ELEMENTS_INDICES, "GL_MAX_ELEMENTS_INDICES", "GL_EXT_draw_range_elements"},
+        {GL_RED_BITS, "GL_RED_BITS", 0}, {GL_GREEN_BITS, "GL_GREEN_BITS", 0}, {GL_BLUE_BITS, "GL_BLUE_BITS", 0},
+        {GL_ALPHA_BITS, "GL_ALPHA_BITS", 0}, {GL_DEPTH_BITS, "GL_DEPTH_BITS", 0},
+        {GL_STENCIL_BITS, "GL_STENCIL_BITS", 0}, {GL_AUX_BUFFERS, "GL_AUX_BUFFERS", 0},
+    };
+    for (size_t i = 0; i < sizeof(ints) / sizeof(*ints); i++) {
+        if (ints[i].ext && !has_ext(ext, ints[i].ext)) { printf("%s - (no %s)\n", ints[i].name, ints[i].ext); continue; }
+        GLint v = -1;
+        p_glGetIntegerv(ints[i].e, &v);
+        printf("%s %d\n", ints[i].name, v);
+    }
+    GLint vp[2] = {0, 0};
+    p_glGetIntegerv(GL_MAX_VIEWPORT_DIMS, vp);
+    printf("GL_MAX_VIEWPORT_DIMS %d %d\n", vp[0], vp[1]);
+    static const struct { GLenum e; const char *name, *ext; } floats[] = {
+        {GL_ALIASED_POINT_SIZE_RANGE, "GL_ALIASED_POINT_SIZE_RANGE", 0},
+        {GL_ALIASED_LINE_WIDTH_RANGE, "GL_ALIASED_LINE_WIDTH_RANGE", 0},
+        {GL_MAX_TEXTURE_LOD_BIAS_EXT, "GL_MAX_TEXTURE_LOD_BIAS_EXT", "GL_EXT_texture_lod_bias"},
+        {GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, "GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT", "GL_EXT_texture_filter_anisotropic"},
+    };
+    for (size_t i = 0; i < sizeof(floats) / sizeof(*floats); i++) {
+        if (floats[i].ext && !has_ext(ext, floats[i].ext)) { printf("%s - (no %s)\n", floats[i].name, floats[i].ext); continue; }
+        GLfloat f[2] = {-1.0f, -1.0f};
+        p_glGetFloatv(floats[i].e, f);
+        printf("%s %g %g\n", floats[i].name, (double)f[0], (double)f[1]);
+    }
+    static const char *const watched[] = {
+        "GL_ARB_multitexture", "GL_ARB_texture_env_combine", "GL_ARB_texture_env_dot3", "GL_ARB_texture_cube_map",
+        "GL_ARB_texture_compression", "GL_ARB_vertex_buffer_object", "GL_ARB_vertex_program", "GL_ARB_fragment_program",
+        "GL_ARB_framebuffer_object", "GL_EXT_framebuffer_object", "GL_EXT_texture3D", "GL_EXT_secondary_color",
+        "GL_EXT_fog_coord", "GL_EXT_stencil_wrap", "GL_EXT_texture_env_combine", "GL_EXT_paletted_texture",
+        "GL_EXT_blend_func_separate", "GL_ARB_point_parameters", "GL_EXT_texture_compression_s3tc",
+        "GL_3DFX_texture_compression_FXT1",
+    };
+    for (size_t i = 0; i < sizeof(watched) / sizeof(*watched); i++)
+        printf("has %s %d\n", watched[i], has_ext(ext, watched[i]));
+    CHECK(strstr(renderer, CHIP_CVG ? "Voodoo2" : "Voodoo") != NULL);
+    CHECK(p_glGetError() == GL_NO_ERROR);
+}
+
+/* The colour the pixel pipeline outputs for the last untextured triangle.
+ * fxMesa selects Glide's GR_COMBINE_FUNCTION_LOCAL with the iterated
+ * colour as the local one; Glide writes that as fbzColorPath ZERO_OTHER |
+ * ADD_CLOCAL with LOCALSELECT clear (sst1 gglide.c:902-904, cvg gglide.c:
+ * 1378-1380), whose output is the iterated colour. The
+ * model's rasterizer does not evaluate the combine unit (it writes colour1
+ * for RGBSELECT 2), so the test checks the register state and the iterated
+ * colours the stream carries: sst1 the float start colour and gradients
+ * (sst1/incsrc/sst.h:643-668: Fr at 0x28, Fdrdx 0x30, Fdrdy 0x38), Voodoo2
+ * the vertex colours of the triangle packet. */
+static void iterated(float rgb[3][3], int *gradient)
+{
+    const uint32_t cc = SST_CC_ZERO_OTHER | SST_CC_SUB_CLOCAL | SST_CC_ADD_CLOCAL | SST_CC_ADD_ALOCAL |
+                        SST_CC_INVERT_OUTPUT | SST_LOCALSELECT | SST_LOCALSELECT_OVERRIDE_WITH_ATEX | SST_ENTEXTUREMAP;
+    CHECK((m.fbi[VR_FBZCOLORPATH] & cc) == (SST_CC_ZERO_OTHER | SST_CC_ADD_CLOCAL));
+    *gradient = 0;
+    if (CHIP_CVG) {
+        CHECK(vertex_count == 3);
+        for (unsigned k = 0; k < 3; k++) for (int c = 0; c < 3; c++) rgb[k][c] = vertex_rgb[k][c];
+        return;
+    }
+    for (int c = 0; c < 3; c++) {
+        rgb[0][c] = rgb[1][c] = rgb[2][c] = vm_f(m.fbi[0x28 + c]);
+        *gradient |= m.fbi[0x30 + c] != 0 || m.fbi[0x38 + c] != 0;
+    }
+}
+static int near(const float a[3], float r, float g, float b)
+{
+    return fabsf(a[0] - r) < 0.5f && fabsf(a[1] - g) < 0.5f && fabsf(a[2] - b) < 0.5f;
+}
+/* The rasterizer covered the triangle: inside written, a point outside not. */
+static unsigned covered(int buffer, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+    unsigned n = 0;
+    for (uint32_t y = y0; y < y1; y += 9)
+        for (uint32_t x = x0; x < x1; x += 13) n += pixel(buffer, x, y) != 0x0000u;
+    return n;
+}
+
+/* One frame: black clear, a flat green triangle, a smooth red/green/blue
+ * one and a GL_REPLACE textured one (256x256 RGB: yellow left half, magenta
+ * right half, GL_NEAREST: fxMesa downloads level 0 only and stores it as
+ * RGB565, the model reads texels with the 256-texel stride of that level).
+ * Each triangle is flushed (glFinish, then the glue's flush as cm_finish
+ * does) and its register state checked before the next one changes it. */
+static unsigned char texels[256 * 256 * 3];
+static void frame(void)
+{
+    float rgb[3][3];
+    int gradient;
+    p_glViewport(0, 0, (GLsizei)W, (GLsizei)H);
+    p_glMatrixMode(GL_PROJECTION);
+    p_glLoadIdentity();
+    p_glOrtho(0, W, 0, H, -1, 1);
+    p_glMatrixMode(GL_MODELVIEW);
+    p_glLoadIdentity();
+    p_glDisable(GL_DEPTH_TEST);
+    p_glClearColor(0, 0, 0, 1);
+    p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    p_glShadeModel(GL_FLAT);
+    p_glColor3f(0, 1, 0);
+    p_glBegin(GL_TRIANGLES);
+    p_glVertex2f(100, 100); p_glVertex2f(300, 100); p_glVertex2f(100, 300);
+    p_glEnd();
+    p_glFinish();
+    CHECK(cm_voodoo_glide_flush() == 0);
+    iterated(rgb, &gradient);
+    CHECK(near(rgb[0], 0, 255, 0) && near(rgb[1], 0, 255, 0) && near(rgb[2], 0, 255, 0) && !gradient);
+    fprintf(stderr, "  %s flat: fbzColorPath=0x%08x iterated=%g/%g/%g\n", CHIP_NAME, m.fbi[VR_FBZCOLORPATH],
+            (double)rgb[0][0], (double)rgb[0][1], (double)rgb[0][2]);
+    p_glShadeModel(GL_SMOOTH);
+    p_glBegin(GL_TRIANGLES);
+    p_glColor3f(1, 0, 0); p_glVertex2f(400, 100);
+    p_glColor3f(0, 1, 0); p_glVertex2f(600, 100);
+    p_glColor3f(0, 0, 1); p_glVertex2f(600, 300);
+    p_glEnd();
+    p_glFinish();
+    CHECK(cm_voodoo_glide_flush() == 0);
+    iterated(rgb, &gradient);
+    if (CHIP_CVG) {
+        unsigned seen = 0;
+        for (unsigned k = 0; k < 3; k++)
+            seen |= near(rgb[k], 255, 0, 0) ? 1u : near(rgb[k], 0, 255, 0) ? 2u : near(rgb[k], 0, 0, 255) ? 4u : 8u;
+        CHECK(seen == 7u);
+    } else {
+        CHECK(near(rgb[0], 255, 0, 0) || near(rgb[0], 0, 255, 0) || near(rgb[0], 0, 0, 255));
+        CHECK(gradient);
+    }
+    fprintf(stderr, "  %s smooth: fbzColorPath=0x%08x first=%g/%g/%g gradients=%d\n", CHIP_NAME,
+            m.fbi[VR_FBZCOLORPATH], (double)rgb[0][0], (double)rgb[0][1], (double)rgb[0][2], gradient);
+    for (unsigned y = 0; y < 256; y++)
+        for (unsigned x = 0; x < 256; x++) {
+            unsigned char *t = texels + (y * 256u + x) * 3u;
+            t[0] = 255; t[1] = x < 128 ? 255 : 0; t[2] = x < 128 ? 0 : 255;
+        }
+    GLuint tex = 0;
+    p_glGenTextures(1, &tex);
+    p_glBindTexture(GL_TEXTURE_2D, tex);
+    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 256, 256, 0, GL_RGB, GL_UNSIGNED_BYTE, texels);
+    p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    p_glEnable(GL_TEXTURE_2D);
+    p_glBegin(GL_TRIANGLES);
+    p_glTexCoord2f(0, 0); p_glVertex2f(100, 330);
+    p_glTexCoord2f(1, 0); p_glVertex2f(300, 330);
+    p_glTexCoord2f(0, 1); p_glVertex2f(100, 470);
+    p_glEnd();
+    p_glDisable(GL_TEXTURE_2D);
+    p_glFinish();
+    CHECK(cm_voodoo_glide_flush() == 0);
+    CHECK((m.fbi[VR_FBZCOLORPATH] & (SST_RGBSELECT | SST_ENTEXTUREMAP)) == (1u | SST_ENTEXTUREMAP));
+    CHECK(p_glGetError() == GL_NO_ERROR);
+}
+
+/* The frame in one of the model's buffers (raw rows = GL window y): the
+ * clear, the two untextured triangles covered (the model writes colour1
+ * there, see iterated()), and the textured one with the texels' exact
+ * RGB565 colours (GL_REPLACE: the texture unit's output, RGBSELECT 1, which
+ * the model evaluates). */
+static void check_frame(int buffer, const char *when)
+{
+    unsigned bad = 0, textured[2] = {0, 0};
+    CHECK(pixel(buffer, 20, 20) == 0x0000u);
+    CHECK(pixel(buffer, 639, 479) == 0x0000u);
+    CHECK(pixel(buffer, 450, 250) == 0x0000u);              /* outside the smooth one */
+    CHECK(pixel(buffer, 250, 250) == 0x0000u);              /* outside the flat one */
+    unsigned flat = covered(buffer, 110, 110, 180, 180), smooth = covered(buffer, 520, 110, 590, 180);
+    CHECK(flat >= 40 && smooth >= 40);
+    for (uint32_t y = 340; y < 440; y += 5)                  /* inside the textured one */
+        for (uint32_t x = 110; x < 100 + (470 - y) * 200 / 140 - 10; x += 9) {
+            uint32_t p = pixel(buffer, x, y);
+            if (p == 0xffe0u) textured[0]++;
+            else if (p == 0xf81fu) textured[1]++;
+            else bad++;
+        }
+    CHECK(bad == 0 && textured[0] + textured[1] > 50);
+    fprintf(stderr, "  %s %s: covered=%u/%u textured=%u+%u bad=%u draws=%llu tex_writes=%llu\n", CHIP_NAME, when, flat,
+            smooth, textured[0], textured[1], bad, (unsigned long long)m.draws, (unsigned long long)m.tex_writes);
+}
+
+static uint32_t *ram;   /* the window's XRGB8888 copy (cm_display framebuffer) */
+static struct cm_context *open_context(int fullscreen)
+{
+    static struct cm_display d;
+    ram = calloc(W * H, 4);
+    d = (struct cm_display){.driver = 15, .chipset = CHIP_CVG ? 0x0002u : 0x0001u, .width = W, .height = H,
+                            .color_bits = 32, .depth_bits = 16, .double_buffer = 1, .color_pitch = W * 4u,
+                            .framebuffer = (unsigned char *)ram, .framebuffer_bytes = W * H * 4u,
+                            .ioctl = transport, .page_flip = fullscreen ? 1u : 0u};
+    cm_platform_initialize();
+    struct cm_context *c = cm_create(&d, NULL);
+    CHECK(c != NULL);
+    if (c) CHECK(resolve());
+    return c;
+}
+
+static void scenario(int fullscreen, int refuse)
+{
+    setup();
+    desk.refuse = refuse;
+    memset(&cm_voodoo_glide_stats, 0, sizeof(cm_voodoo_glide_stats));
+    struct cm_context *c = open_context(fullscreen);
+    if (!c) { fprintf(stderr, "  %s: cm_create failed (owner error %d)\n", CHIP_NAME, last_error); return; }
+    int board_shows = fullscreen && !refuse;
+    CHECK(owner.state == VOODOO_SESSION && owner.fullscreen == board_shows && monitor_3d() == board_shows);
+    CHECK(desk.acquires == board_shows);
+    CHECK(commands[CM_VOODOO_OPEN - 0x50] >= 1);
+    if (fullscreen && !refuse) report_strings();
+    frame();
+    check_frame(1, "back");
+    safety("frame");
+    int shown = cm_swap(c);
+    CHECK(shown == (board_shows ? 1 : 0));
+    check_frame(0, "front");
+    CHECK(m.swaps >= 1);
+    if (!board_shows) {
+        /* xm_api.c FXgetImage as the frontend does it: output row y is the
+         * LFB row fxMesa->height - H + y, RGB565 widened, opaque. */
+        unsigned same = 0;
+        for (uint32_t y = 0; y < H; y += 3)
+            for (uint32_t x = 0; x < W; x += 5) {
+                uint32_t p = pixel(0, x, y), q = ram[y * W + x];
+                uint32_t want = 0xff000000u | ((p & 0xf800u) >> 8) << 16 | ((p & 0x07e0u) >> 3) << 8 | (p & 0x001fu) << 3;
+                same += q == want;
+            }
+        CHECK(same == ((H + 2) / 3) * (W / 5));
+        CHECK(ram[20 * W + 20] == 0xff000000u);
+        uint32_t texel = ram[350 * W + 130];
+        CHECK(texel == 0xfff8fc00u || texel == 0xfff800f8u);   /* yellow or magenta, widened */
+        CHECK(cm_voodoo_glide_stats.reads >= 1 || commands[CM_VOODOO_READ_BUFFER - 0x50] >= 1);
+    }
+    safety("swap");
+    cm_destroy(c);
+    CHECK(owner.state == VOODOO_IDLE && !monitor_3d());
+    CHECK(desk.releases == desk.acquires);
+    cm_platform_shutdown();
+    free(ram);
+    vm_free(&m);
+}
+
+int main(int argc, char **argv)
+{
+    const char *which = argc > 1 ? argv[1] : "fullscreen";
+    setenv("FX_GLIDE_NO_SPLASH", "1", 1);
+    /* Upstream's switch for fxapi.c's Linux-only signal and atexit handlers
+     * (fxapi.c:86-133, 694-706); the PE module compiles neither path. */
+    setenv("MESA_FX_NO_SIGNALS", "1", 1);
+    if (!strcmp(which, "fullscreen")) scenario(1, 0);
+    else if (!strcmp(which, "windowed")) scenario(0, 0);
+    else if (!strcmp(which, "refused")) scenario(1, 1);
+    else { fprintf(stderr, "unknown scenario %s\n", which); return 2; }
+    fprintf(stderr, "voodoo-mesa %s %s: %s\n", CHIP_NAME, which, failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}

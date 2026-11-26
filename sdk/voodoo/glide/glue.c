@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * fx-voodoo12 round 2: CiukiOS glue of the Glide3x sst1 (Voodoo Graphics)
  * and cvg (Voodoo2) client builds (recipe.py, glue.h). Compiled once per
- * build with CIUKI_GLIDE_SST1 or CIUKI_GLIDE_CVG.
+ * build with CIUKI_GLIDE_SST1 or CIUKI_GLIDE_CVG; round 3: also for the
+ * Glide2x builds of the same chips (CIUKI_GLIDE2), whose store macros,
+ * registers and LFB locks are the same.
  *
  * 1. Store seam (ciuki_glide_seam.h, listed changes 0001/0002). Every load
  *    and store Glide makes through its board-access macros arrives here with
@@ -32,23 +34,32 @@
  *      bit), read pointer as above, statistics counters 0.
  * 2. Init library (init_sst1.c, init_cvg.c): the entry points of the
  *    replaced init library send QUERY/OPEN/RELAY/GAMMA/IDLE/CLOSE.
- * 3. LFB window (listed changes 0003/0004). grLfbLock hands applications
- *    Glide's lfb_ptr, which they read and write directly. The window holds
- *    the locked buffer as the hardware has it (CM_VOODOO_READ_BUFFER, rows
- *    in the lock's origin); the stores made through it are found by
- *    comparing the window with that image (16-bit units) and sent as LFB
- *    records. Only locks this comparison reproduces exactly are allowed:
- *    reads, and writes of the native 16-bit formats without the pixel
- *    pipeline (565 to a colour buffer with ARGB/RGBA lanes, ZA16 to the aux
- *    buffer), where a pixel written with the value it already holds is a
- *    no-op. The comparison is deferred while only lock bookkeeping follows
- *    (lfbMode rewritten with the same value, fbzMode differing only in
- *    ENZBIAS, zaColor, nopCMD: none of them affects a raw LFB store), so a
- *    sequence of span locks costs one comparison. Rows the hardware may
- *    have dithered after such stores (fbzMode ENDITHER) are read back again
- *    before the next lock uses them.
+ * 3. LFB window (listed changes 0003/0004; Glide2x 0007/0008). grLfbLock
+ *    hands applications Glide's lfb_ptr, which they read and write
+ *    directly. A read lock's window holds the locked buffer as the hardware
+ *    has it (CM_VOODOO_READ_BUFFER, rows in the lock's origin). A write
+ *    lock's window starts as a baseline and the stores made through it are
+ *    found by comparing the window with it, then sent as LFB records with
+ *    the lock's lfbMode: for raw 565 to a colour buffer (ARGB/RGBA lanes)
+ *    and ZA16 to the aux buffer the baseline is the image itself, as in
+ *    round 2; round 3 adds every other lock Glide accepts (555, 1555, 888,
+ *    8888, the depth+colour formats, any lanes, word swap and byte swizzle,
+ *    the pixel pipeline) with the baselines of "write-lock baselines"
+ *    below. The comparison is deferred while only lock bookkeeping follows
+ *    (commutes()), so a sequence of span locks costs one comparison. Rows
+ *    the hardware may have changed beyond the stored value (dithering, a
+ *    converted format, the pixel pipeline) are read back again before the
+ *    next lock uses them. The one refusal: a second lock held at the same
+ *    time on another buffer or origin (ciuki_glide_lfb_allowed).
+ * 4. Environment (round 3): Glide3x/Glide2x cvg's sst1InitGetenv order,
+ *    environment then the Voodoo2 control panel's registry keys
+ *    (cm_voodoo_glide_getenv, io.registry).
  * The glue performs no check of its own on what Glide stores: the kernel
  * owner verifies every submission (voodoo_verify.h). */
+/* Glide's own units define FX_DLL_DEFINITION before fxdll.h (FX_CSTYLE,
+ * the convention of the functions they define); on the Linux build the
+ * macros are empty either way, on the game DLLs' (platform_dll.h) __stdcall. */
+#define FX_DLL_DEFINITION 1
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -157,31 +168,42 @@ static uint32_t packet_words(const uint32_t *p, uint32_t avail)
 #endif
 
 /* ---- LFB window --------------------------------------------------------- */
+enum { K_NONE, K_IMAGE, K_BASE };
 static struct {
-    int have;                 /* the window holds `buffer` (as of `epoch`, rows in `flip` order) */
+    int have;                 /* `image` holds `buffer` (as of `epoch`, rows in `flip` order) */
     uint32_t buffer, epoch;
     int flip;
     uint32_t rows, width;
-    uint16_t *image;          /* the buffer as the hardware has it, window order */
-    uint8_t *stale;           /* rows to read back before use */
+    uint16_t *image;          /* the buffer as the hardware has it, window order (WIN_STRIDE rows) */
+    uint8_t *stale;           /* rows of `image` to read back before use */
+    int kind;                 /* what the window holds: K_IMAGE `image`; K_BASE the write lock's `base` */
+    uint32_t *base;           /* round 3: a write lock's baseline, window layout (4096-byte rows when wide) */
+    uint16_t *aux;            /* round 3: aux rows for the baselines of depth/alpha formats */
+    int wide, strict;         /* the lock's 32-bit format; its pixel pipeline (only nopCMD commutes) */
+    uint32_t seed;            /* sentinel generator of pixel-pipeline locks */
     int locks, write_open, deferred, in_lock;
     uint32_t mode, fbz;       /* lfbMode/fbzMode of the stores being collected */
     uint16_t *scratch;        /* READ_BUFFER replies */
 } win;
 static uint16_t *win_row(uint32_t r) { return (uint16_t *)(void *)(io.board + 0x400000u + r * WIN_STRIDE); }
+static uint8_t *win_bytes(void) { return io.board + 0x400000u; }
 static int lfb_flush(void);
 
-/* Does a register store commute with the collected LFB stores? Only the
- * bookkeeping of grLfbLock/grLfbUnlock does (glfb.c): lfbMode changing only
- * its read fields (a read lock between span writes), fbzMode changing only
- * ENZBIAS, zaColor and nopCMD; none of these affects a raw LFB store
- * without the pixel pipeline. */
+/* Does a register store commute with the collected LFB stores? Raw LFB
+ * stores depend only on lfbMode's write fields and on fbzMode (dither,
+ * alpha planes); the bookkeeping of grLfbLock/grLfbUnlock (glfb.c) commutes
+ * with them: lfbMode changing only its read fields (a read lock between
+ * span writes), fbzMode changing only ENZBIAS, zaColor and nopCMD. Stores
+ * through the pixel pipeline (lfbMode ENPIXPIPE) depend on the whole
+ * rendering state: only nopCMD and lfbMode's read fields commute. */
 static int commutes(uint32_t reg, uint32_t value)
 {
     const uint32_t read_fields = (uint32_t)(SST_LFB_READBUFSELECT | SST_LFB_READ_SWAP16 | SST_LFB_READ_BYTESWAP);
     if (reg == REG(lfbMode)) return ((value ^ win.mode) & ~read_fields) == 0;
+    if (reg == REG(nopCMD)) return 1;
+    if (win.strict) return 0;
     if (reg == REG(fbzMode)) return ((value ^ win.fbz) & ~(uint32_t)SST_ENZBIAS) == 0;
-    return reg == REG(zaColor) || reg == REG(nopCMD);
+    return reg == REG(zaColor);
 }
 static int content_register(uint32_t reg)
 {
@@ -427,7 +449,12 @@ static void store(volatile void *address, uint32_t value, uint32_t bytes)
         STAT(lfb_seam_stores);
         plain_store(address, value, bytes);
         uint32_t rel = o - 0x400000u, r = rel / WIN_STRIDE, x = (rel % WIN_STRIDE) / 2u;
-        if (win.have && win.write_open && r < win.rows && bytes >= 2u) {
+        if (win.write_open && win.kind == K_BASE && win.base && rel + bytes <= WIN_ROWS_MAX * 4096u) {
+            /* round 3: the baseline of a converted lock follows the store */
+            memcpy((uint8_t *)win.base + rel, &value, bytes);
+            uint32_t row = rel / (win.wide ? 4096u : WIN_STRIDE);
+            if (row < win.rows && win.stale) win.stale[row] = 1;
+        } else if (win.have && win.write_open && win.kind == K_IMAGE && r < win.rows && bytes >= 2u) {
             win.image[r * WIN_ROWS_MAX + x] = (uint16_t)value;
             if (bytes == 4u && x + 1u < WIN_ROWS_MAX) win.image[r * WIN_ROWS_MAX + x + 1u] = (uint16_t)(value >> 16);
         } else cm_voodoo_glide_epoch++;
@@ -463,7 +490,7 @@ static int win_alloc(void)
 }
 static void win_release(void)
 {
-    free(win.image); free(win.stale); free(win.scratch);
+    free(win.image); free(win.stale); free(win.scratch); free(win.base); free(win.aux);
     memset(&win, 0, sizeof(win));
 }
 /* Hardware rows [y, y + n) of `buffer` into `out` (width pixels per row). */
@@ -483,29 +510,37 @@ static int read_rows(uint32_t buffer, uint32_t x, uint32_t y, uint32_t width, ui
     }
     return failed;
 }
-/* Window rows [r0, r1) from the hardware (rows in the window's order). */
-static int win_load(uint32_t r0, uint32_t r1)
+/* Window rows [r0, r1) of `buffer` in `flip` order into dst (WIN_ROWS_MAX
+ * pixels per row); the image rows also into the window when `to_window`. */
+static int load_rows(uint32_t buffer, int flip, uint32_t r0, uint32_t r1, uint16_t *dst, int to_window)
 {
     uint16_t *tmp = malloc((size_t)win.width * 2u * (r1 - r0));
     if (!tmp) return -12;
     for (uint32_t r = r0; r < r1;) {
         /* contiguous hardware rows: ascending without flip, descending with */
         uint32_t n = r1 - r;
-        uint32_t hy = win.flip ? win.rows - 1u - (r + n - 1u) : r;
-        if (read_rows(win.buffer, 0, hy, win.width, n, tmp)) break;
+        uint32_t hy = flip ? win.rows - 1u - (r + n - 1u) : r;
+        if (read_rows(buffer, 0, hy, win.width, n, tmp)) break;
         for (uint32_t k = 0; k < n; k++) {
-            uint32_t wr = win.flip ? r + n - 1u - k : r + k;
-            memcpy(win_row(wr), tmp + (size_t)k * win.width, win.width * 2u);
-            memcpy(win.image + (size_t)wr * WIN_ROWS_MAX, tmp + (size_t)k * win.width, win.width * 2u);
-            win.stale[wr] = 0;
+            uint32_t wr = flip ? r + n - 1u - k : r + k;
+            if (to_window) memcpy(win_row(wr), tmp + (size_t)k * win.width, win.width * 2u);
+            memcpy(dst + (size_t)wr * WIN_ROWS_MAX, tmp + (size_t)k * win.width, win.width * 2u);
         }
         r += n;
     }
     free(tmp);
-    STAT(lfb_fills);
     return failed;
 }
-static int win_prepare(uint32_t buffer, int flip)
+static int win_load(uint32_t r0, uint32_t r1, int to_window)
+{
+    if (load_rows(win.buffer, win.flip, r0, r1, win.image, to_window)) return failed;
+    for (uint32_t r = r0; r < r1; r++) win.stale[r] = 0;
+    STAT(lfb_fills);
+    return 0;
+}
+/* `image` current for (buffer, flip); the window holds it too when
+ * to_window (read locks and the native write formats). */
+static int image_prepare(uint32_t buffer, int flip, int to_window)
 {
     if (win_alloc()) return -12;
     if (win.have && win.buffer == buffer && win.flip == flip && win.epoch == cm_voodoo_glide_epoch) {
@@ -513,47 +548,249 @@ static int win_prepare(uint32_t buffer, int flip)
             if (!win.stale[r]) { r++; continue; }
             uint32_t e = r;
             while (e < win.rows && win.stale[e]) e++;
-            if (win_load(r, e)) return failed;
+            if (win_load(r, e, to_window && win.kind == K_IMAGE)) return failed;
             r = e;
         }
+        if (to_window && win.kind != K_IMAGE)
+            for (uint32_t r = 0; r < win.rows; r++) memcpy(win_row(r), win.image + (size_t)r * WIN_ROWS_MAX, win.width * 2u);
+        if (to_window) win.kind = K_IMAGE;
         STAT(lfb_fill_cached);
         return failed;
     }
     stream_flush();                                         /* the hardware is current */
     win.have = 0;
     win.buffer = buffer; win.flip = flip;
-    if (win_load(0, win.rows)) return failed;
+    if (win_load(0, win.rows, to_window)) return failed;
+    if (to_window) win.kind = K_IMAGE;
     win.have = 1; win.epoch = cm_voodoo_glide_epoch;
     return 0;
 }
-/* The collected stores: the 16-bit units of the window that differ from the
- * image, as records (a 32-bit record when both halves of an aligned pair
- * changed). The image then holds them. */
+static int win_prepare(uint32_t buffer, int flip) { return image_prepare(buffer, flip, 1); }
+
+/* ---- write-lock baselines (fx-voodoo12 round 3) ----------------------------
+ * The window of a write lock starts as a baseline; at the flush every unit
+ * that differs from it is sent as an LFB record with the lock's lfbMode, so
+ * the board converts it exactly as it converts the application's own
+ * store (format, RGBA lanes, word swap, byte swizzle, pixel pipeline). A
+ * unit equal to its baseline is not sent, so the baseline is chosen so
+ * that not sending it changes nothing:
+ *   - raw stores (no pixel pipeline): the store the board would turn into
+ *     the pixel it already holds (cvg/sst1 lfbMode formats as the Voodoo2
+ *     LFB write path extracts them: 5/6-bit fields widened by replication,
+ *     8-bit channels reduced to 5/6 bits; depth/alpha to the aux buffer).
+ *     For 565, 888, 8888, the depth halves and ZA16 such a store exists
+ *     for every pixel; for 555/1555 colours it exists when the pixel's
+ *     6-bit green has equal top and bottom bits, otherwise the nearest one
+ *     is used (an application store of exactly that value is then not
+ *     sent: the pixel keeps green one step away from what the board would
+ *     have stored). With dithering on (fbzMode ENDITHER) the board may
+ *     move a re-stored pixel by one step; the rows are read back after
+ *     such stores (stale).
+ *   - pixel-pipeline stores: no store leaves a pixel as it is in general
+ *     (blending, depth, fog), so the baseline is a per-lock pseudo-random
+ *     sentinel per unit: a unit the application did not write is never
+ *     sent; a written unit equal to its sentinel is missed (probability
+ *     2^-16 per pixel for 16-bit formats, 2^-32 for 32-bit formats). With
+ *     chroma keying on (fbzMode ENCHROMAKEY, no chroma range) and a key the
+ *     format can express, the sentinel is the key: such a store fails the
+ *     chroma test on the board, so missing it is exact. */
+static uint32_t lfb_field(uint32_t v, unsigned shift, unsigned bits) { return (v >> shift) & ((1u << bits) - 1u); }
+static uint32_t widen(uint32_t v, unsigned bits) { return bits == 5u ? (v << 3) | (v >> 2) : (v << 2) | (v >> 4); }
+/* The 16-bit colour store (565, x555/555x, 1555/5551 by lanes) that the
+ * board turns into hw565 (r5 g6 b5), with alpha bit a; *exact cleared
+ * when only a neighbour exists. */
+static uint32_t enc16(uint32_t format, uint32_t lanes, uint32_t hw, uint32_t a, int *exact)
+{
+    uint32_t r = lfb_field(hw, 11, 5), g = lfb_field(hw, 5, 6), b = lfb_field(hw, 0, 5);
+    if (lanes & 1u) { uint32_t t = r; r = b; b = t; }      /* ABGR/BGRA: blue in the high field */
+    if (format == 0u) return (r << 11) | (g << 5) | b;
+    uint32_t g5 = g >> 1;
+    if ((g & 1u) != (g >> 5)) *exact = 0;                  /* widen(g5, 5) >> 2 != g */
+    if (lanes < 2u) return (format == 2u && a ? 0x8000u : 0u) | (r << 10) | (g5 << 5) | b;
+    return (r << 11) | (g5 << 6) | (b << 1) | (format == 2u && a ? 1u : 0u);
+}
+static uint32_t enc32(uint32_t lanes, uint32_t hw, uint32_t a8)
+{
+    uint32_t r = widen(lfb_field(hw, 11, 5), 5), g = widen(lfb_field(hw, 5, 6), 6), b = widen(lfb_field(hw, 0, 5), 5);
+    if (lanes & 1u) { uint32_t t = r; r = b; b = t; }
+    if (lanes < 2u) return (a8 << 24) | (r << 16) | (g << 8) | b;
+    return (r << 24) | (g << 16) | (b << 8) | a8;
+}
+static uint32_t bswap32(uint32_t v) { return (v >> 24) | ((v >> 8) & 0xff00u) | ((v << 8) & 0xff0000u) | (v << 24); }
+/* lfbMode WRITE_BYTESWAP then WRITE_SWAP16 act on the stored word before
+ * the format is read; the application's word is the inverse (they commute). */
+static uint32_t unswizzle(uint32_t mode, uint32_t v)
+{
+    if (mode & SST_LFB_WRITE_SWAP16) v = (v << 16) | (v >> 16);
+    if (mode & SST_LFB_WRITE_BYTESWAP) v = bswap32(v);
+    return v;
+}
+static uint32_t sentinel(void)
+{
+    uint32_t x = win.seed;            /* xorshift32 */
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return win.seed = x;
+}
+/* The chroma key as a store of this format, when the format can express
+ * it exactly (the board compares the widened colour with chromaKey). */
+static int chroma_sentinel(uint32_t format, uint32_t lanes, uint32_t *out)
+{
+    GrGC *gc = _GlideRoot.curGC;
+    if (!gc || !(gc->state.fbi_config.fbzMode & SST_ENCHROMAKEY)) return 0;
+#if defined(CIUKI_GLIDE_CVG)
+    if (gc->state.fbi_config.chromaRange & SST_ENCHROMARANGE) return 0;
+#endif
+    uint32_t key = gc->state.fbi_config.chromaKey & 0xffffffu;
+    uint32_t r = key >> 16, g = (key >> 8) & 0xffu, b = key & 0xffu;
+    if (format == 4u || format == 5u) {                    /* 888/8888: the key itself (alpha 0) */
+        if (lanes & 1u) { uint32_t t = r; r = b; b = t; }
+        *out = lanes < 2u ? (r << 16) | (g << 8) | b : (r << 24) | (g << 16) | (b << 8);
+        return 1;
+    }
+    uint32_t f16 = format >= 12u ? format - 12u : format;  /* depth formats carry a 16-bit colour */
+    if (f16 > 2u) return 0;                                /* ZA16: no colour to key */
+    uint32_t r5 = r >> 3, b5 = b >> 3, g5 = g >> 3, g6 = g >> 2;
+    if (widen(r5, 5) != r || widen(b5, 5) != b) return 0;
+    if (f16 == 0u ? widen(g6, 6) != g : widen(g5, 5) != g) return 0;
+    if (lanes & 1u) { uint32_t t = r5; r5 = b5; b5 = t; }
+    if (f16 == 0u) *out = (r5 << 11) | (g6 << 5) | b5;
+    else if (lanes < 2u) *out = (r5 << 10) | (g5 << 5) | b5;
+    else *out = (r5 << 11) | (g5 << 6) | (b5 << 1);
+    return 1;
+}
+/* The lock is one of the formats whose window is `image` itself: 565 to a
+ * colour buffer with ARGB/RGBA lanes, or ZA16 to the aux buffer, raw, no
+ * swizzle (the stores the round-2 window already reproduced). */
+static int native_mode(uint32_t mode)
+{
+    uint32_t format = mode & SST_LFB_FORMAT, lanes = (mode & SST_LFB_RGBALANES) >> SST_LFB_RGBALANES_SHIFT;
+    if (mode & (SST_LFB_ENPIXPIPE | SST_LFB_WRITE_SWAP16 | SST_LFB_WRITE_BYTESWAP)) return 0;
+    return (format == SST_LFB_565 && (lanes == 0u || lanes == 2u)) || format == SST_LFB_ZZ;
+}
+/* Fill `base` and the window for a write lock of `mode` on `buffer`. */
+static int base_prepare(uint32_t buffer, int flip, uint32_t mode)
+{
+    uint32_t format = mode & SST_LFB_FORMAT, lanes = (mode & SST_LFB_RGBALANES) >> SST_LFB_RGBALANES_SHIFT;
+    int wide = format == 4u || format == 5u || (format >= 12u && format <= 14u);
+    int pipe = (mode & SST_LFB_ENPIXPIPE) != 0;
+    GrGC *gc = _GlideRoot.curGC;
+    int planes = gc && (gc->state.fbi_config.fbzMode & SST_ENALPHABUFFER);
+    if (win_alloc()) return -12;
+    if (!win.base) win.base = malloc(WIN_ROWS_MAX * 4096u);
+    if (!win.base) return -12;
+    uint32_t stride = wide ? 4096u : WIN_STRIDE, words = win.width * (wide ? 1u : 0u) + (wide ? 0u : (win.width + 1u) / 2u);
+    uint8_t *w = win_bytes(), *b = (uint8_t *)win.base;
+    if (pipe) {
+        uint32_t key = 0;
+        int keyed = chroma_sentinel(format, lanes, &key);
+        if (!win.seed) win.seed = 0x9e3779b9u;
+        win.seed ^= (uint32_t)cm_voodoo_glide_stats.lfb_locks * 0x85ebca6bu + 1u;
+        if (!win.seed) win.seed = 1;
+        for (uint32_t r = 0; r < win.rows; r++) {
+            uint32_t *row = (uint32_t *)(void *)(b + (size_t)r * stride);
+            for (uint32_t k = 0; k < words; k++)
+                row[k] = keyed ? unswizzle(mode, wide ? key : key | (key << 16)) : sentinel();
+        }
+        STAT(lfb_sentinel_locks);
+        if (keyed) STAT(lfb_keyed_locks);
+    } else {
+        /* the board's current pixels: the colour buffer (Glide's aux-buffer
+         * locks are ZA16, native) and, for the formats that also store depth
+         * or alpha, the aux buffer */
+        int need_aux = format >= 12u || (planes && (format == 2u || format == 5u));
+        if (image_prepare(buffer, flip, 0)) return failed;
+        if (need_aux) {
+            if (!win.aux) win.aux = malloc(WIN_ROWS_MAX * WIN_ROWS_MAX * sizeof(uint16_t));
+            if (!win.aux) return -12;
+            if (load_rows(GR_BUFFER_AUXBUFFER, flip, 0, win.rows, win.aux, 0)) return failed;
+        }
+        for (uint32_t r = 0; r < win.rows; r++) {
+            const uint16_t *hw = win.image + (size_t)r * WIN_ROWS_MAX;
+            const uint16_t *ax = need_aux ? win.aux + (size_t)r * WIN_ROWS_MAX : NULL;
+            uint32_t *row = (uint32_t *)(void *)(b + (size_t)r * stride);
+            for (uint32_t k = 0; k < words; k++) {
+                int exact = 1;
+                uint32_t v;
+                if (!wide) {
+                    uint32_t x = 2u * k, x1 = x + 1u < win.width ? x + 1u : x;
+                    uint32_t a0 = need_aux ? ax[x] >= 0x80u : 0u, a1 = need_aux ? ax[x1] >= 0x80u : 0u;
+                    v = enc16(format, lanes, hw[x], a0, &exact) | (enc16(format, lanes, hw[x1], a1, &exact) << 16);
+                } else if (format == 4u || format == 5u) {
+                    v = enc32(lanes, hw[k], need_aux ? ax[k] & 0xffu : 0xffu);
+                } else {
+                    v = enc16(format - 12u, lanes, hw[k], need_aux ? ax[k] >= 0x80u : 0u, &exact) |
+                        ((uint32_t)(need_aux ? ax[k] : 0u) << 16);
+                }
+                if (!exact) STAT(lfb_near_baselines);
+                row[k] = unswizzle(mode, v);
+            }
+        }
+    }
+    for (uint32_t r = 0; r < win.rows; r++) memcpy(w + (size_t)r * stride, b + (size_t)r * stride, words * 4u);
+    win.kind = K_BASE;
+    win.wide = wide;
+    return failed;
+}
+/* The collected stores: the units of the window that differ from what it
+ * started as (`image` for the native formats, `base` otherwise), as
+ * records; 16-bit formats in 16-bit units (a 32-bit record when both
+ * halves of an aligned word changed), 32-bit formats in whole words (a
+ * half-word store would write a different set of fields). The baseline
+ * then holds them. */
 static int lfb_flush(void)
 {
     if (!win.deferred && !win.write_open) return failed;
+#if defined(CIUKI_GLIDE_CVG)
+    /* The packets Glide wrote before the stores go first; ring_flush sends
+     * the stores at the first packet they do not commute with (the
+     * pixel-pipeline unlock's register restores), which may finish here. */
+    if (!ring_busy) {
+        ring_flush();
+        if (!win.deferred && !win.write_open) return failed;
+    }
+#endif
     int open = win.write_open;
     win.deferred = 0;
     win.write_open = 0;          /* records below must not recurse into the flush */
     STAT(lfb_flushes);
     int dither = (_GlideRoot.curGC && (_GlideRoot.curGC->state.fbi_config.fbzMode & SST_ENDITHER)) != 0;
+    int image = win.kind == K_IMAGE, wide = !image && win.wide;
+    uint32_t stride = wide ? 4096u : WIN_STRIDE;
+    uint8_t *base = image ? (uint8_t *)win.image : (uint8_t *)win.base, *wb = win_bytes();
     for (uint32_t r = 0; r < win.rows; r++) {
-        uint16_t *w = win_row(r), *img = win.image + (size_t)r * WIN_ROWS_MAX;
-        if (!memcmp(w, img, win.width * 2u)) continue;
-        for (uint32_t x = 0; x < win.width; x++) {
-            if (w[x] == img[x]) continue;
-            uint32_t at = 0x400000u + r * WIN_STRIDE + x * 2u;
-            if (!(x & 1u) && x + 1u < win.width && w[x + 1] != img[x + 1]) {
-                record(at, (uint32_t)w[x] | ((uint32_t)w[x + 1] << 16), 4u);
-                img[x] = w[x]; img[x + 1] = w[x + 1];
-                x++;
-            } else {
-                record(at, w[x], 2u);
+        uint8_t *rowb = base + (size_t)r * stride, *roww = wb + (size_t)r * stride;
+        uint32_t bytes = win.width * (wide ? 4u : 2u);
+        if (!memcmp(roww, rowb, bytes)) continue;
+        int touched = 0;
+        if (wide) {
+            uint32_t *w = (uint32_t *)(void *)roww, *img = (uint32_t *)(void *)rowb;
+            for (uint32_t x = 0; x < win.width; x++) {
+                if (w[x] == img[x]) continue;
+                record(0x400000u + r * stride + x * 4u, w[x], 4u);
                 img[x] = w[x];
+                touched = 1;
+                STAT(lfb_records);
             }
-            STAT(lfb_records);
+        } else {
+            uint16_t *w = (uint16_t *)(void *)roww, *img = (uint16_t *)(void *)rowb;
+            for (uint32_t x = 0; x < win.width; x++) {
+                if (w[x] == img[x]) continue;
+                uint32_t at = 0x400000u + r * WIN_STRIDE + x * 2u;
+                if (!(x & 1u) && x + 1u < win.width && w[x + 1] != img[x + 1]) {
+                    record(at, (uint32_t)w[x] | ((uint32_t)w[x + 1] << 16), 4u);
+                    img[x] = w[x]; img[x + 1] = w[x + 1];
+                    x++;
+                } else {
+                    record(at, w[x], 2u);
+                    img[x] = w[x];
+                }
+                touched = 1;
+                STAT(lfb_records);
+            }
         }
-        if (dither) win.stale[r] = 1;
+        /* the board converted or blended what it was given: the image row
+         * is read back before it is used again (also after dithering) */
+        if (touched && (!image || dither)) win.stale[r] = 1;
     }
     records_send();
     win.write_open = open;
@@ -562,24 +799,24 @@ static int lfb_flush(void)
 
 int ciuki_glide_lfb_allowed(int type, int buffer, int write_mode, int origin, int pixel_pipeline, int fifo_path)
 {
+    (void)write_mode; (void)pixel_pipeline;
     if ((fifo_path && type == GR_LFB_WRITE_ONLY) || !cm_voodoo_glide_opened) return 1;
+    /* Round 3: every lock Glide itself accepts (format, buffer, origin,
+     * pixel pipeline; glfb.c refuses the reserved formats and the format/
+     * buffer mismatches) is reproduced. Refused here only: a second lock
+     * held at the same time on another buffer or origin. Glide hands both
+     * locks the same pointer (gc->lfb_ptr), whose loads come from the read
+     * buffer and stores go to the write buffer; one window cannot hold the
+     * read buffer's pixels and detect the stores to the other buffer (a
+     * store of the value just read would be invisible). */
     int ok = buffer >= GR_BUFFER_FRONTBUFFER && buffer <= GR_BUFFER_AUXBUFFER;
-    if (ok && type == GR_LFB_WRITE_ONLY) {
-        GrGC *gc = _GlideRoot.curGC;
-        uint32_t lanes = gc ? (gc->state.fbi_config.lfbMode & SST_LFB_RGBALANES) >> SST_LFB_RGBALANES_SHIFT : 0u;
-        if (write_mode == GR_LFBWRITEMODE_ANY)
-            write_mode = buffer == GR_BUFFER_AUXBUFFER ? GR_LFBWRITEMODE_ZA16 : GR_LFBWRITEMODE_565;
-        ok = !pixel_pipeline &&
-             ((buffer != GR_BUFFER_AUXBUFFER && write_mode == GR_LFBWRITEMODE_565 && (lanes == 0u || lanes == 2u)) ||
-              (buffer == GR_BUFFER_AUXBUFFER && write_mode == GR_LFBWRITEMODE_ZA16));
-    } else if (ok && type != GR_LFB_READ_ONLY) ok = 0;
-    /* One window: a second open lock must name the same buffer and origin. */
+    if (ok && type != GR_LFB_WRITE_ONLY && type != GR_LFB_READ_ONLY) ok = 0;
     int flip = origin != GR_ORIGIN_UPPER_LEFT;
     if (ok && win.locks && (win.buffer != (uint32_t)buffer || win.flip != flip)) ok = 0;
     if (!ok) { STAT(lfb_refused); return 0; }
-    /* Stores of an earlier write lock to another buffer or origin first:
-     * this lock's bookkeeping writes lfbMode. */
-    if (pending_lfb() && (win.buffer != (uint32_t)buffer || win.flip != flip)) lfb_flush();
+    /* Stores of an earlier write lock: this lock's bookkeeping writes
+     * lfbMode, and a new baseline replaces the window. */
+    if (pending_lfb() && (win.buffer != (uint32_t)buffer || win.flip != flip || win.kind == K_BASE)) lfb_flush();
     win.in_lock = 1;
     return 1;
 }
@@ -589,17 +826,29 @@ void ciuki_glide_lfb_locked(int ok, int type, int buffer, unsigned int lfb_mode,
     win.in_lock = 0;
     if (!ok || !cm_voodoo_glide_opened) return;
     int flip = (lfb_mode & SST_LFB_YORIGIN) != 0;
-    if (pending_lfb() && (win.buffer != (uint32_t)buffer || win.flip != flip)) lfb_flush();
+    int native = type == GR_LFB_READ_ONLY || native_mode(lfb_mode);
+    if (pending_lfb() && (win.buffer != (uint32_t)buffer || win.flip != flip || !native || win.kind == K_BASE)) lfb_flush();
     if (type == GR_LFB_READ_ONLY && pending_lfb() &&
         _GlideRoot.curGC && (_GlideRoot.curGC->state.fbi_config.fbzMode & SST_ENDITHER))
         lfb_flush();     /* reads see what the hardware made of the stores */
-    if (!pending_lfb() && win_prepare((uint32_t)buffer, flip)) { STAT(lfb_refused); return; }
+    int e = 0;
+    if (native) { if (!pending_lfb()) e = win_prepare((uint32_t)buffer, flip); }
+    else e = base_prepare((uint32_t)buffer, flip, lfb_mode);
+    if (e) { STAT(lfb_refused); return; }
     STAT(lfb_locks);
     win.locks++;
+    win.buffer = (uint32_t)buffer; win.flip = flip;
     if (type == GR_LFB_WRITE_ONLY) {
+        /* A pixel-pipeline lock's stores commute with no register store:
+         * everything before them (the lock's own fbzMode/lfbMode/zaColor,
+         * still in the cvg ring) goes out first. Raw locks need not: the
+         * lock's bookkeeping commutes with their stores (commutes()). */
+        if (lfb_mode & SST_LFB_ENPIXPIPE) stream_flush();
         win.write_open = 1;
         win.mode = lfb_mode;
+        win.strict = (lfb_mode & SST_LFB_ENPIXPIPE) != 0;
         win.fbz = _GlideRoot.curGC ? _GlideRoot.curGC->state.fbi_config.fbzMode : 0u;
+        if (!native) STAT(lfb_converted_locks);
     }
     (void)info_;
 }
@@ -624,19 +873,12 @@ int cm_voodoo_glide_board(void)
     if (board_known || cm_voodoo_glide_opened) return 0;
     struct cm_voodoo_info q;
     memset(&q, 0, sizeof(q));
+    /* fx-voodoo12 round 3: the kernel answers QUERY from Glide's own
+     * detection path (sst1InitMapBoard + sst1InitRegisters with
+     * sst1InitFillDeviceInfo + sst1InitGetDeviceInfo, voodoo_owner_detect),
+     * run once on an idle board as grGlideInit runs it (cvg gpci.c:432-476
+     * _grSstDetectResources, sst1 init/init.c:155-163); no OPEN is needed. */
     int e = call(CM_VOODOO_QUERY, &q, sizeof(q));
-    if (!e && !q.fbi_mb) {
-        /* Glide detects the memory at grGlideInit (cvg gpci.c:440-475
-         * _grSstDetectResources, sst1 gpci.c:220-262); a kernel that brings
-         * the board up only at OPEN gets one windowed OPEN/CLOSE here. */
-        union { struct cm_voodoo_open o; struct cm_voodoo_info i; } u;
-        memset(&u, 0, sizeof(u));
-        u.o = (struct cm_voodoo_open){640, 480, 60, 2, 1, 0};
-        STAT(probe_opens);
-        e = call(CM_VOODOO_OPEN, &u, sizeof(u.i));
-        if (!e) e = call(CM_VOODOO_CLOSE, NULL, 0);
-        if (!e) e = call(CM_VOODOO_QUERY, &q, sizeof(q));
-    }
     if (e) return e;
     if (!q.fbi_mb || !q.tmus) return -E_NODEV;
     info = q;
@@ -672,6 +914,8 @@ int cm_voodoo_glide_open(uint32_t width, uint32_t height, uint32_t refresh, uint
     failed = 0;
     batch.words = 0;
     memset(&win, 0, offsetof(__typeof__(win), image));     /* keep the buffers */
+    win.kind = K_NONE; win.wide = win.strict = 0;
+    win.locks = win.write_open = win.deferred = win.in_lock = 0;
     cm_voodoo_glide_epoch++;
     /* The kernel loads the gamma 1.0 ramp at OPEN (voodoo_gamma with NULL
      * tables); sst1InitGammaTable changes entries of this shadow. */
@@ -748,6 +992,25 @@ int cm_voodoo_glide_gamma_entries(uint32_t n, const uint32_t *red, const uint32_
     return gamma_send();
 }
 uint32_t cm_voodoo_glide_status(void) { return register_load(REG(status)); }
+
+/* ---- environment (cvg init/parse.c sst1InitGetenv) ------------------------- */
+const char *cm_voodoo_glide_getenv(const char *name)
+{
+    /* parse.c:31-36 REGSTR_PATH_3DFXSW and REGSTR_PATH_GLIDE, checked in
+     * regPathList's order (:1107-1110), after the real environment
+     * (myGetenv, :1100). kRegKeyBufSize 256 (:1120). */
+    static const char *const paths[] = {"Software\\3Dfx Interactive\\Voodoo2\\Glide",
+                                        "Software\\3Dfx Interactive\\Voodoo2"};
+    static char value[256];
+    if (!name) return NULL;
+    const char *e = getenv(name);
+    if (e) return e;
+    for (unsigned i = 0; io.registry && i < sizeof(paths) / sizeof(paths[0]); i++) {
+        value[0] = 0;
+        if (io.registry(paths[i], name, value, sizeof(value)) && value[0]) return value;
+    }
+    return NULL;
+}
 
 /* ---- glue.h ---------------------------------------------------------------- */
 void cm_voodoo_glide_bind(const struct cm_voodoo_glide_io *p)

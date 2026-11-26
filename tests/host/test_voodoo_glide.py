@@ -7,15 +7,22 @@
 2. Host sessions: each chip's client build (-m32, ASan+UBSan), linked with
    the kernel owner (voodoo_owner.c, voodoo_verify.c, voodoo_hw.c) and the
    chip model, runs tests/host/voodoo_glide_test.c (fullscreen, windowed,
-   Glide's splash;
-   one process per scenario, as Glide keeps its detection per process).
-3. PE: every unit of both builds compiles for the module target
+   Glide's splash; round 3: every LFB lock type, "locks", and the Voodoo2
+   control panel's settings, "env"; one process per scenario, as Glide
+   keeps its detection per process). Round 3: the Glide2x builds (g2-sst1,
+   g2-cvg) run tests/host/voodoo_glide2_test.c (the Glide 2 API of
+   glide2x.dll) the same way.
+3. PE: every unit of the four builds compiles for the module target
    (--target=i686-pc-windows-msvc, the PE profile of sdk/mesa/build.py);
    the glue also with the CiukiOS SDK compiler (ciuki-cc -Werror).
+4. Round 3: glide2x.dll and glide3x.dll for Glide games (dll.py): link,
+   export table, imports, front stubs.
 Outputs go to build/host/voodoo-glide and are deleted after a passing run.
 """
 from pathlib import Path
 import hashlib
+import json
+import re
 import importlib.util
 import os
 import shutil
@@ -73,7 +80,7 @@ class VoodooGlide(unittest.TestCase):
         patched = recipe.patched(ROOT)
         for rel in recipe.PATCHES:
             text = (patched / rel).read_text(encoding='latin-1')
-            self.assertTrue(text.startswith('/* CiukiOS listed change, 2026-11-25'), rel)
+            self.assertRegex(text.split('\n', 1)[0], r'^/\* CiukiOS listed change, 2026-11-2[56] ', rel)
             self.assertIn('section 3.2(d)', text.split('*/', 1)[0])
             self.assertIn('CIUKI_GLIDE_SEAM', text)
         for chip in recipe.GLIDE_SRC:
@@ -82,7 +89,7 @@ class VoodooGlide(unittest.TestCase):
             for rel in recipe.REPLACED[chip]:
                 self.assertFalse(any(s.stem == rel.rsplit('/', 1)[1] and 'init' in s.parts for s in recipe.sources(ROOT, chip)))
 
-    def _build(self, chip):
+    def _build(self, chip, test='voodoo_glide_test.c'):
         out = OUT / ('host-' + chip)
         out.mkdir(parents=True, exist_ok=True)
         base = ['clang', '-m32', '-O1', '-g', '-std=gnu17', *SAN]
@@ -99,28 +106,37 @@ class VoodooGlide(unittest.TestCase):
             obj = out / ('k_' + Path(name).stem + '.o')
             _run(['clang', '-m32', '-O1', '-g', *SAN, *kernel, '-c', str(VOODOO / name), '-o', str(obj)])
             objs.append(obj)
-        test_obj = out / 'voodoo_glide_test.o'
+        test_obj = out / (Path(test).stem + '.o')
         _run(base + ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
                      '-Wno-missing-field-initializers', '-include', str(ROOT / 'sdk/voodoo/glide/platform.h'),
                      *recipe.includes(ROOT, chip), *recipe.defines(chip), '-I', str(ROOT / 'tests/host'),
-                     '-c', str(ROOT / 'tests/host/voodoo_glide_test.c'), '-o', str(test_obj)])
-        binary = out / 'voodoo_glide_test'
+                     '-c', str(ROOT / 'tests/host' / test), '-o', str(test_obj)])
+        binary = out / Path(test).stem
         _run(['clang', '-m32', *SAN, *map(str, objs), str(test_obj), '-lm', '-o', str(binary)])
         return binary
 
     def _sessions(self, chip):
-        binary = self._build(chip)
+        glide2 = chip.startswith('g2-')
+        binary = self._build(chip, 'voodoo_glide2_test.c' if glide2 else 'voodoo_glide_test.c')
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0', UBSAN_OPTIONS='print_stacktrace=1')
-        for scenario in ('fullscreen', 'windowed', 'splash'):
+        scenarios = ('session', 'splash') if glide2 else ('fullscreen', 'windowed', 'splash', 'locks', 'env')
+        for scenario in scenarios:
             p = _run([str(binary), scenario], env=env, timeout=600)
             sys.stderr.write(p.stderr)
-            self.assertIn('voodoo-glide %s %s: PASS' % (chip, scenario), p.stderr)
+            self.assertIn('voodoo-glide%s %s %s: PASS' % ('2' if glide2 else '', chip, scenario), p.stderr)
+        shutil.rmtree(binary.parent, ignore_errors=True)    # keep build/host small between chips
 
     def test_2_sst1_sessions(self):
         self._sessions('sst1')
 
     def test_3_cvg_sessions(self):
         self._sessions('cvg')
+
+    def test_3a_glide2_sst1_sessions(self):
+        self._sessions('g2-sst1')
+
+    def test_3b_glide2_cvg_sessions(self):
+        self._sessions('g2-cvg')
 
     def test_4_pe_compile(self):
         mesa = _load('mesa_build', ROOT / 'sdk/mesa/build.py')
@@ -143,6 +159,60 @@ class VoodooGlide(unittest.TestCase):
                           '-I', str(ROOT / 'apps/libdeskui'), '-I', str(ROOT / 'apps/files'),
                           '-I', str(ROOT / 'sdk/win32/include'), *recipe.flags(ROOT, chip, source),
                           '-c', str(source), '-o', str(check / ('voodoo_glide_%s_%s.o' % (chip, Path(name).stem)))])
+
+    def test_5_glide_dlls(self):
+        """glide2x.dll/glide3x.dll for Glide games (sdk/voodoo/glide/dll.py):
+        the four per-chip builds and the two front DLLs link; their exports
+        are the API's decorated stdcall names (as MSVC's link -dll gives
+        3dfx's Makefile.win32 builds), every front export exists in a
+        per-chip build with the same stack size, and the imports stay within
+        msvcrt.dll (names it exports), kernel32.dll and advapi32.dll."""
+        dll = _load('voodoo_glide_dll', ROOT / 'sdk/voodoo/glide/dll.py')
+        images, exports = dll.build(OUT / 'dll')
+
+        def table(image, kind):
+            out = _run(['llvm-readobj', '--coff-' + kind, str(image)]).stdout
+            if kind == 'exports':
+                return [l.split(':', 1)[1].strip() for l in out.splitlines() if l.strip().startswith('Name:')]
+            dlls, current = {}, None
+            for l in out.splitlines():
+                l = l.strip()
+                if l.startswith('Name:'):
+                    current = l.split(':', 1)[1].strip().lower(); dlls[current] = []
+                elif l.startswith('Symbol:') and current:
+                    dlls[current].append(l.split(':', 1)[1].strip().split()[0])
+            return dlls
+        msvcrt = set(json.loads((ROOT / 'sdk/mesa/compat-pe/msvcrt-exports.json').read_text())['exports'])
+        for key, image in images.items():
+            self.assertTrue(Path(image).is_file(), image)
+            self.assertIn('Machine: IMAGE_FILE_MACHINE_I386', _run(['llvm-readobj', '--file-headers', str(image)]).stdout)
+            names = table(image, 'exports')
+            self.assertTrue(names and all(re.fullmatch(r'_\w+@\d+', n) for n in names), (key, names[:5]))
+            imports = table(image, 'imports')
+            self.assertLessEqual(set(imports), {'msvcrt.dll', 'kernel32.dll', 'advapi32.dll'}, key)
+            self.assertLessEqual(set(imports.get('msvcrt.dll', [])), msvcrt, key)
+        api = {'glide3x': ('_grGlideInit@0', '_grSstWinOpen@28', '_grDrawTriangle@12', '_grGet@12', '_grGetProcAddress@4',
+                           '_grLfbLock@24', '_grVertexLayout@12', '_grBufferSwap@4', '_grTexDownloadMipMap@16'),
+               'glide2x': ('_grGlideInit@0', '_grSstQueryHardware@4', '_grSstWinOpen@28', '_grDrawTriangle@12',
+                           '_grLfbLock@24', '_grBufferSwap@4', '_grTexDownloadMipMap@16', '_guTexAllocateMemory@60',
+                           '_ConvertAndDownloadRle@64')}
+        for front, chips in dll.FRONTS.items():
+            names = set(table(images[front], 'exports'))
+            for n in api[front]:
+                self.assertIn(n, names, front)
+            chip_names = set()
+            for c in chips:
+                chip_names |= set(table(images[c], 'exports'))
+            self.assertEqual(names, chip_names, front)
+            # each stub returns with its own stack size
+            dis = _run(['llvm-objdump', '-d', '--no-show-raw-insn', str(images[front])]).stdout
+            for n in api[front]:
+                body = dis.split('<%s>:' % n, 1)[1].split('\n\n', 1)[0]
+                size = int(n.rsplit('@', 1)[1])
+                self.assertIn('jmpl', body)
+                self.assertIn(('retl\t$0x%x' % size) if size else 'retl', body)
+        sys.stderr.write('  glide DLLs: %s\n' % ', '.join('%s %d exports' % (Path(i).name, len(table(i, 'exports')))
+                                                       for i in images.values()))
 
     @classmethod
     def tearDownClass(cls):

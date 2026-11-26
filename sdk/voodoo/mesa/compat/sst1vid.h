@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * fx-voodoo12 round 2: the chip's own sst1vid.h (Glide3x sst1/init or
  * cvg/incsrc, sezero/glide 2f226f0f) plus the eight resolution names Mesa
- * 7.7.1 drivers/glide/fxapi.c:206-231 lists in its fxBestResolution table
+ * 6.2.1 drivers/glide/fxapi.c:206-231 lists in its fxBestResolution table
  * (an array indexed by the GrScreenResolution_t value). Those names are
  * defined only by the h5 tree's sst1vid.h of the same Glide commit
  * (glide3x/h5/incsrc/sst1vid.h:124-131), with these values; the sst1/cvg

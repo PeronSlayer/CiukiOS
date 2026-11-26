@@ -20,8 +20,10 @@
  *     texture access goes through the store seam (ciuki_glide_seam.h), so
  *     those pages are never touched; a stray access faults. The memory part
  *     holds the cvg command ring (2-4 MiB, the CPU window of the command
- *     FIFO) and the LFB window of grLfbLock (4-6 MiB: 2048-byte stride, up
- *     to 1024 rows of 16-bit pixels);
+ *     FIFO) and the LFB window of grLfbLock (4-8 MiB: up to 1024 rows of
+ *     2048 bytes for the 16-bit formats, of 4096 bytes for the 32-bit ones,
+ *     fx-voodoo12 round 3; Glide's own LFB space is 4 MiB, sst1/cvg
+ *     glfb.c strideInBytes fbStride * 4);
  *   - the session flags of the OPEN that grSstWinOpen sends
  *     (CM_VOODOO_OPEN_FULLSCREEN: the board takes the monitor through the
  *     pass-through relay; 0: windowed, the module copies the front buffer
@@ -33,12 +35,21 @@
 
 #define CM_VOODOO_GLIDE_WINDOW_BYTES 0x1000000u
 #define CM_VOODOO_GLIDE_RAM_FIRST 0x200000u
-#define CM_VOODOO_GLIDE_RAM_END 0x600000u
+#define CM_VOODOO_GLIDE_RAM_END 0x800000u
 
 struct cm_voodoo_glide_io {
     int (*call)(unsigned command, void *record, uint32_t bytes);
     unsigned char *board;
     uint32_t open_flags;
+    /* fx-voodoo12 round 3 (optional, NULL: environment only): the value of
+     * `name` under HKEY_LOCAL_MACHINE\<path> as text, as Glide3x cvg's
+     * GetRegistryKey reads it (init/parse.c:1028-1052: RegQueryValueEx, a
+     * REG_SZ as it is, a REG_DWORD printed with "%lu", other types absent).
+     * Returns the length written into value (NUL-terminated), 0 when the
+     * key or value is absent or does not fit. The Glide game DLLs read
+     * advapi32 (dll.c); a module may pass its own reader; the host tests
+     * pass a table. */
+    unsigned (*registry)(const char *path, const char *name, char *value, unsigned bytes);
 };
 /* Before grGlideInit; NULL unbinds (after grGlideShutdown). */
 void cm_voodoo_glide_bind(const struct cm_voodoo_glide_io *);
@@ -51,6 +62,14 @@ int cm_voodoo_glide_error(void);
 const struct cm_voodoo_info *cm_voodoo_glide_info(void);
 /* grSstControl's relay without Glide (the module's mode change): 0/-errno. */
 int cm_voodoo_glide_relay(int fullscreen);
+/* fx-voodoo12 round 3: Glide3x cvg's sst1InitGetenv (init/parse.c:1100-
+ * 1145, the GETENV of every cvg glide3/src and init unit through
+ * sst1init.h:62): the environment, then HKLM "Software\3Dfx Interactive\
+ * Voodoo2\Glide", then "Software\3Dfx Interactive\Voodoo2" (the Voodoo2
+ * control panel's keys, through io.registry). The returned text lives in
+ * one static buffer until the next call, as upstream's regKeyBuf. The
+ * voodoo2.ini [CFG] fallback that follows upstream is not read. */
+const char *cm_voodoo_glide_getenv(const char *name);
 /* Rows of a colour buffer as RGB565 (buffer 0 front, 1 back), after
  * everything Glide produced: the windowed-3D copy of xm_glide.c FXgetImage
  * (grLfbReadRegion of the front buffer). out holds width*height pixels. */
@@ -61,6 +80,12 @@ struct cm_voodoo_glide_stats {
     uint64_t register_stores, register_loads, unknown_loads, texture_stores, lfb_seam_stores, ring_stores;
     uint64_t lfb_locks, lfb_refused, lfb_fills, lfb_fill_cached, lfb_flushes, lfb_records;
     uint64_t direct_cvg_registers, direct_cvg_swaps, float_lvalues, stray, probe_opens, reads;
+    /* round 3: write locks with a baseline other than the image (formats
+     * other than raw 565/ZA16), of them pixel-pipeline locks with sentinels
+     * and those keyed by the chroma key, and baseline units without an
+     * exact raw preimage (555/1555 green); probe_opens stays 0 (QUERY
+     * detects, no probe OPEN) */
+    uint64_t lfb_converted_locks, lfb_sentinel_locks, lfb_keyed_locks, lfb_near_baselines;
     uint32_t direct_cvg_last;      /* chip << 8 | register of the last direct cvg store (diagnostics) */
 };
 extern struct cm_voodoo_glide_stats cm_voodoo_glide_stats;

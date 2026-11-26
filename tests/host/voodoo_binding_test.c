@@ -7,7 +7,11 @@
  * board with a second reported; QUERY/OPEN/PACKETS/READ through the
  * CIUKI_DRM_VOODOO_TOKEN calls; record bounds; the presenter's grant,
  * attention and busy-lock revocations; a refused relay opening windowed;
- * the PCI configuration allowlist; process exit closing the session. */
+ * the PCI configuration allowlist; process exit closing the session.
+ * Round 3: the first QUERY runs Glide's detection (memory reported before
+ * any session, the board shut down afterwards, later QUERYs touch nothing);
+ * argv "nopat"/"nopat-refused": a CPU without PAT WC asks for Glide's MTRR
+ * pairs (8 MiB WC + 4 KiB UC on a Voodoo2, 16 MiB on a Voodoo Graphics). */
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -72,17 +76,27 @@ int registry_release(int handle, gen_t generation) { (void)handle; (void)generat
 
 static uint8_t mapping_uc[64], mapping_wc[64];
 static uint32_t mapped_uc_bytes, mapped_wc_bytes;
+static bool pat_wc = true, mtrr_ok;
+static unsigned mtrr_calls, maps_before_mtrr;
+static uint32_t mtrr_phys, mtrr_wc_bytes, mtrr_uc_bytes;
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached) { (void)phys; CHECK(uncached); mapped_uc_bytes = bytes; return mapping_uc; }
 void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
 {
     (void)phys; CHECK(mode == VMM_CACHE_WC); mapped_wc_bytes = bytes;
-    if (applied) *applied = VMM_CACHE_WC;
+    if (applied) *applied = pat_wc ? VMM_CACHE_WC : VMM_CACHE_UC;     /* without PAT: UC- (PCD) */
     return mapping_wc;
 }
 void vmm_revoke_mmio(void *mapped, uint32_t bytes) { (void)mapped; (void)bytes; }
 void vmm_iounmap(void *mapping, uint32_t bytes) { (void)mapping; (void)bytes; }
+bool mtrr_pat_write_combining(void) { return pat_wc; }
+bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes)
+{
+    mtrr_calls++; mtrr_phys = phys; mtrr_wc_bytes = wc_bytes; mtrr_uc_bytes = uc_bytes;
+    maps_before_mtrr = mapped_uc_bytes + mapped_wc_bytes;               /* Glide's order: pairs, then the aliases */
+    return mtrr_ok;
+}
 static unsigned drains;
-void framebuffer_write_drain(void) { drains++; }
+void voodoo_host_drain(void) { drains++; }
 
 bool g_cpu_tsc = true;
 uint64_t g_tsc_per_ms = 1000u;                /* one cycle per microsecond */
@@ -145,8 +159,30 @@ static void add_function(uint16_t vendor, uint16_t device, uint8_t dev, uint32_t
                                                     .revision = 2, .bar = {bar0}};
 }
 
-int main(void)
+/* Round 3: a CPU without PAT WC (Pentium II class). */
+static int no_pat(bool refused)
 {
+    proc_a.pid = 41; thread_a.process = &proc_a;
+    pat_wc = false; mtrr_ok = !refused;
+    add_function(0x121a, 0x0002, 9, 0xd8000000u);
+    vm_init(&model, 1, DAC_ICS, 4, 2, 4, 4);
+    voodoo_boot();
+    CHECK(mtrr_calls == 1 && mtrr_phys == 0xd8000000u && mtrr_wc_bytes == 8u << 20 && mtrr_uc_bytes == 4096u);
+    CHECK(maps_before_mtrr == 0);
+    CHECK(logged(refused ? "bar0=d8000000 cache=uc others=0" : "bar0=d8000000 cache=uc+mtrr-wc8 others=0"));
+    struct cm_voodoo_info info = {0};
+    CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);
+    CHECK(info.fbi_mb == 4 && info.tmus == 2 && info.tmu_mb[0] == 4 && info.tmu_mb[1] == 4);
+    CHECK(model.init_violations == 0);
+    vm_free(&model);
+    fprintf(stderr, "voodoo binding %s: %s\n", refused ? "nopat-refused" : "nopat", failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], "nopat")) return no_pat(false);
+    if (argc > 1 && !strcmp(argv[1], "nopat-refused")) return no_pat(true);
     proc_a.pid = 41; proc_b.pid = 42;
     thread_a.process = &proc_a; thread_b.process = &proc_b;
     struct cm_voodoo_info info = {0};
@@ -164,12 +200,23 @@ int main(void)
     voodoo_boot();
     CHECK(claims == 1 && resources[0].start == 0xd8000000u && resources[0].end == 0xd9000000u && activations == 1);
     CHECK(mapped_uc_bytes == 2u << 20 && mapped_wc_bytes == 14u << 20);
-    CHECK(logged("[voodoo] board pci=121a:0002 rev=2 at=01:09.0 bar0=d8000000 cache=uc+wc others=1 bringup=first-session"));
+    CHECK(logged("[voodoo] board pci=121a:0002 rev=2 at=01:09.0 bar0=d8000000 cache=uc+wc others=1 detect=first-query "
+                 "bringup=first-session"));
+    CHECK(mtrr_calls == 0);                                            /* PAT gives WC: no MTRR pair */
     CHECK(model.writes == 0 && model.init_enable_writes == 0);         /* point 8: identity only */
 
-    /* QUERY: identity before any bring-up */
+    /* Round 3: the first QUERY runs Glide's detection (grGlideInit's
+     * sst1InitRegisters + sst1InitFillDeviceInfo) and shuts the board down;
+     * no video, relay or command FIFO */
     CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);
-    CHECK(info.device == 2 && info.fbi_mb == 0 && !info.fullscreen);
+    CHECK(info.device == 2 && info.fbi_mb == 4 && info.tmus == 2 && info.tmu_mb[0] == 2 && info.tmu_mb[1] == 2);
+    CHECK(info.dac == 2 && info.width == 0 && !info.fullscreen);
+    CHECK(logged("[voodoo] detect pci=121a:0002 dac=2 fbi=4MB tmus=2 tmu=2/2MB pid=41"));
+    CHECK(!monitor_3d() && model.enable_log[model.enable_log_n - 1] == 0 && model.vclk_enable_writes == 0);
+    uint64_t reads = model.reads, writes = model.writes;
+    memset(&info, 0, sizeof(info));
+    CHECK(call(&thread_b, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);    /* kept: no board access */
+    CHECK(info.fbi_mb == 4 && info.tmus == 2 && model.reads == reads && model.writes == writes);
 
     /* record bounds: wrong kind, oversized, bad size */
     struct ciuki_w32_render3d_args bad = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_OPEN, .token = CIUKI_DRM_VOODOO_TOKEN,

@@ -7,9 +7,9 @@
 #include "glue.h"
 extern int cm_voodoo_glide_opened;
 extern uint32_t cm_voodoo_glide_epoch;
-/* 0 once the board is identified and its memory known (QUERY; a kernel
- * that answers QUERY before its bring-up gets one windowed OPEN/CLOSE at
- * 640x480, counted in probe_opens), else -errno. */
+/* 0 once the board is identified and its memory known (QUERY: the kernel
+ * runs Glide's detection path at the first QUERY, fx-voodoo12 round 3),
+ * else -errno. */
 int cm_voodoo_glide_board(void);
 unsigned char *cm_voodoo_glide_window(void);
 /* Glide's GrScreenResolution_t/GrScreenRefresh_t (sst1vid.h), or the

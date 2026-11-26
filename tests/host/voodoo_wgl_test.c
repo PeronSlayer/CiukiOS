@@ -25,8 +25,29 @@
  *   refusal     the module's context fails: released (shutdown, unload),
  *               one refusal record, the primary family's OPEN follows
  *   d3d-caps-first  WineD3D's capability context first: the primary
- *               family is selected for the process, the board is never asked
- *   voodoo1     device 0001 names ciukigl-voodoo1.dll */
+ *               family is selected for the process and a later full-screen
+ *               GL context stays there (round 2); fx-voodoo12 round 3: then
+ *               WineD3D's second adapter, the board: its capability context
+ *               (gl_caps_context_board) opens a windowed 640x480 session on
+ *               the board's module beside the primary one, its formats,
+ *               gamma and window answers are the board's, and its device
+ *               context (gl_board_context) takes the board full screen
+ *               while the primary context keeps the primary module; GL calls
+ *               of the two contexts reach their own modules (one dispatch
+ *               cache per slot)
+ *   voodoo1     device 0001 names ciukigl-voodoo1.dll
+ * fx-voodoo12 round 3, the second adapter (WineD3D, gl_board_query):
+ *   adapter2-query    a Voodoo2 12 MiB: device, revision, FBI and TMU 0
+ *                     memory; one QUERY, no module load
+ *   adapter2-noboard  QUERY answers ENODEV: no adapter (query FALSE), the
+ *                     board contexts fail at wglMakeCurrent, nothing loaded
+ *   adapter2-disable  MESA_GLX_FX=disable: no adapter, no QUERY
+ *   adapter2-refused  the board's session fails: wglMakeCurrent fails, the
+ *                     module is released, neither the primary family nor
+ *                     the software provider serves the context
+ *   adapter2-first    the board's capability context before any primary
+ *                     context: the primary adapter's later probe still
+ *                     selects the primary family */
 #include "sdk/win32/opengl32/internal.h"
 #include "sdk/win32/opengl32/mesa.h"
 #undef NDEBUG
@@ -44,7 +65,16 @@
 
 const char *gl_module_name(void);
 int gl_module_selected(void);
+int gl_module_voodoo_loaded(void);
+const char *gl_module_voodoo_name(void);
 HGLRC W32API w32_gl_caps_context(HDC);   /* context.c: Wine's private capability context */
+/* fx-voodoo12 round 3: WineD3D's second adapter (context.c, mesa.c). */
+HGLRC W32API w32_gl_caps_context_board(HDC);
+HGLRC W32API w32_gl_board_context(HDC);
+BOOL W32API w32_gl_board_query(DWORD *);
+BOOL W32API w32_gl_caps_format_board(HDC, int);
+BOOL W32API w32_gl_caps_gamma(HDC);
+BOOL W32API w32_gl_caps_window(HDC);
 
 static struct {
     const char *scenario;
@@ -60,6 +90,7 @@ static struct {
     const char *loaded;
     struct cm_display display;
     HDC dc;
+    unsigned primary_clears;     /* glClear reached the primary module */
 } t;
 
 static const struct ciuki_w32_compat empty_compat;
@@ -147,6 +178,13 @@ struct cm_context { int unused; };
 static struct cm_context board_context;
 static unsigned gl_clears;
 static void v_glClear(GLbitfield m) { (void)m; gl_clears++; }
+static const GLubyte *v_glGetString(unsigned int n)
+{
+    /* Mesa 6.2.1 fxMesa's strings on a Voodoo2 as the MESA lane measured
+     * them (build/codex/voodoo12-r3-glstrings.txt). */
+    return (const GLubyte *)(n == GL_VERSION ? "1.2 Mesa 6.2.1" : n == GL_VENDOR ? "Brian Paul" :
+                             n == GL_RENDERER ? "Mesa Glide v0.62 Voodoo2" : "");
+}
 static void v_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { (void)r; (void)g; (void)b; (void)a; }
 static void v_glViewport(GLint x, GLint y, GLsizei w, GLsizei h) { (void)x; (void)y; (void)w; (void)h; }
 static void v_glFlushFinish(void) {}
@@ -182,7 +220,8 @@ static void *v_get_proc(const char *n)
     static const struct { const char *name; void *f; } procs[] = {
         {"glClear", (void *)v_glClear}, {"glClearColor", (void *)v_glClearColor}, {"glViewport", (void *)v_glViewport},
         {"glFlush", (void *)v_glFlushFinish}, {"glFinish", (void *)v_glFlushFinish}, {"glGetError", (void *)v_glGetError},
-        {"glGetIntegerv", (void *)v_glGetIntegerv}, {"glDrawBuffer", (void *)v_glBuffer}, {"glReadBuffer", (void *)v_glBuffer}};
+        {"glGetIntegerv", (void *)v_glGetIntegerv}, {"glDrawBuffer", (void *)v_glBuffer}, {"glReadBuffer", (void *)v_glBuffer},
+        {"glGetString", (void *)v_glGetString}};
     for (unsigned i = 0; i < sizeof(procs) / sizeof(*procs); i++)
         if (!strcmp(n, procs[i].name)) return procs[i].f;
     return 0;
@@ -246,7 +285,15 @@ int cm_swap_control(struct cm_context *c) { (void)c; return 0; }
 int cm_set_swap_interval(struct cm_context *c, int i) { (void)c; (void)i; return -95; }
 int cm_wait_swap(struct cm_context *c) { (void)c; return -95; }
 int cm_flipped(struct cm_context *c) { (void)c; return 0; }
-void *cm_get_proc(const char *n) { (void)n; return 0; }
+static void p_glClear(GLbitfield m) { (void)m; t.primary_clears++; }
+static const GLubyte *p_glGetString(unsigned int n) { return (const GLubyte *)(n == GL_VERSION ? "1.3 Mesa 7.11.2" : ""); }
+void *cm_get_proc(const char *n)
+{
+    /* The primary module's GL: glClear is counted apart from the board's. */
+    if (!strcmp(n, "glClear")) return (void *)p_glClear;
+    if (!strcmp(n, "glGetString")) return (void *)p_glGetString;
+    return 0;
+}
 int cm_share(struct cm_context *a, struct cm_context *b) { (void)a; (void)b; return 0; }
 void cm_error(unsigned e) { (void)e; }
 void cm_get_cost(struct cm_context *c, struct cm_cost *o) { (void)c; memset(o, 0, sizeof(*o)); }
@@ -311,7 +358,9 @@ static void session(void)
 static void expect_board(const char *dll, int fullscreen)
 {
     assert(t.loads == 1 && t.initialized == 1 && t.loaded && !strcmp(t.loaded, dll));
-    assert(gl_module_selected() && !strcmp(gl_module_name(), dll));
+    /* fx-voodoo12 round 3: the board's module has its own slot; the
+     * primary adapter's stays unselected (no primary context). */
+    assert(gl_module_voodoo_loaded() && !strcmp(gl_module_voodoo_name(), dll) && !gl_module_selected());
     assert(t.creates == 1 && t.destroys == 1 && !t.unloads && t.queries == 1 && !t.drm_opens);
     assert(t.display.driver == 15u && t.display.chipset == t.board && t.display.width == 640 && t.display.height == 480);
     assert(t.display.color_bits == 32 && t.display.color_pitch == 640 * 4 && t.display.framebuffer &&
@@ -326,6 +375,31 @@ static void expect_primary(unsigned queries)
 {
     assert(!t.loads && !t.creates && t.queries == queries && !gl_clears);
     assert(strcmp(gl_module_name(), "ciukigl-voodoo1.dll") && strcmp(gl_module_name(), "ciukigl-voodoo2.dll"));
+    assert(!gl_module_voodoo_loaded());
+}
+/* A DC on the 640x480 test surface with a pixel format of `depth` bits. */
+static int surface(unsigned depth)
+{
+    struct w32_dib dib = test_dib(pixels, 640, 480, 32, 0, 1);
+    t.dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0);
+    assert(t.dc);
+    PIXELFORMATDESCRIPTOR pfd = {.nSize = 40, .nVersion = 1,
+        .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, .iPixelType = PFD_TYPE_RGBA,
+        .cColorBits = 32, .cDepthBits = (uint8_t)depth};
+    int format = ChoosePixelFormat(t.dc, &pfd);
+    assert(format && SetPixelFormat(t.dc, format, &pfd));
+    return format;
+}
+/* Another pixel format of the DC's set with `depth` depth bits and no
+ * stencil (DescribePixelFormat order), 0 if none. */
+static int format_with(unsigned depth, unsigned stencil)
+{
+    PIXELFORMATDESCRIPTOR pfd;
+    int count = DescribePixelFormat(t.dc, 1, sizeof(pfd), &pfd);
+    for (int f = 1; f <= count; f++)
+        if (DescribePixelFormat(t.dc, f, sizeof(pfd), &pfd) && pfd.cDepthBits == depth && pfd.cStencilBits == stencil &&
+            !pfd.cAlphaBits) return f;
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -407,6 +481,76 @@ int main(int argc, char **argv)
         assert(wglMakeCurrent(0, 0) && wglDeleteContext(probe) && DeleteDC(t.dc));
         session();
         assert(!t.loads && !t.creates && !t.queries && !t.opened_records);
+        /* Round 3: the same process enumerates the board as its second
+         * adapter (WineD3D, patched wined3d_init: gl_board_query, then the
+         * adapter's probe on gl_caps_context_board). */
+        DWORD q[4] = {0};
+        assert(w32_gl_board_query(q) && q[0] == 2 && t.queries == 1 && !t.loads);
+        int board_format = surface(16);
+        HGLRC board_caps = w32_gl_caps_context_board(t.dc);
+        assert(board_caps && wglMakeCurrent(t.dc, board_caps));
+        assert(t.loads == 1 && t.creates == 1 && gl_module_voodoo_loaded() && !strcmp(gl_module_voodoo_name(), "ciukigl-voodoo2.dll"));
+        assert(!strcmp(gl_module_name(), "classic"));                /* the primary slot is untouched */
+        assert(t.display.width == 640 && t.display.height == 480 && !t.display.page_flip && !t.display.read_only);
+        assert(!strcmp((const char *)w32_glGetString(GL_VERSION), "1.2 Mesa 6.2.1"));   /* the board's GL */
+        assert(w32_gl_caps_format_board(t.dc, board_format));         /* 16-bit depth, no stencil */
+        int deep = format_with(24, 0);
+        assert(deep && !w32_gl_caps_format_board(t.dc, deep));       /* no 24-bit depth on the board */
+        assert(!w32_gl_caps_gamma(t.dc) && !w32_gl_caps_window(t.dc));
+        assert(wglMakeCurrent(0, 0) && wglDeleteContext(board_caps) && t.destroys == 1 && !t.unloads);
+        /* A primary context and the board's device context side by side:
+         * each GL call reaches its own module. */
+        HGLRC primary = caps(t.dc);
+        assert(primary && wglMakeCurrent(t.dc, primary));
+        assert(!strcmp((const char *)w32_glGetString(GL_VERSION), "1.3 Mesa 7.11.2"));
+        HGLRC device = w32_gl_board_context(t.dc);
+        assert(device && wglMakeCurrent(t.dc, device));
+        assert(t.creates == 2 && t.display.page_flip == 1 && t.display.width == 640);   /* full screen: the lease */
+        w32_glClear(GL_COLOR_BUFFER_BIT);
+        assert(gl_clears == 1 && !t.primary_clears);
+        assert(!strcmp((const char *)w32_glGetString(GL_VERSION), "1.2 Mesa 6.2.1"));
+        assert(wglMakeCurrent(t.dc, primary));
+        assert(!strcmp((const char *)w32_glGetString(GL_VERSION), "1.3 Mesa 7.11.2"));
+        assert(wglMakeCurrent(t.dc, device));
+        w32_glClear(GL_COLOR_BUFFER_BIT);
+        assert(gl_clears == 2 && !t.primary_clears && t.loads == 1);
+        assert(wglMakeCurrent(0, 0) && wglDeleteContext(device) && wglDeleteContext(primary));
+        assert(t.destroys == 2 && !t.unloads && DeleteDC(t.dc));
+    } else if (!strcmp(s, "adapter2-query")) {
+        DWORD q[4] = {0};
+        assert(w32_gl_board_query(q) && q[0] == 2 && q[1] == 2 && q[2] == 4u << 20 && q[3] == 4u << 20);
+        assert(t.queries == 1 && !t.loads && !gl_module_voodoo_loaded());
+    } else if (!strcmp(s, "adapter2-noboard") || !strcmp(s, "adapter2-disable")) {
+        if (!strcmp(s, "adapter2-noboard")) t.board = 0; else t.env = "disable";
+        DWORD q[4] = {0};
+        assert(!w32_gl_board_query(q) && t.queries == (t.board ? 0u : 1u));
+        surface(16);
+        HGLRC board_caps = w32_gl_caps_context_board(t.dc), device = w32_gl_board_context(t.dc);
+        assert(board_caps && !wglMakeCurrent(t.dc, board_caps));
+        t.eligible = 1;
+        assert(device && !wglMakeCurrent(t.dc, device));
+        assert(!t.loads && !t.creates && !t.probes && !t.drm_opens && !gl_module_selected());
+        assert(wglDeleteContext(board_caps) && wglDeleteContext(device) && DeleteDC(t.dc));
+    } else if (!strcmp(s, "adapter2-refused")) {
+        t.refuse_create = 1; t.eligible = 1;
+        surface(16);
+        HGLRC device = w32_gl_board_context(t.dc);
+        assert(device && !wglMakeCurrent(t.dc, device));
+        assert(t.loads == 1 && t.unloads == 1 && t.shutdowns == 1 && t.creates == 1 && !gl_module_voodoo_loaded());
+        assert(!t.drm_opens && !t.probes && !gl_module_selected() && t.refusal_records == 1);
+        assert(!wglMakeCurrent(t.dc, device));                       /* the choice is permanent */
+        assert(t.creates == 1 && wglDeleteContext(device) && DeleteDC(t.dc));
+    } else if (!strcmp(s, "adapter2-first")) {
+        t.primary = 1;
+        surface(16);
+        HGLRC board_caps = w32_gl_caps_context_board(t.dc);
+        assert(board_caps && wglMakeCurrent(t.dc, board_caps) && t.loads == 1 && !gl_module_selected());
+        assert(wglMakeCurrent(0, 0) && wglDeleteContext(board_caps));
+        HGLRC probe = w32_gl_caps_context(t.dc);
+        assert(probe && wglMakeCurrent(t.dc, probe) && t.probes == 1 && t.primary_contexts == 1);
+        assert(gl_module_selected() && !strcmp(gl_module_name(), "classic") && gl_module_voodoo_loaded());
+        assert(!strcmp((const char *)w32_glGetString(GL_VERSION), "1.3 Mesa 7.11.2"));
+        assert(wglMakeCurrent(0, 0) && wglDeleteContext(probe) && DeleteDC(t.dc));
     } else if (!strcmp(s, "voodoo1")) {
         t.board = 1; t.eligible = 1;
         session();

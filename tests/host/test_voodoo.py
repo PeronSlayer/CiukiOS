@@ -32,7 +32,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 VOODOO = ROOT / 'src/kernel/drivers/video/voodoo'
 SOURCES = ('voodoo_hw', 'voodoo_verify', 'voodoo_owner')
-SCENARIOS = ('init', 'relay', 'triangle_cvg', 'triangle_sst1', 'fault', 'pick', 'wire')
+SCENARIOS = ('init', 'relay', 'triangle_cvg', 'triangle_sst1', 'fault', 'pick', 'wire', 'query', 'modes')
 
 
 def run(argv, **kw):
@@ -270,6 +270,12 @@ class VoodooOwner(unittest.TestCase):
         done = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         self.assertIn('voodoo binding: PASS', done.stderr)
+        # Round 3: a CPU without PAT WC asks for Glide's MTRR pairs before
+        # mapping the board (accepted and refused).
+        for mode in ('nopat', 'nopat-refused'):
+            done = subprocess.run([str(binary), mode], capture_output=True, text=True, timeout=600)
+            self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+            self.assertIn(f'voodoo binding {mode}: PASS', done.stderr)
 
     def test_binding_hooks(self):
         """The binding's callers: boot identity, the token route ahead of the
@@ -329,12 +335,15 @@ class VoodooOwner(unittest.TestCase):
                      'glide3x/sst1/init/initvg/util.c', 'glide3x/sst1/init/initvg/video.c', 'glide3x/sst1/init/sst1init.h'):
             self.assertIn(path, sums)
         self.assertNotIn('glide3x/sst1/init/vg96drvr.c', sums)
-        mesa = ROOT / 'third_party/mesa-7.7.1'
+        # Round 3: the Voodoo GL provider's core is Mesa 6.2.1 (lead decision,
+        # directive Round 3); the 7.7.1 plan of rounds 1-2 is retired.
+        mesa = ROOT / 'third_party/mesa-6.2.1'
+        self.assertFalse((ROOT / 'third_party/mesa-7.7.1').exists())
         up = json.loads((mesa / 'UPSTREAM.json').read_text())
-        self.assertEqual(up['archive_sha256'], 'dc44f73e50d2ccdb96e7b72cc71e56024c198a228112c69c5e86dbc610fd4e84')
+        self.assertEqual(up['archive_sha256'], 'ba7b9cdbde5856c265d7b74bcbda49a24462b7917c49c520c127b1282e9b8fbb')
         listed = dict(line.split('  ', 1)[::-1] for line in (mesa / 'SHA256SUMS').read_text().splitlines())
         self.assertEqual(listed, up['files'])
-        self.assertEqual(len([p for p in listed if p.startswith('src/mesa/drivers/glide/')]), 15)
+        self.assertEqual(len([p for p in listed if p.startswith('src/mesa/drivers/glide/')]), 17)
         for path, digest in listed.items():
             self.assertEqual(hashlib.sha256((mesa / path).read_bytes()).hexdigest(), digest, path)
         # The upstream facts the owner's relay follows: grSstControl

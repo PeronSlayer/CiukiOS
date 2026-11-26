@@ -220,3 +220,133 @@ and `build/codex/voodoo12-r2-mesa.md` (merged into
 
 Not measured: any fxMesa runtime (GL strings, rendering) and therefore the
 GL feature side of the Direct3D question; any real board.
+
+## Round 3 (2026-11-25)
+
+### Kernel: detection at QUERY, MTRR write combining
+
+Sources added in round 3: Glide sst1 `init/init.c:161-163,257-273` and `init/initvg/info.c:484-490`, cvg
+`glide3/src/gpci.c:432-476` and `init/info.c:550-557,566-636` (detection at `grGlideInit`); Glide sst1
+`init/initvg/sst1init.c:872-904` (`sst1InitCachingOn`), cvg `init/sst1init.c:1135-1215` (`sst1InitCaching`);
+Linux v6.1 `drivers/video/fbdev/sstfb.c` (raw.githubusercontent.com/torvalds/linux/v6.1/..., SHA-256
+`428410a7e005b619cd32d3230c6c0ed53f9630d98ea0fea83dc62cc36f52eaaf`, 1538 lines): `:1371-1378` plain `ioremap`, no
+MTRR or WC anywhere in the file (so only Glide programs the pairs the directive names).
+
+Host evidence (2026-11-26, `flock build/host/voodoo12.lock nice -n 19`):
+
+- `tests/host/voodoo_test.c` scenario `query` (new): Voodoo2 4+4/4 MiB ICS, 2+2 MiB TI one TMU, Voodoo Graphics
+  2+2 MiB AT&T, 4+2/2 MiB two TMUs: the first `CM_VOODOO_QUERY` returns the DAC, FBI/TMU memory and TMU count
+  Glide's detection finds, with no video clock written, no relay switch, no command FIFO and initEnable 0 at the
+  end (shutdown); the second QUERY makes no register or configuration access; an OPEN afterwards works and a QUERY
+  during it touches nothing; a hung engine fails the detection bounded (-ETIMEDOUT), monitor on the VGA, the
+  error kept without a second run, the next OPEN brings the board up and refreshes the result.
+- `tests/host/voodoo_test.c` scenario `modes` (new): Glide's timing selection without SLI on both chips (120 Hz
+  640x480/800x600 on Voodoo2; 1024x768@120 gives 60; 640x400@60 gives 70; sst1 512x384@100 gives 72, @60 the
+  SST_ARCADE timing; sst1 800x600@120 gives 60; unknown resolutions refused) and an OPEN at 640x480@120 programming
+  that entry's clock from Glide's PLL table; `test_glide_clocks` passes on the regenerated `voodoo_clocks.inc`.
+- `tests/host/voodoo_binding_test.c`: the first QUERY through `CIUKI_DRM_VOODOO_TOKEN` reports 4 MiB / 2 TMUs /
+  2+2 MiB before any session and logs `[voodoo] detect pci=121a:0002 dac=2 fbi=4MB tmus=2 tmu=2/2MB pid=41`;
+  another process's QUERY reads nothing from the board; `nopat`: a CPU without PAT WC asks
+  `mtrr_device_write_combining(0xd8000000, 8 MiB, 4 KiB)` before any alias is mapped, boot line
+  `cache=uc+mtrr-wc8`; `nopat-refused`: `cache=uc`, the board still works.
+- `tests/host/mtrr_test.c` `device_tests` (new; 13499 checks in the file, 0 failures): the Voodoo2 pairs in the SDM
+  12.11.8 event order (IRQs off, CD set, WBINVD, PGE clear, MTRRs off, pair disable/base/mask x2, MTRRs on,
+  WBINVD, CR3, CR0, CR4, IRQs restored), masks `0xFFF800800` (8 MiB) and `0xFFFFFF800` (4 KiB, UC), BIOS pair and
+  PAT untouched, a repeated call writes nothing, a second device is refused; the Voodoo Graphics single 16 MiB
+  pair; reuse of an exact pair (no write, or only the missing UC pair); refusals with nothing written: a BIOS UC
+  pair over the PCI hole, an inexact overlapping pair, an E820 RAM descriptor inside, one free pair for two, no
+  MTRR, no WC type, caches disabled, a misaligned request (left untried); one free pair still serves the 16 MiB
+  request; beside the framebuffer's pair, and the framebuffer's later extension leaves the device pairs as they
+  were.
+- Kernel flags: `voodoo_owner.c`, `driver.c`, `voodoo_hw.c`, `core/mtrr.c` compile with `scripts/build_kernel.py`'s
+  CFLAGS (`-Werror -Wframe-larger-than=4096`, no x87/SSE); `test_voodoo.py test_kernel_objects` finds no FPU
+  mnemonic. Suites touching the changed kernel files pass: `test_lock_levels`, `test_kernel_boot_statics`,
+  `test_worker_loops`, `test_kernel_latency` (16), `test_hardware_check`, `test_display_driver_model` (18).
+
+Not covered: a real board, a real Pentium II without PAT (the MSR sequence is the framebuffer planner's, whose
+hardware evidence is recorded in docs/design/framebuffer-write-combining.md).
+
+### Mesa 6.2.1 fxMesa modules
+
+`tests/host/test_voodoo_mesa.py`, 7 tests, OK in 66 s (2026-11-26 00:19-00:20 CET, `flock ... nice -n 19`):
+
+- vendored: 320 files match `SHA256SUMS`/`UPSTREAM.json`; the 145 compiled units are vendored and none is adapted;
+- core: 135 units for host `-m32` and PE; frontend: sst1/cvg x host/PE `-Werror`, exactly the 26 `cm_*` exports;
+- modules: `ciukigl-voodoo1.dll` (2122240 bytes) and `ciukigl-voodoo2.dll` (2132480 bytes) link; exports 26
+  `cm_*`; imports `msvcrt.dll` and `kernel32.dll` only;
+- triangle (`tests/host/voodoo_mesa_test.c`, ASan+UBSan, LSan with three upstream-leak suppressions): Mesa 6.2.1
+  fxMesa + Glide3x sst1/cvg client build + kernel owner/verifier + chip model, every GL call through `cm_get_proc`;
+  `fullscreen`, `windowed`, `refused` on both chips PASS: clear, flat and smooth triangles (colour path
+  `ZERO_OTHER | ADD_CLOCAL` and the stream's iterated colours: sst1 start colour and gradients, Voodoo2 packet-3
+  vertex colours), textured triangle with exact RGB565 texels, swap shown by the board (fullscreen) or copied into
+  the RAM framebuffer (windowed, refused relay), no refused stream, nothing outside the buffers, relay returned at
+  `cm_destroy`;
+- selection: the 13 WGL scenarios of `tests/host/voodoo_wgl_test.c`;
+- Wine: both PE DLLs loaded by name under the host Wine (`tests/host/voodoo_mesa_pe_wine.c`) render one
+  full-screen frame on the owner and the model: PASS, same GL strings.
+
+GL strings: Voodoo Graphics `Mesa Glide v0.62 Voodoo Graphics`, Voodoo2 `Mesa Glide v0.62 Voodoo2`, both
+`1.2 Mesa 6.2.1`, vendor `Brian Paul`; MAX_TEXTURE_SIZE 256; ARB_multitexture with 2 units on Voodoo2 only
+(`build/codex/voodoo12-r3-glstrings.txt` holds the full extension lists and limits).
+
+Not covered: a real board; exact colours of untextured pixels and the Y orientation in the model (the model does
+not evaluate the colour combine unit, unpacked packet-3 colours or fbzMode's Y origin).
+
+### LFB locks, glide2x.dll and glide3x.dll
+
+Host evidence, 2026-11-26, worktree `wt/voodoo12`:
+
+- `tests/host/test_voodoo_glide.py` exit 0, 7 tests:
+  - sst1/cvg scenarios fullscreen, windowed, splash, **locks** and **env**;
+  - Glide2x g2-sst1/g2-cvg session and splash;
+  - PE compile of 4 builds;
+  - 6 DLLs linked and their export and import tables checked.
+- `tests/host/test_voodoo.py` exit 0.
+- The `locks` scenario compares every pixel of the back and aux buffers with the expected image after each lock. It covers:
+  - raw 555, 1555 RGBA, 888 ABGR, 8888 lower-left, 565+depth including a half-word store, 565 with word swap;
+  - pipeline 565 additive lower-left (exactly the 22 stores made reach the pipeline);
+  - pipeline 565 chroma-keyed, pipeline 8888 lower-left;
+  - empty locks (no record);
+  - the one refusal, and a same-buffer read+write lock pair;
+  - on cvg, an 800x600 8888 lock.
+- The `env` scenario checks that the environment beats the Glide key, which beats the Voodoo2 key, plus the refresh overrides before the OPEN and the registry gamma in the CLUT.
+- Safety counters are 0 in every scenario.
+- Not covered: running the front DLLs on CiukiOS, staging them into the image, any real board.
+
+### Direct3D secondary adapter
+
+Host evidence, 2026-11-26 (`build/codex/voodoo12-r3-d3d.md` section 3):
+- `tests/host/test_voodoo_d3d.py` (ASan+UBSan and UBSan): 18 WGL scenarios on the production WGL front end (round 2's 13;
+  `d3d-caps-first` now also probes the board as adapter 2 beside the primary, GL calls of both contexts reaching their
+  own modules; `adapter2-query/-noboard/-disable/-refused/-first`), 6 authored-DirectDraw scenarios (enumeration A/W/ExA/
+  ExW with and without a board, Voodoo Graphics strings, creation forwarded to Wine's DirectDraw with the GUID, no
+  `wineddraw.dll`), and the patch's private entries/GUID/pin: PASS.
+- `tests/host/test_mesa_wgl.py`: PASS. `tests/host/win32/ddraw/test_ddraw.py`: 34 OK. Gallium module-selection
+  light scenarios: PASS.
+- Wine 9 lane: patch applies with `--fuzz=0` on the pristine inputs; two identical builds; `config/wine9-d3d.json`
+  re-recorded (patch `a2529ad5…`, wined3d.dll `f38dd3d0…`, ddraw.dll `44cf0ac4…`); recipe/integration tests 10 OK, 1
+  pre-existing failure; native fixture (Savage) D3D7/8/9 acceptance and GL-refused fallback PASS without a board once
+  the pre-existing `glDrawElementsBaseVertex` capability-guard failure (also at HEAD) is set aside locally.
+- Not measured: WineD3D running on the board (32-bit fixture or hardware needed).
+
+### Display Properties page
+
+- `tests/host/voodoo_settings_test.c` (`test_voodoo_page.py test_settings`): `apps/control/voodoo_settings.inc` on
+  an in-memory HKLM answering the W32R exchange: defaults on an empty machine (no key created by a read); a save
+  read back as Glide reads it (Glide key, then Voodoo2 key, REG_DWORD as text): `SSTV2_REFRESH_640x480` "85",
+  `SSTV2_REFRESH_640x400` "70", gamma "1.70" in both keys, `FX_GLIDE_SWAPINTERVAL` REG_DWORD 0 in the Glide key,
+  `MESA_GLX_FX` "window"; types REG_SZ/REG_DWORD as the README lists; defaults remove the values; Glide's order on
+  load (Glide key over the Voodoo2 key, unknown rates are the mode's base rate); a save removes the Voodoo2 key's
+  copies; a refused CREATE (non-administrator) gives `-EACCES` and changes nothing.
+- `tests/host/desktop/voodoo_page_test.c` (`test_voodoo_page.py test_tab`, production Control Panel and toolkit):
+  Display Properties has five tabs with a board ("3Dfx Voodoo2"; "3Dfx Voodoo Graphics" for 121a:0001) and four
+  without (the fifth cannot be selected); nothing is read until the tab opens; an earlier 800x600 rate is shown;
+  edits enable Apply; Apply writes the Glide and D3D keys (as above); a refused write keeps the values unsaved,
+  shows "Only administrators can change the 3D board settings." and OK stays on the sheet; the fx-tabnav keyboard
+  walk passes on both rendered frames.
+- `ciuki-cc -O2 -Wall -Wextra -Werror` on `apps/control/app.c`, `main.c`, `display.c`: exit 0. `scripts/l10n.py check
+  --domain control`: complete (17 new Italian strings); `apps/control/setting_search.py --check`: the page's strings
+  are in the bilingual search index under Display.
+
+Not covered: the page on the desktop of an image (no image built in this lane); the effect of the Direct3D key's
+values (CiukiOS's Direct3D path reads the Glide key, see the D3D section).

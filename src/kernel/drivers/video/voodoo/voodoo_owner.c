@@ -55,8 +55,12 @@ int voodoo_owner_claim(struct voodoo_owner *o, const struct voodoo_io *io, uint1
 void voodoo_owner_info(const struct voodoo_owner *o, struct cm_voodoo_info *i)
 {
     const struct voodoo_board *b = &o->board;
-    *i = (struct cm_voodoo_info){.device = o->device, .revision = o->revision, .dac = (uint32_t)b->dac,
-        .fbi_mb = b->fbi_mem_mb, .tmus = b->tmus, .tmu_mb = {b->tmu_mem_mb[0], b->tmu_mem_mb[1]},
+    /* Round 3: memory and TMUs as Glide's detection found them (QUERY
+     * before any session, or the last OPEN's own detection); zero while
+     * unknown. */
+    const struct voodoo_found *f = &o->found;
+    *i = (struct cm_voodoo_info){.device = o->device, .revision = o->revision, .dac = f->dac,
+        .fbi_mb = f->fbi_mb, .tmus = f->tmus, .tmu_mb = {f->tmu_mb[0], f->tmu_mb[1]},
         .width = b->mode ? b->mode->width : 0u, .height = b->mode ? b->mode->height : 0u,
         .refresh = b->mode ? b->mode->refresh : 0u, .ncol = b->ncol, .naux = b->naux,
         .mem_offset = b->mode ? b->mode->mem_offset : 0u, .fifo_start = b->fifo_start, .fifo_bytes = b->fifo_size,
@@ -191,6 +195,31 @@ static int kernel_store(struct voodoo_owner *o, uint32_t reg, uint32_t v)
     return 0;
 }
 
+static void keep_found(struct voodoo_owner *o)
+{
+    const struct voodoo_board *b = &o->board;
+    o->found = (struct voodoo_found){(uint32_t)b->dac, b->fbi_mem_mb, b->tmus, {b->tmu_mem_mb[0], b->tmu_mem_mb[1]}};
+    o->detected = true;
+    o->detect_error = 0;
+}
+int voodoo_owner_detect(struct voodoo_owner *o)
+{
+    if (!o || o->state == VOODOO_ABSENT) return -ENODEV_;
+    if (o->detected) return 0;
+    if (o->detect_error) return o->detect_error;
+    if (o->state != VOODOO_IDLE) return -EBUSY_;
+    o->stats.detects++;
+    /* voodoo_board_init is sst1InitMapBoard's defaults + sst1InitRegisters
+     * (with sst1InitFillDeviceInfo); a failure has already given the
+     * monitor back (voodoo_exit). */
+    int e = voodoo_board_init(&o->board, &o->io, o->device, o->revision);
+    if (e) { o->detect_error = e; return e; }
+    keep_found(o);
+    e = voodoo_board_shutdown(&o->board);
+    if (e) { o->detected = false; o->detect_error = e; }     /* the next OPEN brings it up again */
+    return e;
+}
+
 int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_voodoo_open *a,
                       struct cm_voodoo_info *info)
 {
@@ -202,6 +231,8 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
     /* Round 2 point 7: no texel of an earlier session survives an OPEN. */
     if (!e) e = voodoo_clear_texture_memory(&o->board);
     if (!e && o->board.chip == VOODOO_CVG) e = voodoo_cmdfifo_enable(&o->board);
+    /* The OPEN's own sst1InitRegisters detected the board again. */
+    if (o->board.mapped && !o->board.fault && o->board.fbi_mem_mb) keep_found(o);
     if (e) {
         if (o->board.mapped && !o->board.fault) voodoo_board_shutdown(&o->board);
         else if (o->board.mapped || o->board.fault) voodoo_exit(&o->board, o->board.reason);
@@ -335,10 +366,16 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
 {
     if (!o) return -EINVAL_;
     switch (command) {
-    case CM_VOODOO_QUERY:
+    case CM_VOODOO_QUERY: {
         if (!data || bytes != sizeof(struct cm_voodoo_info)) return -EINVAL_;
+        /* Round 3: grGlideInit's detection on the first QUERY of an idle
+         * board; during another program's session the OPEN's own
+         * detection answers. */
+        int e = o->detected || o->state != VOODOO_IDLE ? 0 : voodoo_owner_detect(o);
+        if (e) return e;
         voodoo_owner_info(o, data);
         return 0;
+    }
     case CM_VOODOO_OPEN: {
         if (!data || bytes != sizeof(struct cm_voodoo_info) || sizeof(struct cm_voodoo_open) > bytes) return -EINVAL_;
         struct cm_voodoo_open a = *(const struct cm_voodoo_open *)data;

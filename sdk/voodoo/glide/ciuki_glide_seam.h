@@ -31,23 +31,29 @@ void ciuki_glide_set_float(volatile void *address, float value);
                            : ciuki_glide_set((volatile void *)&(d), (unsigned int)(s), (unsigned int)sizeof(d)))
 #define CIUKI_GLIDE_SETF(d, s) ciuki_glide_set_float((volatile void *)&(d), (float)(s))
 
-/* grLfbLock, before any register is written: nonzero when the lock can be
- * reproduced exactly (read locks; locks of grLfbWriteRegion's command-FIFO
- * path, fifo_path; write locks of the native 16-bit formats, 565 to a
- * colour buffer with ARGB/RGBA lanes or ZA16 to the aux buffer, without the
- * pixel pipeline). A refused lock fails as Glide's own refusals do (the
- * Voodoo Rush build refuses non-565 and pipelined write locks the same way,
- * sst1/glide3/src/glfb.c GLIDE_HW_SST96 branch). */
+/* grLfbLock, before any register is written: nonzero when the glue can
+ * reproduce the lock. Round 3: every lock Glide accepts (read locks; write
+ * locks of every format, origin and RGBA-lane/swizzle setting, raw or
+ * through the pixel pipeline; locks of grLfbWriteRegion's command-FIFO
+ * path, fifo_path) except a second lock held at the same time on another
+ * buffer or origin (one pointer, two buffers: glue.c). A refused lock fails
+ * as Glide's own refusals do (the Voodoo Rush build refuses non-565 and
+ * pipelined write locks the same way, sst1/glide3/src/glfb.c GLIDE_HW_SST96
+ * branch). */
 int ciuki_glide_lfb_allowed(int type, int buffer, int write_mode, int origin, int pixel_pipeline, int fifo_path);
 /* grLfbLock's result for every lock the glue allowed: on success the LFB
- * window (info->lfbPtr, Glide's lfb_ptr) holds the locked buffer as the
- * hardware has it, rows in the lock's origin. `info` is the call's
+ * window (info->lfbPtr, Glide's lfb_ptr) holds, for a read lock or a raw
+ * 565/ZA16 write lock, the locked buffer as the hardware has it (rows in
+ * the lock's origin), and for any other write lock that lock's baseline
+ * (glue.c: the stores the board would turn into the pixels it holds, or
+ * per-lock sentinels through the pixel pipeline). `info` is the call's
  * GrLfbInfo_t. A write lock of the command-FIFO path (fifo_path: cvg
  * grLfbWriteRegion) stores packets and is ignored; its read lock
  * (grLfbReadRegion) reads the window like any other. */
 void ciuki_glide_lfb_locked(int ok, int type, int buffer, unsigned int lfb_mode, void *info, int fifo_path);
 /* grLfbUnlock: the stores made through the window since the lock go to the
- * kernel as LFB records (the 16-bit pixels that differ from the locked
- * image), before anything they do not commute with. */
+ * kernel as LFB records (the units that differ from the window's starting
+ * content, with the lock's lfbMode), before anything they do not commute
+ * with. */
 void ciuki_glide_lfb_unlock(int type, int buffer, int fifo_path);
 #endif

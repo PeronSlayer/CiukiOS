@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT. Private copied protocol of the Voodoo
  * Graphics / Voodoo2 GL provider (fx-voodoo12), never installed.
  *
- * The client is the second GL module (Mesa 7.7.1 core + drivers/glide over
+ * The client is the second GL module (Mesa 6.2.1 core (round 3) + drivers/glide over
  * Glide3x sst1 or cvg with the CiukiOS store seam). The Glide init library
  * is not compiled in the client: its entry points that touch PCI
  * configuration, clocks, the DAC, video timing or the pass-through relay

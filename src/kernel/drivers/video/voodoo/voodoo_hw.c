@@ -35,6 +35,14 @@ enum voodoo_chip voodoo_chip_of(uint16_t vendor, uint16_t device)
     return device == 0x0001u ? VOODOO_SST1 : device == 0x0002u ? VOODOO_CVG : VOODOO_NONE;
 }
 
+/* fx-voodoo12 round 3: sst1InitFindVideoTimingStruct's selection without
+ * SLI (cvg init/video.c:1082-1190; sst1 init/initvg/video.c:916-975): the
+ * timing of the resolution at the requested rate when Glide has one, else
+ * the resolution's base timing (cvg: 70 Hz for 640x400, 60 Hz otherwise;
+ * sst1: 70 Hz for 640x400, 72 Hz for 512x384, 60 Hz otherwise); a
+ * resolution Glide has no timing for gives NULL. sst1's 60 Hz 512x384 is
+ * Glide's SST_ARCADE timing: the client asks for it explicitly (its
+ * environment), otherwise for 72 Hz. */
 const struct voodoo_mode *voodoo_find_mode(enum voodoo_chip chip, uint32_t width, uint32_t height, uint32_t refresh)
 {
     const struct voodoo_mode *t = chip == VOODOO_CVG ? cvg_modes : sst1_modes;
@@ -42,6 +50,9 @@ const struct voodoo_mode *voodoo_find_mode(enum voodoo_chip chip, uint32_t width
     if (chip == VOODOO_NONE) return 0;
     for (size_t i = 0; i < n; i++)
         if (t[i].width == width && t[i].height == height && t[i].refresh == refresh) return &t[i];
+    uint32_t base = width == 640u && height == 400u ? 70u : chip == VOODOO_SST1 && width == 512u && height == 384u ? 72u : 60u;
+    for (size_t i = 0; i < n; i++)
+        if (t[i].width == width && t[i].height == height && t[i].refresh == base) return &t[i];
     return 0;
 }
 
