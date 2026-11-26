@@ -174,9 +174,11 @@ static void scenario_session(void)
         grDrawTriangle(&a, &b, &c);
         grSstIdle();
         CHECK(m.tex_writes > tex_writes && m.draws > draws);
-        uint32_t tb = (m.tmu[0][VR_TEXBASEADDR] & 0x7ffffu) << 3, same = 0;
+        /* round 5: the 8x8 LOD at Glide's start address, rows of 8 texels
+         * (the model lays every LOD out as the chip does) */
+        uint32_t same = 0;
         for (unsigned t = 0; t < 8; t++)
-            for (unsigned s = 0; s < 8; s++) same += vm_tex_load16(&m, 0, tb + (t * 256u + s) * 2u) == texels[t * 8 + s];
+            for (unsigned s = 0; s < 8; s++) same += vm_tex_load16(&m, 0, base + (t * 8u + s) * 2u) == texels[t * 8 + s];
         CHECK(same == 64);
         grColorCombine(GR_COMBINE_FUNCTION_LOCAL, GR_COMBINE_FACTOR_NONE, GR_COMBINE_LOCAL_CONSTANT,
                        GR_COMBINE_OTHER_NONE, FXFALSE);

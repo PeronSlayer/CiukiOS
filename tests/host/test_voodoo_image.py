@@ -8,7 +8,12 @@ image (scripts/win32/voodoo.py).
    Gallium modules' reviewed kernel32 list, Wine 10.0's msvcrt exports); the
    same inputs give the same bytes (a second build in another folder) and a
    rebuild in the same folder is accepted from the cache; stage() names the
-   eight image paths in C:\\WINDOWS\\SYSTEM and refuses a changed DLL.
+   eight image paths in C:\\WINDOWS\\SYSTEM and refuses a changed DLL;
+   round 5 (point 3): build_image.stage_sfc puts all eight in the System
+   File Checker baseline, so SFC reports a game's GLIDE2X.DLL as changed
+   and offers Update verification information / Restore, as Windows 98
+   does (Resource Kit ch. 27, Tables 27.3-27.4; sysrecovery_test.c drives
+   that generic flow).
 2. wiring: `make apps` builds it (apps/build_apps.py), build_image.py stages
    the DLLs from build/apps/win32/voodoo and installs the Mesa 6.2.1 notices;
    the names are the ones opengl32 and the front Glide DLLs load; the release
@@ -119,6 +124,37 @@ class Recipe(unittest.TestCase):
         finally:
             victim.write_bytes(raw)
         self.assertTrue(voodoo.manifest_ok(self.out))
+
+    def test_4_system_file_checker_baseline(self):
+        # Round 5 (point 3): the Windows 98 behaviour is kept. The staged
+        # DLLs are system payloads of /WINDOWS/SYSTEM, so the image's
+        # /System/SFC.LST lists each one with its SHA-256 and size; an
+        # installer that overwrites GLIDE2X.DLL is then reported by
+        # apps/sysrecovery/sfc.c as changed, and the user updates the
+        # verification information (SFC.DAT) or restores the original
+        # (the current file backed up first), as Windows 98's SFC offers
+        # (Resource Kit ch. 27 "Using System File Checker", Tables 27.3-27.4).
+        image = load('ciuki_voodoo_build_image', ROOT / 'scripts/build_image.py')
+        sources = dict(voodoo.stage(self.out))
+        other = Path(self.temp.name) / 'user.txt'
+        other.write_text('not a system file\n')
+        sources['/Users/Ciuki/user.txt'] = other
+        listing = Path(self.temp.name) / 'sfc'
+        count = image.stage_sfc(listing, sources)
+        self.assertEqual(count, len(voodoo.DLLS))
+        lines = (listing / 'SFC.LST').read_text().splitlines()[1:]
+        listed = {line.split()[2]: line.split()[:2] for line in lines}
+        for name, entry in self.data['dlls'].items():
+            path = '/WINDOWS/SYSTEM/' + name
+            self.assertIn(path, listed)
+            self.assertEqual(listed[path][0], entry['sha256'])
+            self.assertEqual(int(listed[path][1]), (self.out / 'pe' / name).stat().st_size)
+        self.assertNotIn('/Users/Ciuki/user.txt', listed)
+        self.assertEqual(sources['/System/SFC.LST'], listing / 'SFC.LST')
+        sfc = (ROOT / 'apps/sysrecovery/sfc.c').read_text()
+        self.assertNotIn('glide', sfc.lower())                         # no name is exempt or auto-restored
+        for call in ('int sfc_update(', 'int sfc_restore(', 'SFC_CHANGED'):
+            self.assertIn(call, sfc)
 
 
 class Wiring(unittest.TestCase):

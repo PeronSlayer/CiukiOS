@@ -272,7 +272,11 @@ static int stop_stream(struct audioroute_native *n,unsigned s)
 {
     if(!(n->prepared&(1u<<s)))return 0;
     struct snd_pcm_substream *sub=stream(n,s);
-    int e=sub->ops->trigger(sub,SNDRV_PCM_TRIGGER_SUSPEND);
+    /* fx-irqstall: SUSPEND is the ALSA power-management command. VIA's is
+     * TERMINATE without channel reset and gates nothing; intel8x0's latches
+     * ichdev->suspended, which stops the IRQ acknowledgement, so that family
+     * halts through the glue (same CR writes, no PM state). */
+    int e=n->via ? sub->ops->trigger(sub,SNDRV_PCM_TRIGGER_SUSPEND) : audioroute_intel_halt(&n->context,s);
     if(!e)e=n->via ? audioroute_via_stopped(&n->context,s) : audioroute_intel_stopped(&n->context,s);
     return e;
 }
@@ -472,7 +476,7 @@ static int halt_stream(struct audio_dma_device *d,unsigned s)
     if(!e)n->running&=~(1u<<s);
     if(!e && (n->opened&(1u<<s))) {
         struct snd_pcm_substream *sub=stream(n,s);
-        /* SUSPEND does not reset before proof. Now STOP/reset is safe. */
+        /* The halt does not reset before proof. Now STOP/reset is safe. */
         e=sub->ops->trigger(sub,SNDRV_PCM_TRIGGER_STOP);
         if(!e && s) {e=sub->ops->hw_free(sub);if(!e)e=sub->ops->close(sub);if(!e)n->opened&=~2u;}
         if(!e)n->prepared&=~(1u<<s);

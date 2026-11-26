@@ -596,6 +596,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Adapter: %s | Scheda: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Advanced Display Properties | Proprietà avanzate dello schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Advanced... | Avanzate..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "All resolutions: | Tutte le risoluzioni:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Application background | Sfondo applicazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Basic | Di base"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Bitmap (*.bmp) | Bitmap (*.bmp)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -781,6 +782,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Video memory: %s | Memoria video: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Wait for vertical sync in Direct3D programs | Attendi la sincronizzazione verticale nei programmi Direct3D"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Wait for vertical sync in Glide programs | Attendi la sincronizzazione verticale nei programmi Glide"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Wait for vertical sync in Glide, OpenGL and Direct3D programs | Attendi la sincronizzazione verticale nei programmi Glide, OpenGL e Direct3D"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Wait: | Attesa:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Waiting for settings to finish saving... | Attesa del completamento del salvataggio delle impostazioni..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Wallpaper selected. Apply to publish it on the desktop. | Sfondo selezionato. Applicare per pubblicarlo sul desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1232,8 +1234,12 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MOUSE, "Double click here to test | Fare doppio clic qui per provare"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Double-click speed: | Velocità doppio clic:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Fast | Veloce"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MOUSE, "High | Alta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MOUSE, "Low | Bassa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Mouse | Mouse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "My Pointers | Puntatori personali"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MOUSE, "None | Nessuno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MOUSE, "Pointer acceleration: | Accelerazione puntatore:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Pointer speed: | Velocità del puntatore:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Pointers... | Puntatori..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Save As... | Salva..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

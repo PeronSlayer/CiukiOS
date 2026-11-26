@@ -1160,6 +1160,22 @@ int voodoo_video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
     setbits(b, VR_FBIINIT2, VD_EN_DRAM_REFRESH);
     idle_fbi_nonop(b);
     if (cvg) set_clk_delays(b);                      /* final clock delays (video.c:604-608) */
+    /* fx-voodoo12 round 5 (MODEL finding): the delay check's render test
+     * (sst1InitCheckTmuMemConst, util.c:1117-1154) leaves chromaKey,
+     * chromaRange (range compare on), textureMode and NCC table 0 entry 4
+     * as it drew; upstream leaves them so too (video.c:604-610). Glide3x
+     * cvg's register cache, which starts from sst1InitRenderingRegisters'
+     * zeros (sst1init.c:749-855, chromaRange :784), writes chromaRange only
+     * from grGlideSetState or grChromaRange* (distate.c), so a program
+     * without the splash would key with the stale range while Glide, the
+     * glue's keyed LFB sentinel (glue.c chroma_sentinel) and the verifier
+     * assume it off. They go back to the values sst1InitRenderingRegisters
+     * gave them, as voodoo_clear_texture_memory restores its own. */
+    if (cvg) {
+        wreg(b, VR_CHROMAKEY, 0); wreg(b, VR_CHROMARANGE, 0);
+        wreg(b, VR_TEXTUREMODE, 0); wreg(b, VR_NCCTABLE0 + 4u, 0);
+        voodoo_idle(b);
+    }
     if (cvg) {                                       /* clear all memory, SGRAM fill */
         wreg(b, VR_BLTCOLOR, 0);
         wreg(b, VR_BLTDSTXY, 0);
@@ -1300,23 +1316,12 @@ int voodoo_video_close(struct voodoo_board *b)
  * sst_shutdown's final writes (sstfb.c:1265-1269): VCLK disable and
  * initEnable 0. The graphics clock goes to 30 MHz as Glide does. */
 /* sst1InitShutdown's part before the SSTV2_NOSHUTDOWN test (cvg
- * sst1init.c:879-894), shared by the session end and the shutdown. */
+ * sst1init.c:879-894). */
 static void shutdown_prefix(struct voodoo_board *b)
 {
     voodoo_idle(b);
     if (b->chip == VOODOO_CVG && (b->cmdfifo || (rreg(b, VR_FBIINIT7) & VD_EN_CMDFIFO))) voodoo_cmdfifo_disable(b);
     voodoo_idle(b);
-}
-/* fx-voodoo12 round 4: voodoo_hw.h voodoo_session_end. */
-int voodoo_session_end(struct voodoo_board *b)
-{
-    if (!b || !b->mapped) return -ENODEV_;
-    if (b->fault) { voodoo_exit(b, b->reason); return b->fault; }
-    shutdown_prefix(b);
-    voodoo_video_close(b);
-    b->lfb_locked = false;
-    if (b->fault) { voodoo_exit(b, b->reason); return b->fault; }
-    return 0;
 }
 int voodoo_board_shutdown(struct voodoo_board *b)
 {

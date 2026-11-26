@@ -334,6 +334,10 @@ struct cp_host {
      * NULL hides the page. */
     unsigned (*voodoo_board)(void *);
     uint32_t (*voodoo_registry)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+    /* fx-voodoo12 round 5 (point 4): %WINDIR%\GLIDEENV.BAT of a Voodoo
+     * Graphics board's page (voodoo_settings.h cpv_file_fn; uses host.ctx).
+     * NULL: the Voodoo Graphics page cannot read or save its Glide values. */
+    int (*voodoo_glideenv)(void *, int, char *, unsigned, unsigned *);
 };
 enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH, CP_WEB_NEW };
 /* fx-animfluid round 4: the loads of a deferred start, in the order they run. */
@@ -524,7 +528,7 @@ struct cp_app {
     struct cp_voodoo_settings voodoo;
     unsigned voodoo_device, voodoo_mode;
     int voodoo_loaded, voodoo_dirty;
-    struct du_item voodoo_gl_items[3], voodoo_mode_items[CP_VOODOO_MODES], voodoo_rate_items[5];
+    struct du_item voodoo_gl_items[3], voodoo_mode_items[CP_VOODOO_MODES], voodoo_rate_items[CP_VOODOO_SST1_RATES + 1];   /* round 5: 6 on a Voodoo Graphics */
     int display_accept, display_leaving, close_pending;
     int navigation_pending, next_page;
     uint16_t display_original_mode;

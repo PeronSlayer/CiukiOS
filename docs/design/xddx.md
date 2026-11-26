@@ -1088,6 +1088,59 @@ cannot carry `CKM_EXPORT`, and the soft-float names must stay private).
 `CIRRUS.CKM` therefore links the same server objects privately through
 `link_ports` (`module_port_object`), collected to what Cirrus reaches.
 
+## OpenChrome continuation on the unified server
+
+The source-only OpenChrome recipe uses the single `server_sources()`
+composition. Its target audit compiles the server with `server_flags()` and
+`server_includes()` and the driver with its own configuration and
+`SECTION_FLAGS`; no driver configuration reaches the server. The ordinary
+undefined-symbol allowlist and missing-platform-boundary refusal still apply.
+See [the OpenChrome contract](openchrome-ddx-port.md) for scope and evidence.
+
+Shared additions are read-only exact-slot/PCI-parent discovery over the
+existing catalogue, real BDF input in the private `xddx_pci` record, per-run
+entity primary-init state, driver-default Option records, and the CRTC cursor
+image/color/reload/finalization service. ARGB conversion follows the pinned
+`xf86Cursors.c` bit layout. Mono-only CRTCs allocate no ARGB surface: the
+Rage 128 model retains its 256 KiB arena and both cursor/acceleration caps.
+The new conditional CRTC ARGB callbacks and their registration join the
+configuration comparison's explicit three-function exception; core cursor
+records retain their offsets. Generation cleanup releases the CRTC cursor
+registration before the ordinary cursor cleanup, making driver fini plus
+server cleanup safe.
+
+`xddx_hooks.physical_wait(address, width)` optionally resolves a validated
+mapped read to a stable wait record before the existing BAR0-relative table.
+This lets a VIA port supervise its actual BAR1 status aperture without
+mislabeling BAR0 (its framebuffer). The existing bounded supervisor and fault
+exclusion apply unchanged; the original OpenChrome H2/H5 sync callbacks are
+tested against busy status on BAR1. A synthesized loop-exit value after a
+timeout never proves idle or releases a display/DRM owner.
+
+The native file-backed mapping entries fail with ENOSYS; their names and errno
+storage are private to xddx and cannot interpose hosted sanitizer/libc mmap.
+`shadowUpdatePackedWeak` returns NULL while `shadowSetup` refuses registration.
+These are explicit unavailable services, not successful drawing operations.
+No DRI/KMS/XvMC provider or OpenChrome ownership admission is implied.
+
+
+## Checked EXA 3D handoff and failure retention
+
+The pinned `exa.h` distinguishes a driver marker from full hardware idle.
+Following the [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+EXA-only handoff uses the shared MarkSync/WaitMarker path, then requires the
+port's optional `idle_2d(ScrnInfoPtr)` hook to prove bounded whole-engine idle
+while ACTIVE. No hook means refusal; supported_3d and gpu_quiesce remain
+required. Fault, timeout or postcondition failure leaves the state ACTIVE.
+This hook is private to the shared server; it does not create an owner or
+admit any port. Existing XAA handoff retains its Sync contract.
+
+Shared EXA calls refuse away/borrowed states. Failed marker publication/wait
+retains pending state, a sticky per-screen failure flag and the EXA record;
+clearing the fault does not authorize reuse or Fini. A successful Fini drains
+pending work before detaching the record. Driver teardown must perform that
+drain before freeing any storage that WaitMarker reads. MarkSync remains
+optional and WaitMarker mandatory, with the exact pinned ExaDriverRec layout.
 ## Native scanline image uploads (fx-ddxmga round 7)
 
 Native image upload also dispatches registered XAA scanline image callbacks
@@ -1154,3 +1207,36 @@ old region atomically; source pixmaps stay borrowed and unchanged. NULL
 clears clipping; zero bits install an empty region. Source/contract links,
 OOM checks and evidence requirements are in `intel-ddx-port.md`, Round 8.
 Protocol GC/Window dispatch and whole UXA remain unfinished.
+
+## DDX integration: EXA ownership and pinned offscreen areas
+
+Keep OpenChrome's checked EXA handoff, physical-aperture waits and sticky
+sync failures together with MGA's pinned offscreen allocation/image upload
+and Intel's shared GC services, each once in the shared server. Before
+saving or freeing offscreen areas during Fini, the existing usable/pending
+check must succeed after WaitSync. An unsuccessful wait retains both the
+EXA record and its areas; clearing the transport fault does not authorize
+teardown. Successful teardown saves/frees areas before detaching the record.
+
+Research: [pinned X server 1.7.7 release](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+`exa/exa.c:1037–1084` and `exa/exa_offscreen.c:55–70`, inspected from the local
+exact archive: upstream Fini is a no-op, and CPU reliance on offscreen bytes
+requires completed drawing. The save-before-free contract comes from the
+latter file. The added native Fini cleanup is Ciuki glue, preserving its
+checked completion boundary. The [X.Org lifecycle description](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+(version 1.9.3; pinned 1.7.7 decides ABI) requires generation/VT restoration.
+No runtime admission or additional hardware capability follows from resolving
+these integration conflicts. The host fixture combines failed-sync retention
+with live offscreen areas and retains all previous ownership/upload cases.
+
+MGA's legacy register-model VT fixture must still exercise restoration and
+release-proof retry, but report the retained EXA synchronization error when
+a final wait already failed. Its legacy (non-physical-transport) LeaveVT path
+restores the mode and reaches AWAY while returning EIO; it does not establish
+EXA recovery. Keep the XAA success expectation and all existing timeout,
+pixel, allocation and cleanup checks. Physical-owner recovery/admission is
+outside this integration correction. Compared with the pinned
+[MGA 2.0.1 release](https://www.x.org/releases/individual/driver/xf86-video-mga-2.0.1.tar.xz),
+`src/mga_driver.c:3715–3733` restores/locks VGA during LeaveVT;
+`src/mga_exa.c:749–761` waits for FIFO and idle. The native shared error
+retention augments these unchanged release sequences.

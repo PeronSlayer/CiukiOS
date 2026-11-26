@@ -36,6 +36,52 @@
 #include "fxglide.h"
 #include "glue_internal.h"
 
+/* fx-voodoo12 round 5 (point 4): glue.h cm_voodoo_glide_glideenv. The file
+ * 3DFXPS.DLL writes as ExpandEnvironmentStrings("%WINDIR%\\glideenv.bat");
+ * without windir, kernel32 GetWindowsDirectoryA's C:\\WINDOWS. The text is
+ * read whole (at most CG_GLIDEENV_MAX_BYTES) and applied by glideenv.h;
+ * the C runtime's environment is the one Glide's and fxMesa's getenv read
+ * (the PE builds of both profiles: msvcrt _putenv, which also sets the
+ * Win32 environment). */
+#include <stdio.h>
+#include "glideenv.h"
+#if !defined(CIUKI_MESA_PE) && !defined(CIUKI_GALLIUM_PE)
+extern int setenv(const char *, const char *, int);
+#endif
+static const char *glideenv_get(void *ctx, const char *name) { (void)ctx; return getenv(name); }
+static int glideenv_put(void *ctx, const char *name, const char *value)
+{
+    (void)ctx;
+#if defined(CIUKI_MESA_PE) || defined(CIUKI_GALLIUM_PE)
+    char text[CG_GLIDEENV_NAME_MAX + CG_GLIDEENV_VALUE_MAX];
+    snprintf(text, sizeof(text), "%s=%s", name, value);
+    return _putenv(text);
+#else
+    return setenv(name, value, 1);
+#endif
+}
+unsigned cm_voodoo_glide_glideenv(const char *path)
+{
+    static int done;
+    char where[260];
+    if (!path) {
+        if (done) return 0;
+        done = 1;
+        const char *dir = getenv("windir");
+        snprintf(where, sizeof(where), "%s\\%s", dir && *dir ? dir : "C:\\WINDOWS", CG_GLIDEENV_LEAF);
+        path = where;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char *text = malloc(CG_GLIDEENV_MAX_BYTES + 1u);
+    size_t n = text ? fread(text, 1, CG_GLIDEENV_MAX_BYTES + 1u, f) : 0u;
+    fclose(f);
+    unsigned set = text && n <= CG_GLIDEENV_MAX_BYTES ?
+        cg_glideenv_apply(text, (unsigned)n, glideenv_get, glideenv_put, 0) : 0u;
+    free(text);
+    return set;
+}
+
 FxBool pciOpen(void) { return FXTRUE; }
 
 void initEnumHardware(InitHWEnumCallback *cb) { (void)cb; }

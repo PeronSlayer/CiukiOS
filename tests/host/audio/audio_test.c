@@ -2127,7 +2127,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     setvbuf(stdout,NULL,_IOLBF,0);
     CHECK(argc==3);ram=aligned_alloc(16384,HOST_PAGES*PAGE_SIZE);CHECK(ram);memset(ram,0,HOST_PAGES*PAGE_SIZE);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
-    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
+    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
     if(getenv("CIUKI_AC97_ONLY")) { test_ac97_qualification(); printf("AC97 qualification: %u checks PASS\n",checks); free(ram);return 0; }
     if(getenv("CIUKI_AUDIO_COST")) { test_service_budget();test_cost_breakdown();test_cubic_cost();free(ram);return 0; }
     CHECK(!fake_open(&disk[0],argv[1])&&!fake_open(&disk[1],argv[2]));
@@ -2156,7 +2156,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_refill_demand();
     test_producer_lead();
     test_ac97_qualification();
-    test_audioroute_backend();test_audioroute_ich_backend();
+    test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();
     emu10k1_model_test();
     test_multiple_audio_devices();
     crystal_model_test();

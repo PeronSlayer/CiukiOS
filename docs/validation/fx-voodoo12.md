@@ -437,3 +437,86 @@ final runs were 10:01-10:15 CET.
 | 15 | `tests.host.win32.d3d9.test_recipe`, `test_integration` | 1 | 1 failure recorded in round 3 (`wine_d3d` string absent from `build_image.py` at HEAD) |
 
 Not run: the whole `scripts/test/host_kernel_tests.sh`; QEMU; an image build; any board.
+
+## Round 5 (2026-11-26)
+
+Directive section "Round 5". Design record: `docs/design/f7-family-3dfx-voodoo.md` "fx-voodoo12 round 5". Host evidence
+only; no QEMU, image or board.
+
+### Board lifecycle and standby (item 1)
+
+- `voodoo_test.c` `lifecycle` (replaces `kept`), both chips: the first QUERY detects and shuts the board down
+  (bring-ups 1, shutdowns 1); three sessions each bring the board up again (Voodoo2: the NAND/NOR measurement runs again;
+  Voodoo Graphics: initvg's VCLK disable), clear texture memory, and shut it down at CLOSE (command FIFO off, video reset
+  and blanked, DRAM refresh off, initEnable 0); a terminal power-down during a session gives the monitor back first,
+  ends the session LOST and shuts the board down; nothing opens afterwards. `relay`, `fault` and `query` follow the same
+  rule (crash close, refused mode, detection).
+- `voodoo_binding_test.c`: boot line `bringup=per-program shutdown=per-program`; the detection and every process exit
+  leave initEnable 0; no standby hook; the terminal hook ends a session whose process is still there, then the process
+  exit closes it.
+- `test_voodoo.py` checks that `power_devices_suspend` names no Voodoo function, the terminal sequences call
+  `voodoo_power_down()`, and close/exit run `shut_down` after the monitor goes back.
+- Standby evidence: both kits' `FXMEMMAP.VXD` control procedures handle only Sys_Dynamic_Device_Init/Exit and
+  W32_DeviceIoControl (disassembly of LE object 1 at 0x16c); no power handling elsewhere in the kits or in Glide.
+
+### System File Checker (item 3)
+
+`test_voodoo_image.py` `test_4_system_file_checker_baseline`: the eight built DLLs staged through `build_image.py`
+`stage_sfc` give eight `SFC.LST` lines with their SHA-256 and size; a non-system file is not listed; `sfc.c` exempts no
+Glide name. `sysrecovery_test.c` (unchanged) covers the changed-file report, Update verification information and Restore.
+
+### Voodoo Graphics settings through GLIDEENV.BAT (item 4)
+
+- `voodoo_settings_test.c`: no file gives Glide's defaults; the page's write is exactly 3DFXPS.DLL's lines
+  (`SET SST_RGAMMA=2.0` ... `SET SST_SCREENREFRESH=72`, `SET FX_GLIDE_SWAPINTERVAL=0`, CRLF); read back as Glide sst1
+  reads it (unknown rate 60 Hz, `SST_GAMMA` for every channel, lower-case `set`); applied to an environment through
+  `glideenv.h` (a name the program has keeps its value); defaults write only the swap interval; tenths rounding;
+  MESA_GLX_FX alone in the registry; refused registry or file write.
+- `voodoo_glideenv_test.c`, linked with the Glide3x and Glide2x sst1 client builds (`test_voodoo_page.py`
+  `test_glideenv_loader`): `cm_voodoo_glide_glideenv` sets the SST_/FX_ names with the last value and ignores REM, `@echo`,
+  labels, `SETX`, other names, empty values and inherited names; a file over 4096 bytes or no file sets nothing; the
+  default `%windir%\GLIDEENV.BAT` is read once per process.
+- `desktop/voodoo_page_test.c` (production Control Panel): on a Voodoo Graphics board the tab has no resolution combo
+  and no Direct3D vsync, the rate combo has six entries and shows the file's 75 Hz, gamma 1.70; editing 85 Hz, gamma 2.0
+  (a 2.03 slider value rounded to tenths) and vsync off then Apply writes the exact file and MESA_GLX_FX; three frames
+  rendered (`control-display-voodoo1` checked by eye: one "All resolutions" rate, the gamma slider, one vsync line).
+- `scripts/win32/voodoo.py` builds the eight DLLs with the new code; every import (`_putenv`, `fopen`...) exists in
+  CiukiOS's Win32 layer (`test_voodoo_image.py` `test_1`).
+
+### DirectDraw GUIDs (item 2)
+
+`test_voodoo_d3d.py` (5 tests, also with `--ubsan`): `test_4_wine_guid` (36 checks: NULL, `DDCREATE_*` and the primary
+GUID to the primary; the present kit GUID to the board; the other kit GUID, unknown GUIDs, another board identity, an
+unreadable identifier refused) and `test_5_wine_initialize` (273 checks of `IDirectDraw7::Initialize` on the patch's
+real functions against a stub wined3d counting devices and stateblocks: refusals leave the object uninitialised,
+same-adapter GUIDs mark it initialised, the board GUID moves a class-factory object to the board without leaks, a used
+object refuses the move, `DirectDrawCreate` objects answer `DDERR_ALREADYINITIALIZED`). Patch `f12f8fc9...` applies with
+`--fuzz=0`; two Wine 9 builds identical; `config/wine9-d3d.json` re-recorded (ddraw `8ea0371b...`).
+
+### Chip model (item 6)
+
+`voodoo_model_test.c` (both chips; `test_voodoo_glide.py` `test_7_model`), the Glide `pipeline` scenario and fxMesa's
+fog/mipmap checks pass with exact values; Glide's splash leaves 0 unmodelled pixels on both chips; ten model mutations
+are each detected. The kernel's restore of the clock-delay check's chroma registers is checked in `lifecycle` (a copy
+of `voodoo_hw.c` without it fails the check three times).
+
+### Results
+
+| # | Command (`LOCK` = `flock build/host/voodoo12.lock nice -n 19`) | Exit | Result |
+| --- | --- | --- | --- |
+| 1 | `LOCK python3 -B tests/host/test_voodoo.py` | 0 | 6 tests OK (scenarios incl. `lifecycle`) |
+| 2 | `LOCK python3 -B tests/host/test_voodoo_glide.py` | 0 | 9 tests OK (incl. `pipeline`, `test_7_model`) |
+| 3 | `LOCK python3 -B tests/host/test_voodoo_mesa.py` | 0 | 8 tests OK (incl. fog/mipmap, PE modules under Wine) |
+| 4 | `LOCK python3 -B tests/host/test_voodoo_page.py` | 0 | 3 tests OK (settings, glideenv loader ×2 builds, tab) |
+| 5 | `LOCK python3 -B tests/host/test_voodoo_image.py` | 0 | 7 tests OK (incl. SFC baseline) |
+| 6 | `LOCK python3 -B tests/host/test_voodoo_d3d.py` (and `--ubsan`) | 0 | 5 tests OK |
+| 7 | `LOCK python3 -B -m unittest tests.host.win32.ddraw.test_ddraw`; `LOCK python3 -B tests/host/test_mesa_wgl.py` | 0; 0 | 34 tests OK; Savage WGL PASS |
+| 8 | `power_runtime_test.c`, `power_sleep_test.c` (host_kernel_tests.sh flags); `LOCK python3 -B tests/host/test_shutdown_layout.py` | 0, 0; 0 | PASS; OK |
+| 9 | `scripts/hwledger.py check`; `generate --check`; `LOCK python3 -B tests/host/test_hwledger.py` | 0; 0; 0 | 103 families; current; 14 OK |
+| 10 | kernel CFLAGS of `scripts/build_kernel.py` on `voodoo_{hw,owner,verify}.c`, `driver.c`, `core/power_quiesce.c` | 0 ×5 | freestanding i686, `-Werror -Wframe-larger-than=4096` |
+| 11 | `ciuki-cc -O2 -Wall -Wextra -Werror ...` on `apps/control/{app,main,display}.c` | 0 ×3 | `app.c` includes the page and settings |
+| 12 | `scripts/l10n.py check --domain control`; `apps/control/setting_search.py --check` | 0; 0 | 2215 strings; index current |
+| 13 | `scripts/native_layout_inventory.py --check-classes` | 1 | no unclassified or stale hit of this lane; one unclassified line of the merged fx-irqstall lane (`src/kernel/drivers/audioroute/native.c:275`) |
+| 14 | `tests.host.win32.d3d9.test_recipe`, `test_integration` | 1 | the single failure recorded since round 3 (`wine_d3d` string absent from `build_image.py`) |
+
+Not run: the whole `scripts/test/host_kernel_tests.sh`; QEMU; an image build; any board.

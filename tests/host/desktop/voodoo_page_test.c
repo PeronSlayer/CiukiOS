@@ -4,6 +4,9 @@
  * it), its controls, Apply writing the values Glide and opengl32 read into
  * HKLM\Software\3Dfx Interactive\Voodoo2\Glide and \D3D through the W32R
  * exchange, an administrator refusal, and no tab without a board.
+ * fx-voodoo12 round 5 (point 4): on a Voodoo Graphics board the tab is
+ * 3DFXPS.DLL's counterpart: one refresh rate, gamma in tenths, one vertical
+ * sync setting, saved in C:\WINDOWS\GLIDEENV.BAT (here in memory).
  * SPDX-License-Identifier: MIT */
 #include "control.h"
 #include "acc_test.h"
@@ -30,6 +33,16 @@ static const char *status(void)
 static void render(const char *folder, const char *name)
 { du_render(&ui); du_tick(&ui, ui.now + 1000000000ull); du_render(&ui); if (folder) at_save(folder, name, &ui); }
 #define GLIDE "Software\\3Dfx Interactive\\Voodoo2\\Glide"
+static char file_text[512];
+static unsigned file_bytes, file_writes;
+static int file_io(void *ctx, int write, char *text, unsigned cap, unsigned *bytes)
+{
+    (void)ctx;
+    if (write) { assert(*bytes < sizeof(file_text)); memcpy(file_text, text, *bytes); file_bytes = *bytes; file_writes++; return 0; }
+    *bytes = file_bytes < cap ? file_bytes : cap;
+    memcpy(text, file_text, *bytes);
+    return 0;
+}
 #define D3D "Software\\3Dfx Interactive\\Voodoo2\\D3D"
 
 int main(int argc, char **argv)
@@ -38,6 +51,7 @@ int main(int argc, char **argv)
     vr_reset();
     put_text(GLIDE, "SSTV2_REFRESH_800x600", "75");                    /* an earlier setting is shown */
     app.host = (struct cp_host){.load = settings_load, .display = display, .voodoo_board = board, .voodoo_registry = exchange,
+                                .voodoo_glideenv = file_io,
                                 .screen_w = 1024, .screen_h = 768, .version = "host", .build = "host", .machine = "i686"};
     du_init(&ui, pixels, CP_WIDTH, CP_HEIGHT); ui.focused_window = 1;
     assert(!cp_attach(&app, &ui, CP_DISPLAY));
@@ -83,6 +97,27 @@ int main(int argc, char **argv)
     board_device = 0x0001;
     du_post(&ui, DU_EV_SELECT, CP_DISPLAY_TABS_ID, 0);
     assert(!strcmp(app.display_tabs[4].text[0], "3Dfx Voodoo Graphics") && tabs()->count == 5);
+    /* round 5 point 4: its tab reads GLIDEENV.BAT, one rate for every
+     * resolution (60/72/75/85/120 Hz), Glide sst1's gamma 1.7, one vsync */
+    static const char earlier[] = "SET SST_SCREENREFRESH=75\r\nSET FX_GLIDE_SWAPINTERVAL=1\r\n";
+    memcpy(file_text, earlier, sizeof(earlier) - 1); file_bytes = sizeof(earlier) - 1;
+    du_post(&ui, DU_EV_SELECT, CP_DISPLAY_TABS_ID, 4);
+    assert(app.display_tab == CP_VOODOO && !app.voodoo_dirty);
+    assert(!du_get(&ui, CP_VOODOO_MODE) && !du_get(&ui, CP_VOODOO_D3D_VSYNC));
+    assert(du_get(&ui, CP_VOODOO_RATE)->count == 6 && du_get(&ui, CP_VOODOO_RATE)->value == 3);
+    assert(du_get(&ui, CP_VOODOO_GLIDE_VSYNC)->value == 1 && !strcmp(du_get(&ui, CP_VOODOO_GAMMA_TEXT)->text, "1.70"));
+    assert(du_get(&ui, CP_VOODOO_GL)->value == CP_VOODOO_GL_WINDOW);     /* opengl32's value, saved above */
+    render(renders, "control-display-voodoo1");
+    du_post(&ui, DU_EV_SELECT, CP_VOODOO_RATE, 4);                         /* 85 Hz */
+    du_post(&ui, DU_EV_CHANGE, CP_VOODOO_GAMMA, 203);                      /* tenths: 2.0 */
+    du_post(&ui, DU_EV_CHANGE, CP_VOODOO_GLIDE_VSYNC, 0);
+    assert(app.voodoo_dirty && !strcmp(du_get(&ui, CP_VOODOO_GAMMA_TEXT)->text, "2.00") && file_writes == 0);
+    du_post(&ui, DU_EV_ACTIVATE, CP_APPLY, 0);
+    static const char want[] = "SET SST_RGAMMA=2.0\r\nSET SST_GGAMMA=2.0\r\nSET SST_BGAMMA=2.0\r\n"
+                               "SET SST_SCREENREFRESH=85\r\nSET FX_GLIDE_SWAPINTERVAL=0\r\n";
+    assert(!app.voodoo_dirty && file_writes == 1 && file_bytes == sizeof(want) - 1 && !memcmp(file_text, want, file_bytes));
+    assert(!strcmp(vr_text(GLIDE, "MESA_GLX_FX"), "window") && !strcmp(vr_text(GLIDE, "SSTV2_REFRESH_640x480"), "85"));
+    printf("voodoo page: Voodoo Graphics GLIDEENV.BAT %u bytes status=\"%s\"\n", file_bytes, status());
     /* no board: four tabs, the fifth cannot be selected */
     board_device = 0;
     du_post(&ui, DU_EV_SELECT, CP_DISPLAY_TABS_ID, 0);

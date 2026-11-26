@@ -600,7 +600,115 @@
      caps.ddsCaps.dwCaps = winecaps.ddraw_caps.dds_caps;
      caps.dwSVBCaps = winecaps.ddraw_caps.svb_caps;
      caps.dwSVBCKeyCaps = winecaps.ddraw_caps.svb_color_key_caps;
-@@ -3441,6 +3656,15 @@
+@@ -2021,19 +2236,103 @@
+  *  DDERR_ALREADYINITIALIZED on repeated calls
+  *
+  *****************************************************************************/
++/* CiukiOS (fx-voodoo12 round 5): nothing of this object lives on its wined3d
++ * device or changed its output yet: no cooperative level (surfaces, palettes,
++ * the swapchain and Direct3D devices all need one), no display mode set, no
++ * vertex declaration (every vertex buffer makes one, ddraw_find_decl), no
++ * window taken. Upstream Wine lets an object created by the class factory be
++ * used before Initialize; the DirectX SDK says every such call returns
++ * DDERR_NOTINITIALIZED on Windows, so on Windows this always holds there. */
++static BOOL ddraw_ciuki_pristine(const struct ddraw *ddraw)
++{
++    return !ddraw->cooperative_level && !(ddraw->flags & (DDRAW_RESTORE_MODE | DDRAW_D3D_INITIALIZED))
++            && !ddraw->wined3d_swapchain && !ddraw->primary && !ddraw->gdi_surface && list_empty(&ddraw->surface_list)
++            && !ddraw->d3ddevice && !ddraw->numConvertedDecls && !ddraw->focuswindow && !ddraw->devicewindow;
++}
++
++/* CiukiOS (fx-voodoo12 round 5): move a pristine object to ADAPTER of its own
++ * wined3d object, as ddraw_init would have made it there: the device (same
++ * type, no focus window, no flags) and the primary stateblock are created on
++ * ADAPTER first, then the old ones are released, so a failure leaves the
++ * object as it was. The wined3d object (its creation flags and adapters), the
++ * COM interfaces, references and the global list entry stay. */
++static HRESULT ddraw_ciuki_rebind(struct ddraw *ddraw, struct wined3d_adapter *adapter)
++{
++    static const enum wined3d_feature_level feature_levels[] =
++    {
++        WINED3D_FEATURE_LEVEL_7,
++        WINED3D_FEATURE_LEVEL_6,
++        WINED3D_FEATURE_LEVEL_5,
++    };
++    struct wined3d_device_creation_parameters params;
++    struct wined3d_stateblock *state;
++    struct wined3d_device *device;
++    struct wined3d_output *output;
++    struct wined3d_caps caps;
++    HRESULT hr;
++
++    if (!ddraw_ciuki_pristine(ddraw))
++    {
++        WARN("The object was used before Initialize; it stays on its adapter.\n");
++        return DDERR_GENERIC;
++    }
++    wined3d_device_get_creation_parameters(ddraw->wined3d_device, &params);
++    if (!(output = wined3d_adapter_get_output(adapter, 0))
++            || FAILED(wined3d_get_device_caps(adapter, params.device_type, &caps)))
++        return DDERR_NODIRECTDRAWHW;
++    if (FAILED(hr = wined3d_device_create(ddraw->wined3d, adapter, params.device_type,
++            NULL, 0, DDRAW_STRIDE_ALIGNMENT, feature_levels, ARRAY_SIZE(feature_levels),
++            &ddraw->device_parent, &device)))
++        return hr;
++    if (FAILED(hr = wined3d_stateblock_create(device, NULL, WINED3D_SBT_PRIMARY, &state)))
++    {
++        wined3d_device_decref(device);
++        return hr;
++    }
++
++    wined3d_stateblock_decref(ddraw->state);
++    wined3d_device_decref(ddraw->wined3d_device);
++    ddraw->wined3d_adapter = adapter;
++    ddraw->wined3d_output = output;
++    ddraw->wined3d_device = device;
++    ddraw->immediate_context = wined3d_device_get_immediate_context(device);
++    ddraw->state = state;
++    ddraw->stateblock_state = wined3d_stateblock_get_state(state);
++    if (caps.ddraw_caps.caps & WINEDDCAPS_3D)
++        ddraw->flags &= ~DDRAW_NO3D;
++    else
++        ddraw->flags |= DDRAW_NO3D;
++    return DD_OK;
++}
++
+ static HRESULT WINAPI ddraw7_Initialize(IDirectDraw7 *iface, GUID *guid)
+ {
+     struct ddraw *ddraw = impl_from_IDirectDraw7(iface);
++    struct wined3d_adapter *adapter;
++    HRESULT hr;
+
+     TRACE("iface %p, guid %s.\n", iface, debugstr_guid(guid));
+
+     if (ddraw->flags & DDRAW_INITIALIZED)
+         return DDERR_ALREADYINITIALIZED;
+
+-    /* FIXME: To properly take the GUID into account we should call
+-     * ddraw_init() here instead of in DDRAW_Create(). */
+-    if (guid)
+-        FIXME("Ignoring guid %s.\n", debugstr_guid(guid));
++    /* CiukiOS (fx-voodoo12 round 5): the driver GUID as DirectDrawCreate takes
++     * it (DirectX SDK, "Creating DirectDraw Objects by Using CoCreateInstance":
++     * Initialize "takes the driver GUID parameter that the DirectDrawCreate
++     * function typically uses"; DirectDrawCreate/Ex call this with their own
++     * GUID, so their objects already are on its adapter). A GUID that names no
++     * driver leaves the object uninitialised; the present 3D add-in board's GUID
++     * moves an object the class factory made on the primary display. */
++    wined3d_mutex_lock();
++    if (SUCCEEDED(hr = ddraw_ciuki_driver_adapter(ddraw->wined3d, guid, &adapter))
++            && adapter != ddraw->wined3d_adapter)
++        hr = ddraw_ciuki_rebind(ddraw, adapter);
++    wined3d_mutex_unlock();
++    if (FAILED(hr))
++    {
++        WARN("Driver %s refused, hr %#lx.\n", debugstr_guid(guid), hr);
++        return hr;
++    }
+
+     ddraw->flags |= DDRAW_INITIALIZED;
+     return DD_OK;
+@@ -3441,6 +3740,15 @@
  {
      struct ddraw_clipper *object;
      HRESULT hr;
@@ -616,7 +724,7 @@
 
      TRACE("flags %#lx, clipper %p, outer_unknown %p.\n",
              flags, clipper, outer_unknown);
-@@ -3868,7 +4092,10 @@
+@@ -3868,7 +4176,10 @@
       * never have POW2 unset in d3d7 on windows. */
      if (ddraw->d3dversion != 1)
      {
@@ -628,29 +736,30 @@
 
          TRACE("Enumerating WineD3D D3DDevice interface.\n");
          hal_desc = device_desc1;
-@@ -5050,7 +5277,8 @@
+@@ -5050,7 +5361,8 @@
      device_parent_texture_sub_resource_created,
  };
 
 -HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type)
 +HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type,
-+        unsigned int adapter_idx)
++        const GUID *driver_guid)
  {
      struct wined3d_caps caps;
      HRESULT hr;
-@@ -5086,11 +5314,12 @@
+@@ -5086,11 +5398,13 @@
          }
      }
 
 -    if (!(ddraw->wined3d_adapter = wined3d_get_adapter(ddraw->wined3d, WINED3DADAPTER_DEFAULT)))
-+    if (!(ddraw->wined3d_adapter = wined3d_get_adapter(ddraw->wined3d, adapter_idx)))
++    /* CiukiOS (fx-voodoo12 rounds 3-5): the adapter of the driver GUID the
++     * program passed, or DDERR_INVALIDDIRECTDRAWGUID (main.c). */
++    if (FAILED(hr = ddraw_ciuki_driver_adapter(ddraw->wined3d, driver_guid, &ddraw->wined3d_adapter)))
      {
 -        WARN("Failed to get the default wined3d adapter.\n");
-+        WARN("Failed to get wined3d adapter %u.\n", adapter_idx);
++        WARN("No wined3d adapter for driver %s, hr %#lx.\n", debugstr_guid(driver_guid), hr);
          wined3d_decref(ddraw->wined3d);
 -        return E_FAIL;
-+        /* CiukiOS (fx-voodoo12 round 3): no 3D add-in board for its GUID. */
-+        return adapter_idx ? DDERR_INVALIDDIRECTDRAWGUID : E_FAIL;
++        return hr;
      }
 
      if (!(ddraw->wined3d_output = wined3d_adapter_get_output(ddraw->wined3d_adapter, 0)))
@@ -697,16 +806,19 @@
 
      /* DirectDraw things, which are not handled by WineD3D */
      DWORD                   cooperative_level;
-@@ -141,7 +168,17 @@
+@@ -141,7 +168,20 @@
 
  #define DDRAW_WINDOW_CLASS_NAME "DirectDrawDeviceWnd"
 
 -HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type);
-+/* CiukiOS (fx-voodoo12 round 3): ADAPTER_IDX is the wined3d adapter of the
-+ * driver GUID: 0 the primary display, DDRAW_CIUKI_BOARD_ADAPTER the 3D
-+ * add-in board (CIUKI_VOODOO_DEVICE_GUID, main.c). */
++/* CiukiOS (fx-voodoo12 rounds 3-5): DRIVER_GUID is the DirectDraw driver GUID
++ * the program passed; ddraw_ciuki_driver_adapter (main.c) gives its wined3d
++ * adapter: the primary display's, or DDRAW_CIUKI_BOARD_ADAPTER, the 3D add-in
++ * board's (CIUKI_VOODOO_DEVICE_GUID). */
 +HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type,
-+        unsigned int adapter_idx);
++        const GUID *driver_guid);
++HRESULT ddraw_ciuki_driver_adapter(struct wined3d *wined3d, const GUID *driver_guid,
++        struct wined3d_adapter **adapter);
 +#define DDRAW_CIUKI_BOARD_ADAPTER 1u
 +/* The DirectDraw driver GUIDs of the 3dfx kit INFs (hardware\DirectDrawDrivers:
 + * Voodoo Graphics kit 3.01.00, Voodoo2 kit 3.02.02), indexed by PCI device - 1,
@@ -716,7 +828,7 @@
  void ddraw_d3dcaps1_from_7(D3DDEVICEDESC *caps1, D3DDEVICEDESC7 *caps7);
  HRESULT ddraw_get_d3dcaps(const struct ddraw *ddraw, D3DDEVICEDESC7 *caps);
  void ddraw_update_lost_surfaces(struct ddraw *ddraw);
-@@ -323,6 +360,7 @@
+@@ -323,6 +363,7 @@
      LONG ref;
      UINT version;
      BOOL hardware_device;
@@ -724,7 +836,7 @@
      BOOL have_draw_textures;
 
      IUnknown *outer_unknown;
-@@ -368,6 +406,12 @@
+@@ -368,6 +409,12 @@
 
  HRESULT d3d_device_create(struct ddraw *ddraw, const GUID *guid, struct ddraw_surface *target, IUnknown *rt_iface,
          UINT version, struct d3d_device **device, IUnknown *outer_unknown);
@@ -737,7 +849,7 @@
  enum wined3d_depth_buffer_type d3d_device_update_depth_stencil(struct d3d_device *device);
 
  /* The IID */
-@@ -593,6 +637,7 @@
+@@ -593,6 +640,7 @@
      DWORD                size;
      BOOL                 dynamic;
      bool discarded;
@@ -745,7 +857,7 @@
  };
 
  HRESULT d3d_vertex_buffer_create(struct d3d_vertex_buffer **buffer, struct ddraw *ddraw,
-@@ -698,7 +743,8 @@
+@@ -698,7 +746,8 @@
 
  static inline struct wined3d_texture *ddraw_surface_get_any_texture(struct ddraw_surface *surface, unsigned int flags)
  {
@@ -808,7 +920,7 @@
  /* Handle table functions */
  BOOL ddraw_handle_table_init(struct ddraw_handle_table *t, UINT initial_size)
  {
-@@ -279,8 +314,16 @@
+@@ -279,6 +314,53 @@
   *  E_OUTOFMEMORY if some allocation failed
   *
   ***********************************************************************/
@@ -819,33 +931,60 @@
 +    return (ULONG_PTR)guid > (ULONG_PTR)DDCREATE_EMULATIONONLY && (IsEqualGUID(guid, &CIUKI_VOODOO_DEVICE_GUID[0]) || IsEqualGUID(guid, &CIUKI_VOODOO_DEVICE_GUID[1]));
 +}
 +
++/* CiukiOS (fx-voodoo12 round 5): the wined3d adapter of the DirectDraw driver
++ * GUID a program passes to DirectDrawCreate/DirectDrawCreateEx, as Windows
++ * DirectDraw takes it (DirectX 7 SDK, DirectDrawCreate: lpGUID "can be NULL to
++ * indicate the active display driver", or DDCREATE_EMULATIONONLY /
++ * DDCREATE_HARDWAREONLY; DDERR_INVALIDDIRECTDRAWGUID "The globally unique
++ * identifier (GUID) passed to the DirectDrawCreate function is not a valid
++ * DirectDraw driver identifier"; DirectDrawCreateEx the same):
++ *   - NULL and the two DDCREATE_ values: the primary display (upstream);
++ *   - the GUID DirectDrawEnumerateEx lists for the primary display
++ *     (ddraw_enumerate_secondary_devices: its adapter identifier's
++ *     device_identifier, wined3d IID_D3DDEVICE_D3DUID): the primary display;
++ *   - the present board's 3dfx kit GUID (its adapter's PCI identity 121a:0001
++ *     or 121a:0002, wined3d/adapter_gl.c): the 3D add-in board;
++ *   - any other GUID, the other chip's kit GUID (a driver that is not
++ *     installed) included: DDERR_INVALIDDIRECTDRAWGUID, as the authored
++ *     DirectDraw answers (sdk/win32/ddraw/device.c). Upstream ignored it. */
++HRESULT ddraw_ciuki_driver_adapter(struct wined3d *wined3d, const GUID *driver_guid,
++        struct wined3d_adapter **adapter)
++{
++    struct wined3d_adapter_identifier adapter_id;
++    BOOL board = ddraw_ciuki_board_guid(driver_guid), known;
++
++    if (!(*adapter = wined3d_get_adapter(wined3d, board ? DDRAW_CIUKI_BOARD_ADAPTER : WINED3DADAPTER_DEFAULT)))
++        return board ? DDERR_INVALIDDIRECTDRAWGUID : E_FAIL;
++    if ((ULONG_PTR)driver_guid <= (ULONG_PTR)DDCREATE_EMULATIONONLY)
++        return DD_OK;
++    memset(&adapter_id, 0, sizeof(adapter_id));
++    if (FAILED(wined3d_adapter_get_identifier(*adapter, 0, &adapter_id)))
++        known = FALSE;
++    else if (board)
++        known = adapter_id.vendor_id == 0x121a && (adapter_id.device_id == 1 || adapter_id.device_id == 2)
++                && IsEqualGUID(driver_guid, &CIUKI_VOODOO_DEVICE_GUID[adapter_id.device_id - 1]);
++    else
++        known = IsEqualGUID(driver_guid, &adapter_id.device_identifier);
++    if (known)
++        return DD_OK;
++    *adapter = NULL;
++    return DDERR_INVALIDDIRECTDRAWGUID;
++}
++
  static HRESULT DDRAW_Create(const GUID *guid, void **out, IUnknown *outer_unknown, REFIID iid)
  {
-+    unsigned int adapter_idx = 0;
      enum wined3d_device_type device_type;
-     struct ddraw *ddraw;
-     DWORD flags = 0;
-@@ -303,6 +346,10 @@
-     {
-         device_type = WINED3D_DEVICE_TYPE_HAL;
-     }
-+    /* CiukiOS (fx-voodoo12 round 3): the 3D add-in board's GUID names its
-+     * adapter; any other driver GUID the primary display, as upstream. */
-+    if (ddraw_ciuki_board_guid(guid))
-+        adapter_idx = DDRAW_CIUKI_BOARD_ADAPTER;
-
-     /* DDraw doesn't support aggregation, according to msdn */
-     if (outer_unknown != NULL)
-@@ -317,7 +364,7 @@
+@@ -317,7 +399,8 @@
          return E_OUTOFMEMORY;
      }
 
 -    if (FAILED(hr = ddraw_init(ddraw, flags, device_type)))
-+    if (FAILED(hr = ddraw_init(ddraw, flags, device_type, adapter_idx)))
++    /* CiukiOS (fx-voodoo12 round 5): the GUID decides the adapter (ddraw_init). */
++    if (FAILED(hr = ddraw_init(ddraw, flags, device_type, guid)))
      {
          WARN("Failed to initialize ddraw object, hr %#lx.\n", hr);
          free(ddraw);
-@@ -334,6 +381,85 @@
+@@ -334,6 +417,85 @@
      return hr;
  }
 
@@ -931,7 +1070,7 @@
  /***********************************************************************
   * DirectDrawCreate (DDRAW.@)
   *
-@@ -346,6 +472,16 @@
+@@ -346,6 +508,16 @@
  HRESULT WINAPI DECLSPEC_HOTPATCH DirectDrawCreate(GUID *driver_guid, IDirectDraw **ddraw, IUnknown *outer)
  {
      HRESULT hr;
@@ -948,7 +1087,7 @@
 
      TRACE("driver_guid %s, ddraw %p, outer %p.\n",
              debugstr_guid(driver_guid), ddraw, outer);
-@@ -376,6 +512,14 @@
+@@ -376,6 +548,14 @@
          void **ddraw, REFIID interface_iid, IUnknown *outer)
  {
      HRESULT hr;
@@ -963,7 +1102,7 @@
 
      TRACE("driver_guid %s, ddraw %p, interface_iid %s, outer %p.\n",
              debugstr_guid(driver_guid), ddraw, debugstr_guid(interface_iid), outer);
-@@ -421,6 +565,14 @@
+@@ -421,6 +601,14 @@
  HRESULT WINAPI DirectDrawEnumerateA(LPDDENUMCALLBACKA callback, void *context)
  {
      struct callback_info info;
@@ -978,7 +1117,7 @@
 
      TRACE("callback %p, context %p.\n", callback, context);
 
-@@ -441,6 +593,14 @@
+@@ -441,6 +629,14 @@
  HRESULT WINAPI DirectDrawEnumerateExA(LPDDENUMCALLBACKEXA callback, void *context, DWORD flags)
  {
      struct wined3d *wined3d;
@@ -993,7 +1132,7 @@
 
      TRACE("callback %p, context %p, flags %#lx.\n", callback, context, flags);
 
-@@ -474,6 +634,11 @@
+@@ -474,6 +670,11 @@
          TRACE("Default interface: DirectDraw HAL\n");
          cont_enum = callback(NULL, driver_desc, driver_name, context, 0);
 

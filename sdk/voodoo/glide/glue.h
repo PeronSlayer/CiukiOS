@@ -85,6 +85,14 @@ int cm_voodoo_glide_relay_state(void);
  * one static buffer until the next call, as upstream's regKeyBuf. The
  * voodoo2.ini [CFG] fallback that follows upstream is not read. */
 const char *cm_voodoo_glide_getenv(const char *name);
+/* fx-voodoo12 round 5 (point 4), Voodoo Graphics builds only (init_sst1.c):
+ * the SET lines of %WINDIR%\GLIDEENV.BAT, the file of the board's Display
+ * Properties page (3dfx's 3DFXPS.DLL format, glideenv.h), into this
+ * process's environment for the names it does not have, so Glide sst1 and
+ * fxMesa read them as Windows 9x programs read them from AUTOEXEC.BAT.
+ * Once per process (path NULL: windir, else C:\WINDOWS); a path (host
+ * tests) reads that file every time. Returns the names set. */
+unsigned cm_voodoo_glide_glideenv(const char *path);
 /* Rows of a colour buffer as RGB565 (buffer 0 front, 1 back), after
  * everything Glide produced: the windowed-3D copy of xm_glide.c FXgetImage
  * (grLfbReadRegion of the front buffer). out holds width*height pixels. */

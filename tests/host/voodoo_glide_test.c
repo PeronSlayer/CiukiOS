@@ -403,12 +403,13 @@ static void scenario_fullscreen(void)
         CHECK(m.tex_writes > tex_writes);
         CHECK(owner.verifier.stats.texture_words > tex_words || m.tex_writes >= tex_writes + 32);
         CHECK(m.draws > draws);
-        /* the texels are in TMU 0 memory (the model lays an LOD out at
-         * texBaseAddr + (t * 256 + s) * 2, voodoo_model.h vm_tex_store) */
-        uint32_t tb = (m.tmu[0][VR_TEXBASEADDR] & 0x7ffffu) << 3, same = 0;
+        /* the texels are in TMU 0 memory at the address the program gave
+         * (round 5: the model lays every LOD out as the chip does, so the
+         * 8x8 LOD starts at Glide's start address, rows of 8 texels) */
+        uint32_t same = 0;
         for (unsigned t = 0; t < 8; t++)
             for (unsigned s = 0; s < 8; s++)
-                same += vm_tex_load16(&m, 0, tb + (t * 256u + s) * 2u) == texels[t * 8 + s];
+                same += vm_tex_load16(&m, 0, base + (t * 8u + s) * 2u) == texels[t * 8 + s];
         CHECK(same == 64);
         grVertexLayout(GR_PARAM_Q, 0, GR_PARAM_DISABLE);
         grVertexLayout(GR_PARAM_ST0, 0, GR_PARAM_DISABLE);
@@ -716,6 +717,16 @@ static void scenario_locks(void)
     uint64_t keyed = cm_voodoo_glide_stats.lfb_keyed_locks;
     grChromakeyMode(GR_CHROMAKEY_ENABLE);
     grChromakeyValue(0x00ff00ffu);
+    /* round 5: the model's pipeline honours Voodoo2's chromaRange, which the
+     * OPEN's clock-delay check leaves with the range on (cvg util.c:1117-
+     * 1130 sst1InitCheckTmuMemConst) and Glide3 rewrites only through
+     * grGlideSetState or the range calls; gbanner.c:128-129 sets it with
+     * grChromaRange before its keyed pipeline write, and so does this test */
+    if (CHIP_CVG) {
+        void (*range)(GrColor_t, GrColor_t, FxI32) = (void (*)(GrColor_t, GrColor_t, FxI32))(void *)grGetProcAddress("grChromaRangeExt");
+        CHECK(range != NULL);
+        if (range) range(0x00ff00ffu, 0x00ff00ffu, GR_CHROMARANGE_RGB_ALL_EXT);
+    }
     CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXTRUE, &info));
     for (uint32_t x = 0; x < 32; x++) {
         uint16_t v = (x & 1u) ? 0xf81fu : 0x07ffu;
@@ -904,6 +915,194 @@ static void scenario_env(void)
     vm_free(&m);
 }
 
+/* fx-voodoo12 round 5 (item 6): fog, trilinear filtering and the LFB pixel
+ * pipeline through Glide's own calls, checked against the documented
+ * arithmetic (as tests/host/voodoo_model_test.c states it):
+ *   - fog: grFogTable (cvg gglide.c:1915-1956, deltas in .2), grFogMode
+ *     GR_FOG_WITH_TABLE_ON_W, a flat triangle at the W of table entry 20
+ *     (guFogTableIndexToW(20) = 32, gu.c:96-101): Afog = (table[20] + 1) /
+ *     256, colour = C + (F - C) * Afog (cvgdefs.h:580, sst.h:387);
+ *   - trilinear in one pass over the two TMUs as fxMesa sets it up
+ *     (fxsetup.c:377-401, 462-470: TMU0 the odd levels, BLEND with
+ *     ONE_MINUS_LOD_FRACTION; TMU1 the even levels, LOCAL; grTexMipMapMode
+ *     lodBlend, grTexLodBiasValue 0.5): LOD = log2(16) + 0.5 and
+ *     log2(32) + 0.5, each level one colour;
+ *   - LFB pipeline: a 565+depth lock through the pipeline is fogged by the
+ *     store's depth (entry 20 at depth 0x5000); a 1555 lock with
+ *     grAlphaTestFunction(GR_CMP_GREATER) keeps the alpha-1 stores only. */
+static uint32_t to565(int32_t r, int32_t g, int32_t b) { return ((uint32_t)r >> 3) << 11 | ((uint32_t)g >> 2) << 5 | (uint32_t)b >> 3; }
+static unsigned box(const char *what, int buf, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, uint32_t want)
+{
+    unsigned bad = 0;
+    for (uint32_t y = y0; y < y0 + h; y++)
+        for (uint32_t x = x0; x < x0 + w; x++)
+            if (pixel(buf, x, y) != want && bad++ < 4)
+                fprintf(stderr, "  %s %s: (%u,%u) = 0x%04x, expected 0x%04x\n", CHIP_NAME, what, x, y, pixel(buf, x, y), want);
+    CHECK(bad == 0);
+    return bad;
+}
+static int32_t ch565(uint32_t c, int k) { return (int32_t)(k == 0 ? w5(c >> 11) : k == 1 ? w6((c >> 5) & 63u) : w5(c & 31u)); }
+static uint32_t fog565(const int32_t c[3], const int32_t f[3], int32_t blend)
+{
+    int32_t o[3];
+    for (int k = 0; k < 3; k++) {
+        o[k] = c[k] + (((f[k] - c[k]) * (blend + 1)) >> 8);
+        o[k] = o[k] < 0 ? 0 : o[k] > 255 ? 255 : o[k];
+    }
+    return to565(o[0], o[1], o[2]);
+}
+static uint32_t mix565(uint32_t local, uint32_t other, uint32_t f)
+{
+    int32_t o[3];
+    for (int k = 0; k < 3; k++) {
+        int32_t l = ch565(local, k), t = ch565(other, k);
+        o[k] = l + (((t - l) * (int32_t)(f + 1u)) >> 8);
+        o[k] = o[k] < 0 ? 0 : o[k] > 255 ? 255 : o[k];
+    }
+    return to565(o[0], o[1], o[2]);
+}
+static void scenario_pipeline(void)
+{
+    setup(CHIP_CVG ? 4 : 2, 2, 2, 2);
+    unsigned char *w = window_map();
+    CHECK(w != NULL);
+    if (!w) return;
+    memset(&cm_voodoo_glide_stats, 0, sizeof(cm_voodoo_glide_stats));
+    struct cm_voodoo_glide_io gio = {transport, w, CM_VOODOO_OPEN_FULLSCREEN, NULL};
+    cm_voodoo_glide_bind(&gio);
+    grGlideInit();
+    grSstSelect(0);
+    GrContext_t ctx = grSstWinOpen(0, GR_RESOLUTION_640x480, GR_REFRESH_60Hz, GR_COLORFORMAT_ARGB,
+                                   GR_ORIGIN_UPPER_LEFT, 2, 1);
+    CHECK(ctx != 0);
+    if (!ctx) return;
+    m.check = 1;
+    open_fifo_violations = m.fifo_violations;
+    FxI32 tmus = 0, entries = 0;
+    CHECK(grGet(GR_NUM_TMU, sizeof(tmus), &tmus) == sizeof(tmus) && tmus == 2);
+    CHECK(grGet(GR_FOG_TABLE_ENTRIES, sizeof(entries), &entries) == sizeof(entries) && entries == 64);
+    grDitherMode(GR_DITHER_DISABLE);
+    grColorMask(FXTRUE, FXFALSE);
+    grDepthBufferMode(GR_DEPTHBUFFER_DISABLE);
+    grRenderBuffer(GR_BUFFER_BACKBUFFER);
+    grBufferClear(0xff000000u, 0, 0xffff);
+
+    /* fog */
+    typedef struct { float x, y, oow, s0, t0, s1, t1; } v_t;
+    grVertexLayout(GR_PARAM_XY, 0, GR_PARAM_ENABLE);
+    grVertexLayout(GR_PARAM_Q, offsetof(v_t, oow), GR_PARAM_ENABLE);
+    static GrFog_t fogt[64];
+    for (unsigned i = 0; i < 64; i++) fogt[i] = (GrFog_t)(6u * i + 7u > 255u ? 255u : 6u * i + 7u);
+    CHECK(fogt[20] == 127 && guFogTableIndexToW(20) == 32.0f);
+    static const int32_t C[3] = {40, 80, 120}, F[3] = {200, 160, 120};
+    grFogTable(fogt);
+    grFogColorValue(0xffc8a078u);
+    grFogMode(GR_FOG_WITH_TABLE_ON_W);
+    grColorCombine(GR_COMBINE_FUNCTION_LOCAL, GR_COMBINE_FACTOR_NONE, GR_COMBINE_LOCAL_CONSTANT, GR_COMBINE_OTHER_NONE,
+                   FXFALSE);
+    grConstantColorValue(0xff285078u);
+    {
+        float q = 1.0f / guFogTableIndexToW(20);
+        v_t a = {100, 100, q, 0, 0, 0, 0}, b = {300, 100, q, 0, 0, 0, 0}, c = {100, 300, q, 0, 0, 0, 0};
+        grDrawTriangle(&a, &b, &c);
+        grFinish();
+    }
+    CHECK(m.fbi[VR_FOGMODE] & 1u);
+    box("fog table", 1, 110, 110, 40, 40, fog565(C, F, fogt[20]));
+    CHECK(fog565(C, F, fogt[20]) == to565(120, 120, 120));
+    safety("fog");
+
+    /* trilinear: 32x32 RGB565, one colour per level (LOD 3..8) */
+    static const uint16_t lv[9] = {0, 0, 0, 0xf800u, 0x07e0u, 0x001fu, 0xffffu, 0x0000u, 0x8410u};
+    static uint16_t data[32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1];
+    {
+        unsigned at = 0;
+        for (unsigned n = 3; n <= 8u; n++)
+            for (unsigned k = 0; k < (256u >> n) * (256u >> n); k++) data[at++] = lv[n];
+    }
+    grFogMode(GR_FOG_DISABLE);
+    GrTexInfo ti;
+    ti.smallLodLog2 = GR_LOD_LOG2_1;
+    ti.largeLodLog2 = GR_LOD_LOG2_32;
+    ti.aspectRatioLog2 = GR_ASPECT_LOG2_1x1;
+    ti.format = GR_TEXFMT_RGB_565;
+    ti.data = data;
+    FxU32 base0 = grTexMinAddress(GR_TMU0), base1 = grTexMinAddress(GR_TMU1);
+    grTexDownloadMipMap(GR_TMU0, base0, GR_MIPMAPLEVELMASK_ODD, &ti);
+    grTexDownloadMipMap(GR_TMU1, base1, GR_MIPMAPLEVELMASK_EVEN, &ti);
+    for (int t = 0; t < 2; t++) {
+        grTexClampMode(t ? GR_TMU1 : GR_TMU0, GR_TEXTURECLAMP_WRAP, GR_TEXTURECLAMP_WRAP);
+        grTexFilterMode(t ? GR_TMU1 : GR_TMU0, GR_TEXTUREFILTER_POINT_SAMPLED, GR_TEXTUREFILTER_POINT_SAMPLED);
+        grTexMipMapMode(t ? GR_TMU1 : GR_TMU0, GR_MIPMAP_NEAREST, FXTRUE);
+    }
+    grTexSource(GR_TMU0, base0, GR_MIPMAPLEVELMASK_ODD, &ti);
+    grTexSource(GR_TMU1, base1, GR_MIPMAPLEVELMASK_EVEN, &ti);
+    grTexCombine(GR_TMU0, GR_COMBINE_FUNCTION_BLEND, GR_COMBINE_FACTOR_ONE_MINUS_LOD_FRACTION, GR_COMBINE_FUNCTION_BLEND,
+                 GR_COMBINE_FACTOR_ONE_MINUS_LOD_FRACTION, FXFALSE, FXFALSE);
+    grTexCombine(GR_TMU1, GR_COMBINE_FUNCTION_LOCAL, GR_COMBINE_FACTOR_NONE, GR_COMBINE_FUNCTION_LOCAL,
+                 GR_COMBINE_FACTOR_NONE, FXFALSE, FXFALSE);
+    grTexLodBiasValue(GR_TMU0, 0.5f);
+    grTexLodBiasValue(GR_TMU1, 0.5f);
+    grColorCombine(GR_COMBINE_FUNCTION_SCALE_OTHER, GR_COMBINE_FACTOR_ONE, GR_COMBINE_LOCAL_NONE, GR_COMBINE_OTHER_TEXTURE,
+                   FXFALSE);
+    grVertexLayout(GR_PARAM_ST0, offsetof(v_t, s0), GR_PARAM_ENABLE);
+    grVertexLayout(GR_PARAM_ST1, offsetof(v_t, s1), GR_PARAM_ENABLE);
+    for (int odd = 0; odd < 2; odd++) {
+        float k = odd ? 32.0f : 16.0f;          /* Glide units (256 = the texture) per pixel: LOD 4 or 5 */
+        uint32_t y0 = odd ? 250u : 20u;
+        v_t a = {300, (float)y0, 1, 0, 0, 0, 0}, b = {500, (float)y0, 1, 200 * k, 0, 200 * k, 0},
+            c = {300, (float)y0 + 200, 1, 0, 200 * k, 0, 200 * k};
+        grDrawTriangle(&a, &b, &c);
+        grFinish();
+        /* LOD 4.5: TMU0 level 5 (odd), TMU1 level 4, factor 255 - 0x80;
+         * LOD 5.5: TMU0 level 5, TMU1 level 6, odd: factor 0x80 */
+        uint32_t want = odd ? mix565(lv[5], lv[6], 0x80u) : mix565(lv[5], lv[4], 0x7fu);
+        box(odd ? "trilinear 5.5" : "trilinear 4.5", 1, 310, y0 + 10u, 40, 40, want);
+    }
+    CHECK((m.tmu[0][VR_TEXTUREMODE] & (1u << 30)) && (m.tmu[1][VR_TEXTUREMODE] & (1u << 30)));
+    CHECK((m.tmu[0][VR_TLOD] & (3u << 18)) == (3u << 18) && (m.tmu[1][VR_TLOD] & (3u << 18)) == (1u << 19));
+    CHECK(((m.tmu[0][VR_TLOD] >> 12) & 63u) == 2u);         /* bias 0.5 in 4.2 */
+    grVertexLayout(GR_PARAM_ST0, 0, GR_PARAM_DISABLE);
+    grVertexLayout(GR_PARAM_ST1, 0, GR_PARAM_DISABLE);
+    grColorCombine(GR_COMBINE_FUNCTION_LOCAL, GR_COMBINE_FACTOR_NONE, GR_COMBINE_LOCAL_CONSTANT, GR_COMBINE_OTHER_NONE,
+                   FXFALSE);
+    safety("trilinear");
+
+    /* LFB through the pipeline: fog by the store's depth, then the alpha test */
+    GrLfbInfo_t info;
+    uint32_t c565 = to565(40, 80, 120), below = pixel(1, 308, 400);
+    int32_t wide[3] = {ch565(c565, 0), ch565(c565, 1), ch565(c565, 2)};
+    grFogMode(GR_FOG_WITH_TABLE_ON_W);
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565_DEPTH, GR_ORIGIN_UPPER_LEFT, FXTRUE, &info));
+    for (uint32_t x = 300; x < 308; x++) ((uint32_t *)((char *)info.lfbPtr + 400 * info.strideInBytes))[x] = 0x5000u << 16 | c565;
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grFinish();
+    box("lfb fog", 1, 300, 400, 8, 1, fog565(wide, F, fogt[20]));
+    CHECK(pixel(1, 308, 400) == below);
+    grFogMode(GR_FOG_DISABLE);
+    uint32_t kept = pixel(1, 311, 410);
+    grAlphaTestFunction(GR_CMP_GREATER);
+    grAlphaTestReferenceValue(0x80);
+    CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_1555, GR_ORIGIN_UPPER_LEFT, FXTRUE, &info));
+    ((uint16_t *)((char *)info.lfbPtr + 410 * info.strideInBytes))[310] = 0xfc00u;   /* alpha 1, red */
+    ((uint16_t *)((char *)info.lfbPtr + 410 * info.strideInBytes))[311] = 0x7c00u;   /* alpha 0, red */
+    grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+    grAlphaTestFunction(GR_CMP_ALWAYS);
+    grFinish();
+    CHECK(pixel(1, 310, 410) == 0xf800u && pixel(1, 311, 410) == kept);
+    CHECK(kept != 0xf800u);
+    CHECK(m.unmodelled == 0);
+    safety("lfb pipeline");
+    fprintf(stderr, "  %s pipeline: draws=%llu pixels=%llu pipeline_stores=%llu afail=%llu unmodelled=%llu\n", CHIP_NAME,
+            (unsigned long long)m.draws, (unsigned long long)m.pixels, (unsigned long long)m.lfb_pipeline,
+            (unsigned long long)m.afail, (unsigned long long)m.unmodelled);
+    grSstWinClose(ctx);
+    grGlideShutdown();
+    cm_voodoo_glide_bind(NULL);
+    munmap(w, CM_VOODOO_GLIDE_WINDOW_BYTES);
+    vm_free(&m);
+}
+
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "all";
@@ -917,6 +1116,11 @@ int main(int argc, char **argv)
     if (!strcmp(which, "all") || !strcmp(which, "fullscreen")) {
         scenario_fullscreen();
         fprintf(stderr, "voodoo-glide %s fullscreen: %s\n", CHIP_NAME, failures ? "FAIL" : "PASS");
+    }
+    if (!strcmp(which, "pipeline")) {                    /* round 5 */
+        scenario_pipeline();
+        fprintf(stderr, "voodoo-glide %s pipeline: %s\n", CHIP_NAME, failures ? "FAIL" : "PASS");
+        return failures ? 1 : 0;
     }
     if (!strcmp(which, "env")) {
         scenario_env();

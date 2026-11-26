@@ -177,6 +177,14 @@ struct cm_context *cm_create(const struct cm_display *d, struct cm_context *shar
                                     .open_flags = d->page_flip ? CM_VOODOO_OPEN_FULLSCREEN : 0u,
                                     .registry = d->registry};
     cm_voodoo_glide_bind(&io);
+#if CIUKI_VOODOO_CHIP_DEVICE == 1
+    /* fx-voodoo12 round 5 (point 4): the Voodoo Graphics page's settings
+     * (%WINDIR%\GLIDEENV.BAT, 3DFXPS.DLL's SET lines) enter the environment
+     * before fxMesa reads FX_GLIDE_SWAPINTERVAL (fxapi.c:573-577) and Glide
+     * sst1 its own variables (grGlideInit, the OPEN's SST_SCREENREFRESH);
+     * once per process, the names the process has keep their values. */
+    (void)cm_voodoo_glide_glideenv(0);
+#endif
     /* xm_api.c:1812-1836's attributes from the visual. The board renders
      * 16-bit colour (fxapi.c:314, 480-497: GR_PIXFMT_RGB_565 by default);
      * FXMESA_COLORDEPTH is not passed, as there. */

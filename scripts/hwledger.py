@@ -192,6 +192,8 @@ def gpu(t2d, b2d, tgl, bgl, td3d, bd3d):
 
 D3D_SHARED = "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
 D3D_NONE = "no hardware GL provider: Direct3D runs only on the software renderer"
+INTEL_GEN3_GL = "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+INTEL_GEN3_IDS = "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
 
 def F(fid, cls, name, driver, functions, source=None, select=None, ids=None, groups=None, vendor=None, upstream="",
       notes="", bus="pci"):
@@ -368,14 +370,16 @@ FAMILIES = [
           "partial", "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory "
           "from Glide's detection at the first query, bring-up with Glide's clocks, delays and monitor sense at the first session, "
           "MTRR write combining without PAT) behind CIUKI_DRM_VOODOO_TOKEN; round 3: ciukigl-voodoo1/2.dll = complete Mesa 6.2.1 "
-          "fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); round 4: the board "
-          "kept initialised from its first session until shutdown, exact colours on the host model, the Display page's settings "
-          "for OpenGL too, the two modules and glide2x/glide3x.dll (with a window copy without the relay) in C:\\WINDOWS\\SYSTEM "
-          "of the image; no board evidence",
+          "fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); round 4: exact "
+          "colours on the host model, the Display page's settings for OpenGL too, the two modules and glide2x/glide3x.dll (with a "
+          "window copy without the relay) in C:\\WINDOWS\\SYSTEM of the image; round 5: the board shut down into pass-through "
+          "after each program as Glide and the 3dfx Windows 9x driver do (nothing at APM standby), the Voodoo Graphics page "
+          "through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline on the host model; no board evidence",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "
           "legacy texture environment, backbuffer offscreen, full screen only; round 4: the 3dfx kits' DirectDraw driver GUIDs and "
-          "strings (\"3dfx DirectX Driver\"/mm3dfx, \"Voodoo2 DirectX 7 Driver\"/3dfxV2); WineD3D-on-board runtime evidence pending"),
+          "strings (\"3dfx DirectX Driver\"/mm3dfx, \"Voodoo2 DirectX 7 Driver\"/3dfxV2); round 5: DirectDraw honours the GUID a "
+          "program passes (NULL/primary, the present board's kit GUID, any other refused); WineD3D-on-board runtime evidence pending"),
       source=T(V + "voodoo/driver.c", "matches"),
       ids=[I("121a", "0001", "Voodoo Graphics"), I("121a", "0002", "Voodoo2")],
       upstream="Mesa 6.2.1 src/mesa/drivers/glide, Glide3x/Glide2x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"),
@@ -420,15 +424,31 @@ FAMILIES = [
       upstream="M7 i810/, Linux v6.1.100 drivers/gpu/drm/i810"),
     F("display.intel.gen2", "display", "Intel i830M / i845G / i855GM / i865G", "intel2d",
       gpu("partial", "native intel2d with BIOS GTT/publication prerequisites; 3577/2572 publication refusals documented",
-          "partial", "pre-upstream gen2 backend, texturing in software; the mandated Mesa 7.11.2 i915 + Linux i915 stack is absent (lane fx-intel-i915-complete)",
+          "partial", "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)",
           "partial", D3D_SHARED),
       source=T(V + "intel2d/driver.c", "gen2_matches"),
       ids=[I("8086", "3577", "i830M"), I("8086", "2562", "i845G"), I("8086", "3582", "i852GM/i855GM"), I("8086", "2572", "i865G")]),
-    F("display.intel.i915g", "display", "Intel i915G (gen3)", "intel2d",
+    F("display.intel.i915g", "display", "Intel i915G / E7221 (gen3)", "intel2d",
       gpu("partial", "native intel2d 2D",
-          "absent", "gen3_family R3D_NOT_IMPLEMENTED; needs Mesa i915 + Linux i915 (lane fx-intel-i915-complete)",
-          "absent", D3D_NONE),
-      source=T(V + "intel2d/driver.c", "gen3_matches"), ids=[I("8086", "2582", "i915G")]),
+          "partial", "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)",
+          "partial", D3D_SHARED),
+      source=T(V + "intel2d/driver.c", "gen3_matches"),
+      ids=[I("8086", "2582", "i915G"), I("8086", "258a", "E7221")], upstream=INTEL_GEN3_IDS),
+    F("display.intel.i915gm", "display", "Intel i915GM (gen3)", "intel2d",
+      gpu("partial", "native intel2d 2D",
+          "partial", INTEL_GEN3_GL, "partial", D3D_SHARED),
+      source=T(V + "intel2d/driver.c", "gen3_matches"),
+      ids=[I("8086", "2592", "i915GM")], upstream=INTEL_GEN3_IDS),
+    F("display.intel.i945g", "display", "Intel i945G (gen3)", "intel2d",
+      gpu("partial", "native intel2d 2D",
+          "partial", INTEL_GEN3_GL, "partial", D3D_SHARED),
+      source=T(V + "intel2d/driver.c", "gen3_matches"),
+      ids=[I("8086", "2772", "i945G")], upstream=INTEL_GEN3_IDS),
+    F("display.intel.i945gm", "display", "Intel i945GM / i945GME (gen3)", "intel2d",
+      gpu("partial", "native intel2d 2D",
+          "partial", INTEL_GEN3_GL, "partial", D3D_SHARED),
+      source=T(V + "intel2d/driver.c", "gen3_matches"),
+      ids=[I("8086", "27a2", "i945GM"), I("8086", "27ae", "i945GME")], upstream=INTEL_GEN3_IDS),
     # ---------------- display: SiS, VIA, Cirrus, Trident, VMware, others
     F("display.sis.300", "display", "SiS 300 / 305 / 540 / 630 / 730", "sis300",
       gpu("partial", "native 2D from SiS/fbdev/X.Org algorithms; whole SiS DDX absent",
@@ -453,19 +473,36 @@ FAMILIES = [
       ids=[I("1106", "3122", "UniChrome (CLE266)"), I("1106", "7205", "UniChrome (KM400/KN400)"),
            I("1106", "3108", "UniChrome Pro (K8M800)"), I("1106", "3118", "UniChrome Pro (CN400/PM800)")],
       upstream="M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via"),
-    F("display.cirrus.gd54xx", "display", "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446", "cirrus",
-      gpu("partial", "native blitter/cursor on an eligible VBE mode; whole Cirrus DDX absent",
+    F("display.cirrus.gd54xx", "display", "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446 / GD5480 (Alpine)", "cirrus",
+      gpu("implemented", "whole xf86-video-cirrus 1.5.3 Alpine DDX on shared xddx (docs/design/cirrus-ddx-port.md)",
           "not-applicable", "no 3D engine (lead decision 2026-11-25)", "not-applicable", "no 3D engine"),
       source=T(V + "cirrus/driver.c", "matches"),
-      ids=[I("1013", "00a0", "GD5430/5440"), I("1013", "00a4", "GD5434"), I("1013", "00ac", "GD5436"), I("1013", "00b8", "GD5446")]),
+      ids=[I("1013", "00a0", "CLGD5430"), I("1013", "00a4", "CLGD5434-4"), I("1013", "00a8", "CLGD5434-8"),
+           I("1013", "00ac", "CLGD5436"), I("1013", "00b8", "CLGD5446"), I("1013", "00bc", "CLGD5480")],
+      upstream="xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"),
+    F("display.cirrus.gd75xx", "display", "Cirrus Logic GD7548 / GD7555 / GD7556 (mobile Alpine)", "cirrus",
+      gpu("implemented", "whole xf86-video-cirrus 1.5.3 Alpine DDX on shared xddx (docs/design/cirrus-ddx-port.md)",
+          "not-applicable", "no 3D engine", "not-applicable", "no 3D engine"),
+      source=T(V + "cirrus/driver.c", "matches"),
+      ids=[I("1013", "0038", "CL-GD7548"), I("1013", "0040", "CL-GD7555"), I("1013", "004c", "CL-GD7556")],
+      upstream="xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"),
+    F("display.cirrus.laguna", "display", "Cirrus Logic GD5462 / GD5464 / GD5464BD / GD5465 (Laguna)", "cirrus",
+      gpu("implemented", "whole xf86-video-cirrus 1.5.3 Laguna DDX on shared xddx (docs/design/cirrus-ddx-port.md)",
+          "absent", "no merged Laguna hardware GL renderer", "absent", D3D_NONE),
+      source=T(V + "cirrus/driver.c", "matches"),
+      ids=[I("1013", "00d0", "CL-GD5462"), I("1013", "00d4", "CL-GD5464"),
+           I("1013", "00d5", "CL-GD5464BD"), I("1013", "00d6", "CL-GD5465")],
+      upstream="xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"),
     F("display.trident.blade", "display", "Trident Blade3D / CyberBlade", "trident_blade",
-      gpu("partial", "native 2D; no complete Trident DDX",
-          "absent", "R3D_NOT_IMPLEMENTED; Mesa 6.5.3 trident only historical; source-archaeology lane",
+      gpu("implemented", "whole xf86-video-trident 1.4.0 DDX on shared xddx (docs/design/trident-ddx-port.md)",
+          "absent", "R3D_NOT_IMPLEMENTED; recovered Mesa 6.5.3 CyberBladeXP client/DRM are private host probes, no runtime backend; other Blade chips unproved (docs/design/gpu-historical-ports.md)",
           "absent", D3D_NONE),
       source=T(V + "trident/driver.c", "matches"),
-      ids=[I("1023", "9880", "Blade3D"), I("1023", "8400", "CyberBlade/i7"), I("1023", "8420", "CyberBlade/DSTN/i7"),
-           I("1023", "8500", "CyberBlade/i1"), I("1023", "8520", "CyberBlade/i1"), I("1023", "8600", "CyberBlade/Ai1"),
-           I("1023", "8620", "CyberBlade/i1 (Ai1 DSTN)"), I("1023", "8820", "CyberBlade XPAi1")]),
+      ids=[I("1023", "9880", "Blade3D"), I("1023", "9540", "CyberBlade/e4"), I("1023", "8400", "CyberBlade/i7"),
+           I("1023", "8420", "CyberBlade/i7D"), I("1023", "8500", "CyberBlade/i1"), I("1023", "8520", "CyberBlade/i1D"),
+           I("1023", "8600", "CyberBlade/Ai1"), I("1023", "8620", "CyberBlade/Ai1D"), I("1023", "9910", "BladeXP"),
+           I("1023", "8820", "CyberBladeXPAi1"), I("1023", "2100", "CyberBladeXP4"), I("1023", "2200", "XP5")],
+      upstream="xf86-video-trident 1.4.0 src/trident_driver.c TRIDENTChipsets/TRIDENTPciChipsets"),
     F("display.vmware.svga", "display", "VMware SVGA II", "vmwaresvga",
       gpu("partial", "whole xf86-video-vmware 13.4.0 DDX on the shared xddx layer: hardware cursor, CPU drawing presented by the device (docs/design/f7-family-vmware-svga3d.md S14.7)",
           "partial", "whole Linux 6.1.100 vmwgfx on the shared linuxdrm layer + Mesa 21.3.9 Gallium svga, host-tested on an SVGA II model; needs an SVGA3D host (VirtualBox VMSVGA, VMware), stock QEMU refuses (no_pitchlock); no hypervisor evidence yet (S15)",
@@ -843,6 +880,8 @@ def beyond_baseline(entry):
             return "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
     if vendor == "8086" and device in ("27df", "269e", "2850"):
         return "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
+    if vendor == "8086" and device in ("2772", "27a2", "27ae"):
+        return "945G/945GM/945GME, after 2004; retained gen3 driver match (docs/design/f7-family-intel-gen2-gen3.md)"
     return None
 
 def build_families(root=ROOT, upstream_root=None):

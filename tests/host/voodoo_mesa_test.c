@@ -195,13 +195,17 @@ GLFN(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum,
 GLFN(void, glTexParameteri, (GLenum, GLenum, GLint));
 GLFN(void, glTexEnvi, (GLenum, GLenum, GLint));
 GLFN(void, glFinish, (void));
+GLFN(void, glFogi, (GLenum, GLint));                 /* round 5 */
+GLFN(void, glFogf, (GLenum, GLfloat));
+GLFN(void, glFogfv, (GLenum, const GLfloat *));
+GLFN(void, glTexEnvf, (GLenum, GLenum, GLfloat));
 static int resolve(void)
 {
 #define R(name) do { *(void **)&p_##name = cm_get_proc(#name); if (!p_##name) { fprintf(stderr, "  no %s\n", #name); return 0; } } while (0)
     R(glGetString); R(glGetIntegerv); R(glGetFloatv); R(glGetError); R(glViewport); R(glMatrixMode); R(glLoadIdentity);
     R(glOrtho); R(glClearColor); R(glClear); R(glDisable); R(glEnable); R(glShadeModel); R(glBegin); R(glEnd);
     R(glColor3f); R(glVertex2f); R(glTexCoord2f); R(glGenTextures); R(glBindTexture); R(glTexImage2D);
-    R(glTexParameteri); R(glTexEnvi); R(glFinish);
+    R(glTexParameteri); R(glTexEnvi); R(glFinish); R(glFogi); R(glFogf); R(glFogfv); R(glTexEnvf);
 #undef R
     return 1;
 }
@@ -514,6 +518,121 @@ static void check_frame(int buffer, const char *when)
             t, (unsigned long long)m.draws, (unsigned long long)m.tex_writes);
 }
 
+/* fx-voodoo12 round 5 (item 6): fog and trilinear filtering through fxMesa
+ * into the back buffer, checked against the documented arithmetic (as
+ * tests/host/voodoo_model_test.c states it), dithering off:
+ *   - GL_LINEAR fog, start 0, end 4: fxsetup.c:1859-1870 builds the table
+ *     with guFogGenerateLinear (gu.c:164-186: entry i at guFogTableIndexToW(i);
+ *     entry 0 at W 1 is (GrFog_t)(255 * 0.25) = 63) and selects
+ *     GR_FOG_WITH_TABLE_ON_Q; a flat triangle with an identity projection has
+ *     1/W = 1 (fxvbtmp.h:126-129), entry 0: colour = C + (F - C) * 64 / 256
+ *     (cvgdefs.h:580); fog colour (255 * 1.0, 255 * 0.5, 0) as fxsetup.c:
+ *     1846-1851 truncates it;
+ *   - GL_LINEAR_MIPMAP_LINEAR with GL_TEXTURE_LOD_BIAS_EXT 0.5 (fxddtex.c:
+ *     273-283, grTexLodBiasValue) on a 32x32 texture, one colour per level,
+ *     16 Glide units per pixel (LOD 4): Voodoo2 blends in one pass over its
+ *     two TMUs (fxddtex.c:351-375: GR_MIPMAP_NEAREST + LODblend; fxsetup.c:
+ *     377-401, 462-470: TMU0 the odd levels with ONE_MINUS_LOD_FRACTION,
+ *     TMU1 the even ones): level 5 + ((level 4 - level 5) * 128) >> 8; the
+ *     one-TMU Voodoo Graphics takes GR_MIPMAP_NEAREST_DITHER (no blend):
+ *     level 4, or the LOD-dithered level when Glide allows LOD dither. */
+static const unsigned char level_rgb[6][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}, {0, 0, 0},
+                                              {132, 130, 132}};
+static uint32_t rgb565(const unsigned char c[3]) { return (uint32_t)(c[0] >> 3) << 11 | (uint32_t)(c[1] >> 2) << 5 | c[2] >> 3; }
+static uint32_t level_mix(int lo, int hi, uint32_t f)       /* lo: local (TMU0), hi: other (TMU1) */
+{
+    int32_t o[3];
+    for (int k = 0; k < 3; k++) {
+        int32_t l = level_rgb[lo][k], h = level_rgb[hi][k];
+        o[k] = l + (((h - l) * (int32_t)(f + 1u)) >> 8);
+        o[k] = o[k] < 0 ? 0 : o[k] > 255 ? 255 : o[k];
+    }
+    return (uint32_t)(o[0] >> 3) << 11 | (uint32_t)(o[1] >> 2) << 5 | (uint32_t)o[2] >> 3;
+}
+static unsigned box_check(const char *what, int buffer, uint32_t x0, uint32_t gy0, uint32_t w, uint32_t h,
+                          uint32_t (*want)(uint32_t x, uint32_t sr))
+{
+    unsigned bad = 0;
+    for (uint32_t gy = gy0; gy < gy0 + h; gy++)
+        for (uint32_t x = x0; x < x0 + w; x++) {
+            uint32_t sr = H - 1u - gy, got = pixel(buffer, x, sr), exp = want(x, sr);
+            if (got != exp && bad++ < 4) fprintf(stderr, "  %s %s: (%u,%u) = 0x%04x, expected 0x%04x\n", CHIP_NAME, what,
+                                                 x, sr, got, exp);
+        }
+    CHECK(bad == 0);
+    return bad;
+}
+static uint32_t want_const;
+static uint32_t want_fixed(uint32_t x, uint32_t sr) { (void)x; (void)sr; return want_const; }
+static uint32_t want_sst1_mip(uint32_t x, uint32_t sr)
+{
+    /* LOD 4 + 0.5 (8.8: 0x480) plus the 4x4 matrix << 4 when dithered */
+    uint32_t lod = 0x480u + ((m.tmu[0][VR_TEXTUREMODE] & (1u << 4)) ? (uint32_t)dither4[(sr & 3u) * 4u + (x & 3u)] << 4 : 0u);
+    return rgb565(level_rgb[(lod >> 8) - 3u]);
+}
+static void fog_and_trilinear(void)
+{
+    p_glMatrixMode(GL_PROJECTION);
+    p_glLoadIdentity();
+    p_glMatrixMode(GL_MODELVIEW);
+    p_glLoadIdentity();
+    p_glDisable(GL_DITHER);
+    p_glShadeModel(GL_FLAT);
+    /* fog: window (100,120), (300,120), (100,300), exact in NDC */
+    static const GLfloat fog_colour[4] = {1.0f, 0.5f, 0.0f, 1.0f};
+    p_glEnable(GL_FOG);
+    p_glFogi(GL_FOG_MODE, GL_LINEAR);
+    p_glFogf(GL_FOG_START, 0.0f);
+    p_glFogf(GL_FOG_END, 4.0f);
+    p_glFogfv(GL_FOG_COLOR, fog_colour);
+    p_glColor3f(0, 1, 0);
+    p_glBegin(GL_TRIANGLES);
+    p_glVertex2f(-0.6875f, -0.5f); p_glVertex2f(-0.0625f, -0.5f); p_glVertex2f(-0.6875f, 0.25f);
+    p_glEnd();
+    p_glFinish();
+    CHECK(cm_voodoo_glide_flush() == 0);
+    p_glDisable(GL_FOG);
+    CHECK((m.fbi[VR_FOGMODE] & 1u) && !(m.fbi[VR_FOGMODE] & (3u << 3)));     /* the table, on W */
+    CHECK(((m.fbi[VR_FOGTABLE] >> 8) & 0xffu) == 63u && (m.fbi[VR_FOGCOLOR] & 0xffffffu) == 0xff7f00u);
+    want_const = (uint32_t)(63u >> 3) << 11 | (uint32_t)(223u >> 2) << 5;        /* (0 + 63, 255 - 32, 0) */
+    box_check("fog", 1, 110, 130, 40, 40, want_fixed);
+    /* trilinear: window (300,120), (500,120), (300,300), u and v 1/16 per pixel */
+    static unsigned char lv[32 * 32 * 3];
+    GLuint tex = 0;
+    p_glGenTextures(1, &tex);
+    p_glBindTexture(GL_TEXTURE_2D, tex);
+    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    for (int level = 0; level < 6; level++) {
+        int side = 32 >> level;
+        for (int i = 0; i < side * side; i++) memcpy(lv + 3 * i, level_rgb[level], 3);
+        p_glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, side, side, 0, GL_RGB, GL_UNSIGNED_BYTE, lv);
+    }
+    p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    p_glTexEnvf(GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT, 0.5f);
+    p_glEnable(GL_TEXTURE_2D);
+    p_glBegin(GL_TRIANGLES);
+    p_glTexCoord2f(0, 0); p_glVertex2f(-0.0625f, -0.5f);
+    p_glTexCoord2f(12.5f, 0); p_glVertex2f(0.5625f, -0.5f);
+    p_glTexCoord2f(0, 11.25f); p_glVertex2f(-0.0625f, 0.25f);
+    p_glEnd();
+    p_glDisable(GL_TEXTURE_2D);
+    p_glFinish();
+    CHECK(cm_voodoo_glide_flush() == 0);
+    CHECK(((m.tmu[0][VR_TLOD] >> 12) & 63u) == 2u);                 /* bias 0.5 in 4.2 */
+    if (CHIP_CVG) {
+        CHECK((m.tmu[0][VR_TEXTUREMODE] & (1u << 30)) && (m.tmu[0][VR_TLOD] & (3u << 18)) == (3u << 18));
+        want_const = level_mix(2, 1, 0x7fu);       /* TMU0 level 5 (GL 2), TMU1 level 4 (GL 1), 255 - 0x80 */
+        box_check("trilinear", 1, 310, 130, 40, 40, want_fixed);
+    } else box_check("mipmap", 1, 310, 130, 40, 40, want_sst1_mip);
+    CHECK(m.unmodelled == 0);
+    CHECK(p_glGetError() == GL_NO_ERROR);
+    fprintf(stderr, "  %s fog/trilinear: fog=0x%04x mip=0x%04x fogMode=0x%08x textureMode0=0x%08x tLOD0=0x%08x\n",
+            CHIP_NAME, pixel(1, 120, H - 1u - 140u), pixel(1, 320, H - 1u - 140u), m.fbi[VR_FOGMODE],
+            m.tmu[0][VR_TEXTUREMODE], m.tmu[0][VR_TLOD]);
+    p_glEnable(GL_DITHER);
+}
+
 static uint32_t *ram;   /* the window's XRGB8888 copy (cm_display framebuffer) */
 static struct cm_context *open_context(int fullscreen)
 {
@@ -549,6 +668,10 @@ static void scenario(int fullscreen, int refuse)
     CHECK(shown == (board_shows ? 1 : 0));
     check_frame(0, "front");
     CHECK(m.swaps >= 1);
+    if (board_shows) {                          /* round 5: fog and trilinear (fullscreen only) */
+        fog_and_trilinear();
+        safety("fog/trilinear");
+    }
     if (!board_shows) {
         /* xm_api.c FXgetImage as the frontend does it: output row y is the
          * LFB row fxMesa->height - H + y, RGB565 widened, opaque. */

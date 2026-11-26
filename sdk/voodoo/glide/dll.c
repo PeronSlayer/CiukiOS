@@ -25,8 +25,16 @@
  *     that can show the frame), GetDC/ReleaseDC and gdi32 StretchDIBits of
  *     a top-down 32-bit BI_RGB DIB, COLORONCOLOR when the size differs
  *     (SetStretchBltMode; the default BLACKONWHITE ANDs dropped rows).
- * At process detach the glue is unbound; the kernel ends a session left
- * open when the process exits (voodoo_process_exit). */
+ *   - fx-voodoo12 round 5 (point 4), Voodoo Graphics builds: the SET lines
+ *     of %WINDIR%\GLIDEENV.BAT (the board's Display Properties page, in the
+ *     format of 3dfx's 3DFXPS.DLL) enter the environment before the program
+ *     calls grGlideInit (glue.h cm_voodoo_glide_glideenv).
+ * At process detach (round 5 point 1) an open session is closed as
+ * upstream's DllMain runs grGlideShutdown at DLL_PROCESS_DETACH (cvg
+ * glide3/src/gpci.c:341-347, sst1 gpci.c:162-167, Glide2x sst1 gpci.c:
+ * 141-146): grSstWinClose's CLOSE, which shuts the board down; then the
+ * glue is unbound. The kernel ends a session whose process exits without
+ * it (voodoo_process_exit). */
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
@@ -38,6 +46,7 @@
 #undef _WIN32
 #endif
 #include "glue.h"
+#include "glue_internal.h"   /* round 5: cm_voodoo_glide_close at detach */
 #include "window.h"
 
 typedef unsigned long cg_dword;
@@ -155,11 +164,15 @@ int __stdcall CgGlideDllMain(void *module, cg_dword reason, void *reserved)
             return 0;
         }
         cm_voodoo_glide_set_exchange(exchange, 0);
+#if defined(CIUKI_GLIDE_SST1)
+        (void)cm_voodoo_glide_glideenv(0);                 /* round 5 point 4 */
+#endif
         struct cm_voodoo_glide_io io = {cm_voodoo_glide_exchange_call, window, CM_VOODOO_OPEN_FULLSCREEN, registry};
         cm_voodoo_glide_bind(&io);
         const struct cm_voodoo_glide_gdi gdi = {0, gdi_active, gdi_foreground, gdi_client, gdi_draw};
         cm_voodoo_glide_window_bind(&gdi);
     } else if (reason == 0u && window) {                   /* DLL_PROCESS_DETACH */
+        (void)cm_voodoo_glide_close();                     /* round 5 point 1: DllMain's grGlideShutdown */
         cm_voodoo_glide_window_bind(0);
         cm_voodoo_glide_bind(0);
         VirtualFree(window, 0, 0x8000u);

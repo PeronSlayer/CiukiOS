@@ -42,6 +42,8 @@
 
 #include "version.h"
 #include "via_driver.h"
+#include "via_cursor.h"
+#include "via_screen.h"
 #include "drm_fourcc.h"
 
 #if GET_ABI_MAJOR(ABI_VIDEODRV_VERSION) < 6
@@ -733,6 +735,8 @@ VIAGetRec(ScrnInfoPtr pScrn)
                 pScrn->driverPrivate = pVia;
                 ret = TRUE;
             }
+        } else {
+            free(pVia);
         }
     }
     return ret;
@@ -770,6 +774,9 @@ map_legacy_formats(int bpp, int depth)
 static Bool
 via_xf86crtc_resize(ScrnInfoPtr scrn, int width, int height)
 {
+#ifndef HAVE_DRI
+    return viaNativeResize(scrn, width, height, map_legacy_formats(scrn->bitsPerPixel, scrn->depth));
+#else
     xf86CrtcConfigPtr xf86_config = XF86_CRTC_CONFIG_PTR(scrn);
     xf86CrtcPtr crtc = NULL;
     ScreenPtr screen = scrn->pScreen;
@@ -911,6 +918,7 @@ fail:
     DEBUG(xf86DrvMsg(scrn->scrnIndex, X_INFO,
                         "Exiting via_xf86crtc_resize.\n"));
     return FALSE;
+#endif /* HAVE_DRI: original DRI/KMS resize, not admitted. */
 }
 
 static const
@@ -1650,13 +1658,20 @@ VIACreateScreenResources(ScreenPtr pScreen)
     VIAPtr pVia = VIAPTR(pScrn);
     PixmapPtr rootPixmap;
     void *surface;
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif
 
     pScreen->CreateScreenResources = pVia->CreateScreenResources;
-    if (!(*pScreen->CreateScreenResources)(pScreen))
-        return FALSE;
+    Bool chained = pScreen->CreateScreenResources &&
+                   (*pScreen->CreateScreenResources)(pScreen);
     pScreen->CreateScreenResources = VIACreateScreenResources;
+    if (!chained) return FALSE;
 
+    if (!pScreen->GetScreenPixmap || !pScreen->ModifyPixmapHeader ||
+        !pVia->drmmode.front_bo) return FALSE;
     rootPixmap = pScreen->GetScreenPixmap(pScreen);
+    if (!rootPixmap) return FALSE;
 
 #ifdef HAVE_DRI
     drmmode_uevent_init(pScrn, &pVia->drmmode);
@@ -1665,19 +1680,26 @@ VIACreateScreenResources(ScreenPtr pScreen)
     if (!surface)
         return FALSE;
 
-    if (pVia->shadowFB)
+    if (pVia->shadowFB) {
+        if (!pVia->ShadowPtr) return FALSE;
         surface = pVia->ShadowPtr;
+    }
 
+    PixmapRec saved_root = *rootPixmap;
     if (!pScreen->ModifyPixmapHeader(rootPixmap, pScrn->virtualX,
                                         pScrn->virtualY, -1, -1,
                                         pVia->drmmode.front_bo->pitch,
-                                        surface))
+                                        surface)) {
+        *rootPixmap = saved_root;
         return FALSE;
+    }
 
     if (pVia->shadowFB) {
         if (!shadowAdd(pScreen, rootPixmap, shadowUpdatePackedWeak(),
-                        viaShadowWindow, 0, NULL))
+                        viaShadowWindow, 0, NULL)) {
+            *rootPixmap = saved_root;
             return FALSE;
+        }
     }
     return TRUE;
 }
@@ -1691,11 +1713,20 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
     int i;
 
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIACloseScreen\n"));
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif
 
     if (pVia->directRenderingType != DRI_2)
         viaExitVideo(pScrn);
 
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif
     viaExitAccel(pScreen);
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif
 
     if (pVia->ShadowPtr) {
         shadowRemove(pScreen, pScreen->GetScreenPixmap(pScreen));
@@ -1706,19 +1737,14 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
     /* Is the display currently visible? */
     if (pScrn->vtSema)
         VIALeaveVT(VT_FUNC_ARGS(0));
+#ifndef HAVE_DRI
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+#endif
 
 #ifdef HAVE_DRI
     drmmode_uevent_fini(pScrn, &pVia->drmmode);
 #endif
-    xf86_cursors_fini(pScreen);
-
-    for (i = 0; i < xf86_config->num_crtc; i++) {
-        xf86CrtcPtr crtc = xf86_config->crtc[i];
-        drmmode_crtc_private_ptr iga = crtc->driver_private;
-
-        if (iga->cursor_bo)
-            drm_bo_free(pScrn, iga->cursor_bo);
-    }
+    viaCursorExit(pScrn);
 
     if (pVia->drmmode.front_bo) {
 #ifdef HAVE_DRI
@@ -1728,6 +1754,7 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
         pVia->drmmode.fb_id = 0;
 
         drm_bo_free(pScrn, pVia->drmmode.front_bo);
+        pVia->drmmode.front_bo = NULL;
     }
 
 #ifdef HAVE_DRI
@@ -1756,6 +1783,15 @@ VIAScreenInit(SCREEN_INIT_ARGS_DECL)
     VIAPtr pVia = VIAPTR(pScrn);
     int format;
 
+#ifndef HAVE_DRI
+    /* The shared native server has no Shadow/Damage update provider. */
+    if (!viaNativeScreenReady(pScrn) || pVia->shadowFB || pVia->ShadowPtr ||
+        pVia->directRenderingType != DRI_NONE || pVia->KMS ||
+        pScrn->virtualX <= 0 || pScrn->virtualY <= 0 ||
+        pScrn->virtualX > 32767 || pScrn->virtualY > 32767 ||
+        pScrn->bitsPerPixel < 8 || pScrn->bitsPerPixel > 32 || (pScrn->bitsPerPixel & 7))
+        return FALSE;
+#endif
     pScrn->pScreen = pScreen;
     pScrn->displayWidth = pScrn->virtualX;
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIAScreenInit\n"));
@@ -1788,6 +1824,8 @@ VIAScreenInit(SCREEN_INIT_ARGS_DECL)
                                                     format, 16, TTM_PL_FLAG_VRAM);
     if (!pVia->drmmode.front_bo)
         return FALSE;
+    pScrn->displayWidth = pVia->drmmode.front_bo->pitch / (pScrn->bitsPerPixel / 8);
+    pVia->Bpl = pVia->drmmode.front_bo->pitch;
 
     if (!drm_bo_map(pScrn, pVia->drmmode.front_bo))
         return FALSE;
@@ -1864,40 +1902,10 @@ VIAScreenInit(SCREEN_INIT_ARGS_DECL)
     miDCInitialize(pScreen, xf86GetPointerScreenFuncs());
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "- SW cursor set up\n"));
 
-    if (pVia->drmmode.hwcursor) {
-        xf86CrtcConfigPtr xf86_config = XF86_CRTC_CONFIG_PTR(pScrn);
-        int flags = (HARDWARE_CURSOR_AND_SOURCE_WITH_MASK |
-                     HARDWARE_CURSOR_TRUECOLOR_AT_8BPP);
-        int cursorSize, size, i = 0;
-
-        switch (pVia->Chipset) {
-        case VIA_CLE266:
-        case VIA_KM400:
-            flags |= HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1;
-            size = 32;
-            cursorSize = ((size * size) >> 3) * 2;
-            break;
-        default:
-            DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "HWCursor ARGB enabled\n"));
-            flags |= (HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64 | HARDWARE_CURSOR_ARGB);
-            size = 64;
-            cursorSize = (size * size) << 2;
-            break;
-        }
-
-        for (i = 0; i < xf86_config->num_crtc; i++) {
-            xf86CrtcPtr crtc = xf86_config->crtc[i];
-            drmmode_crtc_private_ptr iga = crtc->driver_private;
-
-            /* Set cursor location in frame buffer. */
-            iga->cursor_bo = drm_bo_alloc(pScrn, cursorSize, 16, TTM_PL_FLAG_VRAM);
-        }
-
-        if (!xf86_cursors_init(pScreen, size, size, flags)) {
-            pVia->drmmode.hwcursor = FALSE;
-            xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
-                        "Hardware cursor initialization failed\n");
-        }
+    if (pVia->drmmode.hwcursor && !viaCursorInit(pScrn)) {
+        pVia->drmmode.hwcursor = FALSE;
+        xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
+                   "Hardware cursor unavailable; using software cursor.\n");
     }
 
     pScrn->vtSema = TRUE;

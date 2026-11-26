@@ -4,7 +4,11 @@ apps/control/voodoo_settings.inc (the values 3dfx's Voodoo2 control panel
 stored, read in Glide's order) on an in-memory registry
 (voodoo_settings_test.c), and the tab in the production Control Panel and
 toolkit (desktop/voodoo_page_test.c, built as test_devices.py builds the
-Control Panel). No guest, no image.
+Control Panel). fx-voodoo12 round 5 (point 4): the Voodoo Graphics page's
+GLIDEENV.BAT (voodoo_settings_test.c, the page test) and its loader in the
+Glide sst1 client glue (voodoo_glideenv_test.c linked with the Glide3x and
+Glide2x sst1 builds, as test_voodoo_glide.py builds them). No guest, no
+image.
 """
 # SPDX-License-Identifier: MIT
 import importlib.util
@@ -40,6 +44,18 @@ class VoodooPageTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('voodoo settings: PASS', r.stderr)
 
+    def test_glideenv_loader(self):
+        glide = load('voodoo_glide_runner', ROOT / 'tests/host/test_voodoo_glide.py')
+        case = glide.VoodooGlide('test_1_recipe_and_patches')
+        for chip in ('sst1', 'g2-sst1'):
+            with self.subTest(chip=chip), self.scratch() as temp:
+                binary = case._build(chip, 'voodoo_glideenv_test.c')
+                env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
+                env.pop('windir', None)
+                r = subprocess.run([binary, temp], capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn('voodoo glideenv: PASS', r.stderr)
+
     def test_tab(self):
         with self.scratch() as temp:
             folder = Path(temp)
@@ -66,7 +82,7 @@ class VoodooPageTests(unittest.TestCase):
             r = subprocess.run([binary, frames], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('PASS voodoo page', r.stdout)
-            self.assertEqual(len(list(frames.glob('*.xrgb'))), 2)
+            self.assertEqual(len(list(frames.glob('*.xrgb'))), 3)
             print(r.stdout.strip())
 
 

@@ -1912,3 +1912,192 @@ Glide keeps the board initialised from `grGlideInit` (`gpci.c:561` hwInitP) to `
   new derivative binaries.
 - Native layout: every hit of the lane (109 lines from rounds 1-4) is classified in
   `config/native-layout-classes.json`; the gate's remaining 117 unclassified and 42 stale hits belong to other lanes.
+
+## fx-voodoo12 round 5 (2026-11-26 10:15, lead)
+
+Directive section "Round 5", items 1-6, following Glide and Windows 98. The integration's newer platform was merged first
+(`git merge --no-commit --no-ff wt/beta-img53L`, 10 commits, no conflict).
+
+### Item 1: the board lifecycle per program, nothing at standby (corrects round 4's item 8)
+
+Upstream facts (vendored Glide):
+
+- cvg `grSstWinClose` (`glide3/src/gsst.c:1633-1730`): `sst1InitIdle`, `sst1InitCmdFifo(FXFALSE)`, `sst1InitIdle`,
+  `sst1InitCaching(FXFALSE)`, `sst1InitShutdown`, `hwInitP = FXFALSE`. sst1 `grSstWinClose` (`gsst.c:1078-1130`):
+  `initIdle`, `initDisableTransport`, `initRestoreVideo`, which is `sst1InitShutdown` (`init/vgdrvr.c:79-81`).
+- `grGlideShutdown` (cvg `gglide.c:1980-2034`) closes every board and shuts down one a program only initialised: "only
+  necessary to properly shutdown the hw and vxd if the application never called grSstWinOpen because they are doing some
+  sort of hw/dll detection".
+- Every Glide DLL runs `grGlideShutdown` from `DllMain(DLL_PROCESS_DETACH)` (cvg `gpci.c:341-347`, sst1 Glide3x
+  `gpci.c:162-167`, Glide2x sst1 `glide/src/gpci.c:141-146`).
+- The next `grSstWinOpen` brings the board up again ("If we've been closed via grSstWinClose then we need to re-init the hw
+  registers", cvg `gsst.c:470-549`).
+
+The kernel owner (`voodoo_owner.c` `shut_down`) runs that shutdown (`voodoo_board_shutdown`: `sst1InitShutdown` and Linux
+sstfb's final VCLK/initEnable writes) at the end of every program's use of the board:
+
+- after the first QUERY's detection (the detection-only program's `grGlideShutdown`; the QUERY holds no state between
+  calls, and later QUERYs still answer from the kept result);
+- at CLOSE, after the relay is back on the VGA (`grSstWinClose`);
+- at the owning process's exit or crash (`voodoo_process_exit`, `DllMain`'s `grGlideShutdown`);
+- after a refused OPEN (`grSstWinOpen`'s BAILOUT keeps `hwInitP` only until the program's `grGlideShutdown`; no session
+  holds the board in between);
+- in the terminal power sequences, for a session whose process is still there (forced off).
+
+Every OPEN therefore brings the board up (`sst1InitRegisters`), clears texture memory and senses the monitor. Round 4's
+`voodoo_session_end` is removed. Boot line `detect=first-query bringup=per-program shutdown=per-program`. The Glide game
+DLLs close an open session at `DLL_PROCESS_DETACH` (`sdk/voodoo/glide/dll.c`), as upstream's `DllMain` does; the kernel's
+exit hook covers a process that ends without it. `sst1InitCaching(FXFALSE)` belongs to Glide's own mapping, which
+`sst1InitShutdown` unmaps (`pciUnmapPhysical`); the kernel keeps the bound board's mapping and its MTRR pair (round 3)
+for the binding's lifetime, a kernel resource with no board register behind it.
+
+Standby. The 3dfx Windows 9x driver is the Glide DLLs, `FXMEMMAP.VXD` (board mapping), the DirectX HAL (`MM3DFX.DRV`,
+`MM3DFX16/32.DLL`; Voodoo2 `3dfxV2.drv`, `3dfx16v2/32v2.dll`) and the property sheet. Read from the kits (downloaded into
+an empty folder, unpacked with 7z, never run, deleted):
+
+| File | Kit | SHA-256 |
+| --- | --- | --- |
+| `rkvg.exe` | Voodoo Graphics 3.01.00 (archive.org `softwarevoodoowindowsdriverkitversion3.01.00`) | `1858b298...b83b` |
+| `FXMEMMAP.VXD` 4.11.01.0015, 8072 bytes | Voodoo Graphics 3.01.00 | `ea9f1a5d1fb0b2f8a838d05f477f502dbaeb7a06b9917b596e9f2474b15e293d` |
+| `voodoo2-30202.zip` (`Voodoo2-30202.exe` inside) | Voodoo2 3.02.02 (3dfx.retropc.se) | `56e3837c...1158` (`8ebbde22...3b13b`) |
+| `FXMEMMAP.VXD` 4.11.01.0015, 8104 bytes | Voodoo2 3.02.02 | `0296a33a113a1705c448422123ef7f80a798a59d436b0cc707294951013fbec6` |
+
+- Both `FXMEMMAP.VXD` control procedures (LE object 1, offset 0x16c, identical code) compare EAX only with 1Bh
+  (`Sys_Dynamic_Device_Init`), 1Ch (`Sys_Dynamic_Device_Exit`) and 23h (`W32_DeviceIoControl`, whose handler reads
+  `DIOCParams.dwIoControlCode` at `[esi+0Ch]`) and return with carry clear for every other system control message,
+  `Power_Event` included. Message numbers: Geoff Chappell, "VXDLDR" notes (control functions 001Bh/001Ch); the Windows 95
+  DDK "System Control Messages" and `W32_DEVICEIOCONTROL` pages (techshelps mirror).
+- No power-management string or handler in any other kit component (`strings` of the Glide DLLs, the DirectX HAL, the
+  OpenGL ICD and the property sheets), and no power handling in the vendored Glide sources.
+
+So the 3dfx Windows 9x driver does nothing on APM suspend or resume, and CiukiOS does the same: `power_quiesce.c` no
+longer calls the binding before standby (round 4's call is removed; the standby path is the integration head's again),
+and no ABI constant is needed. A session that is running continues across standby. If the board lost its state, its
+bounded waits end the session as lost and give the monitor back (the board's relay powers up in pass-through); a board
+idle at standby is already shut down, and the next OPEN brings it up.
+
+### Item 3: System File Checker, Windows 98 behaviour kept
+
+Windows 98's System File Checker reports a file whose date, size, version or CRC differs from `Default.sfc` and offers
+"Update verification information", "Restore file" (backing the current file up to `\Windows\Helpdesk\SFC` first) or
+"Ignore" (Resource Kit ch. 27 "Using System File Checker", Tables 27.3-27.4, `build/rskt/wrkc27_2.htm`). CiukiOS's
+checker (`apps/sysrecovery/sfc.c`, `startup-recovery.md` 2.6) does the same for every `SFC.LST` entry, and the image
+builder puts `/WINDOWS/SYSTEM/` payloads in that baseline (`scripts/build_image.py` `SFC_INCLUDE`). A game installer that
+replaces `GLIDE2X.DLL` is therefore reported as changed; nothing restores it by itself. `test_voodoo_image.py`
+`test_4_system_file_checker_baseline` stages the eight built DLLs through `stage_sfc` and checks each line (path,
+SHA-256, size) and that `sfc.c` exempts no Glide name; `sysrecovery_test.c` covers the report, update and restore flow.
+
+### Item 4: the Voodoo Graphics page through the environment, as 3DFXPS.DLL did
+
+The Voodoo Graphics kit 3.01.00 installs its own Display Properties sheet, `3DFXPS.DLL` (1998-07-10, SHA-256
+`4124517fc87519cc0f682a679c69de31bc8a2a6f50b8c8e4c91725b6ff668ee6`; `README.TXT` "3DFXPS.DLL - Control Panel Applet").
+Read from its dialog resource, strings and code (disassembled, not run):
+
+- Dialog 132: "Glide Settings" (one "Refresh Rate" combo, "Sync Glide to refresh"), "Gamma Correction" (R/G/B sliders,
+  "1.0" labels, "Link Sliders", "Apply Gamma to Glide(tm)", "Defaults"), "Direct 3D Settings" (refresh for 512x384,
+  640x400, 640x480, 800x600; "Sync Direct 3D to refresh"), "Enable Direct3D Hardware Acceleration", "System Info".
+- Glide sst1 reads only the environment (`init/sst1init.h:60`), so Apply writes `%WINDIR%\glideenv.bat` (`fopen "w"`,
+  `ExpandEnvironmentStringsA`) with `SET SST_RGAMMA=%.1f`, `SET SST_GGAMMA=%.1f`, `SET SST_BGAMMA=%.1f`,
+  `SET SST_SCREENREFRESH=%d`, `SET FX_GLIDE_SWAPINTERVAL=%d` (1 or 0), when the Glide refresh, the Glide sync or (with
+  "Apply Gamma to Glide") the gamma changed. If `c:\autoexec.bat` has no `glideenv.bat` line it asks "Your AUTOEXEC.BAT
+  file needs to be modified in order for Glide(tm) to be aware of the changes you have made. Would you like the changes
+  to be made for you?" and appends `REM Added by the 3Dfx display properties control panel.`, `REM Please don't modify`,
+  `call %WINDIR%\glideenv.bat`. It reads the current values back with `ExpandEnvironmentStringsA("%SST_SCREENREFRESH%")`
+  and `"%FX_GLIDE_SWAPINTERVAL%"` (unset: sync on).
+- The Direct3D settings go to `HKLM\SOFTWARE\3Dfx Interactive\Voodoo Graphics` (`Refresh_<res>`, `SST_GAMMAR/G/B`, read
+  by `MM3DFX32.DLL`) and `WIN.INI [3Dfx] SST_SWAP_EN_WAIT_ON_VSYNC`; the sheet's own state to
+  `HKLM\SOFTWARE\3Dfx Interactive\Display Properties Page` (`ApplyToGlide`).
+
+CiukiOS (Glide, OpenGL and Direct3D on the board all run on Glide sst1, so the Glide settings are the board's settings):
+
+- The tab on a Voodoo Graphics board (`apps/control/voodoo_page.inc`) shows one refresh rate for all resolutions
+  (Program default, 60, 72, 75, 85, 120 Hz: what `init_sst1.c` accepts for `SST_SCREENREFRESH`), gamma in steps of 0.1
+  with Glide sst1's own 1.70 shown as the default (Glide2x sst1 `gsst.c:912`, Glide3x sst1 `gsst.c:953`), and one
+  "Wait for vertical sync in Glide, OpenGL and Direct3D programs" (`FX_GLIDE_SWAPINTERVAL`, which Glide and fxMesa read,
+  Mesa 6.2.1 `fxapi.c:573-577`). The OpenGL combo stays opengl32's `MESA_GLX_FX`.
+- Apply (`voodoo_settings.inc` `cpv_sst1_save`) writes `MESA_GLX_FX` to the registry, then replaces
+  `C:\WINDOWS\GLIDEENV.BAT` (`apps/control/main.c`, native `/WINDOWS/GLIDEENV.BAT`) with the sheet's lines in its order and
+  format: gamma lines with one decimal, `SST_SCREENREFRESH`, `FX_GLIDE_SWAPINTERVAL=1|0` always; a refresh or gamma at
+  Glide's default is left out (CiukiOS keeps the page's "Program default"; the sheet had no such choice). The kernel's
+  path policy decides who may write it (an administrator; a refusal keeps the sheet open on its message).
+- CiukiOS's Windows programs do not take their environment from AUTOEXEC.BAT (`apps/desktop/protocol.h`
+  `DESK_SETTING_ENVIRONMENT`), so there is no AUTOEXEC.BAT question: the board's client libraries load the file
+  themselves. `sdk/voodoo/glide/glideenv.h` reads it as COMMAND.COM runs `SET` lines (command word in any case after
+  blanks or `@`, name upper-cased, the last SET of a name wins, empty values and other commands ignored), taking the
+  `SST_`/`FX_` names only; `init_sst1.c` `cm_voodoo_glide_glideenv` reads `%windir%\GLIDEENV.BAT` (else
+  `C:\WINDOWS`, `GetWindowsDirectoryA`'s answer) once per process and sets each name the process does not already have
+  (msvcrt `_putenv`, also the Win32 environment), so a value the program inherited or sets later wins, as a SET after
+  AUTOEXEC.BAT does on Windows 9x. The Voodoo Graphics Glide game DLLs call it at process attach (`dll.c`), before the
+  program's `grGlideInit`; `ciukigl-voodoo1.dll` calls it in `cm_create` before fxMesa creates its context. Settings apply
+  to programs started afterwards, without a restart.
+- Upstream fact recorded: Glide3x sst1 sets its gamma with `guGammaCorrectionRGB` (`gsst.c:953`, `:1421-1433`), which on a
+  Voodoo Graphics calls `sst1InitGammaRGB` without the `SST_?GAMMA` overrides (`initvg/gamma.c:45-97`: only
+  `sst1InitGamma` reads them), so the page's gamma reaches Glide2x games (`grGammaCorrectionValue` → `initGamma`) but
+  not Glide3x programs or the OpenGL module, as with 3dfx's own Glide3 3.04 for this board.
+
+### Item 2: DirectDraw honours the GUID a program passes
+
+Windows DirectDraw creates the driver a GUID names: NULL (or `DDCREATE_HARDWAREONLY`/`EMULATIONONLY`) is the active
+display driver, an enumerated GUID its device, and a GUID of no installed driver gives `DDERR_INVALIDDIRECTDRAWGUID`
+("The globally unique identifier (GUID) passed to the DirectDrawCreate function is not a valid DirectDraw driver
+identifier": DirectX SDK `DirectDrawCreate` and Return Values, techshelps mirror `ddref_4z3r.htm`, `ddref_71rr.htm`;
+Microsoft Learn `DirectDrawCreate`, `DirectDrawCreateEx`, `DirectDrawEnumerateExA`). The pre-WineD3D Wine refused such a
+GUID too (`DDRAW_FindDriver`); Wine 9's `DDRAW_Create` ignores it (`dlls/ddraw/main.c:282-336`). The kits' GUIDs stay
+(round 4).
+
+- Wine 9 platform patch (`third_party/wine9-d3d/ciuki-platform.patch`): `ddraw_ciuki_driver_adapter` picks the adapter in
+  `ddraw_init`, before any device exists: NULL, the two `DDCREATE_` values and the primary's GUID (the one Wine 9 lists
+  for the primary with `DDENUM_ATTACHEDSECONDARYDEVICES`, `IID_D3DDEVICE_D3DUID`, `wined3d/directx.c:57,1774`) give the
+  primary adapter; the present board's kit GUID gives `DDRAW_CIUKI_BOARD_ADAPTER` (adapter identifier vendor 121a,
+  device 1 or 2 matching the GUID); the other chip's kit GUID, an unknown GUID, a board adapter of another identity or
+  an unreadable identifier give `DDERR_INVALIDDIRECTDRAWGUID`. Applies with `--fuzz=0`; `config/wine9-d3d.json`
+  re-recorded from two identical builds (only `wineddraw.dll` changed).
+- The authored DirectDraw (`sdk/win32/ddraw/device.c`) already behaved so (`create_device` refuses any GUID above
+  `DDCREATE_EMULATIONONLY`, `board_guid` refuses the other chip's) and is unchanged.
+- `test_voodoo_d3d.py` `test_4_wine_guid` compiles the patch's own added lines against a stub wined3d (Wine 9's types
+  and values) under ASan/UBSan: 36 checks over a Voodoo Graphics, a Voodoo2, no board and no adapter.
+- The COM path: `CoCreateInstance(CLSID_DirectDraw)` "returns an uninitialized object" and `Initialize` "takes the driver
+  GUID parameter that the DirectDrawCreate function typically uses" (DirectX SDK "Creating DirectDraw Objects by Using
+  CoCreateInstance", `ddoverv_9ltj.htm`; `IDirectDraw7::Initialize`). Wine 9's `ddraw7_Initialize` ignored the GUID
+  (FIXME, `ddraw.c:2024-2040`). Now: a refused GUID returns its error and leaves the object uninitialised; a GUID of the
+  object's own adapter marks it initialised (every `DirectDrawCreate` object, whose Wine `Initialize` call carries the
+  creation GUID, then answers `DDERR_ALREADYINITIALIZED` as upstream's tests expect); the present kit GUID on a
+  class-factory object moves it to the board (`ddraw_ciuki_rebind`: the board's device and stateblock are created first,
+  then the primary's released; interfaces, references and the wined3d object kept). Wine 9 never returns
+  `DDERR_NOTINITIALIZED`, so an object already used on the primary before `Initialize` refuses the move with
+  `DDERR_GENERIC` (state on the primary's device would be stranded). `test_voodoo_d3d.py` `test_5_wine_initialize`:
+  273 checks on the patch's real functions against a stub wined3d counting devices and stateblocks. Patch
+  `f12f8fc9...`; `wineddraw.dll` `8ea0371b...`.
+- Outside this lane (pre-existing): the authored `ddraw.dll` exports no `DllGetClassObject`, so `CoCreateInstance` of
+  DirectDraw fails in a process without the ddraw-wined3d shim (`CLSID_DirectDraw` maps to `ddraw.dll`,
+  `apps/w32srv/defaults.c:302`); on Windows 98 `DDRAW.DLL` is the COM server.
+
+### Item 6: fog, trilinear filtering and the LFB pixel pipeline in the chip model
+
+`tests/host/voodoo_model.h` (host test reference, never shipped; comparisons stay diagnostic under driver rule 1) now
+computes, re-expressed from MAME 0.270 (`voodoo_render.cpp`, `voodoo.cpp`, BSD-3-Clause) and, for the trilinear bit MAME
+does not implement, 86Box 4.2.1 (`vid_voodoo_render.c`, GPL-2.0-or-later), with Glide's headers as the register
+reference (cvg `cvgdefs.h`, sst1 `sst.h`):
+
+- the chip's texture memory layout for every LOD (TSPLIT, aspect, multibase), so mipmapped textures work;
+- trilinear filtering (the blend direction reversed on odd integer LODs, LOD fraction, bias, LOD dither);
+- fog: the 64-entry table with deltas, Voodoo2's fog dither and zones, iterated alpha/Z/W sources, constant fog,
+  FOGADD/FOGMULT, depth bias;
+- the LFB pixel pipeline (clip, stipple, depth, chroma range, alpha mask and test, fog, every blend factor, dither,
+  write masks); chroma range on Voodoo2 only.
+
+Exact checks with expected values from the documented arithmetic: `tests/host/voodoo_model_test.c` (both chips, run by
+`test_voodoo_glide.py` `test_7_model`), the Glide `pipeline` scenario (fog table, one-pass trilinear as fxMesa sets it,
+pipeline LFB locks with fog and alpha test), fxMesa GL_LINEAR fog on both chips and GL_LINEAR_MIPMAP_LINEAR on Voodoo2;
+ten deliberate model mutations are each detected. The model's fog difference stays signed as Glide's equations state
+(MAME clamps it); iterated alpha/W fog for LFB stores is counted unmodelled (MAME and 86Box disagree).
+
+The model exposed a real-path defect, fixed in the kernel: the Voodoo2 clock-delay check (`sst1InitCheckTmuMemConst`,
+cvg `init/util.c:1117-1154`, run by `sst1InitSetClkDelays` in the video bring-up, `video.c:604-608`) leaves `chromaKey`,
+`chromaRange` (range compare on), `textureMode` and NCC table 0 entry 4 as it drew. Glide3x cvg's register cache starts
+from `sst1InitRenderingRegisters`' zeros (`sst1init.c:749-855`) and writes `chromaRange` only from `grGlideSetState` (the
+splash) or `grChromaRange*`, so without the splash a program keyed with the stale range while Glide, the glue's keyed LFB
+sentinel (`glue.c` `chroma_sentinel`) and the kernel verifier assumed it off. `voodoo_video_open` now writes those four
+registers back to the values `sst1InitRenderingRegisters` gave them after the check (`voodoo_hw.c`), as
+`voodoo_clear_texture_memory` restores its own; `voodoo_test.c` `lifecycle` checks both chroma registers after every
+Voodoo2 OPEN.

@@ -9098,6 +9098,14 @@ msgid "Wait for vertical sync in Glide programs"
 msgstr "Attendi la sincronizzazione verticale nei programmi Glide"
 
 #: apps/control/voodoo_page.inc
+msgid "Wait for vertical sync in Glide, OpenGL and Direct3D programs"
+msgstr "Attendi la sincronizzazione verticale nei programmi Glide, OpenGL e Direct3D"
+
+#: apps/control/voodoo_page.inc
+msgid "All resolutions:"
+msgstr "Tutte le risoluzioni:"
+
+#: apps/control/voodoo_page.inc
 msgid "Wait for vertical sync in Direct3D programs"
 msgstr "Attendi la sincronizzazione verticale nei programmi Direct3D"
 

@@ -1047,3 +1047,80 @@ Patch `a001f74adb111837a2893ca32cab376ad35c2ef06d4736502abeb4c44e670b86` ->
 `d3d9.dll` -> `f1edcc918da57bd6c255cfbde13c59ab5049f1efb7866469c318f86fc8ad4bae`
 (both rebased only); recipe
 `20dcf48bd13d33415629cc3d9c064b7d2e80e2ecf046eae5402215256ba2c9c0`.
+
+## fx-voodoo12 round 5 changes (2026-11-26): the DirectDraw driver GUID
+
+Directive `docs/directives/fx-voodoo12.md` round 5 item 2 ("make the
+ddraw-wined3d shim honour the GUID a program passes as Windows DirectDraw does:
+the primary's GUID or NULL gives the primary adapter, the 3dfx GUID gives the
+board"). Upstream `DDRAW_Create` ignores every GUID but the two `DDCREATE_`
+values (and `ddraw7_Initialize` has a FIXME for the GUID).
+
+Sources: DirectX 7 SDK, `DirectDrawCreate` and `DirectDrawCreateEx`: `lpGUID`
+"can be NULL to indicate the active display driver", or
+`DDCREATE_EMULATIONONLY` / `DDCREATE_HARDWAREONLY`; otherwise a GUID that
+`DirectDrawEnumerate(Ex)` reported; `DDERR_INVALIDDIRECTDRAWGUID` "The globally
+unique identifier (GUID) passed to the DirectDrawCreate function is not a valid
+DirectDraw driver identifier". Wine 9.0: `dlls/ddraw/main.c`
+`ddraw_enumerate_secondary_devices` lists the primary display with its adapter
+identifier's `device_identifier` for `DDENUM_ATTACHEDSECONDARYDEVICES`;
+`dlls/wined3d/directx.c:57,1774` sets that to `IID_D3DDEVICE_D3DUID`
+{aeb2cdd4-6e41-43ea-941c-8361cc760781} for every adapter.
+
+- `ddraw/main.c`: new `ddraw_ciuki_driver_adapter(wined3d, driver_guid,
+  &adapter)`: NULL and the two `DDCREATE_` values give the primary display;
+  the GUID the enumeration lists for the primary display (its identifier's
+  `device_identifier`) too; the present board's 3dfx kit GUID gives the board's
+  adapter (`DDRAW_CIUKI_BOARD_ADAPTER`) when that adapter's identity is PCI
+  121a:0001 with {3A0CFD01-...} or 121a:0002 with {472BEA00-...}; any other
+  GUID, the other chip's kit GUID (a driver that is not installed) included,
+  is `DDERR_INVALIDDIRECTDRAWGUID`, as the authored DirectDraw answers.
+  `DDRAW_Create` passes the GUID to `ddraw_init` (the round 3 `adapter_idx`
+  is gone).
+- `ddraw/ddraw.c`: `ddraw_init(..., const GUID *driver_guid)` takes its
+  adapter (or the refusal) from `ddraw_ciuki_driver_adapter` before the
+  wined3d device is created, so a refused GUID opens nothing on the board.
+- `ddraw/ddraw_private.h`: the two prototypes.
+- `ddraw/ddraw.c` `ddraw7_Initialize` (IDirectDraw4/2/1 forward to it), the
+  COM path: `CoCreateInstance(CLSID_DirectDraw)` gives an object the class
+  factory made with `DDRAW_Create(NULL)`, and the DirectX SDK ("Creating
+  DirectDraw Objects by Using CoCreateInstance") says Initialize "takes the
+  driver GUID parameter that the DirectDrawCreate function typically uses";
+  `IDirectDraw7::Initialize`: a `DirectDrawCreate` object answers
+  `DDERR_ALREADYINITIALIZED`, and "If you do not call IDirectDraw7::Initialize
+  when you use CoCreateInstance ... any method that you call afterward returns
+  DDERR_NOTINITIALIZED". Upstream ignored the GUID (FIXME). Now, before the
+  object is initialised, `ddraw_ciuki_driver_adapter` on the object's own
+  wined3d decides: a refused GUID returns its error and leaves the object
+  uninitialised; the adapter the object already has (NULL, `DDCREATE_`, the
+  primary's GUID; and every `DirectDrawCreate`/`Ex` object, which upstream
+  initialises with its own GUID) just initialises it; the present board's GUID
+  on an object of the class factory runs `ddraw_ciuki_rebind`: the device (same
+  type, ddraw_init's parameters) and the primary stateblock are created on the
+  board first, then the primary's are released, the adapter, output,
+  immediate context, stateblock state and `DDRAW_NO3D` follow; the wined3d
+  object (its flags and adapters), interfaces, references and list entry stay.
+  A failure leaves the object unchanged. Upstream Wine lets such an object be
+  used before Initialize (it never answers `DDERR_NOTINITIALIZED`; kept), so
+  the move is refused with `DDERR_GENERIC` when anything already lives on its
+  device or changed its output (`ddraw_ciuki_pristine`: cooperative level,
+  display mode, swapchain, surfaces, Direct3D device, vertex declarations,
+  windows).
+- Unchanged: `DirectDrawCreate`/`Ex` still send the board's GUIDs to Wine's
+  DirectDraw in every process and other GUIDs to the authored DirectDraw when
+  the GL provider refuses WineD3D (it refuses unknown GUIDs itself and has no
+  class factory).
+
+Evidence: two identical builds (`--output build/host/v12r5-d3d/wine9-a`,
+`-b`), `--record`, `--cached` current; `tests/host/test_voodoo_d3d.py`
+`test_4_wine_guid` (the GUID decision) and `test_5_wine_initialize` (the ddraw
+sections applied with `--fuzz=0` to the vendored files, Initialize and the move
+against a stub wined3d that counts devices and stateblocks).
+
+Patch `20f38829f4c81b7384bdf672fcb59db443aaebc622745f4d33311bfea4f38eb1` ->
+`f12f8fc9f4833286caa42f4ab929bd4dd53575b07b855b55eb955ca83a2a175b`;
+`ddraw.dll` (staged `wineddraw.dll`) `cd4c66dcb7f088e751963c93fa7c452fb840cb506a9cc5653a52701b3d001ccd` ->
+`8ea0371b7f85e1c40483089b35a25ca1b234c9775a687d301784df6d2c4b0c41`;
+`wined3d.dll`, `d3d8.dll`, `d3d9.dll` and the bases unchanged; recipe
+`2eb267c1f036bfbaceada33c81007b51b3e8e570593d62c7ce944d889dffebb5` ->
+`e597d30153e6b246b098bb79b760951db6f9cae5dd721a3cac1fb21984110f7b`.

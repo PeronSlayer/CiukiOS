@@ -31,6 +31,7 @@
  * the host tests drive it with an in-memory registry. */
 #include <w32/server.h>
 #include "voodoo_settings.h"
+#include "../../sdk/voodoo/glide/glideenv.h"   /* round 5: the Voodoo Graphics file */
 
 #define CPV_ROOT "Software\\3Dfx Interactive\\Voodoo2"
 static const char cpv_glide_key[] = CPV_ROOT "\\Glide", cpv_d3d_key[] = CPV_ROOT "\\D3D", cpv_root_key[] = CPV_ROOT;
@@ -223,4 +224,102 @@ static int cpv_save(cpv_exchange_fn x, const struct cp_voodoo_settings *s)
         (void)cpv_call(x, W32R_CLOSE, key, NULL, NULL, 0, NULL, 0, &r);
     }
     return e;
+}
+
+/* ---- fx-voodoo12 round 5 (point 4): the Voodoo Graphics board ----
+ * Glide sst1 reads only the environment, so 3dfx's Voodoo Graphics sheet
+ * (3DFXPS.DLL, kit 3.01.00) wrote its Glide settings as SET lines of
+ * %WINDIR%\glideenv.bat (glideenv.h). The page writes the same file in the
+ * same order and format ("SET SST_RGAMMA=%.1f" x3, "SET SST_SCREENREFRESH=%d",
+ * "SET FX_GLIDE_SWAPINTERVAL=%d", the whole file replaced as its fopen "w"
+ * did); a value at Glide's own default is left out (the sheet had no such
+ * state for refresh and gamma: CiukiOS keeps the page's "Program default"
+ * and lets Glide's 1.7 stand), the swap interval is always written as the
+ * sheet wrote it. The Voodoo Graphics Glide DLLs and OpenGL module load the
+ * file into each program's environment (init_sst1.c), Direct3D on the
+ * board runs on that OpenGL module. MESA_GLX_FX stays opengl32's registry
+ * value (cpv_save_gl). */
+static const unsigned cpv_sst1_rates[CP_VOODOO_SST1_RATES] = {60, 72, 75, 85, 120};   /* init_sst1.c's SST_SCREENREFRESH */
+static unsigned cpv_sst1_tenths(unsigned hundredths) { return (hundredths + 5u) / 10u; }
+/* What Glide sst1 makes of the file's values (init_sst1.c: SST_SCREENREFRESH
+ * 72/75/85/120, anything else 60; SST_GAMMA before SST_?GAMMA per channel as
+ * sst1InitGamma reads them, initvg/gamma.c:66-90; FX_GLIDE_SWAPINTERVAL's
+ * number, 3DFXPS's atoi). Values absent from the file keep s's. */
+static void cpv_sst1_parse(const char *text, unsigned bytes, struct cp_voodoo_settings *s)
+{
+    char name[CG_GLIDEENV_NAME_MAX], value[CG_GLIDEENV_VALUE_MAX];
+    unsigned at = 0, rgb[3] = {0, 0, 0}, all = 0;
+    while (text && bytes <= CG_GLIDEENV_MAX_BYTES && cg_glideenv_next(text, bytes, &at, name, value)) {
+        static const char *const gamma[3] = {"SST_RGAMMA", "SST_GGAMMA", "SST_BGAMMA"};
+        if (!strcmp(name, "SST_SCREENREFRESH")) {
+            unsigned hz = (unsigned)atoi(value);
+            s->refresh[0] = hz == 72u || hz == 75u || hz == 85u || hz == 120u ? hz : 60u;
+        } else if (!strcmp(name, "FX_GLIDE_SWAPINTERVAL")) s->glide_vsync = atoi(value) != 0;
+        else if (!strcmp(name, "SST_GAMMA")) all = cpv_hundredths(value);
+        for (unsigned c = 0; c < 3; c++) if (!strcmp(name, gamma[c])) rgb[c] = cpv_hundredths(value);
+    }
+    for (unsigned c = 0; c < 3; c++) if (all || rgb[c]) s->gamma[c] = all ? all : rgb[c];
+}
+/* The file's text for s (CRLF lines). Bytes, or 0 when cap is too small. */
+static unsigned cpv_sst1_text(const struct cp_voodoo_settings *s, char *out, unsigned cap)
+{
+    static const char *const gamma[3] = {"SST_RGAMMA", "SST_GGAMMA", "SST_BGAMMA"};
+    unsigned n = 0;
+    int w;
+    for (unsigned c = 0; c < 3; c++) {
+        if (!s->gamma[c]) continue;
+        unsigned t = cpv_sst1_tenths(s->gamma[c]);
+        w = snprintf(out + n, cap - n, "SET %s=%u.%u\r\n", gamma[c], t / 10u, t % 10u);
+        if (w < 0 || (unsigned)w >= cap - n) return 0;
+        n += (unsigned)w;
+    }
+    if (s->refresh[0]) {
+        w = snprintf(out + n, cap - n, "SET SST_SCREENREFRESH=%u\r\n", s->refresh[0]);
+        if (w < 0 || (unsigned)w >= cap - n) return 0;
+        n += (unsigned)w;
+    }
+    w = snprintf(out + n, cap - n, "SET FX_GLIDE_SWAPINTERVAL=%u\r\n", s->glide_vsync ? 1u : 0u);
+    if (w < 0 || (unsigned)w >= cap - n) return 0;
+    return n + (unsigned)w;
+}
+/* MESA_GLX_FX alone, in the Glide key opengl32 reads (module.c
+ * gl_module_voodoo_mode), then FLUSH. 0 or -errno (-EACCES). */
+static int cpv_save_gl(cpv_exchange_fn x, unsigned gl)
+{
+    if (!x) return -ENOSYS;
+    struct cpv_reply r;
+    int e = cpv_call(x, W32R_CREATE, W32R_HKLM, cpv_glide_key, NULL, 0, NULL, 0, &r);
+    if (e) return e;
+    uint32_t key = r.r.key;
+    e = cpv_set_text(x, key, "MESA_GLX_FX", cpv_gl_values[gl < 3u ? gl : 0u], &r);
+    if (!e) e = cpv_call(x, W32R_FLUSH, key, NULL, NULL, 0, NULL, 0, &r);
+    (void)cpv_call(x, W32R_CLOSE, key, NULL, NULL, 0, NULL, 0, &r);
+    return e;
+}
+/* The Voodoo Graphics page: MESA_GLX_FX from the registry (cpv_load), the
+ * Glide settings from the file; no file gives Glide's defaults with the
+ * swap interval shown on (3DFXPS's reading of an unset variable). */
+static int cpv_sst1_load(cpv_exchange_fn x, cpv_file_fn file, void *ctx, struct cp_voodoo_settings *s)
+{
+    int e = cpv_load(x, s);
+    unsigned gl = s->gl;
+    *s = (struct cp_voodoo_settings){.gl = gl, .glide_vsync = 1u, .d3d_vsync = 1u};
+    if (!file) return e ? e : -ENOSYS;
+    char *text = malloc(CG_GLIDEENV_MAX_BYTES);
+    if (!text) return -ENOMEM;
+    unsigned bytes = 0;
+    int f = file(ctx, 0, text, CG_GLIDEENV_MAX_BYTES, &bytes);
+    if (!f) cpv_sst1_parse(text, bytes, s);
+    free(text);
+    return e ? e : f == -ENOENT ? 0 : f;
+}
+/* MESA_GLX_FX, then the file. 0 or -errno (-EACCES: not an administrator). */
+static int cpv_sst1_save(cpv_exchange_fn x, cpv_file_fn file, void *ctx, const struct cp_voodoo_settings *s)
+{
+    if (!file) return -ENOSYS;
+    int e = cpv_save_gl(x, s->gl);
+    if (e) return e;
+    char text[256];
+    unsigned bytes = cpv_sst1_text(s, text, sizeof(text));
+    return bytes ? file(ctx, 1, text, sizeof(text), &bytes) : -EINVAL;
 }

@@ -7,8 +7,9 @@
  * into the command FIFO, refusals, ring wrap, window read), triangle_sst1
  * (records), fault (hung engine, bounded, monitor returned), pick, wire,
  * query (round 3: Glide's detection at the first QUERY, kept), modes
- * (round 3: every timing Glide can select, its fallbacks), kept (round 4:
- * the board initialised from its first session until shutdown). */
+ * (round 3: every timing Glide can select, its fallbacks), lifecycle
+ * (round 5: a bring-up and a shutdown per program, nothing at standby, the
+ * terminal shutdown). */
 #include <stdio.h>
 #include <string.h>
 #include "voodoo_model.h"
@@ -190,8 +191,10 @@ static void test_relay(void)
     CHECK(voodoo_owner_submit(&owner, 7, true, &nop, 1) == -32);
     CHECK(voodoo_owner_close(&owner, 7) == 0);
     CHECK(owner.state == VOODOO_IDLE && monitor_vga(&m));
-    /* round 4 point 8: the session ended, the board stays initialised */
-    CHECK(owner.board.mapped && m.enable_log[m.enable_log_n - 1] != 0 && !owner.stats.shutdowns);
+    /* round 5 point 1: grSstWinClose's sst1InitShutdown, also after a crash
+     * (DllMain's grGlideShutdown): initEnable given up, DRAM refresh off */
+    CHECK(!owner.board.mapped && m.enable_log[m.enable_log_n - 1] == 0 && owner.stats.shutdowns == 1);
+    CHECK(!(m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH));
     /* a new session after the crash, opened fullscreen, closed normally; no
      * monitor on the pass-through cable this time */
     a.flags = CM_VOODOO_OPEN_FULLSCREEN;
@@ -205,7 +208,8 @@ static void test_relay(void)
     CHECK(owner.state == VOODOO_SESSION && owner.board.monitor == -1);
     CHECK(voodoo_owner_close(&owner, 10) == 0 && monitor_vga(&m));
     d.refuse = 0;
-    CHECK(owner.stats.bringups == 1 && !owner.stats.shutdowns);      /* round 4: one bring-up for four sessions */
+    /* round 5: one bring-up and one shutdown per program */
+    CHECK(owner.stats.bringups == 3 && owner.stats.shutdowns == 3 && owner.stats.opens == 3 && owner.stats.closes == 3);
     CHECK(m.init_violations == 0);
     vm_free(&m);
 }
@@ -540,26 +544,30 @@ static void test_fault(void)
     CHECK(voodoo_owner_close(&owner, 5) == 0 && owner.state == VOODOO_IDLE);
     m.hang = 0;
     a.flags = 0;
-    CHECK(owner.stats.bringups == 1);
+    CHECK(owner.stats.bringups == 1 && !owner.stats.shutdowns);          /* the hung board is only made safe */
     CHECK(voodoo_owner_open(&owner, 6, &a, 0) == 0);                    /* the board comes back */
-    CHECK(owner.stats.bringups == 2 && owner.board.mapped && !owner.board.fault);   /* round 4: a fault re-inits */
-    CHECK(voodoo_owner_close(&owner, 6) == 0);
-    /* an unsupported mode refuses before the relay moves; round 4: the
-     * board stays initialised (grSstWinOpen's BAILOUT keeps hwInitP) */
+    CHECK(owner.stats.bringups == 2 && owner.board.mapped && !owner.board.fault);   /* a fault re-inits */
+    CHECK(voodoo_owner_close(&owner, 6) == 0 && owner.stats.shutdowns == 1 && !owner.board.mapped);
+    /* an unsupported mode refuses before the relay moves; round 5 point 1:
+     * the board brought up for it is shut down at once (no session holds
+     * it; grSstWinOpen's BAILOUT keeps hwInitP only until the program's
+     * grGlideShutdown) */
     struct cm_voodoo_open bad = {1024, 768, 60, 2, 1, CM_VOODOO_OPEN_FULLSCREEN};
     CHECK(voodoo_owner_open(&owner, 7, &bad, 0) == -12 && monitor_vga(&m) && owner.state == VOODOO_IDLE);
-    CHECK(owner.board.mapped && !owner.board.fault && owner.stats.bringups == 2 && !owner.stats.shutdowns);
+    CHECK(!owner.board.mapped && !owner.board.fault && owner.stats.bringups == 3 && owner.stats.shutdowns == 2);
+    CHECK(m.enable_log[m.enable_log_n - 1] == 0);
     vm_free(&m);
 }
 
 /* ----------------------------------------------------------------- query */
 /* Round 3: board memory from Glide's own detection path at the first
  * QUERY (grGlideInit: sst1InitRegisters with sst1InitFillDeviceInfo),
- * without video, relay or command FIFO; kept afterwards. Round 4 (point 8):
- * the board stays initialised after it (Glide's hwInitP), so the first
- * OPEN does not bring it up again. A failed detection gives the monitor
- * back and is kept too (QUERY does not retry); an OPEN brings the board up
- * again. */
+ * without video, relay or command FIFO; the result is kept afterwards.
+ * Round 5 (point 1): the board is shut down right after it, as
+ * grGlideShutdown shuts down a board a detection-only program initialised
+ * (gglide.c:2009-2027), so a session's OPEN brings it up again. A failed
+ * detection gives the monitor back and is kept too (QUERY does not retry);
+ * an OPEN brings the board up again. */
 static void query_case(int cvg, int dac, int fb, int tmus, int t0, int t1)
 {
     struct vm m;
@@ -575,25 +583,25 @@ static void query_case(int cvg, int dac, int fb, int tmus, int t0, int t1)
     CHECK(info.device == device && info.fbi_mb == (uint32_t)fb && info.tmus == (uint32_t)tmus);
     CHECK(info.tmu_mb[0] == (uint32_t)t0 && info.tmu_mb[1] == (uint32_t)(tmus > 1 ? t1 : 0) && info.dac == (uint32_t)dac);
     CHECK(info.width == 0 && info.fifo_bytes == 0 && !info.fullscreen && !info.lost);
-    CHECK(owner.detected && owner.stats.detects == 1 && owner.state == VOODOO_IDLE && owner.board.mapped);
-    /* no video, relay or command FIFO; round 4: left initialised (no
-     * sst1InitShutdown, initEnable not 0) */
-    CHECK(monitor_vga(&m) && d.acquires == 0 && m.vclk_enable_writes == 0 && m.enable_log[m.enable_log_n - 1] != 0);
-    CHECK(owner.stats.bringups == 1 && !owner.stats.shutdowns && (m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH));
+    CHECK(owner.detected && owner.stats.detects == 1 && owner.state == VOODOO_IDLE && !owner.board.mapped);
+    /* no video, relay or command FIFO; round 5: then sst1InitShutdown
+     * (initEnable 0, DRAM refresh off) */
+    CHECK(monitor_vga(&m) && d.acquires == 0 && m.vclk_enable_writes == 0 && m.enable_log[m.enable_log_n - 1] == 0);
+    CHECK(owner.stats.bringups == 1 && owner.stats.shutdowns == 1 && !(m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH));
     CHECK(!(m.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO) && m.init_violations == 0);
     uint64_t reads = m.reads, writes = m.writes, cfgw = m.init_enable_writes;
     memset(&info, 0, sizeof(info));
     CHECK(voodoo_owner_control(&owner, 4, CM_VOODOO_QUERY, &info, sizeof(info)) == 0);   /* kept */
     CHECK(info.fbi_mb == (uint32_t)fb && m.reads == reads && m.writes == writes && m.init_enable_writes == cfgw);
-    /* a session after it: round 4, no second bring-up; QUERY during it touches nothing */
+    /* a session after it: round 5, its own bring-up; QUERY during it touches nothing */
     struct cm_voodoo_open a = {640, 480, 60, 2, fb > 1 ? 1u : 0u, 0};
     if (fb > 1) {
         CHECK(voodoo_owner_open(&owner, 5, &a, &info) == 0 && info.fbi_mb == (uint32_t)fb);
-        CHECK(owner.stats.bringups == 1);
+        CHECK(owner.stats.bringups == 2 && owner.board.mapped);
         reads = m.reads;
         CHECK(voodoo_owner_control(&owner, 6, CM_VOODOO_QUERY, &info, sizeof(info)) == 0 && info.width == 640);
         CHECK(m.reads == reads && owner.stats.detects == 1);
-        CHECK(voodoo_owner_close(&owner, 5) == 0);
+        CHECK(voodoo_owner_close(&owner, 5) == 0 && owner.stats.shutdowns == 2 && !owner.board.mapped);
     }
     fprintf(stderr, "  query %s: dac=%d fbi=%dMB tmus=%d tmu=%d/%dMB\n", cvg ? "voodoo2" : "voodoo1", dac, fb, tmus, t0,
             tmus > 1 ? t1 : 0);
@@ -713,18 +721,19 @@ static void test_wire(void)
     vm_free(&m);
 }
 
-/* ------------------------------------------------------------------ kept */
-/* Round 4 (point 8): the board stays initialised from its first bring-up
- * until the system shuts down, as Glide keeps it from grGlideInit
- * (gpci.c:561 hwInitP) to grGlideShutdown (gglide.c:2019-2026). A session
- * close is grSstWinClose's idle and command transport disable with the
- * video off and the relay on the VGA (voodoo_session_end); the next
- * session takes grSstWinOpen's initialised path (gsst.c:480: no
- * sst1InitRegisters) and still gets cleared texture memory and a fresh
- * monitor sense. Standby and the terminal shutdown run sst1InitShutdown
- * (voodoo_owner_power_down); after standby the next OPEN brings the board
- * up again (gsst.c:480-549), after the terminal shutdown nothing opens. */
-static void kept_case(int cvg)
+/* ------------------------------------------------------------- lifecycle */
+/* Round 5 (point 1, correcting round 4's point 8): the board follows Glide
+ * and the 3dfx Windows 9x driver. Every program's OPEN brings it up
+ * (grSstWinOpen re-inits after grSstWinClose cleared hwInitP, cvg
+ * gsst.c:470-549) and its CLOSE shuts it down into pass-through
+ * (grSstWinClose's sst1InitShutdown, cvg gsst.c:1640-1730; sst1
+ * gsst.c:1078-1130 initRestoreVideo = vgdrvr.c:79-81); the QUERY's
+ * detection is a detection-only program (grGlideInit, then grGlideShutdown,
+ * gglide.c:2009-2027). Each session still gets cleared texture memory and a
+ * fresh monitor sense. The terminal shutdown ends a session whose process
+ * is still there (DllMain's grGlideShutdown); nothing opens afterwards.
+ * Standby is no board event: the owner has no standby entry point. */
+static void lifecycle_case(int cvg)
 {
     struct vm m;
     vm_init(&m, cvg, DAC_ICS, 4, 2, 2, 2);
@@ -732,35 +741,41 @@ static void kept_case(int cvg)
     struct desk d = {0};
     struct voodoo_display disp = {&d, desk_acquire, desk_release};
     CHECK(voodoo_owner_claim(&owner, &io, cvg ? 0x0002 : 0x0001, 2, &disp) == 0);
-    struct cm_voodoo_open a = {640, 480, 60, 2, 1, CM_VOODOO_OPEN_FULLSCREEN};
     struct cm_voodoo_info info;
-    uint64_t si = 0, vclk_off = 0;
+    CHECK(voodoo_owner_control(&owner, 19, CM_VOODOO_QUERY, &info, sizeof(info)) == 0 && info.fbi_mb == 4);
+    CHECK(owner.stats.bringups == 1 && owner.stats.shutdowns == 1 && !owner.board.mapped && monitor_vga(&m));
+    struct cm_voodoo_open a = {640, 480, 60, 2, 1, CM_VOODOO_OPEN_FULLSCREEN};
+    uint64_t si = m.siprocess_writes, vclk_off = m.vclk_disable_writes;
     for (uint32_t s = 1; s <= 3; s++) {
         for (int t = 0; t < 2; t++) memset(m.tex[t], 0xab, (size_t)m.tmu_mb[t] << 20);
         CHECK(voodoo_owner_open(&owner, 20 + s, &a, &info) == 0 && info.fullscreen && monitor_3d(&m));
-        if (s == 1) { si = m.siprocess_writes; vclk_off = m.vclk_disable_writes; }
-        /* no second sst1InitRegisters: no NAND/NOR measurement (Voodoo2),
-         * no VCLK disable of initvg's bring-up (Voodoo Graphics) */
-        CHECK(owner.stats.bringups == 1 && m.siprocess_writes == si && m.vclk_disable_writes == vclk_off);
+        /* sst1InitRegisters again: the NAND/NOR measurement (Voodoo2), the
+         * VCLK disable of initvg's bring-up (Voodoo Graphics) */
+        CHECK(owner.stats.bringups == 1 + s && owner.board.mapped);
+        if (cvg) CHECK(m.siprocess_writes > si);
+        else CHECK(m.vclk_disable_writes > vclk_off);
+        si = m.siprocess_writes; vclk_off = m.vclk_disable_writes;
         size_t dirty = 0;
         for (int t = 0; t < 2; t++)
             for (size_t i = 0; i < ((size_t)m.tmu_mb[t] << 20); i++) dirty += m.tex[t][i] != 0;
-        CHECK(dirty == 0 && owner.board.texture_cleared == s);
+        CHECK(dirty == 0 && owner.board.texture_cleared == 1);
         if (cvg) CHECK(owner.board.monitor == 1 && (m.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO));
+        /* round 5 (MODEL finding): the clock-delay check's chroma key/range
+         * are back to sst1InitRenderingRegisters' zeros (Glide's cache) */
+        CHECK(m.fbi[VR_CHROMARANGE] == 0 && m.fbi[VR_CHROMAKEY] == 0);
         CHECK(voodoo_owner_close(&owner, 20 + s) == 0 && monitor_vga(&m) && d.acquires == d.releases);
-        /* the session's end: command FIFO off, video output off and blanked,
-         * DRAM refresh still on, initEnable not given up */
+        /* sst1InitShutdown: command FIFO off, video reset and blanked, DRAM
+         * refresh off, initEnable 0; the board is in pass-through */
         CHECK(!(m.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO) && (m.fbi[VR_FBIINIT1] & VD_VIDEO_BLANK_EN));
-        CHECK(!(m.fbi[VR_FBIINIT1] & (VD_VIDEO_DATA_OE_EN | VD_VIDEO_DCLK_OE_EN | VD_VIDEO_HVSYNC_OE_EN)));
-        CHECK((m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH) && m.enable_log[m.enable_log_n - 1] != 0);
-        CHECK(owner.board.mapped && !owner.board.cmdfifo && !owner.board.mode && !owner.stats.shutdowns);
+        CHECK(!(m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH) && vm_enable(&m) == 0);
+        CHECK(!owner.board.mapped && !owner.board.cmdfifo && !owner.board.mode && owner.stats.shutdowns == 1 + s);
     }
-    /* standby during a fullscreen session: the monitor first, the session
-     * LOST, sst1InitShutdown (refresh off, initEnable 0) */
-    CHECK(voodoo_owner_open(&owner, 30, &a, &info) == 0 && monitor_3d(&m));
-    CHECK(voodoo_owner_power_down(&owner, false) == 0);
+    /* the terminal shutdown during a fullscreen session whose process is
+     * still there: the monitor first, the session LOST, sst1InitShutdown */
+    CHECK(voodoo_owner_open(&owner, 30, &a, &info) == 0 && monitor_3d(&m) && owner.stats.bringups == 5);
+    CHECK(voodoo_owner_power_down(&owner) == 0);
     CHECK(monitor_vga(&m) && d.acquires == d.releases && owner.state == VOODOO_LOST && !owner.board.mapped);
-    CHECK(owner.stats.shutdowns == 1 && m.enable_log[m.enable_log_n - 1] == 0 && !(m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH));
+    CHECK(owner.stats.shutdowns == 5 && vm_enable(&m) == 0 && !(m.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH));
     const uint32_t nop = 0;
     uint64_t writes = m.writes, reads = m.reads;
     CHECK(voodoo_owner_submit(&owner, 30, true, &nop, 1) == -32 && m.writes == writes);
@@ -769,22 +784,17 @@ static void kept_case(int cvg)
     CHECK(voodoo_owner_control(&owner, 31, CM_VOODOO_QUERY, &info, sizeof(info)) == 0 && info.fbi_mb == 4);
     CHECK(m.reads == reads && m.writes == writes);                    /* the kept detection answers */
     a.flags = 0;
-    CHECK(voodoo_owner_open(&owner, 32, &a, &info) == 0 && owner.stats.bringups == 2 && owner.board.mapped);
-    CHECK(voodoo_owner_close(&owner, 32) == 0 && owner.board.mapped);
-    /* the terminal shutdown: sst1InitShutdown once; nothing opens again */
-    CHECK(voodoo_owner_power_down(&owner, true) == 0 && owner.stats.shutdowns == 2 && !owner.board.mapped);
-    CHECK(monitor_vga(&m) && m.enable_log[m.enable_log_n - 1] == 0);
-    writes = m.writes;
-    CHECK(voodoo_owner_open(&owner, 33, &a, &info) == -19 && m.writes == writes);
-    CHECK(voodoo_owner_power_down(&owner, true) == 0 && owner.stats.shutdowns == 2 && m.writes == writes);
+    CHECK(voodoo_owner_open(&owner, 33, &a, &info) == -19 && m.writes == writes);   /* nothing opens again */
+    CHECK(voodoo_owner_power_down(&owner) == 0 && owner.stats.shutdowns == 5 && m.writes == writes);
     CHECK(m.init_violations == 0);
     vm_free(&m);
-    fprintf(stderr, "  kept %s: 1 bring-up for 3 sessions, standby and shutdown\n", cvg ? "voodoo2" : "voodoo1");
+    fprintf(stderr, "  lifecycle %s: detection + 4 sessions, 5 bring-ups and 5 shutdowns, terminal shutdown\n",
+            cvg ? "voodoo2" : "voodoo1");
 }
-static void test_kept(void)
+static void test_lifecycle(void)
 {
-    kept_case(1);
-    kept_case(0);
+    lifecycle_case(1);
+    lifecycle_case(0);
     /* a terminal shutdown on a board never used touches nothing */
     struct vm m;
     vm_init(&m, 1, DAC_ICS, 4, 2, 4, 4);
@@ -792,7 +802,7 @@ static void test_kept(void)
     struct desk d = {0};
     struct voodoo_display disp = {&d, desk_acquire, desk_release};
     CHECK(voodoo_owner_claim(&owner, &io, 0x0002, 2, &disp) == 0);
-    CHECK(voodoo_owner_power_down(&owner, true) == 0 && m.writes == 0 && m.init_enable_writes == 0);
+    CHECK(voodoo_owner_power_down(&owner) == 0 && m.writes == 0 && m.init_enable_writes == 0);
     struct cm_voodoo_info info;
     CHECK(voodoo_owner_control(&owner, 3, CM_VOODOO_QUERY, &info, sizeof(info)) == -19 && m.writes == 0);
     vm_free(&m);
@@ -804,7 +814,7 @@ int main(int argc, char **argv)
     struct { const char *n; void (*f)(void); } t[] = {{"init", test_init}, {"relay", test_relay}, {"triangle_cvg", test_triangle_cvg},
                                                      {"triangle_sst1", test_triangle_sst1}, {"fault", test_fault},
                                                      {"pick", test_pick}, {"wire", test_wire}, {"query", test_query},
-                                                     {"modes", test_modes}, {"kept", test_kept}};
+                                                     {"modes", test_modes}, {"lifecycle", test_lifecycle}};
     int ran = 0;
     for (unsigned i = 0; i < sizeof(t) / sizeof(*t); i++)
         if (!strcmp(name, "all") || !strcmp(name, t[i].n)) {

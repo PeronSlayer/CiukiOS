@@ -22,6 +22,10 @@
 5. Round 4: the window copy of the Glide game DLLs (window.c): each of the
    four builds runs tests/host/voodoo_glide_window_test.c (relay refused at
    open, revoked during the session, released by the program).
+6. Round 5 (item 6): the chip model's fog, trilinear filtering, texture
+   layout, LOD dither and LFB pixel pipeline, exact on both chips
+   (tests/host/voodoo_model_test.c, test_7_model) and through Glide (the
+   "pipeline" scenario of the Glide3x sessions).
 Outputs go to build/host/voodoo-glide and are deleted after a passing run.
 """
 from pathlib import Path
@@ -131,7 +135,7 @@ class VoodooGlide(unittest.TestCase):
         glide2 = chip.startswith('g2-')
         binary = self._build(chip, 'voodoo_glide2_test.c' if glide2 else 'voodoo_glide_test.c')
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0', UBSAN_OPTIONS='print_stacktrace=1')
-        scenarios = ('session', 'splash') if glide2 else ('fullscreen', 'windowed', 'splash', 'locks', 'env')
+        scenarios = ('session', 'splash') if glide2 else ('fullscreen', 'windowed', 'splash', 'locks', 'env', 'pipeline')
         for scenario in scenarios:
             p = _run([str(binary), scenario], env=env, timeout=600)
             sys.stderr.write(p.stderr)
@@ -266,6 +270,23 @@ class VoodooGlide(unittest.TestCase):
                 self.assertIn(('retl\t$0x%x' % size) if size else 'retl', body)
         sys.stderr.write('  glide DLLs: %s\n' % ', '.join('%s %d exports' % (Path(i).name, len(table(i, 'exports')))
                                                        for i in images.values()))
+
+    def test_7_model(self):
+        """Round 5 (item 6): the chip model's fog, trilinear filtering,
+        texture layout, LOD dither and LFB pixel pipeline against the
+        documented arithmetic (tests/host/voodoo_model_test.c), both chips."""
+        out = OUT / 'model'
+        out.mkdir(parents=True, exist_ok=True)
+        binary = out / 'voodoo_model_test'
+        _run(['clang', '-std=gnu17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+              '-Wframe-larger-than=4096', *SAN, '-I', str(ROOT / 'src/kernel/include'),
+              str(ROOT / 'tests/host/voodoo_model_test.c'), '-lm', '-o', str(binary)])
+        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0', UBSAN_OPTIONS='print_stacktrace=1')
+        p = _run([str(binary)], env=env, timeout=600)
+        sys.stderr.write(p.stderr)
+        for chip in ('sst1', 'cvg'):
+            self.assertIn('voodoo-model %s all: PASS' % chip, p.stderr)
+        shutil.rmtree(out, ignore_errors=True)
 
     @classmethod
     def tearDownClass(cls):

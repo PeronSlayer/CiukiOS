@@ -362,9 +362,14 @@ static void scenario(uint16_t device,uint8_t revision,unsigned depth,bool failur
         mga_port_info(p,&info);assert(info.engine_timeouts && mga_port_fault(p));
         chip.full=false;chip.wedge=false;chip.frozen=false;
     }
-    /* LeaveVT succeeds but destruction refuses the later close proof. All
-     * allocations/mappings remain reachable until the caller retries. */
-    assert(!mga_port_leave(p));
+    /* The legacy VT path restores the mode, but a failed EXA marker stays
+     * an error rather than being cleared by that restoration. This fixture
+     * has stopped its fake engine above; it is not production recovery.
+     * Destruction still refuses the later close proof and retains all
+     * allocations/mappings until the caller retries. */
+    assert(mga_port_leave(p)==(failures && exa ? -5 : 0));
+    mga_port_info(p,&info);assert(info.state==XDDX_AWAY);
+    if(failures && exa)assert(mga_port_fault(p) && !strcmp(mga_port_fault(p),"xddx_exa_sync_failed"));
     unsigned live=chip.live,unmaps=chip.unmaps;
     chip.refuse_release_at=chip.release_checks+1;
     assert(mga_port_destroy(p)==-16);

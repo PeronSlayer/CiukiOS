@@ -11,6 +11,14 @@ static struct xddx_screen *screen(ScreenPtr p)
     struct xddx_screen *s = xddx_screen(xf86Screens[p->myNum]);
     return s && &s->screen == p ? s : NULL;
 }
+static Bool usable(struct xddx_screen *s)
+{
+    struct xddx *p = xddx_current;
+    if (!s || !s->exa || !p || p->state == XDDX_AWAY || p->state == XDDX_BORROWED_3D)
+        return FALSE;
+    if (s->exa_sync_failed && !p->fault) p->fault = "xddx_exa_sync_failed";
+    return !p->fault;
+}
 ExaDriverPtr exaDriverAlloc(void) { return xcalloc(1, sizeof(ExaDriverRec)); }
 Bool exaDriverInit(ScreenPtr pScreen, ExaDriverPtr info)
 {
@@ -27,6 +35,7 @@ Bool exaDriverInit(ScreenPtr pScreen, ExaDriverPtr info)
     /* exa.c 1.7.7: without a pitch limit, assume the maxX pixel limit. */
     if (!info->maxPitchPixels && !info->maxPitchBytes) info->maxPitchPixels = info->maxX;
     s->exa = info;
+    s->exa_sync_failed = false;
     info->needsSync = FALSE;
     info->lastMarker = 0;
     return TRUE;
@@ -35,7 +44,9 @@ void exaDriverFini(ScreenPtr pScreen)
 {
     struct xddx_screen *s = screen(pScreen);
     if (!s || !s->exa) return;
+    if (!usable(s)) return;
     exaWaitSync(pScreen);
+    if (!usable(s) || s->exa->needsSync) return;
     while (s->exa->offScreenAreas) {
         ExaOffscreenArea *area = s->exa->offScreenAreas;
         if (area->save) area->save(pScreen, area);
@@ -108,16 +119,24 @@ unsigned long exaGetPixmapPitch(PixmapPtr pixmap)
 void exaMarkSync(ScreenPtr pScreen)
 {
     struct xddx_screen *s = screen(pScreen);
-    if (!s || !s->exa) return;
+    if (!usable(s)) return;
     ExaDriverPtr exa = s->exa;
-    exa->lastMarker = exa->MarkSync ? exa->MarkSync(pScreen) : 0;
     exa->needsSync = TRUE;
+    int marker = exa->MarkSync ? exa->MarkSync(pScreen) : 0;
+    if (xddx_current->fault) { s->exa_sync_failed = true; return; }
+    exa->lastMarker = marker;
 }
 void exaWaitSync(ScreenPtr pScreen)
 {
     struct xddx_screen *s = screen(pScreen);
-    if (s && s->exa && s->exa->needsSync) {
+    if (usable(s) && s->exa->needsSync) {
+        if (!s->exa->WaitMarker) {
+            xddx_current->fault = "xddx_exa_wait_missing";
+            s->exa_sync_failed = true;
+            return;
+        }
         s->exa->WaitMarker(pScreen, s->exa->lastMarker);
+        if (xddx_current->fault) { s->exa_sync_failed = true; return; }
         s->exa->needsSync = FALSE;
     }
 }

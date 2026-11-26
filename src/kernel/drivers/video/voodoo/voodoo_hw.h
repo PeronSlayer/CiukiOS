@@ -138,19 +138,9 @@ int voodoo_lfb_lock(struct voodoo_board *);
 int voodoo_lfb_unlock(struct voodoo_board *);
 /* sst1InitVideoShutdown(switchPassThruToVGA = FXTRUE). */
 int voodoo_video_close(struct voodoo_board *);
-/* fx-voodoo12 round 4 (point 8): the end of a session on a board that
- * stays initialised. sst1InitShutdown's first part, which runs whether or
- * not the board is then reset (cvg sst1init.c:879-894: sst1InitIdle,
- * sst1InitCmdFifo(FXFALSE) when the command FIFO is on, sst1InitIdle; the
- * part before its SSTV2_NOSHUTDOWN test :901-904), then the video output
- * off with the relay on the VGA (sst1InitVideoShutdown(switchPassThruToVGA),
- * video.c:773-801). Registers, memory configuration, DRAM refresh and the
- * graphics clock stay as the session left them; the next session takes
- * grSstWinOpen's path for an initialised board (gsst.c:480 hwInitP set: no
- * sst1InitMapBoard/sst1InitRegisters, straight to the video buffers). A
- * fault on the way gives the monitor back (voodoo_exit). 0 or -errno. */
-int voodoo_session_end(struct voodoo_board *);
-/* sst1InitShutdown + sstfb sst_shutdown's final VCLK/initEnable writes. */
+/* sst1InitShutdown + sstfb sst_shutdown's final VCLK/initEnable writes.
+ * Round 5 (point 1): run at the end of every program's use of the board
+ * (voodoo_owner.c shut_down), as grSstWinClose and grGlideShutdown run it. */
 int voodoo_board_shutdown(struct voodoo_board *);
 /* Relay-safe exit after a fault: initEnable INITWR, VGA pass-through, video
  * blank, no idle wait (works with a hung engine). */
