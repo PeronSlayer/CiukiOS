@@ -708,3 +708,73 @@ under the presenter through `display_monitor_power_native`. `display.c` asks it 
 a monitor sleep or wake; `-EOPNOTSUPP` (every driver without the member)
 selects the existing firmware path. While a driver holds the monitor asleep,
 `switching` bars other display transactions as it does for the firmware path.
+
+## fx-integfix6: add-in boards, board pages and held units under DM12 (2026-11-26)
+
+Primary sources checked before this change:
+
+- The owner's Windows 98 Resource Kit (read-only `build/rskt`): chapter 24,
+  `wrkc24_3.htm`, "Display Driver Overview" (one display minidriver per
+  adapter over the shared DIB engine; generic VGA when a driver fails), and
+  chapter 31, `wrkc31_5.htm` (`HKEY_CLASSES_ROOT` holds the registered
+  property sheet handlers).
+- Microsoft, [How to Register and Implement a Property Sheet Handler for a
+  Control Panel Application](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-register-and-implement-a-property-sheet-handler-for-a-control-panel-application):
+  Display accepts property sheet handlers registered under
+  `...\Controls Folder\Display\shellex\PropertySheetHandlers`; Display
+  Properties knows only the handler interface, and the handler supplies its
+  page.
+- Linux, [How To Write Linux PCI Drivers](https://docs.kernel.org/6.1/PCI/pci.html):
+  the PCI core binds a `struct pci_driver` through its `id_table` and calls
+  its `probe`/`remove`/`shutdown` methods; generic code holds the method
+  table, not the driver's names.
+- The [X.Org DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+  separates generic services from each driver's entry points (server 1.9.3
+  text; no X.Org ABI is assumed here).
+
+Decisions (the DM12 test enforces them):
+
+1. **3D add-in boards.** A PCI 3D accelerator that never owns the desktop
+   (fx-voodoo12's Voodoo Graphics/Voodoo2) is not a `display_driver`. Its
+   binding fills a `struct display_addin` (`<ciuki/display_addin.h>`: id,
+   render3d token, boot, call, process_exit, display_event, power_down), and
+   `drivers/video/addin.c` lists it declaratively, as `registry.c` lists the
+   display drivers. The kernel's generic callers (`core/init.c`,
+   `core/render3d_transport.c`, `core/display_present.c`, `core/display.c`,
+   `core/power_quiesce.c`, `proc/process.c`) call only the dispatchers
+   (`display_addin_boot/route/process_exit/display_event/power_down`), named
+   weakly so the host fixtures that link a caller alone still link. The order
+   of the calls, the token's wire checks and standby's exclusion are
+   unchanged. When the kmod K2 phase moves the family into a module, the
+   table's entry becomes a manifest stub as display entries did in K1.
+2. **Board pages of Display Properties.** The Control Panel's generic code
+   (`app.c`, `control.h`, `display.c`, `main.c`) reaches a board's page only
+   through `struct cp_board_page` (`apps/control/board_page.h`: the
+   provider's PCI table, its title from its own name table, build, event,
+   reopen), listed declaratively by `apps/control/board_pages.h`. The host
+   offers generic services: `pci_present` (the device snapshot against the
+   provider's table), `w32_registry` and `windows_file` (one leaf file of the
+   Windows directory). The page keeps its own state; Display Properties keeps
+   only `struct cp_board` (provider, id, unsaved flag). Settings values,
+   registry paths, file contents and tab titles are unchanged.
+3. **GL board adapter.** The shared WGL bridge (`sdk/win32/opengl32/mesa.c`)
+   reaches a board only through `sdk/win32/opengl32/board.h`; the family's
+   adapter (`voodoo_board.c`) owns the private request channel, identity,
+   setting, pixel-format limits, module selection and its `[gl]` record
+   texts (byte-identical).
+4. **Family files.** `src/kernel/drivers/video/voodoo/` and `sdk/voodoo/` are
+   family directories; the board's Control Panel page files, the GL adapter
+   and the historical Trident loaders (`sdk/mesa-historical/trident_*.c`) are
+   family files. The exact exceptions are the declarative registration lines
+   of `addin.c` and `board_pages.h` and the current ATA identity line of
+   `devices.c` (now including AMD).
+5. **Held units in the nomination table test.** The test takes module sources
+   from the build's own `MODULES` lists, not from every unit beside a
+   `module.c`, and accounts for the admission holds explicitly: the i740 DDX
+   units (`i740/ddx.c`, `platform.c`, `owner.c`; i740-ddx-port.md) and the
+   ViRGE packet verifier (`historical/s3v_verify.c`; gpu-historical-ports.md).
+   Each hold must be stated by its design and compiled by its host gate, and
+   must not be in any production object; admission removes the entry.
+
+The DM12 test still scans `.c` and `.h` files only; `.inc` files (including
+board pages and some unrelated generic `.inc` files) are outside its scan.

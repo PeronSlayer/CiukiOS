@@ -43,6 +43,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/cpu.h>
 #include <ciuki/display.h>
+#include <ciuki/display_addin.h>
 #include <ciuki/kpages.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
@@ -430,3 +431,21 @@ void voodoo_power_down(void)
     klog("[voodoo] power shutdown pid=%u shutdown=%u result=%d", pid, (unsigned)(owner.stats.shutdowns - shutdowns), e);
     relay_unlock();
 }
+
+/* fx-integfix6 (display-driver-model.md DM12): the binding's descriptor,
+ * listed by drivers/video/addin.c; the kernel's lifecycle events reach the
+ * board only through it. Standby is not among them (round 5 point 1): the
+ * 3dfx Windows 9x driver does nothing on APM suspend/resume (FXMEMMAP.VXD's
+ * control procedure answers only Sys_Dynamic_Device_Init/Exit and
+ * W32_DeviceIoControl; Glide has no power handling): a running session
+ * continues, and a board that lost its state ends it through its bounded
+ * waits (lost, monitor back to the VGA). */
+const struct display_addin voodoo_addin = {
+    .id = "voodoo",
+    .token = CIUKI_DRM_VOODOO_TOKEN,
+    .boot = voodoo_boot,
+    .call = voodoo_render3d_call,
+    .process_exit = voodoo_process_exit,
+    .display_event = voodoo_display_event,
+    .power_down = voodoo_power_down,
+};

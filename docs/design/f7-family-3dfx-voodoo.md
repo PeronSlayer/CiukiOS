@@ -2101,3 +2101,30 @@ sentinel (`glue.c` `chroma_sentinel`) and the kernel verifier assumed it off. `v
 registers back to the values `sst1InitRenderingRegisters` gave them after the check (`voodoo_hw.c`), as
 `voodoo_clear_texture_memory` restores its own; `voodoo_test.c` `lifecycle` checks both chroma registers after every
 Voodoo2 OPEN.
+
+## fx-integfix6: generic interfaces to the board (2026-11-26)
+
+Display-driver-model.md DM12 (amendment fx-integfix6) keeps the board's
+names and protocol inside its family files; behaviour is unchanged.
+
+- **Kernel.** The binding's entry points (`voodoo_boot`,
+  `voodoo_render3d_call`, `voodoo_process_exit`, `voodoo_display_event`,
+  `voodoo_power_down`) are reached only through the descriptor
+  `voodoo_addin` (`<ciuki/display_addin.h>`), listed by
+  `drivers/video/addin.c`. The generic callers of the hooks above call the
+  dispatchers (`display_addin_*`) at the same places and in the same order;
+  `display_addin_route` performs the token match and the wire checks that
+  `w32_render3d_call` did before the display-service checks.
+  `voodoo_binding_test.c` now drives the requests, the attention revocation,
+  process exits and the terminal power hook through those dispatchers.
+- **Display Properties.** `voodoo_page.inc` is a provider of
+  `apps/control/board_page.h` (registered in `board_pages.h`): its PCI table
+  (`121a:0001`, `121a:0002`), its titles, build/event/reopen. Its values
+  live in `cpv_page` (`voodoo_page.h`); `GLIDEENV.BAT` is read and written
+  through the host's generic `windows_file` service (one leaf of the
+  Windows directory). Registry paths and file contents are unchanged.
+- **opengl32.** `sdk/win32/opengl32/voodoo_board.c` is the board's GL adapter
+  (`board.h`): the private wire under `CIUKI_DRM_VOODOO_TOKEN`, QUERY, the
+  module selection, the setting, the 640x480 capability size, the 16-bit
+  depth/no stencil/no alpha pixel formats and the `[gl] voodoo ...` record
+  texts. `mesa.c` keeps the bind/present/close flow with board-neutral calls.

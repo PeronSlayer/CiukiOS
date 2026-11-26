@@ -14,7 +14,11 @@
  * terminal power hook (voodoo_power_down, a busy lock) ends a session whose
  * process is still there; there is no standby hook;
  * argv "nopat"/"nopat-refused": a CPU without PAT WC asks for Glide's MTRR
- * pairs (8 MiB WC + 4 KiB UC on a Voodoo2, 16 MiB on a Voodoo Graphics). */
+ * pairs (8 MiB WC + 4 KiB UC on a Voodoo2, 16 MiB on a Voodoo Graphics).
+ * fx-integfix6 (display-driver-model.md DM12): linked with the generic
+ * table drivers/video/addin.c, the requests, presenter events, process exits
+ * and power hook go through its dispatchers (ciuki/display_addin.h), as the
+ * kernel's generic callers reach the binding (voodoo_addin). */
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,6 +34,7 @@
 #include <ciuki/uaddr.h>
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_binding.h"
+#include <ciuki/display_addin.h>
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -155,7 +160,8 @@ static int call(struct proc_thread *t, uint32_t command, const void *record, uin
     if (bytes) memcpy(user, record, bytes);
     struct ciuki_w32_render3d_args a = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_CONTROL, .token = CIUKI_DRM_VOODOO_TOKEN,
                                         .resource = command, .address = USER_BASE, .bytes = bytes};
-    voodoo_render3d_call(t, &a);
+    uint32_t routed = 1;
+    CHECK(display_addin_route(t, &a, &routed) && routed == 0);   /* fx-integfix6: the generic route */
     if (reply) memcpy(reply, user, bytes);
     CHECK(!lock_held);
     return a.result ? 0 : -(int)a.error;
@@ -235,6 +241,18 @@ int main(int argc, char **argv)
                                           .resource = CM_VOODOO_QUERY, .address = USER_BASE, .bytes = sizeof(info)};
     voodoo_render3d_call(&thread_a, &bad);
     CHECK(!bad.result && bad.error == 22);
+    /* fx-integfix6: the generic route takes only an add-in board's token and
+     * checks the wire arguments before the board's call */
+    uint32_t routed = 1;
+    struct ciuki_w32_render3d_args other = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_CONTROL, .token = 7,
+                                            .resource = CM_VOODOO_QUERY, .address = USER_BASE, .bytes = sizeof(info)};
+    CHECK(!display_addin_route(&thread_a, &other, &routed) && routed == 1 && !other.error);
+    other.token = CIUKI_DRM_VOODOO_TOKEN; other.action = CIUKI_R3D_PRESENT;
+    CHECK(!display_addin_route(&thread_a, &other, &routed) && routed == 1 && !other.error);
+    other.action = CIUKI_R3D_DRM; other.error = 5;                     /* a reply field set by the caller */
+    CHECK(display_addin_route(&thread_a, &other, &routed) && routed == 0 && other.error == 22 && !other.result);
+    other.error = 0; other.address = 0;                                /* bytes without an address */
+    CHECK(display_addin_route(&thread_a, &other, &routed) && other.error == 22 && !other.result);
     CHECK(call(&thread_a, CM_VOODOO_RELAY, &info, sizeof(info), NULL) == -22);
 
     /* OPEN full screen through the token: the board takes the monitor */
@@ -312,7 +330,7 @@ int main(int argc, char **argv)
     CHECK(call(&thread_a, CM_VOODOO_RELAY, &relay, sizeof(relay), NULL) == 0 && monitor_3d());
     /* the lock is busy: the revocation waits for the holder's unlock */
     lock_busy = true;
-    voodoo_display_event(0, "attention");
+    display_addin_display_event(0, "attention");                       /* fx-integfix6: the generic broadcast */
     lock_busy = false;
     CHECK(monitor_3d());
     CHECK(call(&thread_a, CM_VOODOO_IDLE, &relay, sizeof(relay), NULL) == -22);   /* IDLE takes no record */
@@ -328,9 +346,9 @@ int main(int argc, char **argv)
 
     /* process exit: relay back, then grGlideShutdown's sst1InitShutdown as
      * DllMain's DLL_PROCESS_DETACH runs it (round 5): initEnable 0 */
-    voodoo_process_exit(&proc_b);                                     /* not the owner: nothing */
+    display_addin_process_exit(&proc_b);                              /* not the owner: nothing */
     CHECK(monitor_3d());
-    voodoo_process_exit(&proc_a);
+    display_addin_process_exit(&proc_a);                              /* fx-integfix6: the generic broadcast */
     CHECK(!monitor_3d() && logged("[voodoo] close pid=41 reason=exit result=0"));
     CHECK(model.enable_log[model.enable_log_n - 1] == 0 && !(model.fbi[VR_FBIINIT7] & VD_EN_CMDFIFO));
     CHECK(!(model.fbi[VR_FBIINIT2] & VD_EN_DRAM_REFRESH));
@@ -363,7 +381,7 @@ int main(int argc, char **argv)
     CHECK(logged("[voodoo] power shutdown result=busy") && !strcmp(stages, "voodoo"));
     CHECK(call(&thread_b, CM_VOODOO_IDLE, NULL, 0, NULL) == 0 && !monitor_3d());   /* the holder applied it */
     CHECK(model.enable_log[model.enable_log_n - 1] != 0);               /* the session still holds the board */
-    voodoo_power_down();
+    display_addin_power_down();                                         /* fx-integfix6: the generic broadcast */
     CHECK(logged("[voodoo] power shutdown pid=42 shutdown=1 result=0") && !strcmp(stages, "voodoo,voodoo"));
     voodoo_process_exit(&proc_b);                                       /* the LOST session's process ends */
     CHECK(logged("[voodoo] close pid=42 reason=exit result=0"));
