@@ -369,6 +369,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
     -I "$root/src/kernel/include" "$root/tests/host/cpuid_cache_test.c" -o "$out/cpuid_cache_test"
 "$out/cpuid_cache_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
+# fx-reportdest: the manual upload destination and bilingual collector frames.
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_reportdest.py
 "$out/devices_test"
 # fx-gpuplat round 5: BAR sizes measured once at enumeration (registry.c pci_size_bars).
 clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -1354,6 +1356,7 @@ python3 "$root/scripts/test/cd_media_tests.py"
 
 # f9-03: production Setup pages, keyboard flow, strict INF and fake transaction.
 python3 "$root/tests/host/setup/run.py"
+nice -n 19 python3 "$root/tests/host/setup/run.py" --reportdest
 
 # F2 app controller: sanitized records/captures plus an exact 8 KiB guarded
 # stack regression, and negative controls for the stack and compiler guards.

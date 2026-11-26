@@ -139,8 +139,10 @@ an administrator account.
 
 ## Send the logs
 
-Send **CIUKILOG.ZIP** to **[REPORT-DESTINATION: the CiukiOS team fills this in]**
-with a short description:
+Open [ciukios.com][report-destination]; the report page is linked from there.
+Upload **CIUKILOG.ZIP** by hand through the form, with a description of the
+problem. You can use another computer with Internet access. CiukiOS never
+sends the file automatically. Include:
 
 - which download you used (the file name) and how you installed it;
 - the computer: make and model or motherboard, processor, memory, video card,
@@ -166,3 +168,6 @@ and vendored code) and `UNIDOS.TXZ` (unified CiukiDOS and its build inputs) are
 tar.xz archives, compressed with XZ preset 9 extreme. Extract them with 7-Zip
 on Windows, or `tar -xJf CIUKIOS.TXZ` / `tar -xJf UNIDOS.TXZ` on Linux/macOS.
 Other source archives retain their original upstream formats and bytes.
+
+<!-- Generated from apps/hwreport/report_destination.h; scripts/report_destination.py --update -->
+[report-destination]: https://ciukios.com/
