@@ -282,7 +282,10 @@ typedef struct _PictFormatStub *PictFormatPtr;
 #define PICT_b8g8r8 PICT_FORMAT(24,3,0,8,8,8)
 typedef uint32_t PictFormatShort;
 typedef int32_t xFixed;
-typedef struct { xFixed matrix[3][3]; } PictTransform;
+typedef struct { xFixed matrix[3][3]; } PictTransform, *PictTransformPtr;
+/* xorg-server 1.7.7 render/picturestr.h: filter indices. */
+#define PictFilterNearest 0
+#define PictFilterBilinear 1
 struct pict_f_transform { double m[3][3]; };
 typedef void *PictFilterPtr;
 typedef struct _damage *DamagePtr; /* miext/damage/damage.h (opaque here) */

@@ -519,6 +519,18 @@ verification, i386/LSan, guest and physical-board qualification are
 separate evidence gates.
 ## MGA integration (fx-ddxmga)
 
+The continuation on the unified server builds MGA's optional EXA source
+alongside its default XAA path. `xf86LoadSubModule` registers the already
+built shared EXA service; the private Render vocabulary includes the pinned
+transform-pointer alias and nearest/bilinear filter indices. The native
+EXA offscreen allocator supports resident locked driver buffers only,
+within `[offScreenBase, memorySize)`, with arbitrary positive alignment,
+bounded allocation failure, no save callback on explicit free and save
+before teardown. Unlocked/migratable X pixmaps are refused. These services
+are in the one `exa.c`, not copied into MGA. The original contracts are
+in server 1.7.7 `exa/exa_offscreen.c` and `include/exa.h`; implementation
+limits and host evidence are in [the MGA contract](mga-ddx-port.md).
+
 xf86-video-mga 2.0.1 uses the native profile with an optional source
 composition for the server's own DDC/I2C modules. The shared inventory now
 contains pristine 1.7.7 `xf86i2c.c`, `ddc.c`, `interpret_edid.c`,
@@ -728,6 +740,16 @@ ports retain their sequences. `test_xddx.py` includes the Intel object in
 its actual relocatable link and nm/no-FPU audits. This does not admit Intel
 to the canonical build or replace the native owners before its AGP, DDC,
 UXA/KMS and 3D integration gates are complete.
+
+The MGA round-6 monochrome gate extends the same scanline service's device-
+buffer detection to the single register aperture: both that aperture and
+the physical-map ledger use dword MMIO writes. Ordinary RAM scratch remains
+byte-addressed. Shared `XAAMoveDWORDS` also uses the checked MMIO service
+for indirect device uploads, preserving the driver's FIFO chunking. The
+MGA test checks pixels, padding and clipping for direct, indirect and split
+blits across the board/depth matrix, including mapping rebinds; NV03 and
+Intel retain their shared dispatcher regression gates. No port-local server
+copy or public ABI is added.
 
 ## Intel continuation: native DDC and retained timeout cleanup
 
@@ -1027,3 +1049,27 @@ names are not kernel exports (they are declared in pristine X headers, which
 cannot carry `CKM_EXPORT`, and the soft-float names must stay private).
 `CIRRUS.CKM` therefore links the same server objects privately through
 `link_ports` (`module_port_object`), collected to what Cirrus reaches.
+
+## Native scanline image uploads (fx-ddxmga round 7)
+
+Native image upload also dispatches registered XAA scanline image callbacks
+when direct image-write callbacks are absent (MGA, fx-ddxmga round 7).
+The contract is X server 1.7.7 `xaaImage.c:XAAWritePixmapScanline`:
+setup/rectangle, padded data into each current buffer, subsequent scanline,
+buffer-index rotation, then native synchronous completion. Bytewise staging
+permits unaligned, unpadded input without reading outside the last row;
+device staging uses checked dwords. Respect the selected scanline flags,
+including `NO_GXCOPY`, before setup. This does not supply X GC or pixmap
+migration. The shared host fixture checks buffer rotation/replacement,
+device versus RAM staging, callback ordering and fault suppression; MGA's
+model checks its unchanged FIFO/ILOAD sequence against a pixel oracle.
+
+Native resident EXA image uploads (fx-ddxmga round 8) call the registered
+`UploadToScreen` only for GXcopy/full planemask, as pinned 1.7.7
+`exa_accel.c:exaDoPutImage` does. Validate source span and the signed byte
+pitch before dispatch. Missing/refused callbacks return unsupported; faults
+take precedence, and successful callbacks complete through the existing
+synchronous mark/wait path. No fallback writes, migration or GC protocol
+services are fabricated. The shared fixture checks ordering, refusal,
+faults and preflight; the MGA fixture observes checked FIFO/ILOAD writes
+and compares complete pixels at every existing family/depth configuration.

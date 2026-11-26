@@ -9,6 +9,7 @@
 #include "xddx.h"
 #include "shadowfb.h"
 #include <string.h>
+#include <limits.h>
 #include "xddx_objects.h"
 
 #define EINVAL_ 22
@@ -747,6 +748,18 @@ static void transfer(struct xddx *p, struct xddx_screen *s, unsigned char *base,
     }
     (void)p; (void)s;
 }
+/* Device staging is shared by monochrome and packed-pixel scanlines. */
+static bool device_buffer(struct xddx *p, unsigned char *buffer, unsigned bytes)
+{
+    uintptr_t address=(uintptr_t)buffer,first=(uintptr_t)p->reg_map;
+    if (first && address>=first && bytes<=p->reg_bytes && address-first<=p->reg_bytes-bytes) return true;
+    if (p->sv->physical_write) for (unsigned i=0;i<32;i++) {
+        first=(uintptr_t)p->maps[i].address;
+        if(first && p->maps[i].kind==XDDX_MAP_REGISTERS && bytes<=p->maps[i].bytes &&
+           address>=first && address-first<=p->maps[i].bytes-bytes) return true;
+    }
+    return false;
+}
 /* XAA's scanline variant (xaa/xaaBitmap.c XAAWriteBitmapScanlineColorExpand,
  * opaque, skipleft 0): one padded scanline at a time into the driver's
  * buffer, then SubsequentColorExpandScanline. Input bits are MSB first; a
@@ -766,14 +779,9 @@ static int expand_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y,
          * (i810 scratch-ring staging), as XAA re-reads it for each row. */
         unsigned char *buffer = xaa->ScanlineColorExpandBuffers[0];
         if (!buffer) return -EIO_;
-        /* fx-ddxriva: a staging buffer inside a register window takes
-         * 32-bit MMIO writes (checked multi-aperture profile). */
-        bool device_buffer = false;
-        if (p->sv->physical_write) for (unsigned i=0;i<32;i++) {
-            uintptr_t first=(uintptr_t)p->maps[i].address,at=(uintptr_t)buffer;
-            if(first && p->maps[i].kind==XDDX_MAP_REGISTERS && padded<=p->maps[i].bytes &&
-               at>=first && at-first<=p->maps[i].bytes-padded) device_buffer=true;
-        }
+        /* A register-window staging buffer takes checked dword transfers
+         * in both aperture profiles (NV03/MGA); RAM scratch takes bytes. */
+        bool device = device_buffer(p, buffer, padded);
         const uint8_t *in = bits + (size_t)row * stride;
         uint32_t word=0;
         for (unsigned i = 0; i < padded; i++) {
@@ -784,7 +792,7 @@ static int expand_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y,
                 v = (uint8_t)((v & 0x33) << 2 | (v >> 2 & 0x33));
                 v = (uint8_t)(v << 4 | v >> 4);
             }
-            if(device_buffer) {
+            if(device) {
                 word|=(uint32_t)v<<(8*(i&3));
                 if((i&3)==3){MMIO_OUT32(buffer,i-3,word);word=0;}
             } else buffer[i] = v;
@@ -815,15 +823,67 @@ int xddx_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits,
     SET_SYNC_FLAG(s->xaa);
     return finish(p, s);
 }
+/* XAAWritePixmapScanline: packed native pixels, dword-padded staging and
+ * rotating buffers. The driver, not the server, owns any FIFO/ILOAD chunks. */
+static int image_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y, int w, int h,
+                           const uint8_t *rows, unsigned stride, unsigned bytes, int rop)
+{
+    XAAInfoRecPtr a = s->xaa;
+    if (!a->SetupForScanlineImageWrite || !a->SubsequentScanlineImageWriteRect ||
+        !a->SubsequentImageWriteScanline || a->NumScanlineImageWriteBuffers <= 0 ||
+        !a->ScanlineImageWriteBuffers || !a->ScanlineImageWriteBuffers[0] ||
+        ((a->ScanlineImageWriteFlags & NO_GXCOPY) && rop == GXcopy) ||
+        ((a->ScanlineImageWriteFlags & GXCOPY_ONLY) && rop != GXcopy)) return -EOPNOTSUPP_;
+    unsigned padded = (bytes + 3) & ~3u;
+    a->SetupForScanlineImageWrite(s->scrn, rop, ~0u, -1, (int)s->layout.bpp, s->scrn->depth);
+    if (p->fault) return result(p);
+    a->SubsequentScanlineImageWriteRect(s->scrn, x, y, w, h, 0);
+    if (p->fault) return result(p);
+    int buffer_no = 0;
+    for (int row = 0; row < h; row++) {
+        unsigned char *buffer = a->ScanlineImageWriteBuffers[buffer_no];
+        if (!buffer) return -EIO_;
+        const uint8_t *in = rows + (size_t)row * stride;
+        bool device = device_buffer(p, buffer, padded);
+        for (unsigned i = 0; i < padded; i += 4) {
+            uint32_t word = 0;
+            for (unsigned b = 0; b < 4; b++) if (i+b < bytes) word |= (uint32_t)in[i+b] << (8*b);
+            if (device) MMIO_OUT32(buffer, i, word);
+            else for (unsigned b = 0; b < 4; b++) buffer[i+b] = (uint8_t)(word >> (8*b));
+            if (p->fault) return result(p);
+        }
+        a->SubsequentImageWriteScanline(s->scrn, buffer_no);
+        if (p->fault) return result(p);
+        if (++buffer_no >= a->NumScanlineImageWriteBuffers) buffer_no = 0;
+    }
+    SET_SYNC_FLAG(a);
+    return finish(p, s);
+}
 int xddx_image(struct xddx *p, int x, int y, int w, int h, const void *rows, unsigned stride, int rop)
 {
     int e = 0;
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
     unsigned bytes = (unsigned)w * (s->layout.bpp / 8);
-    if (!rows || stride < bytes || rop < GXclear || rop > GXset) return -EINVAL_;
-    if (!s->xaa || !s->xaa->SetupForImageWrite || !s->xaa->SubsequentImageWriteRect ||
-        ((s->xaa->ImageWriteFlags & NO_GXCOPY) && rop == GXcopy)) return -EOPNOTSUPP_;
+    uint64_t span = (uint64_t)(h - 1) * stride + bytes;
+    if (!rows || stride < bytes || rop < GXclear || rop > GXset ||
+        span > SIZE_MAX || (span && (uintptr_t)rows > UINTPTR_MAX - (size_t)(span - 1))) return -EINVAL_;
+    if (s->exa) {
+        /* exa_accel.c:exaDoPutImage only accelerates GXcopy with a solid
+         * planemask; this native interface always supplies the full mask. */
+        if (stride > INT_MAX) return -EINVAL_;
+        if (rop != GXcopy || !s->exa->UploadToScreen) return -EOPNOTSUPP_;
+        Bool ok = s->exa->UploadToScreen(&s->screen.pixmap, x, y, w, h,
+                                       (char *)rows, (int)stride);
+        if (p->fault) return result(p);
+        if (!ok) return -EOPNOTSUPP_;
+        return finish(p, s);
+    }
+    if (!s->xaa) return -EOPNOTSUPP_;
+    if (!s->xaa->SetupForImageWrite || !s->xaa->SubsequentImageWriteRect)
+        return image_scanlines(p, s, x, y, w, h, rows, stride, bytes, rop);
+    if (((s->xaa->ImageWriteFlags & NO_GXCOPY) && rop == GXcopy) ||
+        ((s->xaa->ImageWriteFlags & GXCOPY_ONLY) && rop != GXcopy)) return -EOPNOTSUPP_;
     /* XAAWritePixmap. */
     s->xaa->SetupForImageWrite(s->scrn, rop, ~0u, -1, (int)s->layout.bpp, s->scrn->depth);
     s->xaa->SubsequentImageWriteRect(s->scrn, x, y, w, h, 0);

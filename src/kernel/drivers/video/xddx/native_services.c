@@ -16,7 +16,7 @@ void xf86SetLastScrnFlag(int index,int entity) { (void)index; (void)entity; }
 pointer xf86ReplaceBoolOption(pointer options,const char *name,const Bool value)
 { (void)name; (void)value; return options; }
 void XAAMoveDWORDS(CARD32 *dst,const CARD32 *src,int count)
-{ volatile CARD32 *d=dst; while(count-->0) *d++=*src++; }
+{ for(int i=0;i<count;i++)MMIO_OUT32(dst,(unsigned)i*4,src[i]); }
 static XAACacheInfoPtr no_cache(ScrnInfoPtr s,PixmapPtr p) { (void)s;(void)p;return NULL; }
 XAACachePlanarMonoStippleProc XAAGetCachePlanarMonoStipple(void) { return no_cache; }
 /* X protocol GC dispatch is absent in the native server. These registrations

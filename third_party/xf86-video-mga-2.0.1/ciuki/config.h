@@ -22,6 +22,7 @@
 #define HAVE_STDLIB_H 1
 #define HAVE_XAA_H 1
 #define USE_XAA 1
+#define USE_EXA 1
 #include "xddx_dix.h"
 #include <stdlib.h>
 #include <string.h>

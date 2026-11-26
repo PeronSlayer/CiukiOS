@@ -4,7 +4,8 @@
 #include "../../../src/kernel/drivers/video/xddx/include/xddx_port.h"
 int mga_port_mode_valid(uint16_t,const struct xddx_layout *,const struct xddx_mode *,unsigned);
 int mga_port_open(const struct xddx_pci *,const struct xddx_services *,const struct xddx_option *,unsigned,struct xddx **);
-void mga_port_destroy(struct xddx *);
+/* Failed destruction retains the instance for retry; only success frees it. */
+int mga_port_destroy(struct xddx *);
 int mga_port_enter(struct xddx *,const struct xddx_layout *,const struct xddx_mode *);
 int mga_port_leave(struct xddx *);
 int mga_port_close(struct xddx *);
@@ -26,6 +27,7 @@ int mga_port_fill(struct xddx *,int,int,int,int,uint32_t);
 int mga_port_copy(struct xddx *,int,int,int,int,int,int);
 int mga_port_pattern(struct xddx *,int,int,int,int,const uint8_t [8],uint32_t,uint32_t);
 int mga_port_expand(struct xddx *,int,int,int,int,const uint8_t *,unsigned,uint32_t,uint32_t);
+int mga_port_image(struct xddx *,int,int,int,int,const void *,unsigned,int);
 int mga_port_cursor_image(struct xddx *,const uint8_t [512],const uint8_t [512]);
 int mga_port_cursor_colors(struct xddx *,uint32_t,uint32_t);
 int mga_port_cursor_move(struct xddx *,int,int);
@@ -33,4 +35,6 @@ int mga_port_cursor_show(struct xddx *,bool);
 int mga_port_dpms(struct xddx *,int);
 int mga_port_blank(struct xddx *,bool);
 int mga_port_palette(struct xddx *,unsigned,unsigned,const uint8_t *);
+/* Serialized indexed lease, only the temporary register aperture is mapped. */
+int mga_port_palette_mapped(struct xddx *,void *,unsigned,unsigned,const uint8_t *);
 #endif
