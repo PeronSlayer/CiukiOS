@@ -744,6 +744,28 @@ display_mode_copy:
     inc dword [B(display)+ciuki_boot_display.mode_count]
 .write:
     mov [di], ax
+    ; fx-vbefull: the firmware's complete ModeInfoBlock of this table entry,
+    ; at VBE_CAPTURE_SEG:(entry index * 256). The kernel copies the blocks
+    ; before it reclaims the loader extent (core/vbe_firmware.c) and the DOS
+    ; VM answers VBE 4F01h from them. Every entry below mode_count is
+    ; written here together with its 12-byte record, so the scratch needs no
+    ; initial fill.
+    push di
+    mov ax, di
+    sub ax, B(display)+ciuki_boot_display.modes
+    mov bl, 12
+    div bl
+    mov ah, al
+    xor al, al
+    mov di, ax
+    push es
+    push word VBE_CAPTURE_SEG
+    pop es
+    mov si, mode_buffer
+    mov cx, 128
+    rep movsw
+    pop es
+    pop di
     mov eax, [mode_buffer+18]
     mov [di+2], eax
     movzx ax, byte [mode_buffer+25]
@@ -792,6 +814,17 @@ display_controller_copy:
     mov eax, [B(vbe_ctrl)+26]
     mov di, B(display)+ciuki_boot_display.product
     call display_string_copy
+    ; fx-vbefull: OemProductRevPtr (VbeInfoBlock offset 30), the one string
+    ; boot_info has no field for, beside the captured mode blocks.
+    push es
+    push word VBE_CAPTURE_SEG
+    pop es
+    mov eax, [B(vbe_ctrl)+30]
+    mov di, VBE_CAPTURE_REVISION
+    call display_string_copy
+    xor al, al ; DI is unchanged for a null pointer: an empty string
+    stosb
+    pop es
     ret
 
 ; Convert a far pointer, bound it to real-mode memory and copy printable ASCII.
