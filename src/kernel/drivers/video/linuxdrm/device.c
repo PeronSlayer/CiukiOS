@@ -231,7 +231,11 @@ int linuxdrm_device_hold(struct linuxdrm_device *dev)
     unsigned long flags = ldrm_irq_save();
     int ret = dev->owner_lost || dev->quarantined ? -EIO : dev->held || dev->views || ldrm.frame ||
         ldrm.owner_operation || ldrm.running_deferred ? -EBUSY : 0;
-    if (!ret) dev->held = 1;
+    if (!ret) {
+        dev->held = 1; /* close the fault gate before revoking installed PTEs */
+        ret = ldrm_revoke_mappings(dev);
+        if (ret) dev->held = 0;
+    }
     ldrm_irq_restore(flags);
     return ret;
 }

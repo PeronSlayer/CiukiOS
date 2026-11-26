@@ -94,6 +94,8 @@ int display_kms_register(const struct display_kms_provider *p)
     if (!p || !p->query || !p->refresh || !p->set || !p->blank ||
         !p->firmware_begin || !p->firmware_end || !p->poll) return -EINVAL;
     if (kms_provider && kms_provider!=p) return -EBUSY;
+    int e=display_worker_start();
+    if (e) return e;
     kms_provider=p;
     return 0;
 }
@@ -1163,7 +1165,10 @@ int display_handback_admit(void)
 {
     if (switching || fullscreen_display || check_display || present_provider || grants_display_busy()) return -EBUSY;
     switching=true;
-    handback_mode=fbdev_get()->mode_id; handback_admitted=false;
+    /* The stop may unregister the provider. Preserve its firmware ID
+     * before then: the published console ID belongs to the KMS inventory. */
+    handback_mode=kms_provider ? kms_provider->firmware_mode : fbdev_get()->mode_id;
+    handback_admitted=false;
     int e=fbdev_change_recover_begin();
     if (!e) { handback_admitted=true; return 0; }
     if (e==-EBUSY || e==-EAGAIN || e==-EINTR || e==-ETIMEDOUT) { switching=false; return e; }

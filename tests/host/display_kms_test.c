@@ -62,7 +62,7 @@ static int provider_end(bool broker_released)
     return provider_return_failure ? -EIO : 0;
 }
 static void provider_poll(void) { provider_polls++; }
-int main(void)
+int main(int argc,char **argv)
 {
     assert(!fbdev_buffers_reserve());
     fixture();
@@ -70,7 +70,20 @@ int main(void)
     kms_pixels=calloc(1,1280u*1024u*4u); assert(kms_pixels);
     struct display_kms_provider provider={provider_query,provider_refresh,provider_set,provider_blank,
         provider_begin,provider_end,provider_poll,0x118,0xe0000000};
+    if (argc>1 && !strcmp(argv[1],"worker-failure")) {
+        worker_create_failure=true;
+        assert(display_kms_register(&provider)==-ENOMEM && !kms_provider && !watchdog && !workers_started);
+        worker_create_failure=false;
+        assert(!display_kms_register(&provider) && kms_provider==&provider && watchdog && workers_started==1);
+        display_kms_unregister(&provider);
+        free(kms_pixels);free(aperture);free(window);free(firmware_window);
+        puts("PASS KMS worker allocation: registration refuses failure, retry starts service");return 0;
+    }
     assert(!display_kms_register(&provider));
+    if (argc>1 && !strcmp(argv[1],"worker")) {
+        assert(watchdog && workers_created==1 && workers_started==1);
+        assert(!display_kms_register(&provider) && workers_created==1 && workers_started==1);
+    }
     display_watchdog_poll(); assert(provider_polls==1);
     struct ciuki_display_info info={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(info)};
     assert(!display_query(&info) && info.mode_count==2 && info.modes[0].id==0x8000);
@@ -79,6 +92,26 @@ int main(void)
     unsigned stops=accel_stops, bios=switches;
     assert(!display_set(&desktop,0x8000) && device.mode_id==0x8000 && device.width==800 && device.mapped==kms_pixels);
     assert(accel_stops==stops && switches==bios && !kms_blocked && !changing);
+    if (argc>1 && !strcmp(argv[1],"worker")) {
+        g_boot.flags|=CBI_F_HW_CHECK;check_boot=true;
+        assert(!display_check_begin(0x8001) && check_display && watchdog);
+        g_ticks=check_deadline;display_watchdog_poll();
+        assert(!check_display && check_result==-ETIMEDOUT && device.mode_id==0x8000);
+        display_kms_unregister(&provider);
+        free(kms_pixels);free(aperture);free(window);free(firmware_window);
+        puts("PASS KMS worker: activation is idempotent, idle service and mode-check timeout restoration");return 0;
+    }
+    if (argc>1 && !strcmp(argv[1],"handback")) {
+        assert(!display_handback_admit());
+        display_kms_unregister(&provider);
+        struct display_handback result;
+        display_handback_run(&result);
+        assert(!result.result && result.state==CIUKI_DISPLAY_RECOVERY_NORMAL && result.mode==provider.firmware_mode);
+        assert(switches==bios+1 && called[bios]==provider.firmware_mode);
+        display_handback_end();
+        free(kms_pixels);free(aperture);free(window);free(firmware_window);
+        puts("PASS KMS hand-back: snapshot firmware ID before provider unregister, normal VBE recovery");return 0;
+    }
     gen_t gen=device.generation;
     provider_error=-ENOMEM;
     assert(display_set(&desktop,0x8001)==-ENOMEM && device.generation==gen && device.mapped==kms_pixels);

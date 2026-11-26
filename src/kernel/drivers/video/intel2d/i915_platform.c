@@ -88,6 +88,7 @@ static struct {
     uint32_t generation, qualified_generation;
     bool loaded, lost, probed, qualified, registered;
     bool persistent, stopping, firmware, bind_attempted;
+    int console_error;
     const struct pci_func *pci;
     uint16_t firmware_mode, mode_id;
     uint32_t refresh;

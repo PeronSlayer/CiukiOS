@@ -41,11 +41,35 @@
 #include "drm_internal.h"   /* drm_gem_vmap/drm_gem_vunmap (drm_internal.h:178-179) */
 
 struct linuxdrm_mapping {
+    struct linuxdrm_mapping *next;
     struct linuxdrm_file *file;
     struct vm_area_struct vma;
     uint32_t pages;
     int writable;
 };
+static struct linuxdrm_mapping *mappings;
+
+/* The service reservation and hold admission exclude changes to this list.
+ * Keep the VMAs and object references; only installed CPU PTEs go away. */
+int ldrm_revoke_mappings(struct linuxdrm_device *dev)
+{
+    for (struct linuxdrm_mapping *m=mappings; m; m=m->next) {
+        if (m->file->device!=dev) continue;
+        if (!ldrm.platform->unmap) return -EOPNOTSUPP;
+        ldrm.platform->unmap(ldrm.platform->ctx,m->vma.vm_file->f_mapping,
+            (linuxdrm_u64)m->vma.vm_pgoff<<PAGE_SHIFT,(linuxdrm_u64)m->pages<<PAGE_SHIFT);
+    }
+    /* Drain stores before firmware writes the GGTT. The layer's wmb is
+     * a compiler barrier; mb supplies the hardware ordering required here. */
+    mb();
+    return 0;
+}
+
+static void mapping_unlink(struct linuxdrm_mapping *m)
+{
+    for (struct linuxdrm_mapping **at=&mappings; *at; at=&(*at)->next)
+        if (*at==m) { *at=m->next; break; }
+}
 
 /* The fake addresses of the vma: the layer never dereferences them; they
  * only name the pages the collector reports (index = (addr - start) >> 12). */
@@ -160,6 +184,8 @@ int linuxdrm_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 b
     }
     if (ret) { fput(vma->vm_file); ldrm_kfree(m); ldrm_leave(&f); return ret; }
     file->mappings++;
+    m->next=mappings;
+    mappings=m;
     *out = m;
     /* vma_link: the vma joins its file's address space (i_mmap), the one
      * unmap_mapping_range revokes (round 8: the vm_file the driver set). */
@@ -220,6 +246,7 @@ int linuxdrm_unmap(struct linuxdrm_mapping *m)
          * mapping is forgotten (its object reference stays with the
          * quarantined module, as every other retained resource). */
         file->mappings--;
+        mapping_unlink(m);
         ldrm_kfree(m);
         return 0;
     }
@@ -229,6 +256,7 @@ int linuxdrm_unmap(struct linuxdrm_mapping *m)
     if (m->vma.vm_ops && m->vma.vm_ops->close) m->vma.vm_ops->close(&m->vma);
     fput(m->vma.vm_file);                       /* remove_vma (round 8) */
     file->mappings--;
+    mapping_unlink(m);
     ldrm_kfree(m);
     ldrm_leave(&f);
     return 0;

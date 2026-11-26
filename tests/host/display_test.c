@@ -422,7 +422,8 @@ void task_sleep_ms(uint32_t ms) {
     if (busy_sleeps && !--busy_sleeps) busy = false;
 }
 static unsigned workers_created, workers_started;
-struct task *task_create_kernel(const char *n, void (*fn)(void *), void *a, enum task_prio p) { assert(!strcmp(n, "display-watchdog") && fn && !a && p == P_NORMAL); workers_created++; return &timer; }
+static bool worker_create_failure;
+struct task *task_create_kernel(const char *n, void (*fn)(void *), void *a, enum task_prio p) { assert(!strcmp(n, "display-watchdog") && fn && !a && p == P_NORMAL); workers_created++; return worker_create_failure ? NULL : &timer; }
 void task_start(struct task *t) { assert(t == &timer); workers_started++; }
 struct process *proc_current(void) { return current; }
 struct process *proc_find(uint32_t pid) { return pid==desktop.pid ? &desktop : pid==other.pid ? &other : 0; }

@@ -79,6 +79,15 @@ class DisplayTests(unittest.TestCase):
     def test_kms_console_provider(self):
         self.build_run(['tests/host/display_kms_test.c'])
 
+    def test_kms_provider_starts_worker(self):
+        self.build_run(['tests/host/display_kms_test.c'], run_args=['worker'])
+
+    def test_kms_worker_allocation_failure(self):
+        self.build_run(['tests/host/display_kms_test.c'], run_args=['worker-failure'])
+
+    def test_kms_handback_uses_firmware_mode(self):
+        self.build_run(['tests/host/display_kms_test.c'], run_args=['handback'])
+
     def test_failed_power_save_restores_framebuffer(self):
         self.build_run(['tests/host/display_test.c'], run_args=['power-save'])
 

@@ -3693,3 +3693,16 @@ References: [Linux workqueues](https://docs.kernel.org/6.1/core-api/workqueue.ht
 [DRM kernel clients](https://www.kernel.org/doc/html/v6.1/gpu/drm-client.html).
 The i915 owner contract and test evidence are in section 23 of
 [f7-family-intel-gen2-gen3.md](f7-family-intel-gen2-gen3.md).
+
+### 25.1 Round 13 hold correction
+
+Taking the hold also synchronously revokes the device's installed client
+PTEs through the existing platform `unmap` callback, while retaining VMAs
+and files. The hold is visible before revocation, so neither cached-frame
+accessor may repopulate a PTE: both resolve through `linuxdrm_map_pages`.
+The mapping list is protected by the existing service reservation; interrupts
+remain excluded during hold admission and revocation. Without `unmap`, a
+device with live mappings refuses the hold with `-EOPNOTSUPP`. Release only
+reopens the fault path. This follows the CPU-PTE revocation and refault
+semantics in Linux 6.1.100 `i915_gem_object_release_mmap_gtt` and its
+[GEM documentation](https://docs.kernel.org/6.1/gpu/drm-mm.html).

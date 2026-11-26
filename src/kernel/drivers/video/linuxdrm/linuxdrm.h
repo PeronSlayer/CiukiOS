@@ -474,7 +474,9 @@ int linuxdrm_quarantined(const struct linuxdrm_device *);
 int linuxdrm_quarantine_by_owner(struct linuxdrm_device *, const char *reason);
 int linuxdrm_owner_lost(const struct linuxdrm_device *);
 /* Owner-only reversible exclusion. Rejected client operations retain their
- * files/VMAs and may be retried after release; owner calls can still resume. */
+ * files/VMAs and may be retried after release; owner calls can still resume.
+ * Success synchronously revokes existing client PTEs through platform.unmap;
+ * live mappings without that hook refuse the hold with -EOPNOTSUPP. */
 int linuxdrm_device_hold(struct linuxdrm_device *);
 int linuxdrm_device_release(struct linuxdrm_device *);
 int linuxdrm_device_held(const struct linuxdrm_device *);

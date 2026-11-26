@@ -3171,3 +3171,42 @@ to the lead outside the sandbox. They do not qualify routed IRQs, physical
 panels/backlights/cursors, DMI quirks, the real Intel DDX or overlay. Existing
 P4e and board/tester evidence remain open. No image, QEMU or hardware run was
 performed by the implementer.
+
+## 24. Round 13 publication and firmware exclusion corrections
+
+The Round 12 review requires these corrections before its ownership claims
+are complete. References: Linux 6.1 [GEM memory management](https://docs.kernel.org/6.1/gpu/drm-mm.html),
+[kernel clients](https://www.kernel.org/doc/html/v6.1/gpu/drm-client.html),
+and [KMS helpers](https://docs.kernel.org/6.1/gpu/drm-kms-helpers.html).
+The exact pinned Linux 6.1.100 `gem/i915_gem_mman.c:497-550` revokes
+installed CPU PTEs before GGTT/fence changes and requires the next access to
+fault again. The Round 12 suspend/resume ordering remains unchanged.
+The pinned Intel 2.21.15 `upstream/src/uxa/intel_display.c:1514-1605`
+keeps the old front buffer until the replacement is committed. The online
+exact-file mirrors were unavailable; these version-specific statements were
+checked against the local pinned source.
+
+The reversible hold must synchronously revoke existing client mappings
+before returning success, retaining their VMAs and object references.
+All cached-frame accessors must pass through `linuxdrm_map_pages`, including
+when a cached frame already exists. Missing revocation support refuses the
+hold before ownership moves. Release permits fresh faults, never restoration
+of stale installed PTEs. The shared-layer implementation conservatively
+revokes every client VMA of that device, including RAM-backed mappings.
+
+An upstream hardware commit is only one part of a provider operation.
+The outer operation's publication/retirement error must reach the caller;
+containment remains mandatory and must prevent further success acknowledgments
+or a firmware retry after the module has resumed. This applies to mode changes,
+firmware entry/return, and the initial persistent bind.
+
+Persistent-provider activation starts the display worker before publishing
+the provider. Failure leaves the provider unregistered; repeated activation
+uses the existing worker. Polling and mode-check timeout restoration then
+operate on an otherwise idle desktop.
+
+Hand-back snapshots the provider's separately saved `firmware_mode` before
+stopping/unregistering the module. The recovery ladder consumes that firmware
+ID even when the last published console has a device-local `0x8000+` ID.
+Host regressions must demonstrate each review finding before its fix and
+pass afterward; board/DDX qualification and the existing P4e work remain open.

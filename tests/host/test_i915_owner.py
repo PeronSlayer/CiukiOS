@@ -20,6 +20,10 @@ for rel in ('tests/host/i915_owner_test.c', 'src/kernel/drivers/video/intel2d/en
                     '-I', str(port.LINUX / 'include/uapi'), '-c', str(ROOT / rel), '-o', str(obj)], check=True)
     objects.append(obj)
 binary = out / 'i915_owner_test'
-subprocess.run(['clang', *link, *map(str, objects), str(module), str(library), '-pthread', '-o', str(binary)], check=True)
-for args in ([], ['late-failure']):
-    subprocess.run([str(binary), *args], env=port.ENV, check=True)
+subprocess.run(['clang', *link, *map(str, objects), str(module), str(library), '-pthread',
+                '-Wl,--wrap=i915_port_console_retire', '-o', str(binary)], check=True)
+scenarios = ('main', 'late-failure', 'hold-cached-frame', 'hold-cached-fault', 'hold-no-revoke',
+             'bind-publish-failure', 'mode-publish-failure', 'mode-retire-failure', 'firmware-withdraw-failure',
+             'firmware-publish-failure', 'firmware-retire-failure')
+for scenario in scenarios:
+    subprocess.run([str(binary), scenario], env=port.ENV, check=True)

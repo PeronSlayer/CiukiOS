@@ -54,15 +54,31 @@ static struct linuxdrm_ciuki_map_stats map_stats;
 
 void linuxdrm_ciuki_map_stats(struct linuxdrm_ciuki_map_stats *out) { *out = map_stats; }
 
-uint32_t linuxdrm_ciuki_map_frame(const struct linuxdrm_ciuki_map *m, uint32_t index)
-{
-    return m && m->frames && index < m->pages ? m->frames[index] : 0;
-}
-
 static uint32_t frame_value(const struct linuxdrm_map_page *p)
 {
     return ((uint32_t)p->frame & ~0xFFFu) | ((uint32_t)p->caching & LINUXDRM_CIUKI_FRAME_CACHING) |
            LINUXDRM_CIUKI_FRAME_VALID;
+}
+
+static int map_frame(const struct linuxdrm_ciuki_map *m,uint32_t index,uint32_t *frame)
+{
+    *frame=0;
+    if (!m || !m->linked || !m->client || !m->mapping || index>=m->pages || registered!=m->client->owner)
+        return -EFAULT;
+    /* Cached frames never bypass hold/quarantine or the module's fault
+     * handler: firmware may have replaced the aperture's translations. */
+    struct linuxdrm_map_page pg;
+    int e=linuxdrm_map_pages(m->mapping,index,1,&pg);
+    if (e) { map_stats.refused++; return e==-EOPNOTSUPP ? -EFAULT : e; }
+    *frame=frame_value(&pg);
+    return 0;
+}
+
+uint32_t linuxdrm_ciuki_map_frame(const struct linuxdrm_ciuki_map *m,uint32_t index)
+{
+    if (!m || !m->frames || index>=m->pages || !m->frames[index]) return 0;
+    uint32_t frame;
+    return map_frame(m,index,&frame) ? 0 : frame;
 }
 
 static void map_free(struct linuxdrm_ciuki_map *m)
@@ -121,17 +137,10 @@ void linuxdrm_ciuki_revoke(const void *space, uint64_t offset, uint64_t bytes)
 
 int linuxdrm_ciuki_fault(struct linuxdrm_ciuki_map *m, uint32_t index, uint32_t *frame)
 {
-    *frame = 0;
-    if (!m || !m->linked || !m->client || !m->mapping || index >= m->pages || registered != m->client->owner)
-        return -EFAULT;
-    if (!m->frames[index]) {
-        struct linuxdrm_map_page pg;
-        int e = linuxdrm_map_pages(m->mapping, index, 1, &pg);
-        if (e) { map_stats.refused++; return e == -EOPNOTSUPP ? -EFAULT : e; }
-        m->frames[index] = frame_value(&pg);
-    }
+    int e=map_frame(m,index,frame);
+    if (e) return e;
+    m->frames[index]=*frame;
     map_stats.faults++;
-    *frame = m->frames[index];
     return 0;
 }
 
