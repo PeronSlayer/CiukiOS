@@ -28040,6 +28040,7 @@
     "src/kernel/drivers/audioroute/native.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["06c3ef090d3cabffc847f4c99a6fd85ce595e45f80e86e6947f600258cef9321", [275]],
          ["4a0aae2ce1090ffb19d3108b978fbe5878d1c8ef798690dd5a038308d2ea3b13", [623]],
          ["7e01e180e6f42b830467b23762ea5bf5e7049322d59fcb4f97451a700662c0cc", [586]],
          ["3d73b1f0a38e5a1a0af50c70796767c320248fc90ce9d048d3978850244faa1a", [579]],
