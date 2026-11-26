@@ -192,6 +192,9 @@ python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
+# fx-ddxi740: all seven release units on the unified server, source inventory,
+# checked register/pixel/lifecycle model and target symbol/size audit.
+nice -n 19 python3 -B "$root/tests/host/test_i740_ddx.py"
 # fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
 nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.

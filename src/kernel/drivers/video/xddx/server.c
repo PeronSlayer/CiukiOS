@@ -717,6 +717,15 @@ int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8
     }
     int pattern0 = (int)((uint32_t)rows[0] | (uint32_t)rows[1] << 8 | (uint32_t)rows[2] << 16 | (uint32_t)rows[3] << 24);
     int pattern1 = (int)((uint32_t)rows[4] | (uint32_t)rows[5] << 8 | (uint32_t)rows[6] << 16 | (uint32_t)rows[7] << 24);
+    if (!(s->xaa->Mono8x8PatternFillFlags & HARDWARE_PATTERN_PROGRAMMED_BITS)) {
+        if (!(s->xaa->Mono8x8PatternFillFlags & HARDWARE_PATTERN_SCREEN_ORIGIN)) return -EOPNOTSUPP_;
+        /* XAAWriteMono8x8PatternToCache: the driver takes pixel coordinates
+         * in reserved framebuffer storage. Drain before rewriting it. */
+        e = xddx_sync(p);
+        if (e) return e;
+        e = xddx_fbman_pattern(s, rows, &pattern0, &pattern1);
+        if (e) return e;
+    }
     s->xaa->SetupForMono8x8PatternFill(s->scrn, pattern0, pattern1, (int)fg, (int)bg, GXcopy, ~0u);
     /* xaa/xaaFillRect.c XAAFillMono8x8PatternRectsScreenOrigin: with
      * HARDWARE_PATTERN_PROGRAMMED_ORIGIN the Subsequent call gets the
