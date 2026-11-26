@@ -167,7 +167,10 @@ def require(condition, message):
 # the two cannot drift apart. The installed kernel may use at most
 # KERNEL_BUDGET_PERCENT of it (lead decision fx-6, 2026-10-23).
 LOADER_ELF_INC = ROOT / "src/boot/ciukldr/elf.inc"
-KERNEL_BUDGET_PERCENT = 75
+# Lead 2026-11-26: 80 % as a bridge until fx-kmod K2 moves the graphics families into loadable modules
+# (the installed kernel is 12,664,128 bytes = 75.5 % on 01e2fc6d6 after the DRM/DDX/Mesa ports);
+# the loader's own limit (src/boot/ciukldr/elf.inc) is unchanged. Back to 75 % once K2 lands.
+KERNEL_BUDGET_PERCENT = 80
 
 
 def loader_kernel_limit(source=None):
@@ -179,7 +182,7 @@ def loader_kernel_limit(source=None):
 
 
 def check_kernel_budget(installed, limit=None):
-    """Fail the build when the installed kernel uses more than 75 % of the loader limit."""
+    """Fail the build when the installed kernel uses more than KERNEL_BUDGET_PERCENT of the loader limit."""
     limit = loader_kernel_limit() if limit is None else limit
     size = Path(installed).stat().st_size
     require(size * 100 <= limit * KERNEL_BUDGET_PERCENT,
