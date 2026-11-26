@@ -438,19 +438,35 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
                 !vm_buffer(v,f->es,f->tf.edi,memcmp(signature,"VBE2",4) ? 256 : 512,true)) return -EFAULT;
         } else if (ax==0x4F01 && !vm_buffer(v,f->es,f->tf.edi,256,true)) return -EFAULT;
     }
-    /* VESA discovery is itself a request for the real adapter. Enter before
-     * answering: Quake enumerates once, before it ever issues 4F02h. The VM
-     * is already stopped in this INT 10h monitor, so it can acknowledge its
-     * own park. Other tasks still use the ordinary park handshake. */
-    if (physical_inventory && v->window_input && !v->fullscreen &&
-        (ax==0x4F00 || (ax==0x4F01 && (cx&0x1FF)>=0x100) ||
-         (ax==0x4F02 && (bx&0x1FF)>=0x100))) {
+    /* A VESA mode set is the request for the real adapter: enter before
+     * answering. The VM is already stopped in this INT 10h monitor, so it
+     * can acknowledge its own park. Other tasks still use the ordinary park
+     * handshake.
+     * fx-accfail: the information calls no longer take the screen. Windows
+     * 98 runs a program full screen when it uses a graphics mode (Resource
+     * Kit ch. 25, "Running Games"); Shadow Warrior asks at two points of
+     * its start and stays in text mode for a minute of loading in between,
+     * and the entry at discovery (fx-dosvideo) put its text screen full
+     * screen, which the "full screen for graphics" usage left again at
+     * once. Quake enumerates once, before it ever issues 4F02h (vid_ext.c
+     * VID_InitExtra): a window that full screen would admit now is answered
+     * with that inventory (`deferred`), from the loader's copy of the
+     * firmware mode table. The protected-mode table of 4F0Ah is VM-local
+     * ROM data and is answered the same way, as it was while discovery held
+     * the screen. */
+    bool windowed=physical_inventory && v->window_input && !v->fullscreen;
+    if (windowed && ax==0x4F02 && (bx&0x1FF)>=0x100) {
         bool parked=v->fullscreen_parked;
         if (v->task==g_current) v->fullscreen_parked=true;
         (void)dosvm_fullscreen_enter(dosvm_key(v));
         v->fullscreen_parked=parked;
+        windowed=!v->fullscreen;
     }
-    bool vga_only=physical_inventory && v->window_input && !v->fullscreen;
+    bool deferred=windowed && (ax==0x4F00 || ax==0x4F01 || (ax==0x4F0A && !bl)) &&
+        dosvm_fullscreen_admissible(dosvm_key(v));
+    bool vga_only=windowed && !deferred;
+    /* The inventory of a full screen: held, or answered ahead of its entry. */
+    bool full=v->fullscreen || deferred;
     if (vga_only && ax!=0x4F00 &&
         !(ax==0x4F01 && vbe_vga_mode(cx&0x1FF)) &&
         !(ax==0x4F02 && vbe_vga_mode(bx&0x1FF)) && ax!=0x4F03) {
@@ -484,7 +500,7 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
         vm_w32(info+6,0xF0003810);vm_w32(info+10,1);vm_w32(info+14,0xF0003900);
         vm_w16(info+18,vbe_memory(v)/65536);vm_w16(info+20,1);
         vm_w32(info+22,0xF0003810);vm_w32(info+26,0xF0003820);vm_w32(info+30,0xF0003840);
-        if (v->fullscreen || vga_only) {
+        if (full || vga_only) {
             uint8_t *list=(uint8_t *)P2V(v->frames[0xF3])+0xB00;
             unsigned n=0;
             if (!vga_only && physical_inventory) {
@@ -513,9 +529,9 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
         vbe_vga_info(info,vbe_vga_mode(cx&0x1FF));
         int e=vbe_output(v,f,info,256); if (e) return e; ok=true;
     } else if (ax==0x4F01 && !(cx&~0x41FFu) && vbe_available(v,cx&0x1FF)) {
-        if (v->fullscreen && physical_inventory &&
+        if (full && physical_inventory &&
             (!dos_video_firmware_mode || !dos_video_firmware_mode(cx&0x1FF))) { vm_low(&f->tf.eax,0x014F);return 0; }
-        if (v->fullscreen && !display_fullscreen_supported(cx&0x1FF)) { vm_low(&f->tf.eax,0x014F);return 0; }
+        if (full && !display_fullscreen_supported(cx&0x1FF)) { vm_low(&f->tf.eax,0x014F);return 0; }
         const struct dos_video_mode *m=dos_video_mode(cx&0x1FF);
         /* Supported, colour, graphics, VGA-compatible window (D6 clear) and
          * linear buffer (D7); 16-bpp is non-VGA-compatible (D5). Window A:
@@ -555,6 +571,26 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
             vm_w16(info,(vm_u16(info)&~0x20u)|flags|(vm_u16(hw)&0x20));
             vm_w32(info+62,vm_u32(hw+62));
             if (!(vm_u16(hw)&0x80)) { vm_w16(info,vm_u16(info)&~0x80u);vm_w32(info+40,0); }
+        } else if (deferred) {
+            /* fx-accfail: no firmware call from a window. The loader copied
+             * this mode's ModeInfoBlock at boot (boot_info.h
+             * ciuki_boot_display_mode): its linear flag is ModeAttributes D7,
+             * and the adapter's memory bounds the image pages as the
+             * firmware's NumberOfImagePages does. The VBE 3.0 attribute bits
+             * D8-D12 stay clear (none promised that the firmware call above
+             * has not confirmed), the pixel clock limit stays unbounded as
+             * for every mode without a custom CRTC, and a 4F02h with custom
+             * timings is still checked against the firmware at the set. */
+            const struct ciuki_boot_display_mode *b=NULL;
+            for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++)
+                if (g_boot.display.modes[i].id==m->number) { b=&g_boot.display.modes[i];break; }
+            if (!b) { vm_low(&f->tf.eax,0x014F);return 0; }
+            unsigned frame=((uint32_t)m->pitch*m->height+65535u)&~65535u;
+            if (g_boot.display.vram_bytes && pages>g_boot.display.vram_bytes/frame)
+                pages=g_boot.display.vram_bytes/frame;
+            if (!pages) { vm_low(&f->tf.eax,0x014F);return 0; }
+            info[29]=info[52]=info[53]=(uint8_t)(pages>256 ? 255 : pages-1);
+            if (!b->linear) { vm_w16(info,vm_u16(info)&~0x80u);vm_w32(info+40,0); }
         }
         int e=vbe_output(v,f,info,256); if (e) return e; ok=true;
     } else if (ax==0x4F02 && !(bx&~0x81FFu) &&
