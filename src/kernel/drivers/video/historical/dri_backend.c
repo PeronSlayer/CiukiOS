@@ -38,6 +38,7 @@ static void *resolve(void *ctx, const char *name)
     IMPORT(drmGetContextTag); IMPORT(drmGetLock); IMPORT(drmGetReservedContextList);
     IMPORT(drmInstallSIGIOHandler); IMPORT(drmMap); IMPORT(drmOpen); IMPORT(drmRemoveSIGIOHandler);
     IMPORT(drmGetVersion); IMPORT(drmFreeVersion);
+    IMPORT(drmAddBufs); IMPORT(drmMapBufs); IMPORT(drmUnmapBufs); IMPORT(drmCommandWrite);
     IMPORT(drmSetBusid); IMPORT(drmSetContextFlags); IMPORT(drmUnlock); IMPORT(drmUnmap);
 #undef IMPORT
     return NULL;
@@ -73,7 +74,7 @@ Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *b, struct dri1_server 
 Bool gpuhist_dri_backend_unbind(struct gpuhist_dri_backend *b)
 {
     if (!b || bound() != b || xddx_extensions_busy() || xddx_resources_busy() || xddx_legacy_busy() ||
-        b->family || b->versions || b->reserved || b->server->open || b->server->maps ||
+        b->family || b->versions || b->buffers || b->buffer_list || b->reserved || b->server->open || b->server->maps ||
         b->server->swap || b->server->locked) return FALSE;
     xddx_current->historical_dri_backend = NULL;
     xddx_current->historical_dri_drain = NULL;
@@ -109,7 +110,55 @@ int gpuhist_drmClose(int fd)
 {
     struct gpuhist_dri_backend *b = bound();
     struct dri1_server *s = device(fd, TRUE);
-    return !s ? -13 : b->reserved ? -16 : dri1_server_close(s);
+    return !s ? -13 : b->reserved || b->buffers ? -16 : dri1_server_close(s);
+}
+int gpuhist_drmAddBufs(int fd, int count, int bytes, drmBufDescFlags flags, int start)
+{
+    struct dri1_server *s = device(fd, FALSE);
+    return !s ? -13 : start < 0 ? -22 : dri1_server_addbufs(s, count, bytes, flags, (unsigned)start);
+}
+drmBufMapPtr gpuhist_drmMapBufs(int fd)
+{
+    struct dri1_server *s = device(fd, FALSE);
+    struct gpuhist_dri_backend *b = bound();
+    if (!s || b->buffers) return NULL;
+    int count = dri1_server_buffer_count(s);
+    if (count <= 0) return NULL;
+    drmBufMapPtr map = xcalloc(1, sizeof(*map));
+    if (!map) return NULL;
+    map->list = xcalloc((unsigned)count, sizeof(*map->list));
+    if (!map->list) { xfree(map); return NULL; }
+    for (int i = 0; i < count; ++i) {
+        int bytes;
+        void *staging;
+        if (dri1_server_buffer(s, (unsigned)i, &bytes, &staging)) {
+            xfree(map->list); xfree(map); return NULL;
+        }
+        map->list[i].idx = i;
+        map->list[i].total = bytes;
+        map->list[i].address = staging;
+    }
+    if (dri1_server_mapbufs(s, (unsigned)count)) {
+        xfree(map->list); xfree(map); return NULL;
+    }
+    map->count = count;
+    b->buffer_list = map->list;
+    b->buffers = map;
+    return map;
+}
+int gpuhist_drmUnmapBufs(drmBufMapPtr map)
+{
+    struct gpuhist_dri_backend *b = bound();
+    if (!b || !map || map != b->buffers) return -22;
+    int e = dri1_server_unmapbufs(b->server);
+    if (!e) { xfree(b->buffer_list); xfree(map); b->buffers = NULL; b->buffer_list = NULL; }
+    return e;
+}
+int gpuhist_drmCommandWrite(int fd, unsigned long op, void *record, unsigned long bytes)
+{
+    struct dri1_server *s = device(fd, TRUE);
+    return !s || (!s->closing && !device(fd, FALSE)) ? -13 : op > UINT32_MAX ? -22 :
+        dri1_server_command(s, (unsigned)op, record, bytes);
 }
 drmVersionPtr gpuhist_drmGetVersion(int fd)
 {

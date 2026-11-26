@@ -46,3 +46,13 @@ The DMA host gate's required verifier now calls the CiukiOS
 state before original primitive words. The six original dispatch writes and
 shared immutable command/SAREA-copy boundary remain exercised. This is not
 production owner binding or full family D5 admission.
+
+The next Round 12 continuation adds a private native-server INIT/CLEANUP
+handshake outside the original inclusion. It snapshots the owner-validated
+INIT passed to the original DMA module. Native DDX INIT must match all
+18 words and the exact record length; CLEANUP accepts only the zeroed
+original cleanup record and proves idle without freeing shared module/DMA
+state. The existing owner still closes the original module after server
+unbind. The generated upstream DMA view is unchanged. The recipe exposes
+the additional `gpuhist_s3v_dma_server_command` symbol, permits the kernel's
+memcmp import and retains its nm localization/duplicate/import checks.

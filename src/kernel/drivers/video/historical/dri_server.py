@@ -486,3 +486,110 @@ static void TRIDENTDRITransitionTo3d(ScreenPtr screen)
             source = '#include "trident_ddx.h"\n#include "GL/glxtokens.h"\n' + source
         (view / name).write_text(source)
     return view / 'trident_dri.c'
+
+
+def generate_s3v(view):
+    """Whole original ViRGE DDX; checked ownership/OOM build-copy changes."""
+    vendor = ROOT / 'third_party/historical-dri1-ddx/s3v'
+    directory = 'xc/programs/Xserver/hw/xfree86/drivers/s3virge/'
+    manifest = json.loads((vendor / 'UPSTREAM.json').read_text())
+    for name in ('s3v_dri.c', 's3v_dri.h', 's3v_common.h'):
+        entry, = (e for e in manifest['files'] if e['path'] == directory + name)
+        data = (vendor / 'upstream' / directory / name).read_bytes()
+        if hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() != entry['git_blob']:
+            raise ValueError(('historical ViRGE DDX original drift', name))
+        source = data.decode()
+
+        def replace(old, new, count=1):
+            nonlocal source
+            if source.count(old) != count:
+                raise ValueError(('historical ViRGE DDX view drift', name, old, source.count(old)))
+            source = source.replace(old, new)
+
+        if name.endswith('.c'):
+            replace('int S3VDRIScreenInit(ScreenPtr pScreen)\n{', '''int S3VDRIScreenInit(ScreenPtr pScreen)
+{
+   if (!gpuhist_s3v_ddx_ready(pScreen) || S3VPTR(xf86Screens[pScreen->myNum])->pDRIInfo) return FALSE;''')
+            replace('''   pDRIInfo->busIdString = xalloc(64);''', '''   pDRIInfo->busIdString = xalloc(64);
+   if (!pDRIInfo->busIdString) {
+      DRIDestroyInfoRec(pDRIInfo); ps3v->pDRIInfo = NULL; return FALSE;
+   }''')
+            replace('''      if (version) {''', '''      if (!version) { S3VDRICloseScreen(pScreen); return FALSE; }
+      if (version) {''')
+            replace('''      assert(i == numConfigs);''', '''      if (i != numConfigs) {
+         xfree(ps3vConfigPtrs); xfree(ps3vConfigs); xfree(pConfigs); return FALSE;
+      }''')
+            replace('''#if 1
+   bufs = drmAddBufs''', '''   if (bufs != S3V_DMA_BUF_NR) return FALSE;
+#if 1
+   bufs = drmAddBufs''')
+            replace('''   info->buffers = drmMapBufs(info->drmFD);''', '''   info->buffers = drmMapBufs(info->drmFD);
+   if (!info->buffers) return FALSE;''')
+            replace('''         DRICloseScreen(pScreen);\n         return FALSE;''',
+                    '''         return FALSE;''')
+            replace('''      DRICloseScreen(pScreen);\n      return FALSE;''',
+                    '''      S3VDRICloseScreen(pScreen);\n      return FALSE;''', 3)
+            replace('      return FALSE;\n   }\n   \n   pDRIInfo->SAREASize',
+                    '      S3VDRICloseScreen(pScreen); return FALSE;\n   }\n   \n   pDRIInfo->SAREASize')
+            replace('''   if (ps3v->pVisualConfigs) xfree(ps3v->pVisualConfigs);
+   if (ps3v->pVisualConfigsPriv) xfree(ps3v->pVisualConfigsPriv);''',
+                    '''   gpuhist_s3v_ddx_visuals_release(ps3v);''')
+            replace('''void S3VDRICloseScreen(ScreenPtr pScreen)
+{''', '''void S3VDRICloseScreen(ScreenPtr pScreen)
+{
+   if (!pScreen || pScreen->myNum < 0 || pScreen->myNum >= (int)XDDX_MAX_SCREENS ||
+       !S3VPTR(xf86Screens[pScreen->myNum])) return;''')
+            replace('''   S3VCleanupDma(pScrn);''', '''   if (ps3v->backend->server->open && !gpuhist_dri_backend_preclose(ps3v->drmFD)) return;
+   if (ps3v->dma_initialized && S3VCleanupDma(pScrn)) return;
+   ps3v->dma_initialized = FALSE;''')
+            replace('''      drmUnmapBufs(ps3v->buffers);''', '''      if (drmUnmapBufs(ps3v->buffers)) return;''')
+            replace('''   DRICloseScreen(pScreen);
+
+   if (ps3v->pDRIInfo)''', '''   DRICloseScreen(pScreen);
+   if (ps3v->backend->server->open) return;
+
+   if (ps3v->pDRIInfo)''')
+            replace('''S3VDRIFinishScreenInit(ScreenPtr pScreen)
+{''', '''S3VDRIFinishScreenInit(ScreenPtr pScreen)
+{
+   if (!gpuhist_s3v_ddx_ready(pScreen) || !S3VPTR(xf86Screens[pScreen->myNum])->pDRIInfo ||
+       S3VPTR(xf86Screens[pScreen->myNum])->finished) return FALSE;''')
+            replace('''   memset( sPriv, 0, sizeof(sPriv) );''', '''   if (!sPriv) return FALSE;
+   memset( sPriv, 0, sizeof(*sPriv) );''')
+            replace('''   info.front_pitch = ps3v->frontPitch;''', '''   info.front_pitch = ps3v->frontPitch;
+   info.back_width = info.depth_width = info.front_width;
+   info.back_height = info.depth_height = info.front_height;
+   info.back_pitch = info.depth_pitch = info.front_pitch;
+   info.texture_offset = ps3v->texOffset;''')
+            replace('''   if (!S3VDRIBufInit(ps3v, pScreen))''', '''   ps3v->dma_initialized = TRUE;
+   if (!S3VDRIBufInit(ps3v, pScreen))''')
+            replace('''   return TRUE;
+}
+
+void
+S3VDRISwapContext''', '''   ps3v->finished = TRUE;
+   return TRUE;
+}
+
+void
+S3VDRISwapContext''')
+            replace('''\t\txf86EnablePciBusMaster(info->PciInfo, TRUE);''',
+                    '''        if (!gpuhist_s3v_ddx_bus_master(info)) return FALSE;''')
+            replace('''   GlxSetVisualConfigs(numConfigs, pConfigs, (void**)ps3vConfigPtrs);
+   return TRUE;''', '''   ps3v->visual_ptrs = (void **)ps3vConfigPtrs;
+   GlxSetVisualConfigs(numConfigs, pConfigs, (void**)ps3vConfigPtrs);
+   return gpuhist_s3v_ddx_visuals_valid(ps3v);''')
+            source = source.replace('pciConfigPtr', 'struct gpuhist_s3v_pci_config *')
+            source = source.replace('xf86LoaderCheckSymbol(', 'gpuhist_s3v_ddx_symbol(')
+            source = re.sub(r'\bdrm[A-Z]\w*(?=\s*\()', lambda m: 'gpuhist_' + m[0], source)
+            for function in ('DRIScreenInit', 'DRICloseScreen', 'DRIFinishScreenInit',
+                             'InitDma', 'CleanupDma', 'DRISwapContext'):
+                source = re.sub(r'\bS3V' + function + r'\b', 'gpuhist_S3V' + function, source)
+        source = re.sub(r'^#include[^\n]*\n', '', source, flags=re.M)
+        source = re.sub(r'\bDRI\w*', lambda m: 'gpuhist_' + m[0], source)
+        for symbol in ('DRIScreenInit', 'DRIQueryVersion'):
+            source = source.replace('"gpuhist_' + symbol + '"', '"' + symbol + '"')
+        if name.endswith('.c'):
+            source = '#include "s3v_ddx.h"\n' + source
+        (view / name).write_text(source)
+    return view / 's3v_dri.c'

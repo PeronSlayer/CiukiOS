@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 VENDOR = ROOT / 'third_party/historical-dri1-drm/s3v'
 EXPORTS = {'gpuhist_s3v_dma_open', 'gpuhist_s3v_dma_command',
-           'gpuhist_s3v_dma_close', 'gpuhist_s3v_dma_reclaim'}
+           'gpuhist_s3v_dma_close', 'gpuhist_s3v_dma_reclaim', 'gpuhist_s3v_dma_server_command'}
 
 
 def sources():
@@ -103,7 +103,7 @@ def build(out, cflags, *, target=False):
         if any(name.startswith('s3v_') for name in undefined):
             raise ValueError(('unresolved original template service', obj, undefined))
         if target:
-            allowed = core_names | {'memcpy', 'memset', '__stack_chk_guard', '__stack_chk_fail',
+            allowed = core_names | {'memcpy', 'memset', 'memcmp', '__stack_chk_guard', '__stack_chk_fail',
                                     'dri1_queue_seen', 'dri1_queue_sleep'}
             if undefined - allowed:
                 raise ValueError(('unexpected canonical DMA import', obj, undefined - allowed))

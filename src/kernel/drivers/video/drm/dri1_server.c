@@ -69,7 +69,7 @@ int dri1_server_bind(struct dri1_server *s, struct drm_device *d, const struct d
 int dri1_server_unbind(struct dri1_server *s)
 {
     if (retained(s)) return -EINVAL;
-    if (s->open || s->maps || s->swap || s->locked) return -EBUSY;
+    if (s->open || s->maps || s->buffers_mapped || s->swap || s->locked) return -EBUSY;
     for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i)
         if (s->contexts[i].tag || (i && s->contexts[i].live)) return -EBUSY;
     for (unsigned i = 0; i < DRI1_SERVER_DRAWABLES; ++i)
@@ -159,15 +159,95 @@ int dri1_server_close(struct dri1_server *s)
     if (!s->open) return -EINVAL;
     e = dri1_server_preclose(s);
     if (e) return e;
-    if (s->maps || s->locked || s->swap) return -EBUSY;
+    if (s->maps || s->buffers_mapped || s->locked || s->swap) return -EBUSY;
     for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i)
         if (s->contexts[i].tag || (i && s->contexts[i].live)) return -EBUSY;
     for (unsigned i = 0; i < DRI1_SERVER_DRAWABLES; ++i)
         if (s->drawables[i].id) return -EBUSY;
     s->open = s->bus_set = s->shm_added = s->frame_added = false;
+    s->buffers_added = s->table_added = false;
     /* A failed init can retry with the same owner; quarantine cannot. */
     s->closing = s->drained = false;
     return 0;
+}
+int dri1_server_addbufs(struct dri1_server *s, int count, int bytes, unsigned flags, unsigned long start)
+{
+    int e = active(s);
+    if (e) return e;
+    if (flags || s->buffers_mapped) return -EINVAL;
+    drm_device_t *d = s->device;
+    if (!s->buffers_added && !start && count == (int)d->buffer_count && bytes == (int)d->buffer_bytes) {
+        s->buffers_added = true;
+        return count;
+    }
+    /* The old DDX passes DRM_RESTRICTED as agp_offset, not flags. This
+     * describes the existing kernel-only address table; never remap it. */
+    if (s->buffers_added && !s->table_added && count == 1 && bytes == 8192 && start == 1 &&
+        d->buffers[d->buffer_count].total >= bytes) {
+        s->table_added = true;
+        return 1;
+    }
+    return -EINVAL;
+}
+int dri1_server_buffer(struct dri1_server *s, unsigned index, int *bytes, void **staging)
+{
+    int e = active(s);
+    if (e) return e;
+    if (!s->buffers_added || !s->table_added || !bytes || !staging ||
+        index >= s->device->buffer_count || !s->device->buffers[index].staging) return -EINVAL;
+    *bytes = s->device->buffers[index].total;
+    *staging = s->device->buffers[index].staging;
+    return 0;
+}
+int dri1_server_buffer_count(struct dri1_server *s)
+{
+    int e = active(s);
+    if (e) return e;
+    if (!s->buffers_added || !s->table_added || s->buffers_mapped) return -EINVAL;
+    return (int)s->device->buffer_count; /* hardware address table excluded */
+}
+int dri1_server_mapbufs(struct dri1_server *s, unsigned expected_count)
+{
+    int count = dri1_server_buffer_count(s);
+    if (count < 0) return count;
+    if (!expected_count || expected_count != (unsigned)count) return -EINVAL;
+    s->buffers_mapped = true;
+    return 0;
+}
+int dri1_server_unmapbufs(struct dri1_server *s)
+{
+    int e = retained(s);
+    if (e) return e;
+    if (!s->open || !s->buffers_mapped) return -EINVAL;
+    e = dri1_server_preclose(s);
+    if (!e) s->buffers_mapped = false;
+    return e;
+}
+int dri1_server_command(struct dri1_server *s, unsigned op, const void *record, size_t bytes)
+{
+    /* A retained family CLEANUP may run after revoke. The owner callback
+     * must refuse INIT after liveness loss and never free shared storage. */
+    int e = s && s->closing && s->drained ? retained(s) : active(s);
+    if (e) return e;
+    if (!s->open || !s->bus_set || !record || !bytes || !s->config.command) return -EINVAL;
+    s->dispatch = true;
+    e = s->config.command(s->config.ctx, op, record, bytes);
+    s->dispatch = false;
+    if (e && s->closing) {
+        s->device->quarantined = true;
+        s->drained = false; /* lower cleanup fault invalidates the proof */
+    }
+    return e > 0 ? -EIO : e;
+}
+int dri1_server_bus_master(struct dri1_server *s)
+{
+    int e = active(s);
+    if (e) return e;
+    if (!s->config.bus_master) return -ENODEV;
+    s->dispatch = true;
+    e = s->config.bus_master(s->config.ctx);
+    s->dispatch = false;
+    return e > 0 ? -EIO : e;
 }
 int dri1_server_auth(struct dri1_server *s, uint32_t magic)
 {

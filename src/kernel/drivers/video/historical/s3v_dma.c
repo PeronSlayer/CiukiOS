@@ -5,6 +5,7 @@
 #include "s3v_dma_port.h"
 
 drm_device_t *gpuhist_s3v_active_dma;
+static drm_s3v_init_t server_init;
 
 void gpuhist_s3v_printk(const char *format, ...)
 {
@@ -120,13 +121,31 @@ int gpuhist_s3v_dma_open(drm_device_t *d, const struct dri1_dma_platform *p,
             e = s3v_dma_init(NULL, &f, 0, (unsigned long)&copy);
         }
     }
-    if (!e && !d->error) return 0;
+    if (!e && !d->error) { server_init = *init; return 0; }
     if (!e) e = d->error;
     if (d->dev_private) s3v_do_cleanup_dma(d);
     /* INIT performs no hardware writes: no DMA allocation can be live. */
     int close_error = dri1_dma_close(d);
     if (!close_error) gpuhist_s3v_active_dma = NULL;
     return e;
+}
+int gpuhist_s3v_dma_server_command(drm_device_t *d, unsigned op, const void *record, size_t bytes)
+{
+    if (!d || d != gpuhist_s3v_active_dma || !d->dev_private || !d->platform ||
+        op || !record || bytes != sizeof(drm_s3v_init_t)) return -EINVAL;
+    drm_s3v_init_t copy;
+    memcpy(&copy, record, sizeof(copy));
+    if (copy.func == S3V_INIT_DMA) {
+        int e = dri1_dma_live(d);
+        return e ? e : memcmp(&copy, &server_init, sizeof(copy)) ? -EINVAL : 0;
+    }
+    drm_s3v_init_t cleanup = {.func = S3V_CLEANUP_DMA};
+    if (memcmp(&copy, &cleanup, sizeof(copy))) return -EINVAL;
+    /* Original state remains pinned by the shared server. Its owner closes
+     * the original module only after DDX/server unbind. */
+    int e = d->platform->idle(d->platform->ctx);
+    if (e) d->quarantined = true;
+    return e > 0 ? -EIO : e;
 }
 
 static int dma_command(drm_device_t *d, struct file *f, void *client)
@@ -213,7 +232,7 @@ int gpuhist_s3v_dma_close(drm_device_t *d)
     dri1_dma_complete(d);
     s3v_do_cleanup_dma(d);
     e = dri1_dma_close(d);
-    if (!e) gpuhist_s3v_active_dma = NULL;
+    if (!e) { gpuhist_s3v_active_dma = NULL; memset(&server_init, 0, sizeof(server_init)); }
     return e;
 }
 

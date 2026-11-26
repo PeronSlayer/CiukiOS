@@ -5,7 +5,8 @@ TRIDENTPtr gpuhist_trident_ddx_record(ScrnInfoPtr scrn)
 {
     struct gpuhist_dri_backend *b = xddx_current ? xddx_current->historical_dri_backend : NULL;
     TRIDENTPtr t = b ? b->family : NULL;
-    return t && t->backend == b && t->scrn == scrn && b->generation == serverGeneration ? t : NULL;
+    return b && !strcmp(b->server->config.driver, "trident_dri") && t &&
+        t->backend == b && t->scrn == scrn && b->generation == serverGeneration ? t : NULL;
 }
 Bool gpuhist_trident_ddx_bind(TRIDENTPtr t, struct gpuhist_dri_backend *b, ScrnInfoPtr scrn,
                              unsigned device, unsigned bus, unsigned slot, unsigned function)

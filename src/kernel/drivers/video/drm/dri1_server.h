@@ -34,6 +34,10 @@ struct dri1_server_config {
     /* Revoke every CLIENT alias before any context/SHM teardown. Retried
      * after failure, including after generation loss; success is a proof. */
     int (*revoke)(void *);
+    /* Optional native-server family initialization and existing PCI-owner
+     * bus-master service. Neither callback grants client submission access. */
+    int (*command)(void *, unsigned, const void *, size_t);
+    int (*bus_master)(void *);
 };
 struct dri1_server {
     struct drm_device *device;
@@ -43,6 +47,7 @@ struct dri1_server {
     uint32_t next_context, next_drawable, locked, current;
     uint32_t maps, fd;
     bool open, bus_set, shm_added, frame_added, closing, drained, dispatch;
+    bool buffers_added, table_added, buffers_mapped;
     void (*swap)(int, void *, void *);
 };
 int dri1_server_bind(struct dri1_server *, struct drm_device *, const struct dri1_server_config *);
@@ -70,6 +75,13 @@ int dri1_server_drawable_create(struct dri1_server *, uint32_t owner, uint32_t *
 int dri1_server_drawable_destroy(struct dri1_server *, uint32_t);
 int dri1_server_lock(struct dri1_server *, uint32_t, unsigned);
 int dri1_server_unlock(struct dri1_server *, uint32_t);
+int dri1_server_addbufs(struct dri1_server *, int count, int bytes, unsigned flags, unsigned long start);
+int dri1_server_buffer_count(struct dri1_server *);
+int dri1_server_mapbufs(struct dri1_server *, unsigned expected_count);
+int dri1_server_buffer(struct dri1_server *, unsigned index, int *bytes, void **staging);
+int dri1_server_unmapbufs(struct dri1_server *);
+int dri1_server_command(struct dri1_server *, unsigned, const void *, size_t);
+int dri1_server_bus_master(struct dri1_server *);
 /* Native equivalent of the old SIGIO callback registration. Context
  * switches are synchronous under this reservation, never Unix signals or
  * an extra interrupt handler. Historical libdrm returns 1/0 here. */

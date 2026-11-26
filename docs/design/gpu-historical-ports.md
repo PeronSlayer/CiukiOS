@@ -268,10 +268,10 @@ definitions, not the SiS300 grammar.
 
 | Family | Recovered / verified here | Still partial or absent |
 | --- | --- | --- |
-| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider, shared native GLX/window/protocol services, two-generation and bounded-lock tests; actual 24-import adapter on the shared DMA/SAREA device, kernel context/tag/file ownership, guarded client/screen teardown and idle/revoke retry; shared DRI screen/context lifetimes; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, original DDX and physical BO/MMIO/registry owner binding, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
+| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
-| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 24-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
+| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
 
@@ -1205,6 +1205,68 @@ registry authority and platform callbacks, SAREA-layout synchronization,
 complete D5 state/texture/depth validation, transport and 2D hand-back still
 need binding before hardware admission. No renderer, module/image inclusion
 or hardware capability is added by this server service work.
+
+## Round 12: original ViRGE DDX binding research
+
+Before implementing the next binding, compare the retained, blob-verified
+[ViRGE DDX](https://github.com/hatarch/dri-xc/blob/a592905214636cc30f941a0f9b921c5f4a4a5e6f/xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_dri.c)
+and matching `s3v_common.h` against the retained original `linux/s3v_dma.c`,
+`s3v_drm.h` and `drm_bufs.h`. Online requests for the pinned source returned
+cache misses; the [DRI authors' status](https://dri.freedesktop.org/wiki/S3Virge/),
+[DRM ownership documentation](https://www.kernel.org/doc/html/v6.1/gpu/drm-internals.html)
+and [X server porting specification](https://www.x.org/releases/X11R7.7/doc/xorg-server/Xserver-spec.html)
+were readable. The DDX has two AddBufs calls, an unchecked MapBufs result,
+unchecked bus-string allocation, an incomplete INIT record, pointer-sized
+SAREA clearing, and disabled IRQ/scatter-gather paths. Preserve the entire
+original translation unit and its disabled rendering/IRQ paths in a checked
+build view; enumerate every correction in PATCHES.md.
+
+Use the same preallocated DRI1 DMA device for the two exact buffer descriptors.
+Native MapBufs exposes only kernel staging storage, excluding the hardware
+address table; it is not a userspace mapping or client authentication API.
+Track its allocation and pin close until idle/revoke and unmapping succeed.
+The original INIT must agree with the already pinned owner initialization;
+complete back/depth/texture fields from the validated family layout, never
+reinitialize or free the DMA device through an old fd. PCI bus mastering is
+requested through the existing owner callback, with errors propagated.
+Disabled IRQ/SG imports need no success stubs or new interrupt owner.
+Keep this adapter under the existing production admission hold until physical
+owner, full D5 verification, synchronized client SAREA, revoke and 2D hand-back
+are implemented and qualified. The read-only Resource Kit's
+`wrkc27_2.htm` Hardware Resources and Display sections describe diagnostics,
+not GPU command encodings or authority; no kit material is copied.
+
+The implemented host/target gate executes the whole original ViRGE DDX,
+same original DMA module and whole original shared server, including all
+17 setup allocation failures. All 18 INIT words must match the retained
+owner record; an INIT is a native handshake, not a second initialization.
+Eight original GLX templates, an actual context and staging-only buffer
+descriptors are covered. A cleanup failure after the earlier drain proof
+retains every family record, quarantines the device and invalidates that
+proof so idle/revoke is repeated. Buffer descriptor allocation ownership
+is independent of its mutable returned fields. The added four DRM imports
+bring the shared native adapter to 28. Every original source byte remains
+unchanged; all view adaptations are listed in the vendor PATCHES.md.
+
+The remaining renderer/source search was repeated against the
+[Intel datasheet 290618-002](https://www.vgamuseum.info/images/doc/intel/i740.pdf),
+[DRI Intel record](https://dri.freedesktop.org/wiki/Intel/),
+[DRI SiS record](https://dri.freedesktop.org/wiki/SiS/) and
+[SiS author's document](https://www.x.org/archive/X11R7.0/doc/PDF/SiS.pdf).
+The datasheet describes engine features and transport, without supplying
+the missing complete rendering instruction definitions; the 290617
+[attachment](https://bugs.freedesktop.org/attachment.cgi?id=143001) still
+refuses access (403). The author's DRI option applies to SiS300, not 315/330.
+No exact-engine renderer or instruction payload was recovered. Round 10
+already authorizes their implementation when the required definitions are
+available; no new scope decision is requested.
+
+[Utah's own source instructions](https://utah-glx.sourceforge.net/) and
+[nv-works listing](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/snapshot%20of%20nv-works/)
+remain readable; actual SourceForge and Debian archive GET attempts both
+failed DNS (curl exit 6). No source/hash/licence recovery is claimed from
+a listing. Only Cirrus is currently in the K2 MODULES list; none of these
+held family adapters is added to an image or advertised as hardware 3D.
 
 ## Round 12: original Trident DDX and immutable owner descriptors
 

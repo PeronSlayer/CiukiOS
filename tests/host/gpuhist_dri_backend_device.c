@@ -5,13 +5,16 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../src/kernel/drivers/video/drm/dri1_dma.h"
+#include "../../src/kernel/drivers/video/historical/s3v_dma.h"
 #include "../../src/kernel/drivers/video/drm/dri1_server.h"
 static drm_device_t device;
 static unsigned allocations, revokes;
 static bool busy, revoked, revoke_error;
+static bool family, master_error, command_error;
 static unsigned char registers[131072];
 static int live(void *ctx, unsigned generation) { (void)ctx; return !revoked && generation == 7 ? 0 : -13; }
+static int context(void *ctx, unsigned owner, int hardware_context)
+{ (void)ctx; return dri1_server_context_owned(device.server, owner, hardware_context); }
 static void *allocate(void *ctx, size_t bytes, unsigned alignment, bool dma, uint32_t *bus)
 {
     (void)ctx;
@@ -32,12 +35,19 @@ static int read32(void *ctx, unsigned off, uint32_t *value) { (void)ctx; (void)o
 static int write32(void *ctx, unsigned off, uint32_t value)
 { (void)ctx; (void)off; (void)value; assert(!"server services must never write a GPU register"); return -5; }
 static int idle(void *ctx) { (void)ctx; return busy ? -16 : 0; }
+static int port_read(void *ctx, uint16_t port, uint8_t *v)
+{ (void)ctx; (void)port; (void)v; assert(!"DDX setup must not read GPU ports"); return -5; }
+static int port_write(void *ctx, uint16_t port, uint8_t v)
+{ (void)ctx; (void)port; (void)v; assert(!"DDX setup must not write GPU ports"); return -5; }
+static void log_message(void *ctx, const char *format, va_list ap) { (void)ctx; (void)format; (void)ap; }
 static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t *words,
                   unsigned count, const void *sarea, unsigned bytes)
 { (void)ctx; (void)owner; (void)generation; (void)words; (void)count; (void)sarea; (void)bytes; return -95; }
 static const struct dri1_dma_platform platform = {.live=live, .alloc=allocate, .free=release,
+    .context=context,
     .copy_from=copy, .copy_to=copy, .now_us=now, .delay_us=delay,
-    .read32=read32, .write32=write32, .idle=idle, .verify=verify};
+    .read32=read32, .write32=write32, .idle=idle, .verify=verify,
+    .port_read8=port_read, .port_write8=port_write, .log=log_message};
 struct drm_device *backend_device_open(unsigned private_offset)
 {
     struct dri1_dma_config c={.generation=7, .buffers=1, .bytes=4096,
@@ -46,7 +56,27 @@ struct drm_device *backend_device_open(unsigned private_offset)
     assert(!dri1_dma_open(&device, &platform, &c));
     return &device;
 }
-int backend_device_close(void) { return dri1_dma_close(&device); }
+struct drm_device *backend_device_open_s3v(unsigned private_offset)
+{
+    struct dri1_dma_config c={.generation=7, .buffers=16, .bytes=65536,
+        .sarea_offset=private_offset, .sarea_bytes=616, .register_token=registers,
+        .register_bytes=65536, .register_handle=0x1000};
+    drm_s3v_init_t init={.func=S3V_INIT_DMA, .pcimode=1, .mmio_offset=0x1000,
+        .sarea_priv_offset=private_offset, .front_width=64, .front_height=64, .front_pitch=128,
+        .back_offset=8192, .back_width=64, .back_height=64, .back_pitch=128,
+        .depth_offset=16384, .depth_width=64, .depth_height=64, .depth_pitch=128, .texture_offset=24576};
+    assert(!gpuhist_s3v_dma_open(&device, &platform, &c, &init));
+    family=true;
+    return &device;
+}
+int backend_device_close(void)
+{ int e=family ? gpuhist_s3v_dma_close(&device) : dri1_dma_close(&device); if (!e) family=false; return e; }
+int backend_command(void *ctx, unsigned op, const void *record, size_t bytes)
+{ (void)ctx; return command_error ? -5 : gpuhist_s3v_dma_server_command(&device, op, record, bytes); }
+int backend_master(void *ctx) { (void)ctx; return master_error ? -5 : 0; }
+void backend_master_error(bool value) { master_error=value; }
+void backend_command_error(bool value) { command_error=value; }
+void *backend_staging(unsigned index) { return index < device.buffer_count ? device.buffers[index].staging : NULL; }
 int backend_dma_close_attempt(void) { return dri1_dma_close(&device); }
 unsigned backend_allocations(void) { return allocations; }
 void backend_busy(bool value) { busy=value; }

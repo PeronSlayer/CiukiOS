@@ -17,6 +17,8 @@ struct gpuhist_dri_backend {
      * or zero on failure. An X ClientRec index is not this identity. */
     uint32_t (*caller)(void *);
     struct gpuhist_dri_version *versions; /* self-contained libdrm copies */
+    drmBufMapPtr buffers; /* owned native descriptor; staging only */
+    drmBufPtr buffer_list; /* owned independently of the returned record */
     drm_context_t *reserved;
     drm_context_t reserved_storage[1]; /* no allocation in teardown */
 };
@@ -49,4 +51,8 @@ int gpuhist_drmGetLock(int, drm_context_t, drmLockFlags);
 int gpuhist_drmUnlock(int, drm_context_t);
 int gpuhist_drmInstallSIGIOHandler(int, void (*)(int, void *, void *));
 int gpuhist_drmRemoveSIGIOHandler(int);
+int gpuhist_drmAddBufs(int, int, int, drmBufDescFlags, int);
+drmBufMapPtr gpuhist_drmMapBufs(int);
+int gpuhist_drmUnmapBufs(drmBufMapPtr);
+int gpuhist_drmCommandWrite(int, unsigned long, void *, unsigned long);
 #endif

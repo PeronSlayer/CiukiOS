@@ -61,3 +61,63 @@ See ../trident/PATCHES.md, “Round 12: complete original Trident DRI DDX build
 view”, for the complete adaptation list. The two new version imports and
 exact owner register descriptor service are shared. ViRGE's original family
 DDX unit is still unbound; no production admission is implied.
+
+## Round 12: complete original ViRGE DRI DDX native binding
+
+The subsequent checked `generate_s3v` view in
+`src/kernel/drivers/video/historical/dri_server.py` now compiles every
+definition of `s3v_dri.c`, with blob-verified `s3v_dri.h` and `s3v_common.h`,
+alongside the same three whole historical server units and shared native X
+server. Nothing in `upstream/`, its archive or manifest changes. No section
+GC hides imports. The newer 2D driver record is never reinterpreted.
+
+Every build-copy addition/correction:
+
+- Replace the OS/DDX umbrella includes with the private native adapter;
+  prefix DRI and externally visible family/libdrm names, resolve actual
+  loader symbols and use the matching PCI record vocabulary. Retain all
+  disabled source bodies. GLX EXT spelling aliases are the existing
+  equivalent token values. Replace the visual-count assert with checked
+  allocation cleanup and failure; introduce no panic path.
+- Check exact native screen/backend/generation and a separate retained
+  family record; validate RGB565, owner framebuffer size, the original
+  16 MiB register-base displacement and 64 KiB register extent, bus ID and
+  nonoverlapping/aligned front/back/depth/texture layout before binding.
+  ScreenInit/Finish refuse repeated calls and Close is idempotent.
+- Check bus-string allocation, unavailable version, the first AddBufs count
+  and MapBufs failure. Route setup errors through complete family Close
+  and leave failed shared-server initialization's own rollback intact.
+- Fill the original INIT's missing back/depth dimensions/pitches and
+  texture offset from the validated family layout. Require the complete
+  native INIT record to match the already initialized original DMA module;
+  never initialize another module/device or grant submission through INIT.
+  Clear the complete DDX private SAREA rather than sizeof(pointer). This
+  does not solve the incompatible client/kernel SAREA layout or synchronize
+  their dirty/vertex_prim fields.
+- Request PCI bus mastering through the existing display owner's bounded
+  callback and propagate failure. Keep IRQ install and scatter/gather code
+  disabled exactly as upstream; no invented IRQ/SG success provider exists.
+- Keep all three original GLX allocation arrays and the shared server's
+  visual copies until guarded Close succeeds. Verify actual GLX staging
+  and release the arrays/pointers exactly once.
+- Require shared idle/revoke before original CLEANUP and buffer unmap.
+  Refuse to free any DDX state if a lower cleanup callback fails; invalidate
+  the earlier drain proof, quarantine and retry idle/revoke. Preserve
+  cleanup authority after liveness loss. Native buffer views own their
+  descriptor/list independently and expose staging only, never hardware
+  DMA pages or the address table. Forged records cannot free storage.
+
+The native loader now resolves 28 actual DRM imports, including AddBufs,
+MapBufs, UnmapBufs and CommandWrite. Tests link the original DMA inclusion
+once, check every linked object's strong symbols with nm, and exercise all
+17 native setup allocation failures, version/INIT/PCI-owner refusal,
+eight original GLX templates, an actual context, busy/revoke and post-preflight
+cleanup retention, mutable-return-field cleanup and canonical i686/no-FPU.
+
+This remains an explicit production admission hold. Native descriptor
+pointers are kernel-private records and cannot be copied into a client
+transport. Physical-owner binding, full D5 state/resource validation,
+client SAREA synchronization, real aliases/revoke and 2D hand-back are still
+required. Original rendering callbacks and disabled hardware paths retain
+their upstream limitations; no runtime hardware 3D or image inclusion is
+claimed.

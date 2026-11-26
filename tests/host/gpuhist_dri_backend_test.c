@@ -12,9 +12,15 @@
 #include "sarea.h"
 #include "dri_protocol.h"
 #include "trident_ddx.h"
+#include "s3v_ddx.h"
 /* This TU deliberately never includes dri1_dma.h: its old private record
  * names and modern libdrm's public names are separate compilation domains. */
 extern struct drm_device *backend_device_open(unsigned private_offset);
+extern struct drm_device *backend_device_open_s3v(unsigned private_offset);
+extern int backend_command(void *, unsigned, const void *, size_t);
+extern int backend_master(void *);
+extern void backend_master_error(bool);
+extern void backend_command_error(bool);
 extern int backend_device_close(void);
 extern unsigned backend_allocations(void);
 extern void backend_busy(bool);
@@ -37,7 +43,8 @@ static void *allocate(void *ctx, unsigned long bytes)
 static void release(void *ctx, void *p, unsigned long bytes)
 { (void)ctx; (void)bytes; assert(native_allocations && p); native_allocations--; free(p); }
 static uint64_t now(void *ctx) { (void)ctx; return 1234; }
-static const struct xddx_services services = {.alloc=allocate, .free=release, .now_us=now};
+static void diagnostic(void *ctx, const char *fmt, va_list ap) { (void)ctx; vfprintf(stderr, fmt, ap); fputc('\n', stderr); }
+static const struct xddx_services services = {.alloc=allocate, .free=release, .now_us=now, .log=diagnostic};
 static ClientPtr expected_client;
 static uint32_t caller(void *ctx)
 { assert(ctx == &port && xddx_extension_client() == expected_client); return caller_id; }
@@ -379,6 +386,121 @@ static unsigned original_trident(unsigned failure, bool mismatch)
     serverGeneration++;
     return used;
 }
+static unsigned original_s3v(unsigned failure, unsigned fault)
+{
+    serverGeneration++;
+    port=(struct xddx){.sv=&services}; xddx_current=&port;
+    backend_revoked(false); backend_device_quarantined(false);
+    static const struct dri1_server_version version={2, 0, 0, "20020630", "ViRGE"};
+    static const struct dri1_server_version wrong={1, 0, 0, "20020630", "incompatible test"};
+    struct drm_device *device=backend_device_open_s3v(sizeof(XF86DRISAREARec));
+    struct dri1_server_config config={.generation=7, .owner=91,
+        .framebuffer=0xe0000000u, .framebuffer_bytes=4*1024*1024,
+        .registers=0xe1000000u, .register_bytes=0x10000,
+        .version=fault == 1 ? &wrong : &version, .driver="s3v", .busid="PCI:1:0:0",
+        .ctx=&port, .auth=auth, .revoke=backend_revoke, .command=backend_command, .bus_master=backend_master};
+    assert(!dri1_server_bind(&server, device, &config));
+    assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
+    ScreenPtr screen=&port.screens[0].screen;
+    screen->myNum=0; screen->width=screen->height=64;
+    ScrnInfoRec scrn={.scrnIndex=0, .pScreen=screen, .depth=16, .bitsPerPixel=16,
+        .virtualX=64, .virtualY=64, .displayWidth=64, .videoRam=4096};
+    xf86Screens[0]=&scrn; screenInfo.screens[0]=screen; screenInfo.numScreens=1;
+    struct gpuhist_s3v_layout layout={8192, 16384, 24576, 1024*1024};
+    struct gpuhist_s3v_ddx s3v={0};
+    layout.depth=layout.back;
+    assert(!gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 1, 0, 0, &layout));
+    layout.depth=16384;
+    assert(!gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 2, 0, 0, &layout));
+    assert(gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 1, 0, 0, &layout));
+    assert(!gpuhist_trident_ddx_record(&scrn));
+    int major=0, minor=0;
+    assert(gpuhist_driModuleData.setup(NULL, NULL, &major, &minor));
+    assert(!gpuhist_dri_extension_start());
+    port.alloc_owner=1;
+    unsigned start=attempts;
+    if (failure) fail_at=start+failure;
+    backend_command_error(fault == 2); backend_master_error(fault == 3);
+    Bool initialized=gpuhist_S3VDRIScreenInit(screen);
+    Bool finished=initialized && gpuhist_S3VDRIFinishScreenInit(screen);
+    if (!failure && !fault && !finished) fprintf(stderr, "ViRGE init=%d open=%d buffers=%d table=%d mapped=%d info=%p dma=%d fault=%s\n",
+        initialized, server.open, server.buffers_added, server.table_added, server.buffers_mapped,
+        (void *)s3v.pDRIInfo, s3v.dma_initialized, port.fault ? port.fault : "none");
+    unsigned stages=attempts-start;
+    fail_at=0; backend_command_error(false); backend_master_error(false);
+    if (failure || fault) assert(!finished);
+    else {
+        assert(finished && s3v.finished && s3v.dma_initialized);
+        assert(!gpuhist_S3VDRIScreenInit(screen) && !gpuhist_S3VDRIFinishScreenInit(screen));
+        assert(s3v.buffers && s3v.buffers == backend.buffers && s3v.buffers->count == 16);
+        for (int i=0; i<s3v.buffers->count; ++i) {
+            assert(s3v.buffers->list[i].idx == i && s3v.buffers->list[i].total == 65536 &&
+                s3v.buffers->list[i].address && !s3v.buffers->list[i].used);
+        }
+        drmBufMap forged={0};
+        assert(gpuhist_drmUnmapBufs(&forged) < 0 && !gpuhist_drmMapBufs(s3v.drmFD));
+        assert(gpuhist_drmAddBufs(s3v.drmFD, 16, 65536, 0, 0) < 0);
+        assert(gpuhist_drmCommandWrite(s3v.drmFD + 1, 0, &forged, sizeof(forged)) < 0);
+        drmS3VInit invalid={.func=S3V_INIT_DMA};
+        assert(gpuhist_drmCommandWrite(s3v.drmFD, 0, &invalid, sizeof(invalid)) < 0);
+        assert(gpuhist_drmCommandWrite(s3v.drmFD, 1, &invalid, sizeof(invalid)) < 0);
+        drmS3VInit valid={.func=S3V_INIT_DMA, .pcimode=1, .mmio_offset=0x1000,
+            .sarea_priv_offset=sizeof(XF86DRISAREARec), .front_width=64, .front_height=64, .front_pitch=128,
+            .back_offset=8192, .back_width=64, .back_height=64, .back_pitch=128,
+            .depth_offset=16384, .depth_width=64, .depth_height=64, .depth_pitch=128, .texture_offset=24576};
+        assert(!gpuhist_drmCommandWrite(s3v.drmFD, 0, &valid, sizeof(valid)));
+        for (unsigned word=0; word<sizeof(valid)/sizeof(uint32_t); ++word) {
+            uint32_t changed[sizeof(valid)/sizeof(uint32_t)];
+            memcpy(changed, &valid, sizeof(changed)); changed[word]^=0x100;
+            assert(gpuhist_drmCommandWrite(s3v.drmFD, 0, changed, sizeof(changed)) < 0);
+        }
+        assert(gpuhist_drmCommandWrite(s3v.drmFD, 0, &valid, sizeof(valid)-1) < 0);
+        assert(gpuhist_dri_extension_start());
+        assert(s3v.numVisualConfigs == 8 && port.glx[0].pending == 8);
+        VisualRec visuals[8]; VisualID ids[8]; memset(visuals, 0, sizeof(visuals));
+        for (unsigned i=0; i<8; ++i) {
+            ids[i]=i+1; visuals[i]=(VisualRec){.vid=ids[i], .class=4, .nplanes=16,
+                .redMask=0xf800, .greenMask=0x7e0, .blueMask=0x1f};
+        }
+        screen->visuals=visuals; screen->numVisuals=8;
+        assert(xddx_glx_bind(screen, ids, 8));
+        ClientRec client={.index=3}; assert(InitClientResources(&client));
+        drmContext hw; XID xid=FakeClientID(3);
+        assert(gpuhist_DRICreateContext(screen, &visuals[0], xid, &hw));
+        assert(!backend_context(&server, caller_id, (int)hw));
+        unsigned retained=native_allocations, dma_retained=backend_allocations();
+        backend_busy(true);
+        gpuhist_S3VDRICloseScreen(screen);
+        assert(server.open && s3v.buffers && s3v.pDRIInfo &&
+            native_allocations == retained && backend_allocations() == dma_retained);
+        assert(gpuhist_drmUnmapBufs(s3v.buffers) < 0 && backend.buffers && server.buffers_mapped);
+        assert(!gpuhist_s3v_ddx_unbind(&s3v) && !gpuhist_dri_backend_unbind(&backend));
+        backend_busy(false); backend_revoke_error(true);
+        gpuhist_S3VDRICloseScreen(screen);
+        assert(server.open && s3v.buffers && native_allocations == retained);
+        backend_revoke_error(false);
+        assert(gpuhist_DRIDestroyContext(screen, xid)); FreeClientResources(&client);
+        retained=native_allocations; dma_retained=backend_allocations();
+        backend_command_error(true); /* lower original CLEANUP fails after preflight */
+        gpuhist_S3VDRICloseScreen(screen);
+        assert(server.open && !server.drained && s3v.buffers && s3v.dma_initialized &&
+            native_allocations == retained && backend_allocations() == dma_retained);
+        backend_command_error(false);
+        /* Teardown owns its storage independently of mutable return fields. */
+        s3v.buffers->list=(void *)1; s3v.buffers->count=-1;
+        backend_revoked(true);
+    }
+    gpuhist_S3VDRICloseScreen(screen);
+    assert(!server.open && !s3v.pDRIInfo && !s3v.buffers && !backend.buffers && !s3v.visual_ptrs);
+    gpuhist_S3VDRICloseScreen(screen);
+    assert(gpuhist_s3v_ddx_unbind(&s3v));
+    xddx_extensions_close();
+    assert(gpuhist_dri_backend_unbind(&backend));
+    assert(!dri1_server_unbind(&server) && !backend_device_close());
+    xddx_free_all();
+    assert(!native_allocations && !backend_allocations());
+    return stages;
+}
 int main(void)
 {
     port.sv=&services; xddx_current=&port;
@@ -394,5 +516,9 @@ int main(void)
     for (unsigned i=1; i<=stages; ++i) original_trident(i, false);
     original_trident(0, true);
     printf("Whole ORIGINAL Trident DDX -> whole original DRI -> real shared device: %u allocation failures, version refusal, real visuals/contexts, busy/revoke retention PASS\n", stages);
+    stages=original_s3v(0, 0);
+    for (unsigned i=1; i<=stages; ++i) original_s3v(i, 0);
+    for (unsigned fault=1; fault<=3; ++fault) original_s3v(0, fault);
+    printf("Whole ORIGINAL ViRGE DDX -> original DMA -> shared device: %u allocation failures, INIT/PCI/version failures, staging-only maps, retained revoke/close PASS\n", stages);
     return 0;
 }

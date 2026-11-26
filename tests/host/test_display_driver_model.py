@@ -139,6 +139,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/historical/s3v_dma.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/historical/dri_frontend.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/historical/trident_ddx.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
+            'drivers/video/historical/s3v_ddx.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/historical/dri_backend.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/drm/dri1_dma.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/drm/dri1_server.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),

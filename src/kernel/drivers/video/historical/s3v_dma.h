@@ -10,4 +10,7 @@ int gpuhist_s3v_dma_open(drm_device_t *, const struct dri1_dma_platform *,
 int gpuhist_s3v_dma_command(drm_device_t *, unsigned owner, unsigned op, void *client_record);
 int gpuhist_s3v_dma_close(drm_device_t *);
 int gpuhist_s3v_dma_reclaim(drm_device_t *, unsigned owner);
+/* Native DDX INIT/CLEANUP handshake against this already initialized owner;
+ * never a client ioctl, DMA reinitialization or buffer free. */
+int gpuhist_s3v_dma_server_command(drm_device_t *, unsigned, const void *, size_t);
 #endif

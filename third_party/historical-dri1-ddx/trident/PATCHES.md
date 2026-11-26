@@ -183,3 +183,11 @@ Production descriptor/BO/MMIO/auth/revoke/registry integration, full D5,
 ViRGE DDX/SAREA synchronization, runtime transport and physical hand-back
 remain required. This adapter is not a new rendering implementation or an
 admitted module/image component.
+
+The subsequent ViRGE continuation shares four additional actual DRM imports
+(28 total) and native staging-buffer descriptor ownership with this server.
+The Trident private record resolver now also checks its immutable family
+name before interpreting a bound family record. It refuses a ViRGE record;
+the original Trident DDX view and its rendering callbacks are unchanged.
+See ../s3v/PATCHES.md for the complete ViRGE build-copy change list and
+unchanged production admission requirements.
