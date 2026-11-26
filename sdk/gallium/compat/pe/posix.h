@@ -117,6 +117,11 @@ long sysconf(int);
 #define _SC_NPROCESSORS_ONLN 84
 int usleep(unsigned);
 int sched_yield(void);
+/* fx-i915 round 7: libdrm 2.4.110 libdrm_intel (the i915 module,
+ * ciukigl-i915.dll): getpagesize (intel_bufmgr_gem.c 675, the buffer cache
+ * buckets) and posix_memalign (980, has_userptr's probe page): pe_runtime.c. */
+int getpagesize(void);
+int posix_memalign(void **, size_t, size_t);
 /* <time.h> */
 #ifndef CLOCK_REALTIME
 typedef int clockid_t;

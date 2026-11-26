@@ -1,6 +1,8 @@
 /* Origin: X.Org xf86-video-nv commit
  * 0b6619fec39fada995646fb95bb25e72d3c9a491, src/nv_hw.c NVLoadStateExt.
  * NV30/NV40 local-VRAM objects and engine setup; native bounded transport.
+ * fx-nv30 round 5: the GeForce 7 and nForce IGP branches of NVLoadStateExt
+ * (nv_hw.c:968-975, 1214-1255, 1306-1347) restored.
  * Firmware mode, routing, clocks and panels remain untouched. */
 /*
  * Copyright (c) 1993-2003 NVIDIA, Corporation
@@ -66,6 +68,12 @@ int nv2d_dma_setup(struct nv2d *s)
         }
     } else {
         int regions = 12;
+
+        /* fx-nv30 round 5: G70, G72, G71, G73 and C61 have 15 tile regions */
+        if (((s->device & 0xfff0) == 0x0090) || ((s->device & 0xfff0) == 0x01D0) ||
+            ((s->device & 0xfff0) == 0x0290) || ((s->device & 0xfff0) == 0x0390) ||
+            ((s->device & 0xfff0) == 0x03D0))
+            regions = 15;
 
         for (i = 0; i < regions; i++) {
             W(0x100000 + 4 * ((0x0600 + (i * 0x10)) / 4), 0);
@@ -150,10 +158,15 @@ int nv2d_dma_setup(struct nv2d *s)
             W(0x10033c, R(0x10033c) & (0xffff7fff));
             break;
         case 0x00C0:
+        case 0x0120:
             W(0x400828, 0x007596ff);
             W(0x40082c, 0x00000108);
             break;
         case 0x0160:
+        case 0x01D0:
+        case 0x0240:
+        case 0x03D0:
+        case 0x0530:
             W(0x001700, R(0x10020c));
             W(0x001704, 0);
             W(0x001708, 0);
@@ -170,6 +183,13 @@ int nv2d_dma_setup(struct nv2d *s)
             W(0x400860, 0);
             W(0x400864, 0);
             W(0x680608, R(0x680608) | (0x00100000));
+            break;
+        case 0x0090:
+        case 0x0290:
+        case 0x0390:
+            W(0x680608, R(0x680608) | (0x00100000));
+            W(0x400828, 0x07830610);
+            W(0x40082c, 0x0000016A);
             break;
         default:
             break;
@@ -194,12 +214,21 @@ int nv2d_dma_setup(struct nv2d *s)
             W(0x400900 + 4 * i, R(0x100240 + 4 * i));
             W(0x406900 + 4 * i, R(0x100240 + 4 * i));
         }
+    } else if (((s->device & 0xfff0) == 0x0090) || ((s->device & 0xfff0) == 0x01D0) ||
+               ((s->device & 0xfff0) == 0x0290) || ((s->device & 0xfff0) == 0x0390) ||
+               ((s->device & 0xfff0) == 0x03D0)) {
+        for (i = 0; i < 60; i++) {
+            W(0x400D00 + 4 * i, R(0x100600 + 4 * i));
+            W(0x406900 + 4 * i, R(0x100600 + 4 * i));
+        }
     } else {
 
         for (i = 0; i < 48; i++) {
             W(0x400900 + 4 * i, R(0x100600 + 4 * i));
             if (((s->device & 0xfff0) != 0x0160) &&
-                ((s->device & 0xfff0) != 0x0220)) {
+                ((s->device & 0xfff0) != 0x0220) &&
+                ((s->device & 0xfff0) != 0x0240) &&
+                ((s->device & 0xfff0) != 0x0530)) {
                 W(0x406900 + 4 * i, R(0x100600 + 4 * i));
             }
         }
@@ -218,8 +247,14 @@ int nv2d_dma_setup(struct nv2d *s)
             W(0x400868, s->vram_bytes - 1);
         } else {
 
-            W(0x4009f0, R(0x100200));
-            W(0x4009f4, R(0x100204));
+            if (((s->device & 0xfff0) == 0x0090) || ((s->device & 0xfff0) == 0x01D0) ||
+                ((s->device & 0xfff0) == 0x0290) || ((s->device & 0xfff0) == 0x0390)) {
+                W(0x400DF0, R(0x100200));
+                W(0x400DF4, R(0x100204));
+            } else {
+                W(0x4009f0, R(0x100200));
+                W(0x4009f4, R(0x100204));
+            }
 
             W(0x4069f0, R(0x100200));
             W(0x4069f4, R(0x100204));

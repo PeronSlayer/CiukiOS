@@ -104,7 +104,11 @@ Each family follows the Savage/tdfx model:
        `fbdev_render3d_enter` needs.
      - Its `stop` returns `-EBUSY` instead of writing PFIFO registers under
        nouveau, the same way the other families' live DRM client refuses
-       the 2D stop.
+       the 2D stop. Since fx-nv30 round 6 it first runs the port's owner
+       stop (the DOS hand-off): the client's close runs under the stop's
+       presenter only while the service's DRM exclusion is held with no
+       request at work, so no other DRM operation can run meanwhile; the
+       probe enters the presenter itself.
      - `end`'s take-back (`nv2d_mesa_restart`) runs after the section,
        because `fbdev_accel_probe` takes the presenter itself.
      - The self-test hardware probe runs hand-off, load, swap and unload in
@@ -190,7 +194,12 @@ NV04-NV2x, UniChrome). The following needs real-hardware confirmation:
 - on nouveau, `nouveau-mesa probe result=0 qualified=1` at the self-test
   boot, and, while a client is open, a mode change answers
   `revoke_failed step=accel-stop ... error=-16` and then succeeds after
-  CLOSE.
+  CLOSE. Superseded by fx-nv30 round 6 (`docs/design/f7-family-nvidia-nv30.md`
+  18.1): the lent `stop` runs the port's owner stop, which closes the client
+  under the stop's presenter (no section re-entry) and gives the engines
+  back; expect `[3d] nouveau-mesa stop result=0` and the mode change at the
+  first attempt, `stop refused=-16` only while a request is at work.
+  `tests/host/test_mesa_lock.py` Nouveau `handoff*` scenarios.
 
 ## Amendment: Rage 128 retained claim (fx-legacydrm round 4, 2026-11-25)
 

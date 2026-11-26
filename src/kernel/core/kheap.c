@@ -104,6 +104,14 @@ void kfree(void *p)
     irq_restore(f);
 }
 
+size_t kheap_block_bytes(const void *p)
+{
+    if (!p) return 0;
+    const struct hdr *h = (const struct hdr *)p - 1;
+    if (h->magic != HDR_MAGIC || h->cls >= NCLASS) return 0;
+    return class_size(h->cls) - sizeof(struct hdr);
+}
+
 size_t kheap_in_use(void) { return in_use; }
 
 void kheap_snapshot(struct kheap_ledger *out)

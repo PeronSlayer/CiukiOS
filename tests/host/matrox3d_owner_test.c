@@ -160,6 +160,14 @@ int fbdev_render3d_enter(uint32_t generation)
     locked3=1; model.locks=1; return 0;
 }
 void fbdev_render3d_leave(void) { assert(locked3); locked3=0; model.locks=0; }
+/* fx-legacydrm round 6: matrox3d_owner.c's park/resume ops reach these. This
+ * fixture's owner paths (qualification, render3d requests) never park a claim:
+ * no Mesa client and no retained ring here (mesa_mga_owner_test.c covers
+ * them), so any call is a failure (fx-xddxinteg round 3: the fixture linked
+ * again). */
+void fbdev_render3d_park_screen(bool clear) { (void)clear; assert(!"park_screen without a Mesa ring"); }
+void fbdev_render3d_park(void) { assert(!"park without a Mesa ring"); }
+int fbdev_render3d_resume(uint32_t generation) { (void)generation; assert(!"resume without a Mesa ring"); return -EIO; }
 static void *attach_alloc(void *ctx,size_t bytes) { (void)ctx; return kmalloc(bytes); }
 static void attach_free(void *ctx,void *p) { (void)ctx; kfree(p); }
 static uint64_t attach_now(void *ctx) { (void)ctx; return model.time; }

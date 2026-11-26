@@ -67,7 +67,7 @@ void cfg_defaults(struct ciuki_settings *s)
     s->taskbar_top = 1;
     s->taskbar_size = 32;
     s->desktop_icons = 1;
-    s->mouse_spi_speed=10;
+    s->mouse_spi_speed=10; s->mouse_threshold1=6; s->mouse_threshold2=10; s->mouse_acceleration=1;
     s->icon_auto_arrange = 0;
     s->icon_sort = 0;
     s->icon_spacing_x = 96; s->icon_spacing_y = 94; s->icon_font = DESK_FONT_LABEL;
@@ -450,6 +450,9 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
         return 1;
     }
     if (!strcmp(key, "mouse_speed")) {int ok=number(v, CFG_MOUSE_MIN, CFG_MOUSE_MAX, &s->mouse_speed);if(ok)s->mouse_spi_speed=s->mouse_speed*2;return ok;}
+    if (!strcmp(key, "mouse_threshold1")) return number(v, 0, INT32_MAX, &s->mouse_threshold1);
+    if (!strcmp(key, "mouse_threshold2")) return number(v, 0, INT32_MAX, &s->mouse_threshold2);
+    if (!strcmp(key, "mouse_acceleration")) return number(v, 0, 2, &s->mouse_acceleration);
     if (!strcmp(key, "mouse_spi_speed")) return number(v, 1, 20, &s->mouse_spi_speed);
     if (!strcmp(key, "double_click_ms")) return number(v, 0, 5000, &s->double_click_ms);
     if (!strcmp(key, "taskbar_clock")) return flag(v, &s->taskbar_clock);
@@ -588,8 +591,8 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
     if (n <= 0 || (size_t)n >= size) return 0;
     size_t used = (size_t)n;
     n = snprintf(out + used, size - used,
-        "mouse_spi_speed=%d\nrepeat_delay=%d\nrepeat_speed=%d\ncursor_blink_ms=%d\nmouse_swap=%d\nmouse_trails=%d\nwheel_lines=%d\npointer_scheme=%d\nlayout_switch=%d\nkeyboard_mask=%d\nkeyboard_default=%d\nlanguage_indicator=%d\n",
-        s->mouse_spi_speed, s->repeat_delay, s->repeat_speed, s->cursor_blink_ms, s->mouse_swap,
+        "mouse_threshold1=%d\nmouse_threshold2=%d\nmouse_acceleration=%d\nmouse_spi_speed=%d\nrepeat_delay=%d\nrepeat_speed=%d\ncursor_blink_ms=%d\nmouse_swap=%d\nmouse_trails=%d\nwheel_lines=%d\npointer_scheme=%d\nlayout_switch=%d\nkeyboard_mask=%d\nkeyboard_default=%d\nlanguage_indicator=%d\n",
+        s->mouse_threshold1, s->mouse_threshold2, s->mouse_acceleration, s->mouse_spi_speed, s->repeat_delay, s->repeat_speed, s->cursor_blink_ms, s->mouse_swap,
         s->mouse_trails, s->wheel_lines, s->pointer_scheme, s->layout_switch,
         s->keyboard_mask,s->keyboard_default,s->language_indicator);
     if (n <= 0 || (size_t)n >= size - used) return 0;
@@ -1011,13 +1014,14 @@ int *cfg_input_field(struct ciuki_settings *s, unsigned key)
     case 28:return (int *)&s->access.toggle; case 29:return (int *)&s->access.mouse;
     case 30:return (int *)&s->access.mouse_max; case 31:return (int *)&s->access.mouse_time;
     case 32:return (int *)&s->access.mouse_ctrl; case 33:return (int *)&s->access.timeout;
-    case 34:return (int *)&s->access.timeout_ms; default:return NULL;
+    case 34:return (int *)&s->access.timeout_ms;
+    case 35:return &s->mouse_threshold1; case 36:return &s->mouse_threshold2; case 37:return &s->mouse_acceleration; default:return NULL;
     }
 }
 int cfg_input_set(struct ciuki_settings *s, unsigned key, unsigned value)
 {
     static const unsigned maximum[]={0,CFG_KEYS_COUNT-1,3,31,1200,1,7,101,CFG_POINTER_BUILTINS-1,20,5000,2,CIUKI_LAYOUT_ALL,CFG_KEYS_COUNT-1,1,
-        1,7,ACC_SS_MAX,3,7,4,19200,511,0x107f,20000,20000,20000,20000,63,255,360,5000,32,3,0xffffffffu};
+        1,7,ACC_SS_MAX,3,7,4,19200,511,0x107f,20000,20000,20000,20000,63,255,360,5000,32,3,0xffffffffu,INT32_MAX,INT32_MAX,2};
     int *p=cfg_input_field(s,key);
     if (!p || value>maximum[key] || (key==9 && !value)) return -1;
     if ((key==18 && value==1) || (key==20 && !value) || (key==21 && !sk_baud_valid(value))) return -1;

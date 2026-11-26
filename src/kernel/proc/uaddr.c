@@ -9,6 +9,7 @@
 #include <ciuki/cpustat.h>
 #include <ciuki/reclaim.h>
 #include <ciuki/pager.h>
+#include <ciuki/kpages.h>
 
 extern struct process *proc_current(void) __attribute__((weak));
 extern int w32_view_access(struct uaddr *,uint32_t,bool) __attribute__((weak));
@@ -1024,6 +1025,7 @@ int32_t ua_mmap(struct uaddr *u, const struct ciuki_mmap_args *a)
     return err ? err : (int32_t)base;
 }
 
+static void user_notify(struct uaddr *u, uint32_t base, uint32_t end, bool exiting);
 static bool pinned(const struct uaddr *u, uint32_t base, uint32_t end)
 {
     if (wait_metadata(u, base, end)) return true;
@@ -1120,6 +1122,7 @@ int ua_munmap(struct uaddr *u, uint32_t base, uint32_t bytes)
     uint32_t end;
     if (!span(base, bytes, &end) || base < CIUKI_MMAP_BASE || end > CIUKI_MMAP_LIMIT)
         return -EINVAL;
+    user_notify(u, base, end, false);       /* fx-i915 round 9: MMU_NOTIFY_UNMAP */
     if (pinned(u, base, end))
         return -EBUSY;
     struct ua_pin walk; walk_hold(u,&walk); bool protected=false;
@@ -1147,6 +1150,8 @@ int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
     int err = u->win32 && !(prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) ? 0 : ua_protection(prot);
     if (err)
         return err;
+    if (end <= CIUKI_MAIN_STACK_RESERVATION_BASE)
+        user_notify(u, base, end, false);   /* fx-i915 round 9: MMU_NOTIFY_PROTECTION_VMA */
     if (pinned(u, base, end) || end > CIUKI_MAIN_STACK_RESERVATION_BASE)
         return -EBUSY;
     for (uint32_t va = base; va < end;) {
@@ -1462,6 +1467,9 @@ int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t byte
 {
     uint32_t end;
     if (!span(base,bytes,&end) || end-base!=bytes || dst->win32 || src->win32 || ua_protection(prot)) return -EINVAL;
+    /* fx-i915 round 9: a private copy write-protects the source's pages
+     * (copy_page_range notifies MMU_NOTIFY_PROTECTION_PAGE for COW). */
+    if (private_copy) user_notify(src, base, end, false);
     if (pinned(src,base,end)) return -EBUSY;
     struct ua_extent *source=ua_find(src,base);
     if (!object_area(source) || end>source->end || (prot&~source->maximum)) return -EACCES;
@@ -1602,6 +1610,141 @@ void ua_cancel_pins(struct uaddr *u, const struct task *task)
     }
 }
 
+/* ---- fx-i915 round 9: long-lived pins and the change notifier --------------
+ * uaddr.h has the contract. Linux keeps a FOLL_PIN page by its page
+ * reference (mm/gup.c try_grab_folio, GUP_PIN_COUNTING_BIAS) and frees it at
+ * unpin_user_pages when the mapping went meanwhile; here the frame's holds
+ * (the count reclaim's queue already uses: frame_put keeps a held frame and
+ * the last release frees it, ua_page_release) and the descriptor's pins
+ * (reclaim, spare_keep and pmm_free leave a pinned frame alone) do the same.
+ * slot_clear drops the frame's owner when its range goes, so a held frame
+ * past its range is no slot's and nothing pages it. */
+struct ua_user_pin {
+    uint32_t pages;
+    size_t bytes;
+    struct ua_frame *frames[];
+};
+static ua_user_notifier user_notifier;
+static struct ua_user_stats user_stats;
+void ua_set_user_notifier(ua_user_notifier fn) { user_notifier = fn; }
+void ua_user_get_stats(struct ua_user_stats *out)
+{
+    uint32_t flags = irq_save();
+    *out = user_stats;
+    irq_restore(flags);
+}
+/* Before a mutation of [base, end): no space lock is held yet, so the
+ * notifier may wait (i915 waits for the object's GPU work). */
+static void user_notify(struct uaddr *u, uint32_t base, uint32_t end, bool exiting)
+{
+    ua_user_notifier fn = user_notifier;
+    if (!fn || !u->identity || end <= base) return;
+    user_stats.notifications++;
+    fn(u->identity, base, end, exiting);
+}
+static bool user_area(const struct ua_extent *e, bool write)
+{
+    return object_area(e) && !e->shared.object && e->backing->kind == MM_BACKING_PRIVATE &&
+        !e->preparing && (e->prot & PROT_READ) && (!write || (e->prot & PROT_WRITE)) &&
+        e->kind != UA_GUARD;
+}
+int ua_user_plain(struct uaddr *u, uint32_t base, uint32_t bytes)
+{
+    uint32_t end;
+    if (!u || !span(base, bytes, &end) || base < PAGE_SIZE) return 0;
+    struct ua_pin walk; walk_hold(u, &walk);
+    int plain = 1;
+    for (uint32_t va = PAGE_ALIGN_DOWN(base); plain && va < end; va += PAGE_SIZE) {
+        walk_step();
+        if (!user_area(ua_find(u, va), false)) plain = 0;
+    }
+    walk_drop(u, &walk);
+    return plain;
+}
+/* One frame's hold goes; the frame is freed when its range went meanwhile
+ * (no slot refers to it: refs 0), as ua_page_release frees a page-out's. */
+static bool user_release_frame(struct ua_frame *f)
+{
+    uint32_t flags = irq_save();
+    struct mm_page_descriptor *d = frame_descriptor(f);
+    if (d && d->pins) d->pins--;
+    if (f->holds) f->holds--;
+    if (f->refs || f->holds) { irq_restore(flags); return false; }
+    uint32_t swap = frame_retire(f);
+    irq_restore(flags);
+    if (swap && pager_slot_free) pager_slot_free(swap);
+    mm_free(f->phys, MM_USER_PRIVATE);
+    kfree(f);
+    return true;
+}
+static void user_record_free(struct ua_user_pin *rec)
+{
+    if (rec->bytes > KHEAP_MAX_REQUEST) kpages_free(rec, rec->bytes);
+    else kfree(rec);
+}
+void ua_user_unpin(struct ua_user_pin *pin)
+{
+    if (!pin) return;
+    uint32_t orphans = 0;
+    for (uint32_t i = 0; i < pin->pages; i++) {
+        if (user_release_frame(pin->frames[i])) orphans++;
+        if (!((i + 1) & 15u)) kpreempt_point();
+    }
+    uint32_t flags = irq_save();
+    user_stats.unpins++;
+    user_stats.pages_live -= pin->pages;
+    user_stats.pages_orphaned += orphans;
+    irq_restore(flags);
+    user_record_free(pin);
+}
+int ua_user_pin(struct uaddr *u, uint32_t base, uint32_t pages, bool write, uint32_t *phys,
+                struct ua_user_pin **out)
+{
+    *out = 0;
+    uint32_t end;
+    if (!u || !phys || !pages || (base & (PAGE_SIZE - 1)) || pages > (CIUKI_MMAP_LIMIT >> 12) ||
+        !span(base, pages * PAGE_SIZE, &end) || u->closing) { user_stats.refused++; return -EFAULT; }
+    size_t bytes = sizeof(struct ua_user_pin) + (size_t)pages * sizeof(struct ua_frame *);
+    struct ua_user_pin *rec = bytes > KHEAP_MAX_REQUEST ? kpages_alloc(bytes) : kzalloc(bytes);
+    if (!rec) { user_stats.refused++; return -ENOMEM; }
+    rec->bytes = bytes;
+    /* The short VA lease faults every page in (and copies zero/COW frames:
+     * ua_pin), keeps unmap and protection changes out while the holds are
+     * taken, then goes; the holds keep the frames. */
+    struct ua_pin lease;
+    int err = ua_pin(u, &lease, base, pages * PAGE_SIZE, write);
+    bool leased = !err;
+    for (uint32_t i = 0; !err && i < pages; i++) {
+        uint32_t va = base + i * PAGE_SIZE;
+        struct ua_extent *e = ua_find(u, va);
+        struct ua_frame *f = user_area(e, write) ? area_slot(e, va)->frame : 0;
+        uint32_t *entry = f ? pte(u, va, false) : 0;
+        if (!f || f->zero || f->refs != 1 || !entry || (*entry & ~4095u) != f->phys) { err = -EFAULT; break; }
+        uint32_t flags = irq_save();
+        f->holds++;
+        struct mm_page_descriptor *d = frame_descriptor(f);
+        if (d) d->pins++;
+        irq_restore(flags);
+        rec->frames[rec->pages++] = f;
+        phys[i] = f->phys;
+        if (!((i + 1) & 15u)) kpreempt_point();
+    }
+    if (leased) ua_unpin(u, &lease);
+    if (err) {
+        for (uint32_t i = 0; i < rec->pages; i++) (void)user_release_frame(rec->frames[i]);
+        user_record_free(rec);
+        user_stats.refused++;
+        return err;
+    }
+    uint32_t flags = irq_save();
+    user_stats.pins++;
+    user_stats.pages_pinned += pages;
+    user_stats.pages_live += pages;
+    irq_restore(flags);
+    *out = rec;
+    return 0;
+}
+
 static int transfer(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, bool supervisor)
 {
     if (va < (u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE) || va >= CIUKI_MAIN_STACK_LIMIT ||
@@ -1682,6 +1825,8 @@ int32_t ua_brk(struct uaddr *u, uint32_t end)
     uint32_t old = u->brk, old_page = PAGE_ALIGN_UP(old), new_page = PAGE_ALIGN_UP(end);
     if (end == old)
         return (int32_t)old;
+    if (new_page < old_page)
+        user_notify(u, new_page, old_page, false);   /* fx-i915 round 9: the heap's tail goes */
     if (pinned(u, end < old ? end : old, end > old ? end : old))
         return -EBUSY;
     if (end > old) {
@@ -1721,6 +1866,7 @@ void ua_release_owner(struct uaddr *u, uint32_t owner)
         walk_drop(u,&walk);
         if (!e) break;
         uint32_t base = e->base, end = e->end;
+        user_notify(u, base, end, false);   /* fx-i915 round 9: a thread's own mapping goes */
         if (pinned(u, base, end))
             panic("uaddr: releasing pinned thread mapping");
         remove_range(u, base, end);
@@ -1733,6 +1879,8 @@ void ua_destroy(struct uaddr *u)
         return;
     if (u->pins)
         panic("uaddr: destroy with live pins");
+    /* fx-i915 round 9: exit_mmap's mmu_notifier_release, before anything goes. */
+    user_notify(u, u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE, CIUKI_MAIN_STACK_LIMIT, true);
     u->closing=true;
     for (;;) {
         bool busy=false;
@@ -1873,6 +2021,8 @@ int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
             return -EEXIST;
         va = e->end < end ? e->end : end;
     }
+    /* fx-i915 round 9: decommit and protection changes of committed pages. */
+    if (operation == W32_VM_FREE || operation == W32_VM_PROTECT) user_notify(u, base, end, false);
     struct ua_extent *l, *r;
     int err = prepare_split(u, base, end, false, &l, &r);
     if (err) return err;
@@ -1922,6 +2072,7 @@ int ua_w32_release(struct uaddr *u, uint32_t base, bool internal)
         end = it->end;
     }
     walk_drop(u,&walk);
+    user_notify(u, base, end, false);       /* fx-i915 round 9: MEM_RELEASE */
     if (pinned(u, base, end)) return -EBUSY;
     /* fx-hlplay round 4: MEM_RELEASE of a private reservation feeds the
      * kept-page list as MEM_DECOMMIT does (a C runtime or the program

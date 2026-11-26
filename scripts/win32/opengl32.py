@@ -71,7 +71,11 @@ def audit_object(disassembly,packed=False,linked=False,mesa_asm=False):
    continue
   # Upstream spantmp2.h (459-463) ends its MMX/SSE span readers with an
   # inline EMMS; those functions are installed only on CPUID MMX/SSE.
-  if op=='emms' and not mm and not xmm and re.search(r'_(?:MMX|SSE2?)$',function):
+  # i915's intel_span.c (78-100) names them TAG2(x,y) = intel_##x##y##_<format>,
+  # so the CPUID suffix is followed by the format; its RGB565 TAG2 lacks the
+  # paste before y (upstream), naming the MMX reader ReadRGBASpany_RGB565.
+  if op=='emms' and not mm and not xmm and (re.search(r'_(?:MMX|SSE2?)$',function) or
+                                            re.search(r'_ReadRGBASpan(?:_(?:MMX|SSE2?)_[A-Z0-9]+|y_RGB565)>?:?$',function)):
    instructions.append(line.strip());continue
   # Upstream SSE code that nothing calls (via_tex.c 928 and via_tris.c 58
   # are #if 0); build() checks in the link map that it is not in the DLL.

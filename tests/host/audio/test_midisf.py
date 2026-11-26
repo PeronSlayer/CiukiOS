@@ -72,7 +72,7 @@ def variants():
         'bad-extra-list': (bank(extra=chunk(b'LIST', b'junkdata')), 'EINVAL'),
         'bad-no-ifil': (bank(info=[(b'INAM', b'x\0')]), 'EINVAL'),
         'bad-ifil-size': (bank(info=[(b'ifil', b'\2\0\1\0\0\0')]), 'EINVAL'),
-        'bad-ifil-major': (bank(info=[(b'ifil', struct.pack('<HH', 3, 0))]), 'EINVAL'),
+        'bad-ifil-major': (bank(info=[(b'ifil', struct.pack('<HH', 4, 0))]), 'EINVAL'),
         'bad-no-smpl': (bank(sdta=[(b'sm24', b'\0' * 2)]), 'EINVAL'),
         'bad-two-smpl': (bank(sdta=[(b'smpl', SAMPLE), (b'smpl', SAMPLE)]), 'EINVAL'),
         'bad-sdta-unknown': (bank(sdta=[(b'smpl', SAMPLE), (b'wave', b'\0\0')]), 'EINVAL'),

@@ -5,6 +5,7 @@
 #include <ciuki/accel.h>
 #include <ciuki/abi.h>
 #include <ciuki/registry.h>
+#include <ciuki/ckm_export.h>   /* fx-kmod KM4: CKM_SCHEMA / CKM_COUNTED_BY (no-ops outside the export scan) */
 
 struct biosvm_regs;
 struct display_match { uint16_t vendor, device; uint8_t class_code, class_mask; };
@@ -98,9 +99,13 @@ struct display_driver_evidence {
     uint32_t stop_resets, recoveries;
     int stop_reset_error;
 };
-struct display_driver {
+/* fx-kmod KM3/KM4: the display class schema of a loadable module. The
+ * provider's `ops` is a `struct display_driver` in the module's read-only run
+ * (tables of code pointers stay const; KM9 step 11 walks every pointer
+ * member of this record against the module's runs). */
+struct CKM_SCHEMA(CKM_DISPLAY) display_driver {
     const char *id, *name;
-    const struct display_match *matches;
+    const struct display_match *matches CKM_COUNTED_BY(match_count);
     unsigned match_count, framebuffer_bar;
     /* Read-only, outside presenter: no resource claims, commands or file I/O.
      * probe nominates; eligible retains all driver qualification restrictions. */
@@ -213,7 +218,7 @@ struct display_driver {
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership
  * chooses software. Tables may be supplied by integrated host fixtures. */
-const struct display_driver *display_driver_select(const struct fb_device *,
+CKM_EXPORT const struct display_driver *display_driver_select(const struct fb_device *,
     const struct display_driver *const *, unsigned, const struct pci_func **);
 const struct display_driver *display_driver_bind(const struct fb_device *);
 const struct display_driver *display_driver_bound(void);
@@ -229,7 +234,7 @@ const char *display_driver_mode_owner(const struct fb_device *);
 /* No provider: success with NULL. A native-managed adapter with unproved
  * ownership fails closed, rather than selecting firmware implicitly. */
 int display_driver_mode_bind(const struct fb_device *, const struct display_mode_provider **);
-bool display_accel_disabled(const char **reason);
+CKM_EXPORT bool display_accel_disabled(const char **reason);
 void display_driver_software(const char *reason);
 void display_driver_record(void);
 void display_driver_desktop_presented(uint32_t generation);
@@ -268,6 +273,76 @@ int display_attempt_marker(struct vfs *, const char *id, uint16_t vendor,
 #define DISPLAY_RETRY_LEAF "accel-retry.cfg"
 int display_attempt_prepare(struct vfs *, const struct display_driver *,
     const struct pci_func *, bool recovered_2d, bool *retained);
+/* ---- fx-kmod K1 (docs/design/kernel-modules.md KM8, KM10.3, KM10.6) ----
+ * The video registry's table holds built-in drivers and stubs. A stub is a
+ * declarative display_driver built from the kernel's manifest (id, name, PCI
+ * ids, framebuffer BAR, attempt files); it has no callbacks, so it is
+ * matched, admitted and nominated from built-in data alone. Module code runs
+ * only after the display marker worker began the keyed attempt. */
+bool display_driver_is_stub(const struct display_driver *);
+/* The stub's manifest provider index (kmod_bind's argument), or -1. */
+int display_driver_stub_provider(const struct display_driver *);
+/* A bound module's provider replaces its stub in `bound` and in the table;
+ * `binding` is the handle kmod_bind returned (it stays the registry's until
+ * display_driver_unbind). 0, or -EINVAL when `stub` is not a stub. */
+struct display_binding_ref { uint32_t index, generation; };
+int display_driver_commit(const struct display_driver *stub, const struct display_driver *real,
+    struct display_binding_ref binding);
+/* `provider` refused its load or its probe: selection runs again without it
+ * until display_driver_rebind_policy() (a later Enable or driver override). */
+void display_driver_stub_exclude(const struct display_driver *stub);
+void display_driver_exclusions_clear(void);
+/* The binding of the bound module provider, false for a built-in driver. */
+bool display_driver_binding(struct display_binding_ref *out);
+/* KM10.3: an unlocked caller of provider code (no presenter) enters the
+ * binding first and leaves it afterwards. A built-in driver, or none: true
+ * with *token zeroed and nothing counted. A module binding that is stopping
+ * refuses; the caller then gives its built-in answer. Never waits. */
+bool display_driver_enter(struct display_binding_ref *token);
+void display_driver_leave(const struct display_binding_ref *token);
+/* KM10.6 step 9 (registry part): the bound module is gone. `bound`, `owner`,
+ * the table slot, the record cache (rule 3) and the cached snapshot are
+ * cleared and the software reason becomes `module_unloaded`. */
+void display_driver_unbind(void);
+/* KM10.7 rule 2: registry slots (bound, table, cache) that point into
+ * [lo, hi). */
+unsigned display_driver_slot_references(uint32_t lo, uint32_t hi);
+/* KM9 step 15.1: the module's companion() on every display function of the
+ * device's slot against the manifest's records of `provider` (the display
+ * class's `verify`). 0, or -1: refuse the load with meta field=companion. */
+struct kmod_device;
+int display_driver_verify_companion(uint32_t provider, const void *ops, const struct kmod_device *dev);
+/* KM9 step 15.1 (fx-xddxinteg round 4): the module's framebuffer BAR for the
+ * bound function (framebuffer_bar_for, else framebuffer_bar) against the
+ * manifest record of `provider` the stub owned it through (a display PCI
+ * record's own CKM_FB_BAR, else the provider's). 0, or -1: refuse the load
+ * with meta field=framebuffer_bar. */
+int display_driver_verify_bar(uint32_t provider, const void *ops, const struct kmod_device *dev);
+/* The built-in copies of the bound driver's strings (KM10.7 rule 1). */
+const char *display_driver_bound_id(void);
+/* fx-kmod KM10.6 (core/display.c): the display hand-back of a module
+ * binding, one transaction in three calls the display class makes in order.
+ * query: NULL, or the static refusal label (busy_fullscreen, busy_3d is
+ * fbdev's, busy_change, busy_selftest). admit: the recovery admission up to
+ * and including the accelerator's stop; 0 (admitted, `changing` held), 1
+ * (past a settled non-transient failure: run's reset ladder continues) or
+ * -errno for a transient refusal that left nothing changed and recorded no
+ * recovery state. run: the ladder from the point of no return, result of
+ * the four outcomes; the display stays admitted (switching and change held)
+ * until end. end: change end, `changed()`. */
+struct display_handback {
+    int result;                 /* 0, or the final -errno when state is BLOCKED */
+    unsigned state;             /* CIUKI_DISPLAY_RECOVERY_NORMAL/SAFE/TEXT/BLOCKED */
+    unsigned mode;              /* the mode shown afterwards (3 in text) */
+};
+const char *display_handback_query(void);
+int display_handback_admit(void);
+void display_handback_run(struct display_handback *out);
+void display_handback_end(void);
+/* KM10.7 rule 2 for display.c's slots (fullscreen/present providers). */
+unsigned display_slot_references(uint32_t lo, uint32_t hi);
+/* Clears every display.c slot that can name the module (KM10.6 step 9). */
+void display_unbind_clear(void);
 /* fx-glacc (Windows 98 Automatic Skip Driver for DM8, attempt.c): at the first
  * activation of a boot, a blocking attempt file that a previous boot left
  * nonempty counts as one failed attempt of the key and is re-armed; the

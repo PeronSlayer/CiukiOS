@@ -67,7 +67,7 @@ static void setup(enum svga_profile profile, unsigned w, unsigned h)
     memset(&d, 0, sizeof(d));
     d.services = &services; d.fifo_returned = returned; d.fifo_ctx = &d;
     returned_calls = vga_refusals = 0;
-    pci = (struct xddx_pci){0x15ad, 0x0405, 0, DEV_IO, true, {0}, {0}};
+    pci = (struct xddx_pci){.vendor=0x15ad, .device=0x0405, .revision=0, .bar0=DEV_IO, .primary=true};
     pci.bar[0] = DEV_IO; pci.bar_bytes[0] = 16;
     pci.bar[1] = DEV_FB; pci.bar_bytes[1] = dev.vram_bytes;
     pci.bar[2] = DEV_FIFO; pci.bar_bytes[2] = dev.fifo_bytes;

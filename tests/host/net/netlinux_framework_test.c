@@ -13,11 +13,18 @@ static unsigned mapped(void)
 #include "netlinux_realtek_test.inc"
 #include "netlinux_file_test.inc"
 #include "netlinux_native_test.inc"
+#include "netlinux_remaining_test.inc"
+#include "netlinux_velocity_test.inc"
+#include "netlinux_b44_test.inc"
+#include "netlinux_skge_test.inc"
+#include "netlinux_sky2_test.inc"
+#include "netlinux_3c509_test.inc"
+#include "netlinux_ne_isa_test.inc"
 #undef inb
 #undef outb
 #undef udelay
 #undef P2V
-#define P2V(p) ((void *)(dma+((p)-0x100000u)))
+#define P2V(p) ((void *)(dma+((p)-device.dma_phys)))
 static uint8_t inb(uint16_t p) {(void)p;return 0xff;}
 static uint32_t inl(uint16_t p) {(void)p;return UINT32_MAX;}
 static void outb(uint16_t p,uint8_t v) {(void)p;(void)v;}
@@ -46,15 +53,17 @@ void kwait_wake_irq(struct kwait *q,bool io) {T(q && io && !flags);}
 void kwait_wake_all(struct kwait *q) {T(q && flags==0x200);}
 bool kwait_wait_until(struct kwait *q,kwait_cond_fn fn,void *arg,u64 deadline)
 {(void)q;if(fn(arg))return true;model.now=deadline;return fn(arg);}
+static bool isa_low_unavailable;
 static unsigned physical_pages,physical_released,irq_added,irq_removed,mmio_maps,mmio_unmaps;
 static unsigned framework_family;
 static struct pci_func realtek_alias;
-u32 pmm_alloc_contig(u32 pages) {T(pages==7 && !physical_pages);physical_pages=pages;return 0x100000;}
-void pmm_free(u32 p) {T(physical_pages && p>=0x100000 && p<0x107000);physical_pages--;physical_released++;}
+u32 pmm_alloc_contig(u32 pages) {T(pages==7 && !physical_pages);physical_pages=pages;return isa_low_unavailable ? 0x2000000 : 0x100000;}
+u32 pmm_alloc_dma_run(u32 pages,u32 alignment) {T(alignment==1);return isa_low_unavailable ? 0 : pmm_alloc_contig(pages);}
+void pmm_free(u32 p) {T(physical_pages && p>=device.dma_phys && p<device.dma_phys+7*4096);physical_pages--;physical_released++;}
 void *vmm_map_mmio(u32 p,u32 bytes,bool uncached)
-{T(p==0xf0000000 && bytes==(framework_family==1 ? 4096u : 256u) && uncached);mmio_maps++;return framework_family==1 ? (void *)nf_regs : rt_regs;}
+{T(p==0xf0000000 && bytes==(framework_family>=8 ? 0x4000u : framework_family==7 ? 8192u : framework_family==1 ? 4096u : 256u) && uncached);mmio_maps++;return framework_family==9 ? sy.regs : framework_family==8 ? mv.regs : framework_family==7 ? bcm.regs[0] : framework_family>=3 ? more.regs : framework_family==1 ? (void *)nf_regs : rt_regs;}
 void vmm_revoke_mmio(void *mapping,u32 bytes)
-{T(mapping==(framework_family==1 ? (void *)nf_regs : rt_regs) && bytes==(framework_family==1 ? 4096u : 256u));mmio_unmaps++;}
+{T(mapping==(framework_family==9 ? (void *)sy.regs : framework_family==8 ? (void *)mv.regs : framework_family==7 ? (void *)bcm.regs[0] : framework_family>=3 ? (void *)more.regs : framework_family==1 ? (void *)nf_regs : rt_regs) && bytes==(framework_family>=8 ? 0x4000u : framework_family==7 ? 8192u : framework_family==1 ? 4096u : 256u));mmio_unmaps++;}
 bool system_device_allowed(u32 id,const char *name) {(void)id;T(name);return true;}
 bool pci_irq_routed(const struct pci_func *p) {return p->irq_line==11;}
 static struct resource resources[8];
@@ -197,6 +206,254 @@ static void framework_fault_test(unsigned family,bool power_fault)
     T(!nlc_native_stop(&device));T(!allocations && nlc_native_idle(&device));
     physical_pages=0;
 }
+static unsigned additional_family;
+static u32 additional_read(const volatile void *mapping,unsigned reg,unsigned width)
+{T(mapping==more.regs);return additional_family==3 ? velocity_read_model(0,reg,width) : more_read(0,reg,width);}
+static void additional_write(volatile void *mapping,unsigned reg,u32 value,unsigned width)
+{T(mapping==more.regs);if(additional_family==3)velocity_write_model(0,reg,value,width);else more_write(0,reg,value,width);}
+static u32 additional_mmio_read(void *cookie,volatile void *mapping,unsigned reg)
+{(void)cookie;return additional_read(mapping,reg,4);}
+static void additional_mmio_write(void *cookie,volatile void *mapping,unsigned reg,u32 value)
+{(void)cookie;additional_write(mapping,reg,value,4);}
+static u32 additional_io_read(void *cookie,u16 port,unsigned width)
+{return port>=0x1000 && port<0x1100 ? more_read(0,port-0x1000,width) : io_read(cookie,port,width);}
+static void additional_io_write(void *cookie,u16 port,u32 value,unsigned width)
+{if(port>=0x1000 && port<0x1100)more_write(0,port-0x1000,value,width);else io_write(cookie,port,value,width);}
+static void framework_additional_test(unsigned family)
+{
+    additional_family=family;
+    if(family==3)velocity_setup_model();else more_setup(family);
+    T(!nlc_native_stop(&device));framework_family=family+3;
+    struct pci_func pci=device.pci;struct net_io io=device.io;
+    pci.bar[0]=0x1001;pci.bar[1]=0xf0000000;pci.command=(u16)get(model.config+4,2);
+    io.read=additional_io_read;io.write=additional_io_write;
+    io.read_mmio=additional_mmio_read;io.write_mmio=additional_mmio_write;
+    additional_narrow_read=additional_read;additional_narrow_write=additional_write;
+    memset(&device,0,sizeof(device));memset(resources,0,sizeof(resources));
+    resource_count=physical_pages=physical_released=irq_added=irq_removed=mmio_maps=mmio_unmaps=0;
+    devices[0]=&device;device_count=1;g_boot.flags=0;worker=0;worker_wait_ready=false;
+    int e=netif_attach(&device,&pci,&io);
+    if(e)fprintf(stderr,"additional framework family %u attach %d reason %s\n",family,e,device.reason);
+    T(!e && device.ready && device.running && device.irq_attached);
+    u8 frame[60];memset(frame,0x42,sizeof(frame));memcpy(frame,device.address,6);
+    for(unsigned repeat=0;repeat<16;repeat++) {
+        T(!netif_transmit(&device,device.generation,frame,60));
+        unsigned reg=family==0 ? 0xe4 : family==1 ? 0x30 : family==2 ? 0x84 : 0x38;
+        u32 *r=bus_pointer(get(more.regs+reg,4)+(repeat%8)*16,16);
+        memcpy(bus_pointer(family==2 ? r[1] : r[2],64),frame,60);
+        if(!family)r[0]=(r[0]&0x40000000)|0x30000040;
+        else if(family==1)r[1]=0x88000040;
+        else if(family==2)r[0]=0x00400001;
+        else r[0]=0x00408000;
+        unsigned status=family==3 ? 0x24 : more_status(),width=family==0 ? 2 : 4;
+        put(more.regs+status,get(more.regs+status,width)|(family==2 ? 0x10001 : 1),width);
+        u32 f=irq_save();T(chained(11,chained_owner));irq_restore(f);
+        T(netif_poll(&device));struct net_packet packet;T(netif_pop(&device,&packet));
+        T(packet.length==60 && !memcmp(packet.data,frame,60));
+    }
+    T(device.stats.tx_completed==16 && device.stats.rx_packets==16);
+    T(!netif_promiscuous(&device,device.generation,true));T(!netif_promiscuous(&device,device.generation,false));
+    T(!net_power_suspend());T(!net_power_resume());T(device.running && device.driver_context);
+    T(!netif_stop(&device));T(!physical_pages && !allocations && physical_released==7 && irq_removed==1);
+    T(!chained && mmio_maps==mmio_unmaps);
+    additional_narrow_read=0;additional_narrow_write=0;
+}
+static void framework_bcm_test(unsigned identity,unsigned revision,bool external)
+{
+    bcm_init_model(identity,revision,external);framework_family=7;
+    if(identity==0x4402)put(model.config+0x80,0x18001000,4);
+    device.pci.command=(u16)get(model.config+4,2);
+    struct pci_func pci=device.pci;struct net_io io=device.io;
+    memset(&device,0,sizeof(device));memset(resources,0,sizeof(resources));
+    resource_count=physical_pages=physical_released=irq_added=irq_removed=mmio_maps=mmio_unmaps=0;
+    devices[0]=&device;device_count=1;g_boot.flags=0;worker=0;worker_wait_ready=false;
+    int e=netif_attach(&device,&pci,&io);
+    if(e)fprintf(stderr,"b44 framework attach=%d reason=%s\n",e,device.reason);
+    T(!e && device.running && device.ready && device.irq_attached && physical_pages==7);
+    u8 frame[1514];memset(frame,0x5a,sizeof(frame));memcpy(frame,device.address,6);frame[12]=8;frame[13]=0;
+    for(unsigned i=0;i<520;i++) {
+        unsigned bytes=i&1 ? 1514 : 60;
+        T(!netif_transmit(&device,device.generation,frame,bytes));bcm_rx(frame,bytes,0);
+        u32 f=irq_save();T(chained(11,chained_owner));irq_restore(f);
+        T(netif_poll(&device));struct net_packet packet;T(netif_pop(&device,&packet));
+        T(packet.length==bytes && !memcmp(packet.data,frame,bytes));
+    }
+    T(device.stats.tx_completed==520 && device.stats.rx_packets==520);
+    T(!netif_promiscuous(&device,device.generation,true));
+    for(unsigned i=0;i<2;i++) {
+        T(!net_power_suspend());T(!device.driver_context && !allocations && device.suspended);
+        T(!net_power_resume());T(device.running && device.driver_context);
+        T(((struct nlc_linux *)device.driver_context)->netdev->flags&IFF_PROMISC);
+        T(!netif_transmit(&device,device.generation,frame,60));T(!netif_poll(&device));
+    }
+    T(!netif_stop(&device));T(!device.driver_context && !physical_pages && !allocations);
+    T(physical_released==7 && irq_removed==1 && !chained && mmio_maps==mmio_unmaps);
+    T(get(model.config+0x80,4)==(identity==0x4402 ? 0x18001000u : 0x18000000u));
+    for(unsigned i=0;i<resource_count;i++)T(resources[i].state==RS_RELEASED);
+    additional_narrow_read=0;additional_narrow_write=0;
+}
+static void framework_marvell_test(bool sky,unsigned chip,unsigned ports,bool mode)
+{
+    if(sky)sy_init_model(chip,ports,mode);else mv_init_model(chip,ports,mode);
+    framework_family=sky ? 9 : 8;
+    device.pci.command=(u16)get(model.config+4,2);
+    struct pci_func pci=device.pci;struct net_io io=device.io;
+    memset(&device,0,sizeof(device));memset(resources,0,sizeof(resources));
+    resource_count=physical_pages=physical_released=irq_added=irq_removed=mmio_maps=mmio_unmaps=0;
+    devices[0]=&device;devices[1]=&mv_endpoint;device_count=1;g_boot.flags=0;
+    worker=0;worker_wait_ready=false;initialized=true;shutting_down=false;net_sleeping=false;
+    int e=netif_attach(&device,&pci,&io);
+    if(e)fprintf(stderr,"mv attach=%d reason=%s\n",e,device.reason);
+    T(!e && device.running && device.irq_attached && physical_pages==7 && resource_count==3);
+    nlc_native_publish_ports(&device);T(device_count==ports);
+    struct netif *endpoints[]={&device,device.sibling};
+    for(unsigned port=0;port<ports;port++)T(!netif_poll(endpoints[port]));
+    u8 frame[1514];memset(frame,0x5a,sizeof(frame));frame[12]=8;frame[13]=0;
+    for(unsigned repeat=0;repeat<32;repeat++) {
+        unsigned bytes=repeat&1 ? sizeof(frame) : 60;
+        for(unsigned port=0;port<ports;port++) {
+            struct netif *d=endpoints[port];memcpy(frame,d->address,6);frame[6]=(u8)(0x50+port);
+            T(!netif_transmit(d,d->generation,frame,bytes));
+            if(sky)sy_receive(port,frame,bytes,0);else mv_receive(port,frame,bytes,0);
+        }
+        u32 flags=irq_save();T(chained(11,chained_owner));irq_restore(flags);
+        for(unsigned port=ports;port-- >0;) {
+            struct netif *d=endpoints[port];T(netif_poll(d));
+            struct net_packet p;T(netif_pop(d,&p));
+            T(p.length==bytes && p.data[6]==0x50+port && !memcmp(p.data,d->address,6));
+            T(d->stats.tx_completed==repeat+1 && d->stats.rx_packets==repeat+1);
+        }
+    }
+    for(unsigned port=0;port<ports;port++)T(!netif_promiscuous(endpoints[port],endpoints[port]->generation,true));
+    for(unsigned repeat=0;repeat<2;repeat++) {
+        T(!net_power_suspend());T(!device.driver_context && !allocations && physical_pages==7);
+        T(!net_power_resume());T(device.running && device.driver_context);
+        struct nlc_linux *c=device.driver_context;
+        for(unsigned port=0;port<ports;port++) {
+            struct netif *d=endpoints[port];T(d->running && d->ready && d->generation==device.generation);
+            T(c->netdevs[port]->flags&IFF_PROMISC);
+            memcpy(frame,d->address,6);T(!netif_transmit(d,d->generation,frame,60));T(!netif_poll(d));
+        }
+    }
+    T(!netif_stop(&device));T(!device.driver_context && !allocations && !physical_pages);
+    if(ports==2)T(!netif_stop(device.sibling));
+    T(physical_released==7 && irq_removed==1 && !chained && mmio_maps==mmio_unmaps);
+    for(unsigned i=0;i<resource_count;i++)T(resources[i].state==RS_RELEASED);
+    devices[1]=0;device_count=1;initialized=false;
+    additional_narrow_read=0;additional_narrow_write=0;
+}
+static void framework_marvell_bar_test(bool sky)
+{
+    if(sky)sy_init_model(0xb6,1,false);else mv_init_model(CHIP_ID_YUKON,1,false);
+    framework_family=sky ? 9 : 8;
+    struct pci_func pci=device.pci;pci.bar[0]=0x1001;pci.command=(u16)get(model.config+4,2);
+    struct net_io io=device.io;
+    memset(&device,0,sizeof(device));memset(resources,0,sizeof(resources));
+    resource_count=physical_pages=physical_released=irq_added=irq_removed=mmio_maps=mmio_unmaps=0;
+    devices[0]=&device;device_count=1;g_boot.flags=0;worker=0;worker_wait_ready=false;
+    T(netif_attach(&device,&pci,&io)<0);
+    T(!device.running && !device.driver_context && !physical_pages && !allocations && !irq_added && !mmio_maps);
+    for(unsigned i=0;i<resource_count;i++)T(resources[i].state==RS_RELEASED);
+    additional_narrow_read=0;additional_narrow_write=0;
+}
+static int el_activate_fixture(void *cookie) {T(cookie==&device);return 0;}
+static int el_restore_fixture(void *cookie) {T(cookie==&device && !(el.diag&0xe00));return 0;}
+static void framework_el_test(void)
+{
+    el_setup();T(!nlc_native_stop(&device));struct net_io io=device.io;
+    memset(&device,0,sizeof(device));memset(resources,0,sizeof(resources));
+    resource_count=physical_pages=physical_released=irq_added=irq_removed=mmio_maps=mmio_unmaps=0;
+    devices[0]=&device;device_count=1;g_boot.flags=0;worker=0;worker_wait_ready=false;
+    T(!netif_attach_isa(&device,&nlc_net_3c509,0x300,11,&io,&device,el_activate_fixture,el_restore_fixture));
+    T(device.ready && device.running && device.irq_attached && device.isa);
+    u8 frame[1514];for(unsigned i=0;i<sizeof(frame);i++)frame[i]=(u8)i;
+    for(unsigned i=0;i<48;i++) {
+        unsigned bytes=i&1 ? 1514 : 60;T(!netif_transmit(&device,device.generation,frame,bytes));
+        el_receive(frame,bytes);T(chained(11,chained_owner));T(!el.mask);
+        T(netif_poll(&device));struct net_packet p;T(netif_pop(&device,&p));
+        T(p.length==bytes && !memcmp(p.data,frame,bytes));T(!el.status && el.mask);
+    }
+    T(device.stats.tx_completed==48 && device.stats.rx_packets==48);
+    T(!netif_promiscuous(&device,device.generation,true));
+    for(unsigned i=0;i<2;i++) {
+        T(!net_power_suspend());T(!(el.diag&0xe00));
+        T(!net_power_resume());T(el.filter==15 && el.mask && device.running);
+    }
+    T(!netif_stop(&device));T(!allocations && !physical_pages && irq_removed==1);
+    for(unsigned i=0;i<resource_count;i++)T(resources[i].state==RS_RELEASED);
+}
+static int ni_activate_fixture(void *cookie) {T(cookie==&device);return 0;}
+static int ni_restore_fixture(void *cookie) {T(cookie==&device && (ni.command&1));return 0;}
+static void framework_ni_test(void)
+{
+    ni_setup();T(!nlc_native_stop(&device));struct net_io io=device.io;
+    memset(&device,0,sizeof(device));memset(resources,0,sizeof(resources));
+    resource_count=physical_pages=physical_released=irq_added=irq_removed=mmio_maps=mmio_unmaps=0;
+    devices[0]=&device;device_count=1;g_boot.flags=0;worker=0;worker_wait_ready=false;
+    T(!netif_attach_isa(&device,&nlc_net_ne_isa,0x300,11,&io,&device,ni_activate_fixture,ni_restore_fixture));
+    T(device.ready && device.running && device.irq_attached && device.isa);
+    u8 frame[1514];for(unsigned i=0;i<sizeof(frame);i++)frame[i]=(u8)i;
+    for(unsigned i=0;i<48;i++) {
+        unsigned bytes=i&1 ? 1514 : 61;T(!netif_transmit(&device,device.generation,frame,bytes));
+        ni_receive(frame,bytes);T(chained(11,chained_owner));T(!ni.mask);
+        T(netif_poll(&device));struct net_packet p;T(netif_pop(&device,&p));
+        T(p.length==bytes && !memcmp(p.data,frame,bytes));T(!ni.status && ni.mask);
+    }
+    T(device.stats.tx_completed==48 && device.stats.rx_packets==48);
+    T(!netif_promiscuous(&device,device.generation,true));
+    for(unsigned i=0;i<2;i++) {
+        T(!net_power_suspend());T(ni.command&1);
+        T(!net_power_resume());T((ni.regs[0][12]&16) && ni.mask && device.running);
+    }
+    T(!netif_stop(&device));T(!allocations && !physical_pages && irq_removed==1);
+    for(unsigned i=0;i<resource_count;i++)T(resources[i].state==RS_RELEASED);
+}
+#include "netlinux_3c515_test.inc"
+#include <ciuki/ac97.h>
+#include <ciuki/isapnp_inventory.h>
+static const char *const isa_model_ids[]={"TCM5090","TCM5091","TCM5094","TCM5095","TCM5098","PNP80f7","PNP80f8","AXE2011","EDI0216","PNP80d6","TCM5051"};
+static unsigned isa_model_index,isa_model_activated,isa_model_restored;
+int audiomore_pnp_inventory_scan(const struct ac97_io *io)
+{T(io && io->read==(isa_model_index<7 ? el_read : isa_model_index<10 ? ni_read : cs_read));return 0;}
+int audiomore_pnp_inventory_select(unsigned index,unsigned span,struct ciuki_isapnp_device *a)
+{
+    if(index>=ARRAY_SIZE(isa_model_ids))return -ENODEV;
+    T(index==isa_model_index);memset(a,0,sizeof(*a));a->index=index;a->base=0x300;a->irq=11;a->span=span;
+    a->id_count=1;memcpy(a->ids[0],isa_model_ids[index],8);a->dma=index==10 ? 5 : 0;
+    return span==(index<7 ? 16u : 32u) ? 0 : -EBUSY;
+}
+int audiomore_pnp_inventory_activate(const struct ciuki_isapnp_device *a,int ph,gen_t pg,int ih,gen_t ig,int dh,gen_t dg)
+{
+    T(a->index==isa_model_index && registry_valid(ph,pg) && registry_valid(ih,ig));
+    T(resources[ph].start==a->base && resources[ph].end==a->base+a->span && resources[ih].start==11);
+    if(a->dma)T(registry_valid(dh,dg) && resources[dh].type==RES_DMA && resources[dh].start==5);
+    isa_model_activated++;return 0;
+}
+int audiomore_pnp_inventory_restore(unsigned index)
+{T(index==isa_model_index && !device.running && !device.driver_context);
+    /* Firmware's inactive PnP image removes decoding. Lease release must
+     * use the already latched stop proof, not read the absent aperture. */
+    if(index>=7 && index<10)ni.missing=true;else el.missing=true;
+    isa_model_restored++;return 0;}
+int nlc_isa_attach(struct netif *,const struct net_io *);
+static void framework_isa_enumeration_test(void)
+{
+    for(isa_model_index=0;isa_model_index<ARRAY_SIZE(isa_model_ids);isa_model_index++) {
+        unsigned kind=isa_model_index<7 ? 0 : isa_model_index<10 ? 1 : 2;
+        if(kind==0)el_setup();else if(kind==1)ni_setup();else {T(!cs_setup_fixture(0));T(!netif_stop(&device));}
+        if(kind!=2)T(!nlc_native_stop(&device));
+        struct net_io io=device.io;memset(&device,0,sizeof(device));memset(resources,0,sizeof(resources));
+        resource_count=physical_pages=physical_released=irq_added=irq_removed=mmio_maps=mmio_unmaps=0;
+        devices[0]=&device;device_count=1;g_boot.flags=0;worker=0;worker_wait_ready=false;
+        T(!nlc_isa_attach(&device,&io));
+        T(device.driver==(kind==0 ? &nlc_net_3c509 : kind==1 ? &nlc_net_ne_isa : &nlc_net_3c515));
+        T(device.running && device.ready && device.irq_attached);
+        T(!netif_stop(&device));T(!allocations && !physical_pages);
+        T(isa_model_activated==isa_model_index+1 && isa_model_restored==isa_model_index+1);
+        for(unsigned i=0;i<resource_count;i++)T(resources[i].state==RS_RELEASED);
+    }
+    T(nlc_isa_attach(&device,&device.io)==-ENODEV);
+}
 int main(void)
 {
     framework_test(0,0x900);framework_test(0,0x7016);
@@ -221,5 +478,16 @@ int main(void)
     realtek_alias=(struct pci_func){0};
     framework_bar_refusal_tests();
     for(unsigned family=0;family<3;family++) {framework_fault_test(family,false);framework_fault_test(family,true);}
+    for(unsigned family=0;family<4;family++)framework_additional_test(family);
+    framework_bcm_test(0x4401,3,false);framework_bcm_test(0x4402,7,false);framework_bcm_test(0x170c,7,true);
+    framework_marvell_test(false,CHIP_ID_YUKON,1,false);framework_marvell_test(false,CHIP_ID_YUKON_LITE,2,false);
+    framework_marvell_test(false,CHIP_ID_YUKON_LP,1,true);
+    framework_marvell_test(true,0xb3,1,true);framework_marvell_test(true,0xb6,2,false);
+    framework_el_test();framework_ni_test();framework_cs_test();framework_cs_fault_tests();
+    cs_bus_mode=1;framework_cs_test();cs_bus_mode=2;framework_cs_test();
+    isa_low_unavailable=true;framework_cs_test();isa_low_unavailable=false;
+    framework_cs_dma_faults();cs_bus_mode=0;
+    framework_marvell_bar_test(false);framework_marvell_bar_test(true);
+    framework_isa_enumeration_test();
     printf("netlinux production framework: %u checks passed\n",checks);return 0;
 }

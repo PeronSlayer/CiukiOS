@@ -20,6 +20,7 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "../../sdk/win32/audio/tsf/tsf.h"
 #pragma GCC diagnostic pop
+#include "sf3_decode.h"
 _Static_assert(sizeof(struct tsf_region)<=SF_REGION_BYTES,"SoundFont admission estimate: region");
 _Static_assert(sizeof(struct tsf_preset)<=SF_PRESET_BYTES,"SoundFont admission estimate: preset");
 #define TAIL_FRAMES (MS_RATE*2u)        /* reverb/chorus decay after the last voice */
@@ -42,6 +43,7 @@ struct reverb {
 };
 struct ms_engine {
     tsf *font;
+    void *expanded_bank;
     struct source source[CIUKI_SYNTH_SOURCES];
     struct sf_options options;
     struct ms_cost cost;
@@ -55,17 +57,21 @@ struct ms_engine *ms_create(void)
     if(s){sf_options_default(&s->options);s->cost.cap=MS_VOICES;}
     return s;
 }
-void ms_destroy(struct ms_engine *s) {if(s){if(s->font)tsf_close(s->font);free(s);}}
+void ms_destroy(struct ms_engine *s) {if(s){if(s->font)tsf_close(s->font);free(s->expanded_bank);free(s);}}
 static void source_init(struct source *p) {*p=(struct source){.left=100,.right=100,.master=16383};}
 static void effects_clear(struct ms_engine *s)
 {memset(&s->reverb,0,sizeof(s->reverb));memset(s->chorus,0,sizeof(s->chorus));s->tail=0;}
 int ms_load(struct ms_engine *s,const void *data,unsigned bytes,uint64_t available)
 {
     struct sf_info info;int e=sf_validate(data,bytes,available,&info);if(e)return e;
-    tsf *next=tsf_load_memory(data,(int)bytes);if(!next)return -ENOMEM;
+    void *expanded=NULL;unsigned expanded_bytes=0;
+    e=sf_expand(data,bytes,&expanded,&expanded_bytes,sf3_decode);if(e)return e;
+    tsf *next=tsf_load_memory(expanded ? expanded : data,(int)(expanded ? expanded_bytes : bytes));
+    if(!next){free(expanded);return -ENOMEM;}
     tsf_set_output(next,TSF_STEREO_INTERLEAVED,MS_RATE,-6);
-    if(!tsf_set_max_voices(next,MS_VOICES)) {tsf_close(next);return -ENOMEM;}
+    if(!tsf_set_max_voices(next,MS_VOICES)) {tsf_close(next);free(expanded);return -ENOMEM;}
     if(s->font)tsf_close(s->font);
+    free(s->expanded_bank);s->expanded_bank=expanded;
     s->font=next;
     for(unsigned i=0;i<CIUKI_SYNTH_SOURCES;i++)source_init(&s->source[i]);
     effects_clear(s);s->cost.cap=MS_VOICES;s->cheap=0;

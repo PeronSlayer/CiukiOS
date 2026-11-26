@@ -11,6 +11,14 @@
  *   cursor hidden, inactive: the desktop draws in software meanwhile) before
  *   nouveau_load reprograms PFIFO, PGRAPH and instance memory; end runs the
  *   owner's setup and DM9 comparison again after nouveau_unload.
+ * - DOS hand-off (fx-nv30 round 6): a mode change while a client is open
+ *   runs this port's owner stop (nv2d_mesa_owner_stop, called by nv2d's
+ *   stop while the engines are lent) instead of refusing: the client is
+ *   closed and the port unloaded, the engines go back to the 2D owner, whose
+ *   stop proves them stopped; the qualification of the generation ends.
+ * - The VRAM heap claim, the DMA pages and bus mastering live from begin to
+ *   end (the heap claim since round 6: a later mode's framebuffer may cover
+ *   it).
  * - Admission: a DRM-only render3d backend (no native features), qualified
  *   only after the hardware probe of this boot passed: the self-test check
  *   display.nouveau_port loads the port, runs a DRI2 swap through the 2D
@@ -33,10 +41,12 @@ const struct render3d_backend *render3d_nouveau_backend(void);
 /* adapter.c: this owner's state for the port. */
 struct nv2d_mesa_view { struct nv2d *engine; struct fb_device fb; uint32_t bar0, bar1, bar1_bytes, vram_bytes; uint16_t device; };
 int nv2d_mesa_view(struct nv2d_mesa_view *);
-int nv2d_mesa_stop(void);
+int nv2d_mesa_lend(int (*)(void *), void *);
 int nv2d_mesa_restart(void);
 void nv2d_mesa_unlend(void);
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes);
+int nv2d_mesa_heap_release(void);
+int nv2d_mesa_owner_stop(void);
 
 #define NV_MESA_RAM_BUDGET (8u * 1024u * 1024u)
 #define NV_MESA_COOKIE_BYTES (16u * 1024u * 1024u)
@@ -52,6 +62,12 @@ static struct {
     struct mm_pin pin;
     bool loaded, master, lost, probed, qualified;
     uint32_t qualified_generation;
+    /* fx-nv30 round 6 (DOS hand-off): the attached render3d service
+     * (attach..detach); stopping while the owner stop closes the client
+     * under the 2D stop's presenter; probing while the hardware probe runs;
+     * ended once an owner stop ended the generation's qualification. */
+    struct render3d_service *consumer;
+    bool stopping, probing, ended;
 } platform;
 
 static bool valid(void)
@@ -188,7 +204,8 @@ static int reserve_pages(void)
 
 /* The heap: VRAM from the first 1 MiB boundary after the scanout to below
  * the 512 KiB of instance memory nouveau keeps at the top (nv04_instmem.c),
- * which also holds the owner's 128 KiB tail. */
+ * which also holds the owner's 128 KiB tail. Claimed by every begin, in the
+ * current mode, and released by end after a clean unload (round 6). */
 static int layout(struct nv_mesa_config *c)
 {
     uint32_t first = (platform.view.fb.size + 0xfffffu) & ~0xfffffu;
@@ -218,6 +235,13 @@ static int layout(struct nv_mesa_config *c)
     return 0;
 }
 
+static int owner_stop(void *ctx) { (void)ctx; return nv2d_mesa_owner_stop(); }
+/* A claim of a begin that did not load (or of a clean end) goes. */
+static void release_heap(void)
+{
+    if (platform.heap && nv2d_mesa_heap_release()) platform.lost = true;   /* quarantined: retained */
+    platform.heap = NULL;
+}
 static int begin(void *ctx, struct nv_mesa_config *c)
 {
     (void)ctx;
@@ -227,15 +251,21 @@ static int begin(void *ctx, struct nv_mesa_config *c)
     if (!e) e = layout(c);
     if (!e) e = reserve_pages();
     if (!e) {
-        e = nv2d_mesa_stop();
+        /* round 6: lent with this port's owner stop (the DOS hand-off) */
+        e = nv2d_mesa_lend(owner_stop, NULL);
         if (e) release_pages();
     }
+    if (e) release_heap();
     platform.loaded = !e;
     klog("[3d] nouveau-mesa begin pci=10de:%04x result=%d heap_first=%u heap_bytes=%u ram=%u",
          platform.view.device, e, platform.heap_first, platform.heap_bytes, NV_MESA_RAM_BUDGET);
     return e;
 }
 
+/* Inside the owner stop (stopping) the take-back is the mode set's: the
+ * engines go back unlent and nv2d's stop proves them stopped; a lost port
+ * likewise gives them back without a take-back, its memory and claims
+ * retained. */
 static int end(void *ctx, int lost)
 {
     (void)ctx;
@@ -243,17 +273,22 @@ static int end(void *ctx, int lost)
     if (platform.master) (void)bus_master(NULL, 0);
     int e = lost || platform.lost ? -EIO : 0;
     if (!e) release_pages();
-    if (!e && !platform.lost) e = nv2d_mesa_restart();
+    bool clean = !e && !platform.lost;
+    /* nouveau is unloaded: the heap claim goes (a failed release
+     * quarantines it, no 3D for the boot; the 2D take-back still runs) */
+    if (clean) release_heap();
+    if (clean && !platform.stopping) e = nv2d_mesa_restart();
     else nv2d_mesa_unlend();
     platform.loaded = false;
-    klog("[3d] nouveau-mesa end result=%d lost=%d", e, lost || platform.lost);
+    klog("[3d] nouveau-mesa end result=%d lost=%d stop=%d", e, lost || platform.lost, platform.stopping);
     if (e) platform.lost = true;
     return e;
 }
 
 /* mesalock (docs/validation/mesalock.md): while the port is loaded nouveau
  * owns PFIFO, PGRAPH and instance memory, and the stopped 2D owner (lent,
- * nv2d.h) refuses its own stop. The hand-off (begin: the owner's stop path),
+ * nv2d.h) answers its own stop with this port's owner stop (round 6; before,
+ * it refused). The hand-off (begin: the owner's stop path),
  * nouveau_load, every ioctl, the DRI2 present, the poll and nouveau_unload
  * still run beside the desktop's cursor, LeaveVT and the DOS mode provider,
  * all of which run under the fbdev presenter, and a Mesa DRM operation runs
@@ -268,9 +303,95 @@ static int section_enter(void *ctx)
 {
     (void)ctx;
     if (platform.lost) return -EACCES;
+    /* round 6: the client's close inside the owner stop, which holds the
+     * presenter (nv2d's stop) and the service's DRM exclusion with no
+     * request at work: no other DRM operation can run, the probe enters
+     * the presenter itself (probe_enter), so nothing else takes this path. */
+    if (platform.stopping) return 0;
     return fbdev_render3d_enter(platform.owner.generation);
 }
-static void section_leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+static void section_leave(void *ctx) { (void)ctx; if (!platform.stopping) fbdev_render3d_leave(); }
+
+/* fx-nv30 round 6 (directive "Round 6"; docs/design/f7-family-nvidia-nv30.md
+ * section 18.1): the DOS hand-off, the owner-stop/restore contract of the
+ * other 3D owners (matrox3d_owner_stop, intel3d_owner_stop, sis3d_owner_stop,
+ * the 6.1.100 port's nv2d_nv61_owner_stop; design 17.3), adopted by this port
+ * instead of refusing a mode change while a client is open. nv2d's stop
+ * (engine.c) calls it while the engines are lent to this port, under the
+ * presenter, before a mode change (DOS full screen, a Win32 present lease,
+ * the desktop's own mode set) revokes the 2D owner's mappings:
+ *  - the qualification of this generation ends (no attach, no OPEN);
+ *  - the open client is closed as its CLOSE closes it (mesa_owner.c
+ *    close_device: nv_mesa_destroy, i.e. nouveau's lastclose and
+ *    module_exit), under the service's DRM lifetime exclusion with no
+ *    request at work (drm.c drm_use), so nothing else reaches the port
+ *    meanwhile: its sections run under the stop's presenter and end skips
+ *    the take-back (stopping); bus mastering, the pages and the heap claim
+ *    go and the engines go back unlent;
+ *  - the render3d service is closed (render3d_close). A service quarantined
+ *    with nothing in flight stays retained and does not block
+ *    (render3d_close_retained); anything at work keeps the refusal, with
+ *    the client and the port untouched;
+ *  - a lost port is never called again: bus mastering off, its memory and
+ *    claims retained for the boot, the engines go back unlent.
+ * nv2d's stop then proves PFIFO and PGRAPH stopped (pfifo_off; a failed
+ * proof quarantines the 2D owner and the mode set falls back to VESA).
+ * Restore: the new mode's 2D start (nv2d_engine_init, DM9) and a fresh
+ * qualification in the new generation (this port's hardware probe in the
+ * self-test check display.3d_qualification, fx-mesanv lead decision 3);
+ * nothing of the old generation is reused: a VBE mode set or a DOS program
+ * may write any VRAM below its frame size and the VBIOS may reprogram the
+ * board (Windows 98 manages the video memory of a full-screen MS-DOS session
+ * itself, Resource Kit wrkc25_3.htm: "Retain video memory", "video memory
+ * usage"). -EBUSY while the probe runs. */
+static int stop_refused(int e)
+{
+    klog("[3d] nouveau-mesa stop refused=%d", e);
+    return e;
+}
+int nv2d_mesa_owner_stop(void)
+{
+    if (platform.probing) return stop_refused(-EBUSY);
+    struct render3d_service *s = platform.consumer;
+    platform.qualified = false;        /* the qualification of this generation ends */
+    platform.ended = true;
+    platform.owner.ready = 0;
+    if (platform.lost) {
+        if (s) {
+            if (!s->quarantined) render3d_device_lost(s);
+            if (!render3d_close_retained(s, -EIO)) return stop_refused(-EBUSY);
+            s->admission = false;
+        }
+        if (platform.master) (void)bus_master(NULL, 0);
+        nv2d_mesa_unlend();
+        klog("[3d] nouveau-mesa stop result=%d lost=1 loaded=%d", -EIO, platform.loaded);
+        return 0;
+    }
+    int closed = 0;
+    if (s) {
+        if (!render3d_drm_exclude(s)) return stop_refused(-EBUSY);   /* an OPEN, a CLOSE or a teardown at work */
+        int e = __atomic_load_n(&s->drm_users, __ATOMIC_SEQ_CST) ? -EBUSY : 0;   /* a request at work */
+        if (!e) {
+            platform.stopping = true;
+            e = drm_close_excluded(s);     /* the client's CLOSE; 0 without a client */
+            platform.stopping = false;
+        }
+        render3d_drm_unexclude(s);
+        if (e && !render3d_close_retained(s, e)) return stop_refused(e);
+        if (e) {
+            /* The close lost the port (end gave the engines back unlent,
+             * bus mastering off): retained for the boot. */
+            s->admission = false;
+        } else {
+            closed = render3d_close(s);    /* no client: the admission closes, the backend detaches */
+            if (closed && render3d_close_retained(s, closed)) s->admission = false;
+        }
+    }
+    if (platform.loaded) return stop_refused(-EBUSY);   /* no client of this service holds the port */
+    nv2d_mesa_unlend();                /* the 2D stop proves the engines stopped */
+    klog("[3d] nouveau-mesa stop result=0 lost=%d service=%d", platform.lost, closed);
+    return 0;
+}
 
 /* ---- DRM-only backend ------------------------------------------------------ */
 static bool qualified(void *device, uint32_t generation)
@@ -287,32 +408,56 @@ static void quarantine(void *device)
 static int attach(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
 {
     if (!platform.qualified || platform.lost || platform.qualified_generation != generation) {
-        klog("[3d] nouveau-mesa declined reason=%s", platform.lost ? "lost" : platform.probed ? "probe_failed" :
-             "hardware_probe_required");
+        /* round 6: after an owner stop, or in a generation the probe did
+         * not run in, a fresh qualification is required */
+        klog("[3d] nouveau-mesa declined reason=%s", platform.lost ? "lost" : platform.ended ? "owner_stopped" :
+             !platform.probed ? "hardware_probe_required" : !platform.qualified ? "probe_failed" :
+             "generation_unqualified");
+        return -ENODEV;
+    }
+    if (platform.consumer && platform.consumer != s && platform.loaded) {
+        klog("[3d] nouveau-mesa declined reason=consumer_busy");   /* another service's client holds the port */
         return -ENODEV;
     }
     platform.owner.generation = generation;
     platform.owner.ready = 1;
     render3d_init(s, host, generation, render3d_nouveau_backend(), &platform.owner,
                   (struct render3d_extent){platform.heap_first, platform.heap_bytes});
+    platform.consumer = s;
     return 0;
 }
+static void detach(struct render3d_service *s, void *device)
+{
+    (void)device;
+    if (platform.consumer == s) platform.consumer = NULL;
+}
 static const struct render3d_backend backend = {.drm = &nv_mesa_drm_driver, .features = 0, .qualified = qualified,
-                                                .quarantine = quarantine, .attach = attach};
+                                                .quarantine = quarantine, .attach = attach, .detach = detach};
 const struct render3d_backend *render3d_nouveau_backend(void) { return &backend; }
 
 /* ---- hardware probe (self-test check display.nouveau_port) ------------------- */
+/* The probe's presenter section, never the owner stop's bypass. */
+static int probe_enter(void)
+{
+    return platform.lost ? -EACCES : fbdev_render3d_enter(platform.owner.generation);
+}
 int nv2d_mesa_probe(uint32_t generation)
 {
     struct nv_mesa_config c = {.width = 64, .height = 64, .cpp = 4, .zcpp = 4};
+    if (platform.lost || platform.loaded || platform.stopping) {
+        int e = platform.lost ? -EACCES : -EBUSY;   /* a lost port is never probed again */
+        klog("[3d] nouveau-mesa probe refused=%d", e);
+        return e;
+    }
     platform.owner = (struct nv_mesa_owner){.io = &io, .generation = generation, .ready = 1, .begin = begin, .end = end,
         .enter = section_enter, .leave = section_leave};
     /* The hand-off, load, swap and unload in one section; end after it. */
-    int e = section_enter(NULL);
+    int e = probe_enter();
     if (e) {
         klog("[3d] nouveau-mesa probe refused=%d", e);
         return e;
     }
+    platform.probing = true;
     e = begin(NULL, &c);
     bool loaded = !e;
     if (!e && c.cpp * 8u != platform.view.fb.bpp) e = -EOPNOTSUPP;
@@ -331,14 +476,16 @@ int nv2d_mesa_probe(uint32_t generation)
             if (!e) e = d;
         }
     }
-    section_leave(NULL);
+    fbdev_render3d_leave();
     if (loaded) {
         int r = end(NULL, e == -EIO);
         if (!e) e = r;
     }
+    platform.probing = false;
     platform.probed = true;
     platform.qualified = !e;
     platform.qualified_generation = generation;
+    platform.ended = false;
     klog("[3d] nouveau-mesa probe result=%d qualified=%d", e, platform.qualified);
     return e;
 }

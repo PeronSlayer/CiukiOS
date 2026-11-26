@@ -379,3 +379,14 @@ timeouts, stop and pin-retention tests continue to run.
 New source downloads are confined to `build/research/f2-107/amendment2/`.
 The GitHub connector supplied pinned text files; shell curl failed DNS (exit
 6). Intel PDF evidence was inspected online, not downloaded elsewhere.
+
+## Amendment (2026-11-25, fx-i915 round 3)
+
+Lead decision 7 (directive `fx-i915`, round 3) admits the i830M (3577) and the i865G (2572):
+the refusals `i830m_chipset_flush_unproven` and `i865g_chipset_flush_unproven` of the table
+above are superseded. Both chips use the flush the other gen2 chips use (Linux v6.1.100
+`intel-gtt.c` `i830_chipset_flush`), still proven complete at every publication, and their
+stolen memory is decoded as Linux v6.1.100 `arch/x86/kernel/early-quirks.c` does (830M:
+DRB3 0x63, ESMRAMC 0x91, the 830-style GMS sizes; 865G: TOUD 0xc4 x 64 KiB + TSEG, ESMRAMC
+0x9e, the 855-style GMS sizes). Details and evidence: `f7-family-intel-gen2-gen3.md` 14.1.
+The same round retires the boot-time renderer heap of `3d=probe` (14.3).

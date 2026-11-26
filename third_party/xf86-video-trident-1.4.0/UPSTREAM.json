@@ -1,0 +1,8 @@
+{
+  "component": "xf86-video-trident",
+  "version": "1.4.0",
+  "archive_url": "https://www.x.org/releases/individual/driver/xf86-video-trident-1.4.0.tar.xz",
+  "archive_sha256": "7f76219ca7d7dc6061aa3c2aa59bc2a63895b8e6217e413ce315949f57b0189b",
+  "license": "MIT/X11, see upstream/COPYING and source notices",
+  "source_inventory": "complete release; upstream/ unchanged"
+}

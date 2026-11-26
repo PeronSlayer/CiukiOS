@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Offline, pinned FluidR3 install and deterministic reduced GM derivative.
+"""Offline, pinned FluidR3 SF3 and deterministic reduced SF2 derivative.
 
 Run with --archive build/downloads/fluid-soundfont_3.1.orig.tar.gz.
-No downloading, tar extraction, external tools or non-free samples.
+No downloading, tar extraction or non-free samples. Builds the pinned encoder.
 """
 # SPDX-License-Identifier: MIT
 from array import array
@@ -13,10 +13,48 @@ from pathlib import Path
 import struct
 import sys
 import tarfile
+import subprocess
 ARCHIVE_SHA256='2621acaa1c78e4abdb24bdd163230cc577e61276936d6aa6e3180582142f0343'
 FULL_SHA256='74594e8f4250680adf590507a306655a299935343583256f3b722c48a1bc1cb0'
 ARCHIVE_URL='https://deb.debian.org/debian/pool/main/f/fluid-soundfont/fluid-soundfont_3.1.orig.tar.gz'
 HERE=Path(__file__).resolve().parent
+ROOT=HERE.parents[2]
+ENCODER_VERSION='ciuki-sf3encode-v1; Xiph.Org libVorbis 1.3.7; quality=0.6; serial=1128879435; gain=0dB'
+CODEC_VERSIONS=['1.3.6','1.3.7','1.3.7']  # libogg, libvorbis, libvorbisenc
+# Filled from actual generation; image builders verify the tracked inventory.
+SF3_SHA256='8ccb4592436ce88e20a5f8eca7cd3db5a96300eab454ca63ce76442d6284668e'
+SF3_BYTES=26966862
+
+def encoder(output=None):
+    versions=subprocess.check_output(['pkg-config','--modversion','ogg','vorbis','vorbisenc'],text=True).split()
+    if versions!=CODEC_VERSIONS:raise ValueError('SF3 encoder library versions differ from pin')
+    output=Path(output or ROOT/'build/tools/sf3encode')
+    output.parent.mkdir(parents=True,exist_ok=True)
+    flags=subprocess.check_output(['pkg-config','--cflags','--libs','vorbisenc','ogg'],text=True).split()
+    subprocess.run(['nice','-n','19','cc','-std=c17','-O2','-fno-fast-math','-ffp-contract=off',
+                    str(HERE/'sf3encode.c'),*flags,'-lvorbis','-o',str(output)],check=True)
+    if subprocess.check_output([str(output),'--version'],text=True).strip()!=ENCODER_VERSION:
+        raise ValueError('SF3 converter version differs from pin')
+    return output
+
+def compress(data,tool):
+    """MuseScore/FluidSynth SF3: one Ogg stream per sample, loops relative."""
+    t=tables(data);sh=bytearray(t[b'shdr']);streams=[];offset=0
+    for at in range(0,len(sh)-46,46):
+        start,end,lo,hi,rate=struct.unpack_from('<5I',sh,at+20)
+        encoded=subprocess.check_output([str(tool),str(rate)],input=t[b'smpl'][start*2:end*2])
+        streams.append(encoded)
+        struct.pack_into('<4I',sh,at+20,offset,offset+len(encoded),lo-start,hi-start)
+        struct.pack_into('<H',sh,at+44,struct.unpack_from('<H',sh,at+44)[0]|0x10)
+        offset+=len(encoded)
+    # Terminal sample is never played. No sample bytes after the last stream.
+    sh[-46:]=b'EOS'+bytes(43)
+    t[b'shdr']=bytes(sh);t[b'smpl']=b''.join(streams);t[b'ifil']=struct.pack('<HH',3,0)
+    _,body=next(chunks(data));lists=[]
+    for tag,body in chunks(body[4:]):
+        if tag==b'LIST':body=body[:4]+b''.join(chunk(sub,t[sub]) for sub,_ in chunks(body[4:]) if sub!=b'sm24')
+        lists.append(chunk(tag,body))
+    return chunk(b'RIFF',b'sfbk'+b''.join(lists))
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -126,11 +164,19 @@ def main():
         full=tar.extractfile(candidates[0]).read()
     if digest(full)!=FULL_SHA256:raise SystemExit('full bank SHA-256 mismatch')
     reduced=reduce(full)
+    tool=encoder()
+    sf3=compress(full,tool)
+    if len(sf3)!=SF3_BYTES or digest(sf3)!=SF3_SHA256:
+        raise SystemExit('SF3 output differs from pin (encoder/platform mismatch)')
     banks=[]
-    for name,data in [('FluidR3_GM.sf2',full),('FluidR3_Ciuki.sf2',reduced)]:
+    for name,data in [('FluidR3_GM.sf3',sf3),('FluidR3_Ciuki.sf2',reduced)]:
         (HERE/name).write_bytes(data)
-        banks.append({'file':name,'sha256':digest(data),'bytes':len(data),'license':'MIT',**coverage(data)})
+        banks.append({'file':name,'sha256':digest(data),'bytes':len(data),'license':'MIT',**coverage(full if name.endswith('.sf3') else data)})
     record={'schema':1,'archive':ARCHIVE_URL,'archive_sha256':ARCHIVE_SHA256,
-            'recipe':'box-decimate-s16-factor-8-v1','banks':banks}
+            'recipe':'box-decimate-s16-factor-8-v1','banks':banks,
+            'sf3':{'input_sha256':FULL_SHA256,'converter':ENCODER_VERSION,
+                   'converter_sha256':digest((HERE/'sf3encode.c').read_bytes()),
+                   'libraries':dict(zip(('ogg','vorbis','vorbisenc'),CODEC_VERSIONS)),
+                   'quality':0.6,'serial':1128879435,'gain_db':0,'output_sha256':digest(sf3)}}
     (HERE/'inventory.json').write_text(json.dumps(record,indent=2,sort_keys=True)+'\n')
 if __name__=='__main__':main()

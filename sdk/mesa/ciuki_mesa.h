@@ -47,6 +47,19 @@ struct cm_display {
      * pfAllowPageFlip in its SAREA, as the X.Org DDX does when it enables
      * page flipping, and Mesa's swap becomes the DRM FLIP. */
     uint32_t page_flip;
+    /* fx-voodoo12 round 4, optional (NULL: none), last so that a module
+     * that never reads it is unaffected: opengl32's reader of a value under
+     * HKEY_LOCAL_MACHINE\<path>, as Glide3x cvg's GetRegistryKey reads the
+     * 3dfx control panel's settings (third_party/glide3x/glide3x/cvg/init/
+     * parse.c:1028-1052: RegQueryValueEx; a REG_SZ as it is, a REG_DWORD
+     * printed with "%lu", any other type absent). Writes the text NUL-
+     * terminated into value and returns its length, 0 when the key or value
+     * is absent or does not fit. A module cannot import advapi32 (it
+     * imports only msvcrt and kernel32); the 3D add-in board's module binds
+     * it as its Glide's registry (sdk/voodoo/mesa/frontend.c), so the
+     * Display page's refresh, gamma and swap interval reach OpenGL programs
+     * as they reach Glide games. Other families ignore it. */
+    unsigned (*registry)(const char *path,const char *name,char *value,unsigned bytes);
 };
 void cm_platform_initialize(void);
 void cm_platform_shutdown(void);

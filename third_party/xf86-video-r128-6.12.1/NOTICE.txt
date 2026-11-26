@@ -1,0 +1,5 @@
+xf86-video-r128 6.12.1, X.Org Foundation.
+Copyright ATI Technologies, Precision Insight, VA Linux Systems and the
+additional authors credited in upstream/COPYING and each upstream source.
+The complete exact release is preserved in the archive and upstream/.
+CiukiOS glue is separate in ciuki/; adaptations are enumerated in PATCHES.md.

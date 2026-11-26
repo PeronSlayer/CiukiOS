@@ -1314,8 +1314,60 @@ static int font_catalog(void *ctx,struct cp_font_entry *out,unsigned capacity)
 { (void)ctx;return cp_font_service_catalog(&font_services,out,capacity); }
 static int font_install(void *ctx,const char *source,int copy)
 { (void)ctx;return cp_font_service_install(&font_services,source,copy); }
+/* fx-voodoo12 round 3: the 3D add-in board's Display Properties tab
+ * (voodoo_page.inc): a Voodoo Graphics (121a:0001) or Voodoo2 (121a:0002)
+ * PCI function in the device snapshot, looked up once per Control Panel. */
+static unsigned voodoo_board(void *ctx)
+{
+    (void)ctx;
+    static int known; static unsigned device;
+    if (known) return device;
+    struct ciuki_devices_info *info=calloc(1,sizeof(*info)); if(!info) return 0;
+    info->version=CIUKI_DEVICES_VERSION; info->size=sizeof(*info);
+    if(!ciuki_devices(info) && cp_snapshot_valid(info)) {
+        for(unsigned i=0;i<info->count && !device;i++) {
+            const struct ciuki_device_record *r=&info->devices[i];
+            if(r->bus_type==CIUKI_BUS_PCI && r->vendor==0x121a && (r->device==0x0001 || r->device==0x0002) &&
+               r->state!=CIUKI_DEVICE_ABSENT) device=r->device;
+        }
+        known=1;
+    }
+    free(info); return device;
+}
 static int font_remove(void *ctx,const struct cp_font_entry *font)
 { (void)ctx;return cp_font_service_remove(&font_services,font); }
+/* fx-voodoo12 round 5 (point 4): voodoo_settings.h cpv_file_fn on the Voodoo
+ * Graphics settings file, C:\WINDOWS\GLIDEENV.BAT (the Windows directory is
+ * /WINDOWS of the system drive, as kernel32 GetWindowsDirectoryA answers
+ * C:\WINDOWS): read whole, or replaced as 3DFXPS.DLL's fopen "w" replaced
+ * it. The kernel's path policy decides who may write it. */
+#define CP_GLIDEENV_PATH "/WINDOWS/GLIDEENV.BAT"
+static int voodoo_glideenv(void *ctx, int write_file, char *text, unsigned cap, unsigned *bytes)
+{
+    (void)ctx;
+    if (!text || !bytes) return -EINVAL;
+    int fd = write_file ? open(CP_GLIDEENV_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)
+                        : open(CP_GLIDEENV_PATH, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    int e = 0;
+    if (write_file) {
+        for (unsigned at = 0; at < *bytes && !e;) {
+            ssize_t n = write(fd, text + at, *bytes - at);
+            if (n <= 0) e = n < 0 ? -errno : -EIO; else at += (unsigned)n;
+        }
+    } else {
+        unsigned at = 0;
+        while (at < cap) {
+            ssize_t n = read(fd, text + at, cap - at);
+            if (n < 0) { e = -errno; break; }
+            if (!n) break;
+            at += (unsigned)n;
+        }
+        *bytes = at;
+    }
+    if (close(fd) && !e) e = -errno;
+    return e;
+}
 static int close_request(struct du_window *w, void *user)
 { (void)w; struct cp_main *m = user;
   if (settings_busy(m)) {
@@ -2011,6 +2063,8 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->settings_begin=settings_begin; h->settings_end=settings_end;
     h->print_text = panel_print_text;
     h->font_catalog=font_catalog;h->font_install=font_install;h->font_remove=font_remove;
+    h->voodoo_board=voodoo_board; h->voodoo_registry=desk_w32_exchange;   /* fx-voodoo12 round 3 */
+    h->voodoo_glideenv=voodoo_glideenv;   /* fx-voodoo12 round 5 */
     h->user_begin=user_begin; h->user_poll=user_poll;
     if (profile_root_path() && accounts_sys) accounts_attach(h); /* sec-user-04 */
 #ifdef __i386__

@@ -12,6 +12,18 @@
 #include <string.h>
 #include <time.h>
 #include "../../../win32/ddraw/scene.h"
+/* Raw COM ABI, intentionally independent of com.c's private factory type. */
+extern DDRESULT API DllGetClassObject(const DDGUID *, const DDGUID *, void **);
+extern DDRESULT API DllCanUnloadNow(void);
+static const DDGUID com_factory = {1,0,0,{0xc0,0,0,0,0,0,0,0x46}};
+static const DDGUID com_classes[] = {
+  {0xd7b70ee0,0x4340,0x11cf,{0xb0,0x63,0,0x20,0xaf,0xc2,0xcd,0x35}},
+  {0x3c305196,0x50db,0x11d3,{0x9c,0xfe,0,0xc0,0x4f,0xd9,0x30,0xc5}},
+  {0x593817a0,0x7db3,0x11cf,{0xa2,0xde,0,0xaa,0,0xb9,0x33,0x56}}};
+#define COM_SLOT(p,n) ((*(void *const *const *)(p))[n])
+#define COM_RELEASE(p) ((DWORD(API *)(void *))COM_SLOT(p,2))(p)
+#define COM_CREATE(f,o,id,out) ((DDRESULT(API *)(void *,void *,const DDGUID *,void **))COM_SLOT(f,3))(f,o,id,(void **)(out))
+#define COM_INIT(d,g) METHOD(d,18,DDRESULT(API *)(DD *,const DDGUID *))(d,g)
 extern long host_allocations, host_bytes, host_fail_after;
 extern unsigned host_play_frames;
 void host_canaries(void);
@@ -1149,13 +1161,13 @@ struct fake_iface {
 };
 struct fake_wine {
   struct fake_iface dd[4], d3d[4];
-  int refs, ex, destroyed, old_mode, d3dversion;
+  int refs, ex, destroyed, old_mode, d3dversion, pending;
   uintptr_t driver, hwnd;
   DWORD coop, width, height, bpp, surfaces, clippers;
 };
 static struct fake_wine fakes[8];
 static unsigned fake_count, fake_lookups, fake_clippers;
-static BOOL fake_refused, fake_fail_coop, fake_fail_mode, fake_fail_d3d;
+static BOOL fake_refused, fake_fail_coop, fake_fail_mode, fake_fail_d3d, fake_fail_dd;
 static DD fake_surface_marker, fake_clipper_marker;
 /* The last Direct3D method of Wine's that a forwarder reached: 1
  * EnumDevices, 2 CreateDevice, 3 EvictManagedTextures. */
@@ -1167,6 +1179,7 @@ static struct fake_wine *fake_of(void *i) { return ((struct fake_iface *)i)->own
 static DDRESULT API fw_query(void *i, const DDGUID *id, void **out) {
   struct fake_wine *w = fake_of(i);
   *out = 0;
+  if (fake_fail_dd && dd_equal(id, &dd_iids[1])) return (DDRESULT)0x80004002u;
   for (unsigned k = 0; k < 4; k++) {
     if (dd_equal(id, &dd_iids[k]))
       *out = &w->dd[k];
@@ -1188,7 +1201,13 @@ static DWORD API fw_release(void *i) {
     w->destroyed = 1;
   return (DWORD)w->refs;
 }
+static DDRESULT API fw_initialize(void *i, const DDGUID *guid) {
+  struct fake_wine *w = fake_of(i);
+  if (!w->pending) return DDERR(5);
+  w->pending = 0; w->driver = (uintptr_t)guid; return 0;
+}
 static DDRESULT API fw_coop(void *i, uintptr_t hwnd, DWORD flags) {
+  if (fake_of(i)->pending) return DDERR(228);
   if (fake_fail_coop)
     return DDERR_INVALIDPARAMS;
   fake_of(i)->hwnd = hwnd;
@@ -1224,7 +1243,7 @@ static DDRESULT API fw_create_clipper(void *i, DWORD flags, DD **out, void *oute
 #define FW_COMMON                                                              \
   [0] = (const void *)fw_query, [1] = (const void *)fw_add,                    \
   [2] = (const void *)fw_release, [4] = (const void *)fw_create_clipper,       \
-  [6] = (const void *)fw_create_surface, [20] = (const void *)fw_coop
+  [6] = (const void *)fw_create_surface, [18] = (const void *)fw_initialize, [20] = (const void *)fw_coop
 static const void *const fw_dd_vt[4][30] = {{FW_COMMON, [21] = (const void *)fw_mode_old},
                                             {FW_COMMON, [21] = (const void *)fw_mode},
                                             {FW_COMMON, [21] = (const void *)fw_mode},
@@ -1301,8 +1320,32 @@ static DDRESULT API fake_create_clipper(DWORD flags, DD **out, void *outer) {
   *out = &fake_clipper_marker;
   return 0;
 }
+static unsigned fake_factory_refs;
+static const void *const fake_factory_vt[];
+static const void *const *fake_factory_object = fake_factory_vt;
+static DWORD API fake_factory_release(void *f) {
+  assert(f == &fake_factory_object && fake_factory_refs);
+  return --fake_factory_refs;
+}
+static DDRESULT API fake_factory_create(void *f, void *outer, const DDGUID *id, void **out) {
+  assert(f == &fake_factory_object && !outer && dd_equal(id, &dd_iids[3]));
+  struct fake_wine *w = fake_new(0,2);
+  w->pending = 1;
+  *out = &w->dd[3];
+  return 0;
+}
+static const void *const fake_factory_vt[] = {
+  0, 0, (const void *)fake_factory_release, (const void *)fake_factory_create, 0};
+static DDRESULT API fake_get_class(const DDGUID *clsid, const DDGUID *iid, void **out) {
+  assert(dd_equal(clsid, &com_classes[1]) && dd_equal(iid, &com_factory));
+  fake_factory_refs++;
+  *out = &fake_factory_object;
+  return 0;
+}
 static void *fake_proc(const char *name) {
   fake_lookups++;
+  if (!strcmp(name, "DllGetClassObject"))
+    return (void *)fake_get_class;
   if (!strcmp(name, "DirectDrawCreate"))
     return (void *)fake_create;
   if (!strcmp(name, "DirectDrawCreateEx"))
@@ -1319,7 +1362,7 @@ static void *absent_proc(const char *name) {
 static void fake_reset(void) {
   memset(fakes, 0, sizeof(fakes));
   fake_count = fake_lookups = fake_clippers = 0;
-  fake_refused = fake_fail_coop = fake_fail_mode = fake_fail_d3d = 0;
+  fake_refused = fake_fail_coop = fake_fail_mode = fake_fail_d3d = fake_fail_dd = 0;
   fake_last_this = 0;
   fake_last_arg = 0;
   fake_last_method = 0;
@@ -3114,6 +3157,138 @@ static void wormsflick(void) {
        "follows them (also the last change before a present), one frame per slot when the kernel holds "
        "frames for the retrace; lease-sync record");
 }
+static BOOL API com_board_query(DWORD *info) {
+  info[0] = 1; info[1] = 4; info[2] = 2; info[3] = 0; return 1;
+}
+static void *com_board_proc(const char *module, const char *name) {
+  assert(!strcmp(module,"opengl32.dll") && !strcmp(name,"gl_board_query"));
+  return (void *)com_board_query;
+}
+static void *com_board_load(const char *name, BOOL *loaded) {
+  assert(!strcmp(name,"opengl32.dll")); *loaded = 0; return (void *)1;
+}
+static void com_activation(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  fake_reset();
+  assert(DllCanUnloadNow() == 1);
+  void *f = (void *)1;
+  assert(DllGetClassObject(&com_classes[0], &com_factory, 0) == (DDRESULT)0x80004003u);
+  assert(DllGetClassObject(0, &com_factory, &f) == (DDRESULT)0x80004003u && !f);
+  assert(DllGetClassObject(&dd_unknown_iid, &com_factory, &f) == (DDRESULT)0x80040111u && !f);
+  assert(DllGetClassObject(&com_classes[0], &dd_iids[0], &f) == D3D_REFUSED && !f);
+  host_fail_after = 0;
+  assert(DllGetClassObject(&com_classes[0], &com_factory, &f) == DDERR_OUTOFMEMORY && !f);
+  host_fail_after = -1;
+  for (unsigned cls = 0; cls < 3; cls++) {
+    assert(DllGetClassObject(&com_classes[cls], &dd_unknown_iid, &f) == 0 && f);
+    void *same = 0;
+    assert(((DDRESULT(API *)(void *,const DDGUID *,void **))COM_SLOT(f,0))(f,&com_factory,&same) == 0 && same == f);
+    assert(COM_RELEASE(same) == 1);
+    assert(((DDRESULT(API *)(void *,BOOL))COM_SLOT(f,4))(f,1) == 0);
+    assert(((DDRESULT(API *)(void *,BOOL))COM_SLOT(f,4))(f,0) == 0);
+    DD *o = (DD *)1;
+    assert(COM_CREATE(f,(void *)1,&dd_unknown_iid,&o) == (DDRESULT)0x80040110u && !o);
+    assert(COM_CREATE(f,0,&dd_unknown_iid,0) == (DDRESULT)0x80004003u);
+    host_fail_after = 0;
+    assert(COM_CREATE(f,0,cls == 2 ? &dd_clipper_iid : &dd_iids[0],&o) == DDERR_OUTOFMEMORY && !o);
+    host_fail_after = -1;
+    assert(COM_CREATE(f,0,&com_factory,&o) == D3D_REFUSED && !o);
+    if (cls == 2) {
+      assert(COM_CREATE(f,0,&dd_clipper_iid,&o) == 0);
+      DD *identity = 0;
+      assert(Q(o,&dd_unknown_iid,&identity) == 0 && identity == o);
+      RELEASE(identity);
+      assert(METHOD(o,5,DDRESULT(API *)(DD *,DD *,DWORD))(o,0,0) == DDERR(5));
+      assert(RELEASE(o) == 0);
+    } else for (unsigned gen = 0; gen < 4; gen++) {
+      DWORD saved_budget = budget;
+      budget = 0;
+      assert(COM_CREATE(f,0,&dd_iids[gen],&o) == 0);
+      assert(COM_INIT(o,0) == DDERR(563)); /* initialization can be retried */
+      budget = saved_budget;
+      assert(COOP(o,1,DDSCL_NORMAL) == DDERR(228));
+      DDDESC2 mode = {.old.size = gen >= 2 ? sizeof(mode) : sizeof(mode.old)};
+      assert(METHOD(o,12,DDRESULT(API *)(DD *,DDDESC *))(o,&mode.old) == DDERR(228));
+      DD *identity = 0, *again = 0;
+      assert(Q(o,&dd_unknown_iid,&identity) == 0);
+      assert(Q(identity,&dd_iids[gen],&again) == 0 && again == o);
+      RELEASE(again); RELEASE(identity);
+      DDGUID invalid = {0xdeadbeef,0,0,{0}};
+      assert(COM_INIT(o,&invalid) == DDERR(561));
+      assert(COM_INIT(o,(const DDGUID *)2) == 0);
+      assert(COM_INIT(o,0) == DDERR(5));
+      assert(COOP(o,1,DDSCL_NORMAL) == 0);
+      assert(METHOD(o,12,DDRESULT(API *)(DD *,DDDESC *))(o,&mode.old) == 0 && mode.old.width == 800);
+      DD *d7 = 0;
+      assert(Q(o,&dd_iids[3],&d7) == 0);
+      DD *s = surface(d7,8,8,32,DDSCAPS_OFFSCREENPLAIN|DDSCAPS_SYSTEMMEMORY);
+      RELEASE(s); RELEASE(d7);
+      assert(RELEASE(o) == 0);
+    }
+    assert(COM_RELEASE(f) == 0);
+    exit_clean();
+  }
+  /* Both pre-Initialize and post-Initialize Direct3D handovers use the
+   * COM creator; QI must not silently initialize the Wine object. */
+  for (unsigned initialized = 0; initialized < 2; initialized++) {
+    fake_reset();
+    DD *d = 0, *d3d = 0;
+    assert(DllGetClassObject(&com_classes[1],&com_factory,&f) == 0);
+    assert(COM_CREATE(f,0,&dd_iids[3],&d) == 0);
+    COM_RELEASE(f);
+    if (initialized) {
+      assert(COM_INIT(d,(const DDGUID *)2) == 0);
+      host_shim_mask(W32_SHIM_BIT(W32_SH_DDRAW_WINED3D));
+    }
+    assert(Q(d,&dd_direct3d_iids[3],&d3d) == 0);
+    host_shim_mask(0);
+    assert(fake_count == 1 && fakes[0].ex == 2 && fakes[0].pending == !initialized);
+    assert(!fake_factory_refs);
+    if (!initialized) {
+      assert(COOP(d,1,DDSCL_NORMAL) == DDERR(228));
+      assert(COM_INIT(d,(const DDGUID *)2) == 0);
+    }
+    assert(fakes[0].driver == 2 && COOP(d,1,DDSCL_NORMAL) == 0);
+    RELEASE(d3d); RELEASE(d);
+    assert(fakes[0].destroyed);
+    /* Proven processes get Wine's factory directly. */
+    assert(DllGetClassObject(&com_classes[1],&com_factory,&f) == 0 && f == &fake_factory_object);
+    assert(COM_RELEASE(f) == 0);
+    exit_clean();
+  }
+  /* Selecting a non-display board via COM keeps this IUnknown and must
+   * unwind all Wine references on a partial interface acquisition failure. */
+  void *(*saved_gl_proc)(const char *,const char *) = dd_gl_proc;
+  void *(*saved_gl_load)(const char *,BOOL *) = dd_gl_load;
+  dd_gl_proc = com_board_proc; dd_gl_load = com_board_load;
+  for (unsigned fail = 0; fail < 2; fail++) {
+    fake_reset();
+    DD *d = 0, *identity = 0, *primary = device();
+    assert(DllGetClassObject(&com_classes[1],&com_factory,&f) == 0);
+    assert(COM_CREATE(f,0,&dd_iids[3],&d) == 0); COM_RELEASE(f);
+    fake_fail_dd = fail;
+    DDRESULT r = COM_INIT(d,&dd_voodoo_guids[0]);
+    if (fail) {
+      assert(r == D3D_REFUSED && fakes[0].destroyed && fakes[0].refs == 0);
+      assert(COOP(d,1,DDSCL_NORMAL) == DDERR(228));
+      assert(COM_INIT(d,0) == 0); /* failed bind leaves it retryable */
+    } else {
+      assert(r == 0 && fakes[0].driver == (uintptr_t)&dd_voodoo_guids[0]);
+      assert(Q(d,&dd_unknown_iid,&identity) == 0 && identity->owner == d->owner);
+      RELEASE(identity);
+      assert(COOP(d,1,DDSCL_NORMAL) == 0);
+      assert(COM_INIT(d,0) == DDERR(5));
+    }
+    RELEASE(d);
+    assert(fakes[0].destroyed);
+    RELEASE(primary);
+    exit_clean();
+  }
+  dd_gl_proc = saved_gl_proc; dd_gl_load = saved_gl_load;
+  dd_wine_proc = saved;
+  puts("PASS DirectDraw COM: all classes, generations, initialization, errors, lifetime and Direct3D handover");
+}
+
 int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1], "damage")) {
@@ -3137,7 +3312,8 @@ int main(int argc, char **argv) {
     return 0;
   }
   w32_ddraw_set_backend(&backend);
-  if (!strcmp(argv[1], "convert555")) convert555_exhaustive();
+  if (!strcmp(argv[1], "com")) com_activation();
+  else if (!strcmp(argv[1], "convert555")) convert555_exhaustive();
   else if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
   else if (!strcmp(argv[1],"edid")) edid_modes();
   else if (!strcmp(argv[1],"failed-mode")) failed_mode();

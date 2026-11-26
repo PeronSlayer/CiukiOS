@@ -1,0 +1,64 @@
+# CiukiOS compilation views
+
+No upstream file is modified. `upstream/` is the complete pristine release;
+the exact archive is retained beside it. `UPSTREAM.json` and `SHA256SUMS`
+record every imported file. Platform changes and generated compilation
+views are listed here as they are implemented. There is no upstream
+register-programming replacement or GTT publication workaround.
+
+| Item | Adaptation and reason |
+| --- | --- |
+| 1 | `ciuki/config.h`: X server 1.7.7 native profile, XAA and DGA, package 2.21.15; all C allocations use the shared X heap and GetTimeInMillis uses its platform clock. HAVE_DRI1/INTEL_XVMC/ARGB_CURSOR are not enabled: no X DRI/XvMC/ARGB client interface is supplied. UXA/SNA are not represented as built or operational. |
+| 2 | `ciuki/generate.py` copies legacy C/header compilation views together so quoted includes cannot bypass the generated headers. In `i810_common.h`, INREG8/16/32 and OUTREG8/16/32 call the shared MMIO transport with the same width/order. Ring and cursor memory remain direct accesses to the platform's real aperture mapping. No GTT publication changes. |
+| 3 | `i810.h`: the I810PatternROP declaration gains extern; the definition remains in i810_accel.c. The original tentative definition would otherwise appear in every object with modern -fno-common. nm and an actual six-port link check external duplicates. |
+| 4 | `i810_driver.c`: intel_host_bridge's fixed 0:0:0 slot lookup uses the shared read-only host-bridge capability. Failed bridge discovery or SMRAM_MISCC reads fail PreInit; they cannot silently select a guessed aperture. The relative legacy.h include is adjusted for the view directory. |
+| 5 | `gen/intel_chipset.c`: the original intel_module.c notice and the exact block from `intel_generic_info` through `intel_detect_chipset` (ending before intel_identify). This retains all original tables/detection, while process module loading stays outside a kernel port. The port's Probe supplies the four original legacy IDs and the upstream tagged driverPrivate initialization before lg_i810_init. All eight C sources of the non-X-DRI i386/XAA/DGA legacy build are compiled. |
+| 6 | The private port descriptor lists LP_RING/RING_HEAD for shared wait supervision. On the existing 500 ms engine budget, the fault is latched and the synthetic read equals the driver's tail so its own wait loop terminates. This is failure containment, never a claim that hardware drained; the caller must quarantine on failure. No panic path is introduced. |
+| 7 | Generation cleanup follows I810CloseScreen for heap records left by a failed ScreenInit, and drops the cursor pointer already freed by a successful CloseScreen. The shared AGP ledger also owns keys upstream forgets after an optional bind failure. Checked destruction retains failed cleanup allocations and the instance for retry. |
+| 8 | The clock algorithm is unchanged. On the freestanding target, its existing log call resolves to the original newlib fdlibm e_log.c using the shared soft-float arithmetic; `third_party/newlib-xddx-math/PATCHES.md` documents the one shared newlib import (since fx-xddxinteg). |
+| 9 | Intel copy requests use shared xddx_copy_area (X server xaaCpyArea.c single-box dispatch with independent x/y directions), rather than its DGA BlitRect helper. This preserves the driver's narrow-blit workaround while matching XAA overlap dispatch. Shared scanline expansion rereads buffer[0] after each callback, as xaaBitmap.c does; i810 rotates that pointer. Other ports' DGA sequences remain unchanged. |
+
+The shared native server now supplies opt-in VBE DDC over the firmware
+broker, using the original pinned X server probe/read/parser routines. Intel
+opts in; all broker callbacks must be supplied. It does not offer firmware
+modesetting to native ports. XVideo functions are compiled, but no CiukiOS
+window/overlay client is dispatched; the shared drawable colorkey helper has
+the same undispatched status as the pre-existing screen colorkey helper.
+No X DRI function is claimed as a substitute for the kernel's Mesa owner.
+
+This is a host-tested **legacy port candidate**, not completion/admission of
+the fx-ddxintel lane: the kernel typed AGP provider, production firmware-broker wiring, UXA
+libdrm-intel/GEM/KMS/pixmap services and production owner/3D handback remain.
+The canonical build/registry and native i810/intel2d owners are unchanged.
+
+Native cursor policy follows `I810UseHWCursor`: if optional type-2 cursor
+allocation or binding failed, the port removes the registered cursor record
+before returning from enter. Native image requests then return
+EOPNOTSUPP, rather than uploading at CursorStart zero over the visible frame.
+
+## Continuation compilation-view changes
+
+| Item | Adaptation and reason |
+| --- | --- |
+| 10 | `i810_driver.c` I810GetRec returns FALSE if its xnfcalloc returned NULL; the ClockRange allocation is checked before dereference. X normally terminates its process on xnf failure; this profile returns an initialization error. |
+| 11 | `i810_xaa.c` checks both scanline pointer-array allocations before writing them; I810AccelInit returns FALSE on failure. Upstream's optional-acceleration policy is retained, and the shared ledger frees partial records. All 319 allocation ordinals across seven layouts (including cache eviction), cursor upload, VT cycles and server generations are swept, with a fresh lifecycle after each failure. The DDC path has an additional 26-ordinal initial sweep. |
+| 12 | `ciuki/intel_port.c` opts into the shared native DDC service and supplies `xddx_release_ready`. After an engine timeout, the kernel owner's gpu_quiesce must prove all access stopped before VT restore/unbind/free. Absent/failed proof retains all objects for checked retry. This adds no register/reset sequence. |
+
+All upstream inventory bytes remain pristine. DDC transport, EDID validation,
+monitor catalogue policy and native VGA OOM adaptation live once in shared
+xddx / xorg-server-headers; their exact source changes are recorded there.
+
+
+## Round 3 native catalogue and handback
+
+The port's read-only mode precheck now checks geometry/layout only; actual
+clock/CRTC/monitor admission is the original PreInit/ValidMode sequence,
+allowing the shared server's actual EDID modelines beyond its default table.
+The port supplies the shared optional xddx_3d_supported/xddx_resume_2d weak hooks: original
+I810RefreshRing (the I810DRISwapContext DRI_3D_SYNC action), I810SelectBuffer
+for the front buffer and I810Sync. The shared owner suspends DDX hardware
+entry points between handoff/handback and requires gpu_quiesce proof before
+refresh or close. This is host glue for a serialized native Mesa peer, not
+an implementation of the upstream DRI1 DMA/SAREA/IRQ/pageflip service or a
+claim that a second resource owner may be created. Pristine sources and
+all prior legacy register/PLL/VT/2D sequences remain unchanged.

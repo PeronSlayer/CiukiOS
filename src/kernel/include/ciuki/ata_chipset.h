@@ -4,6 +4,14 @@
 #include <ciuki/registry.h>
 #define ATA_CHIPSET_ABI 1u
 #define ATA_TIMING_WRITES 12u
+/* Linux v6.12 include/linux/ata.h ata_id_is_sata, including its signed
+ * ATA-5-or-later check. Word 76 is not this donor's bridge predicate. */
+static inline bool ata_identify_is_sata(const uint8_t id[512])
+{
+    unsigned hardware=id[186]|(unsigned)id[187]<<8;
+    int16_t major=(int16_t)(id[160]|(unsigned)id[161]<<8);
+    return hardware==0 && major>=0x20;
+}
 enum ata_family { ATA_CHIP_NONE, ATA_CHIP_PIIX, ATA_CHIP_VIA, ATA_CHIP_SIS, ATA_CHIP_ALI, ATA_CHIP_NV, ATA_CHIP_AMD,
     ATA_CHIP_PDC_OLD, ATA_CHIP_PDC_NEW, ATA_CHIP_HPT36, ATA_CHIP_HPT37, ATA_CHIP_HPTN };
 struct ata_config_ops {

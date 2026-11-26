@@ -30,7 +30,7 @@ int main(void)
     struct xddx_mode m;
     chip_init(&chip, 0x4c4d, true, 16);
     services = chip_services_template; services.ctx = &chip;
-    struct xddx_pci pci = {0x1002, 0x4c4d, 0x64, CHIP_BAR0, true, {0}, {0}};
+    struct xddx_pci pci = {.vendor=0x1002, .device=0x4c4d, .revision=0x64, .bar0=CHIP_BAR0, .primary=true};
     pci.bar[0] = CHIP_BAR0; pci.bar_bytes[0] = 0x1000000;
     pci.bar[1] = CHIP_BAR1; pci.bar_bytes[1] = 256;
     pci.bar[2] = CHIP_BAR2; pci.bar_bytes[2] = 4096;

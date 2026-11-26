@@ -231,6 +231,31 @@ HGLRC W32API w32_gl_caps_context(HDC dc) {
   if(c) c->capability=1;
   return handle;
 }
+/* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D: the
+ * board as a secondary adapter"): WineD3D's second adapter, the 3D add-in
+ * board, as Windows 9x enumerates a Voodoo Graphics/Voodoo2 board beside
+ * the primary display (DirectDrawEnumerate: "the primary DirectDraw display
+ * device and a non-display device (such as a 3-D accelerator that has no
+ * 2-D capabilities)"). Its capability context (gl_caps_context_board) and
+ * its device contexts (gl_board_context) are served only by the board's
+ * module (mesa.c voodoo_bind); without a board they fail at
+ * wglMakeCurrent. The capability context opens a windowed board session
+ * (no pass-through relay) for the probe's duration: fxMesa answers
+ * glGetString only from an open Glide session. */
+HGLRC W32API w32_gl_caps_context_board(HDC dc) {
+  GL_GUARD;
+  HGLRC handle=wglCreateContext(dc);
+  struct gl_context *c=find(handle);
+  if(c) { c->capability=1; c->board_adapter=1; }
+  return handle;
+}
+HGLRC W32API w32_gl_board_context(HDC dc) {
+  GL_GUARD;
+  HGLRC handle=wglCreateContext(dc);
+  struct gl_context *c=find(handle);
+  if(c) c->board_adapter=1;
+  return handle;
+}
 static void release_share(struct gl_share *s) {
   if (--s->refs)
     return;
@@ -300,7 +325,9 @@ BOOL W32API wglMakeCurrent(HDC dc, HGLRC h) {
 }
 void *gl_mesa_share_peer(struct gl_context *c) {
   for(unsigned i=0;i<16;i++) if(contexts[i] && contexts[i]!=c && contexts[i]->share==c->share) {
-    void *p=gl_mesa_context(contexts[i]); if(p) return p;
+    /* fx-voodoo12 round 3: a board context belongs to another module (one
+     * module per adapter) and is never a peer of the primary adapter's. */
+    void *p=gl_mesa_context(contexts[i]); if(p && !gl_mesa_board(contexts[i])) return p;
   }
   return 0;
 }

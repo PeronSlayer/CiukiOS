@@ -119,3 +119,18 @@ out:
     dd_gl_free(opengl);
   return answer;
 }
+/* fx-voodoo12 round 3: the board's presence for DirectDraw's enumeration,
+ * opengl32's own answer (gl_board_query: a QUERY of the kernel owner, no
+ * session; FALSE without a board or with the 3dfx setting "disable"). */
+BOOL dd_gl_board(DWORD info[4]) {
+  BOOL loaded = 0, answer = 0;
+  void *opengl = dd_gl_load("opengl32.dll", &loaded);
+  if (!opengl)
+    return 0;
+  BOOL(API *query)(DWORD *) = dd_gl_proc("opengl32.dll", "gl_board_query");
+  if (query)
+    answer = query(info) ? 1 : 0;
+  if (loaded)
+    dd_gl_free(opengl);
+  return answer;
+}

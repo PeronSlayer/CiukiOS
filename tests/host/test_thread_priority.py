@@ -65,7 +65,7 @@ class ThreadPriorityTests(unittest.TestCase):
 
     def test_public_abi(self):
         abi = (ROOT / 'src/kernel/include/ciuki/abi.h').read_text()
-        self.assertRegex(abi, r'CIUKI_SYS_SURFACE_REOPEN = 103,\n    /\* [^\n]*\*/\n    CIUKI_SYS_PRIORITY = 104,\n    /\* [^\n]*\n     \* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_MAILSLOT = 105,\n};')
+        self.assertRegex(abi, r'CIUKI_SYS_SURFACE_REOPEN = 103,\n    /\* [^\n]*\*/\n    CIUKI_SYS_PRIORITY = 104,\n    /\* [^\n]*\n     \* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_MAILSLOT = 105,\n    /\* [^}]*\*/\n    CIUKI_SYS_DRIVER_CONTROL = 106,\n};')  # fx-kmod K1 adds 106
         steps = dict(re.findall(r'#define CIUKI_THREAD_PRIORITY_(\w+) \(?(-?\d+)\)?', abi))
         # Microsoft THREAD_PRIORITY_* values (processthreadsapi.h / winbase.h).
         self.assertEqual(steps, {'IDLE': '-15', 'LOWEST': '-2', 'BELOW_NORMAL': '-1', 'NORMAL': '0',

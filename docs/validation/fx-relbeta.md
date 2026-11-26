@@ -19,7 +19,7 @@ The earlier packaging record of this directive name (Games edition builder,
 | GNU GPL version 3, section 6 (<https://www.gnu.org/licenses/gpl-3.0.txt>) | object code is conveyed together with the machine-readable Corresponding Source | GNU parted 3.6's FAT resizer (GPL-3.0-or-later, in `VMM.ELF`) is carried in `CIUKIOS.ZIP` and its NOTICE and GPL-3 text are installed. Compatibility with GPL-2.0-only code stays the owner's recorded decision ([video-driver-families.md](../design/video-driver-families.md), "integra tutte le licenze"); the dry run reports the row, it does not decide it. |
 | MIT/X11 terms as vendored (for example `third_party/xorg-server-headers/COPYING`, `third_party/libdrm-nouveau/NOTICE.txt`) | "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software" | Every shipped MIT import has its notice installed byte for byte; missing ones (libdrm-nouveau, libtxc_dxtn, exfatprogs, parted-fatresize, vsbhda) are added to the image builder. |
 | Windows 98 Resource Kit, chapter 2 "Preparing to Run Setup", Table 2.3 "Hardware requirements" (local read-only `build/rskt/wrkc02_3.htm`) | Setup documentation states a minimum and a recommended value per component (disk, processor, memory, monitor, drive) and the optional hardware separately (Table 2.4) | The tester guide's "Minimum hardware" table follows that form with the CiukiOS baseline of [hardware-baseline.md](../design/hardware-baseline.md) and Setup's 128 MB memory gate (`SETUP_MIN_USABLE_KIB`, `setup_mode.h`). The copyrighted text is not redistributed. |
-| Windows 98 Resource Kit, chapter 27 "Troubleshooting Tools" (`build/rskt/wrkc27_2.htm`, as cited by [fx-testerlogs](fx-testerlogs.md) on its branch) | Windows Report Tool gathers system information for a support provider | The tester guide's send step uses the fx-testerlogs collector and its `CIUKILOG.ZIP`; nothing is uploaded and the destination stays `[REPORT-DESTINATION: the CiukiOS team fills this in]`. |
+| Windows 98 Resource Kit, chapter 27 "Troubleshooting Tools" (`build/rskt/wrkc27_2.htm`, as cited by [fx-testerlogs](fx-testerlogs.md) on its branch) | Windows Report Tool gathers system information for a support provider | The tester guide's send step uses the fx-testerlogs collector and its `CIUKILOG.ZIP`; nothing is uploaded automatically. The manual form destination is specified by [fx-reportdest](fx-reportdest.md). |
 | [cd-setup-plan.md](../design/cd-setup-plan.md) sections 8 and 12 (f9-06 list) | Setup is interactive unless an answer file is present; an answer file cannot carry the passwords yet (`SETUPINF.TXT` sample: Setup stops with `missing_answer key=UserPassword`); acceptance 1–3 are a CD boot with a blank disk 0, installation, cold boot of the destination and First boot on the desktop profiles | The lead's checklist below drives Setup interactively on the four profiles and records the existing serial markers. |
 | [release-process.md](../release-process.md) research (QEMU `qemu-img`, DMTF OVF, GitHub CLI) | VM conversions, launchers and OVA rules | Unchanged; the candidate dry run reuses them and can run the conversions (`--with-conversions`). |
 
@@ -89,7 +89,7 @@ a Games VM package is not produced (decision item below).
   `TESTERS.md` in each group): sections for minimum hardware, Setup CD, raw
   disk, virtual machines, Games edition, Collect logs and sending; every
   installable artifact suffix; the baseline terms; `CIUKILOG.ZIP` and "Collect
-  logs for CiukiOS"; the `[REPORT-DESTINATION]` placeholder present and no
+  logs for CiukiOS"; the manual form destination and no unresolved placeholder or
   e-mail address; no specific PC model name.
 - Findings are listed together after the manifest is printed and refuse the run.
 
@@ -248,9 +248,9 @@ outcome per profile in the release record.
 3. GPL-3.0-or-later parted code in the GPL-2.0-only kernel: already the owner's
    recorded choice; confirm it applies to public beta distribution.
 4. Games edition VM package: not produced (VM groups are Base only); confirm.
-5. `[REPORT-DESTINATION]`: owner fills it in before publication; the dry run
-   refuses an e-mail address in the tester guide until then, so the decision
-   should also say whether the final destination is an address or a form.
+5. Report destination: resolved by [fx-reportdest](fx-reportdest.md). Testers
+   upload the ZIP and problem description manually through the website form;
+   its page is linked from the home page until the final URL is supplied.
 
 ## Remaining gaps
 

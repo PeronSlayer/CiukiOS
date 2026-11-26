@@ -130,7 +130,7 @@ static uint32_t pte(void *ctx, unsigned i)
 { struct fake *m=ctx; CHECK(i<ENTRIES); return m->ptes[i]; }
 static void set_pte(void *ctx, unsigned i, uint32_t p)
 {
-    struct fake *m=ctx; CHECK(i>=m->engine.first-m->engine.heap_pages && i<ENTRIES);
+    struct fake *m=ctx; CHECK(i>=m->engine.first && i<ENTRIES);   /* only the owner's own entries */
     if (!(p&1u)) CHECK(!(m->regs[0x203c/4]&1u) && (gen2() ?
         (m->regs[0x2090/4]&0x01ffffc0u)==0x01ffffc0u : (m->regs[0x209c/4]&(1u<<9))!=0));
     m->pte_writes++; if (!m->bad_gtt) m->ptes[i]=p;
@@ -432,8 +432,11 @@ static void gen2_protocol(void)
 static void gate_table(void)
 {
     static const struct { uint16_t id; bool enabled; uint16_t bridge; } gates[]={
-        {0x3577,false,0x3575},{0x2562,true,0x2560},{0x3582,true,0x3580},
-        {0x2572,false,0x2570},{0x2582,true,0x2580}
+        /* fx-i915 round 3, lead decision 7: 830M and 865G admitted. */
+        {0x3577,true,0x3575},{0x2562,true,0x2560},{0x3582,true,0x3580},
+        {0x2572,true,0x2570},{0x2582,true,0x2580},
+        /* fx-i915 round 5: every gen3 chip of the upstream table. */
+        {0x258a,true,0x2588},{0x2592,true,0x2590},{0x2772,true,0x2770},{0x27a2,true,0x27a0},{0x27ae,true,0x27ac}
     };
     setup(32); restored();
     struct fb_device d=f.engine.fb;
@@ -447,27 +450,8 @@ static void gate_table(void)
             (gates[i].enabled ? 0 : -ENODEV));
         CHECK(f.writes==writes && f.pte_writes==ptes);
     }
-    CHECK(!intel_chip_lookup(0x2782) && !intel_chip_lookup(0x2592));
+    CHECK(!intel_chip_lookup(0x2782) && !intel_chip_lookup(0x29c2));   /* G33 (2007) stays outside */
     checks+=5;
-}
-static void unqualified_chips(void)
-{
-    const uint16_t ids[]={0x3577,0x2572};
-    setup(32); restored();
-    struct fb_device d=f.engine.fb;
-    struct intel_io io=f.engine.io;
-    memset(&f.engine,0,sizeof(f.engine));
-    /* A ready, disabled engine must not turn shared Gen2 completion evidence
-     * into permission to publish through an unproved chipset interface. */
-    static struct fake before;
-    memcpy(&before,&f,sizeof(f));
-    for (unsigned i=0;i<ARRAY_SIZE(ids);i++) {
-        CHECK(intel_reserve(&f.engine,&d,&io,f.memory,0x01000000,ENTRIES,ids[i])==-ENODEV);
-        CHECK(!memcmp(&before,&f,sizeof(f))); /* callbacks, GTT, HWS, ring, pixels */
-        /* Refusal must also precede argument inspection and any callbacks. */
-        CHECK(intel_reserve(0,0,0,0,0,0,ids[i])==-ENODEV);
-        checks++;
-    }
 }
 static void selfcheck_cases(void)
 {
@@ -493,47 +477,73 @@ static void selfcheck_cases(void)
     f.fail_publish=0; restored();
     checks++;
 }
-static void heap_cases(void)
+/* fx-i915 round 3, lead decision 2: the window of the i915 port is the
+ * longest run of invalid entries below the owner's own, found at hand-over
+ * (no boot-time heap); the owner never writes it. Round 5: gen3 too, with
+ * its 32-bit HWSTAM. */
+static void window_cases(void)
 {
-    if (!gen2()) return;
+    uint32_t stam=gen2() ? 0xfffeu : 0xfffffffeu, other=gen2() ? 0xfffcu : 0x7ffffffeu;
     setup(32); restored();
     struct fb_device d=f.engine.fb; struct intel_io io=f.engine.io;
     CHECK(!intel_reserve(&f.engine,&d,&io,f.memory,0x01000000,ENTRIES,fixture_device));
-    uint32_t saved[4]; unsigned first=f.engine.first-4;
-    for (unsigned i=0;i<4;i++) f.ptes[first+i]=0xdead0000u;
-    unsigned writes=f.writes,ptes=f.pte_writes;
-    f.ptes[0]=0x00ffc001u;
-    CHECK(intel_engine_heap(&f.engine,0x00ffc000,4,saved)==-EBUSY);
-    CHECK(f.writes==writes && f.pte_writes==ptes && !f.engine.heap_pages);
-    f.ptes[0]=0x08000001;
-    f.ptes[first]=0x07000001;
-    CHECK(intel_engine_heap(&f.engine,0x00ffc000,4,saved)==-ENOSPC);
-    f.ptes[first]=0xdead0000;
-    CHECK(!intel_engine_heap(&f.engine,0x00ffc000,4,saved));
-    CHECK(f.engine.heap_gpu==first*4096 && f.writes==writes && f.pte_writes==ptes);
+    unsigned first=f.engine.first-64;
+    for (unsigned i=0;i<64;i++) f.ptes[first+i]=0xdead0000u;  /* invalid, odd saved bits */
+    for (unsigned i=0;i<10;i++) f.ptes[100+i]=0;               /* a shorter free run */
     f.consumed=0;
     CHECK(!intel_engine_start(&f.engine));
-    for (unsigned i=0;i<4;i++) CHECK(f.ptes[first+i]==0x00ffc001u+i*4096u);
-    uint32_t words[129]={0}; unsigned tails=f.tails;
-    CHECK(!intel_engine_submit3d(&f.engine,words,1,f.now+INTEL_WAIT_US));
-    CHECK(!intel_engine_submit3d(&f.engine,words,128,f.now+INTEL_WAIT_US));
-    CHECK(f.tails==tails+2 && f.engine.cpu_safe);
-    CHECK(intel_engine_submit3d(&f.engine,words,129,f.now+INTEL_WAIT_US)==-EINVAL);
+    struct intel_handover h; unsigned tails=f.tails;
+    f.regs[0x2098/4]=stam;                                     /* HWSTAM as the firmware left it */
+    CHECK(!intel_engine_handover(&f.engine,&h));
+    CHECK(f.tails>tails);                                        /* the stop's idle proof ran on the ring */
+    CHECK(f.engine.handed && !f.engine.active && !f.engine.mapped && f.engine.cpu_safe);
+    CHECK(h.window_first==first && h.window_pages==64);
+    CHECK(h.hws==0x07000000u && h.hwstam==stam && h.pgtbl==f.regs[0x2020/4]);
+    for (unsigned i=0;i<64;i++) CHECK(f.ptes[first+i]==0xdead0000);       /* leased as found */
+    CHECK(!(f.regs[0x203c/4]&1u) && f.regs[0x2038/4]==0x00400000);      /* ring disabled, restored */
+    CHECK(intel_engine_start(&f.engine)==-EBUSY);
+    CHECK(!intel_engine_stop(&f.engine) && f.engine.handed);           /* no-op while handed */
+    CHECK(f.engine.ops.capabilities(&f.engine)==0);
+    CHECK(intel_engine_handover(&f.engine,&h)==-EINVAL);
+    /* The port's use, then take-backs refused until it put everything back. */
+    unsigned before=f.writes; uint64_t deadline=f.now+INTEL_WAIT_US;
+    f.ptes[first+2]=0x00ffe001u; f.regs[0x2080/4]=0x00ffd000u; f.regs[0x2098/4]=other;
+    f.regs[0x203c/4]=0x3001u;
+    CHECK(intel_engine_takeback(&f.engine,deadline)==-EBUSY && f.engine.handed);
+    f.ptes[first+2]=0xdead0000;
+    CHECK(intel_engine_takeback(&f.engine,deadline)==-EBUSY);
+    f.regs[0x2080/4]=h.hws;
+    CHECK(intel_engine_takeback(&f.engine,deadline)==-EBUSY);
+    f.regs[0x2098/4]=h.hwstam;
+    CHECK(intel_engine_takeback(&f.engine,deadline)==-EBUSY);            /* ring still enabled */
+    CHECK(f.writes==before && f.engine.handed && !f.engine.mapped);      /* refusals write nothing */
+    f.regs[0x203c/4]=0;
+    CHECK(!intel_engine_takeback(&f.engine,f.now+INTEL_WAIT_US));
+    CHECK(!f.engine.handed && f.engine.active && f.engine.mapped && f.engine.cpu_safe && !f.engine.quarantined);
+    CHECK(intel_engine_takeback(&f.engine,f.now+INTEL_WAIT_US)==-EINVAL);
     CHECK(!intel_engine_stop(&f.engine));
-    for (unsigned i=0;i<4;i++) CHECK(f.ptes[first+i]==0xdead0000);
+    for (unsigned i=0;i<64;i++) CHECK(f.ptes[first+i]==0xdead0000);
     CHECK(f.engine.cpu_safe && !f.engine.mapped);
-    checks+=8;
+    /* No free run: refused before the stop (the 2D ring keeps running). */
+    setup(32); tails=f.tails;
+    CHECK(intel_engine_handover(&f.engine,&h)==-ENOSPC && !f.engine.handed && f.engine.active && f.tails==tails);
+    /* A stopped or quarantined engine: nothing to lease. */
+    CHECK(!intel_engine_stop(&f.engine) && intel_engine_handover(&f.engine,&h)==-EINVAL && !f.engine.handed);
+    setup(32); intel_engine_quarantine(&f.engine,"test"); CHECK(intel_engine_handover(&f.engine,&h)==-EINVAL);
+    restored();                                                 /* a quarantined engine still stops */
+    checks+=12;
 }
 int main(void)
 {
-    const uint16_t enabled[]={0x2582,0x2562,0x3582};
+    /* fx-i915 round 3, lead decision 7: the 830M and the 865G run the whole
+     * battery as the other gen2 chips. */
+    const uint16_t enabled[]={0x2582,0x2562,0x3582,0x3577,0x2572};
     for (unsigned i=0;i<ARRAY_SIZE(enabled);i++) {
         fixture_device=enabled[i];
-        drawing(); timeouts(); ring_cases(); refusal(); selfcheck_cases(); heap_cases();
+        drawing(); timeouts(); ring_cases(); refusal(); selfcheck_cases(); window_cases();
         if (gen2()) gen2_protocol();
     }
     gate_table();
-    unqualified_chips();
     printf("intel2d: PASS (%u scenarios; register ordering, breadcrumbs, swdib goldens, guards)\n",checks);
     return 0;
 }

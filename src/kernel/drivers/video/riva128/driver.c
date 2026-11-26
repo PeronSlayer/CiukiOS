@@ -26,12 +26,17 @@
 
 /* CiukiOS NV3 adapter and resource/marker ownership. SPDX-License-Identifier: GPL-2.0-only
  * Register-map origin: X.Org xf86-video-nv riva_setup.c, riva_driver.c,
- * 0b6619fec39fada995646fb95bb25e72d3c9a491. See README.md and nvidia-notice.h. */
+ * 0b6619fec39fada995646fb95bb25e72d3c9a491. See README.md and the complete
+ * upstream notices in third_party/xf86-video-nv-2.1.17/NOTICE.txt. */
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
+#include <ciuki/cpu.h>
+#include <ciuki/vga_ports.h>
+#include <ciuki/dos_video_modes.h>
+#include <ciuki/display.h>
 #include <ciuki/swdib.h>
 #include "nv3.h"
 #include "../../../fs/vfs.h"
@@ -55,13 +60,15 @@ static struct window {
     void *reservation;
     uint8_t *mapping;
 } windows[]={
-    {0,0x1000,0,0}, {NV3_PFIFO,0x2000,0,0}, {0xc0000,0x1000,0,0},
-    {NV3_PFB,0x1000,0,0}, {NV3_PGRAPH,0x2000,0,0},
-    {0x601000,0x3000,0,0}, {0x680000,0x1000,0,0},
-    {NV3_FIFO,0x10000,0,0}, {NV3_INSTANCE,NV3_INSTANCE_BYTES,0,0}
+    {0,0x10000,0,0}, {0xc0000,0x1000,0,0},
+    {NV3_PFB,0x2000,0,0}, {NV3_PGRAPH,0x2000,0,0},
+    {0x601000,0x3000,0,0}, {0x680000,0x4000,0,0},
+    {NV3_FIFO,0x10000,0,0}, {NV3_INSTANCE,NV3_INSTANCE_BYTES,0,0},
+    {0xa0000,0x10000,0,0}
 };
-static int claims[3]={-1,-1,-1};
-static gen_t generations[3];
+static int claims[6]={-1,-1,-1,-1,-1,-1};
+static gen_t generations[6];
+static struct xddx_pci xpci;
 static bool release_safe=true;
 static const struct display_match matches[]={{0x12d2,0x0018,3,255}};
 static bool probe(const struct pci_func *p)
@@ -127,7 +134,10 @@ static uint64_t now_us(void *ctx)
 }
 static int delay_us(void *ctx,uint32_t us) { (void)ctx; return udelay(us); }
 static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
-static const struct nv3_io io={0,read32,write32,read16,read8,write8,now_us,delay_us,drain};
+static uint8_t port_in(void *ctx,uint16_t p) { (void)ctx; return ciuki_vga_port(p) ? inb(p) : 0xff; }
+static void port_out(void *ctx,uint16_t p,uint8_t v) { (void)ctx; if(ciuki_vga_port(p))outb(p,v); }
+static struct nv3_io io={.read32=read32,.write32=write32,.read16=read16,.read8=read8,.write8=write8,
+    .now_us=now_us,.delay_us=delay_us,.drain=drain,.pci=&xpci,.port_in=port_in,.port_out=port_out};
 static const struct nv3_io *transport=&io;
 static void unmap(void)
 {
@@ -152,15 +162,17 @@ static int release(void)
     }
     return error;
 }
-static int claim(unsigned index,uint32_t base,uint32_t bytes,const char *owner)
+static int claim_kind(unsigned index,enum res_type kind,uint32_t base,uint32_t bytes,const char *owner)
 {
-    claims[index]=registry_claim(RES_MMIO,base,base+bytes,owner,false);
+    claims[index]=registry_claim(kind,base,base+bytes,owner,false);
     if (claims[index]<0) return -EBUSY;
     const struct resource *r=registry_get((unsigned)claims[index]);
     if (!r) return -EIO;
     generations[index]=r->generation;
     return registry_activate(claims[index],generations[index]);
 }
+static int claim(unsigned index,uint32_t base,uint32_t bytes,const char *owner)
+{ return claim_kind(index,RES_MMIO,base,bytes,owner); }
 static bool map_window(struct window *w,uint32_t phys)
 {
     if (!w->reservation) w->reservation=vmm_reserve_mmio(w->bytes);
@@ -210,13 +222,13 @@ static void quarantine(const char *why)
 static int activation_check(void *ctx)
 {
     const struct fb_device *fb=ctx;
-    uint32_t ram=nv3_detect_vram(transport);
-    if (!ram || ram!=g_boot.display.vram_bytes || fb->size>ram-0x8000u) {
+    uint32_t ram=g_boot.display.vram_bytes;
+    if (ram<0x8000u || fb->size>ram-0x8000u) {
         reason="vram_mismatch"; return -EOPNOTSUPP;
     }
     uint32_t base=fb->phys+ram-0x8000u;
-    if (claim(2,base,0x8000,"riva128-reserved")) { reason="vram_claim_failed"; return -EOPNOTSUPP; }
-    int e=nv3_engine_init(&engine,transport,fb,ram);
+    if (claims[2]<0 && claim(2,base,0x8000,"riva128-reserved")) { reason="vram_claim_failed"; return -EOPNOTSUPP; }
+    int e=engine.mode_lease ? nv3_engine_resume(&engine,fb) : nv3_engine_init(&engine,transport,fb,ram);
     if (engine.ops.sync) {
         ops=engine.ops; ops.stop=adapter_stop; ops.sync=adapter_sync;
         ops.cursor_show=adapter_cursor_show;
@@ -252,7 +264,8 @@ static int activation_check(void *ctx)
         for (unsigned y=0;y<16 && !e;y++)
             if (memcmp(reference+y*row_bytes,fb->mapped+y*fb->pitch,row_bytes)) video_pixel_mismatch();
     }
-    if (!e) e=nv3_engine_cursor_test(&engine,transport->now_us(transport->ctx)+NV3_WAIT_US,0,0);
+    if (!e && (engine.ops.capabilities(&engine)&2u))
+        e=nv3_engine_cursor_test(&engine,transport->now_us(transport->ctx)+NV3_WAIT_US,0,0);
     if (!engine.ops.sync(&engine) && engine.cpu_safe) {
         for (unsigned y=0;y<16;y++) memcpy(fb->mapped+y*fb->pitch,saved+y*row_bytes,row_bytes);
         framebuffer_write_drain();
@@ -260,23 +273,35 @@ static int activation_check(void *ctx)
     if (e) quarantine("native_comparison_failed");
     return e;
 }
+static int acquire(const struct pci_func *p)
+{
+    if (claims[0]>=0) return registry_valid(claims[0],generations[0]) ? 0 : -EIO;
+    uint32_t reg=p->bar[0]&~15u,frame=p->bar[1]&~15u;
+    release_safe=true;
+    if (claim(0,reg,0x1000000,"riva128-registers") ||
+        claim(1,frame+0xc00000,NV3_INSTANCE_BYTES,"riva128-instance") ||
+        claim(3,0xa0000,0x10000,"riva128-vga") ||
+        claim_kind(4,RES_PORT,CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END-CIUKI_VGA_COLOR_FIRST,"riva128-color") ||
+        claim_kind(5,RES_PORT,CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END-CIUKI_VGA_MONO_FIRST,"riva128-mono")) {
+        reason="register_claim_failed"; (void)release(); return -EBUSY;
+    }
+    for (unsigned i=0;i<ARRAY_SIZE(windows);i++) {
+        struct window *w=&windows[i];
+        uint32_t physical=w->offset==0xa0000 ? 0xa0000 : (w->offset==NV3_INSTANCE ? frame : reg)+w->offset;
+        if (!map_window(w,physical)) { reason="register_map_failed"; (void)release(); return -ENOMEM; }
+    }
+    xpci=(struct xddx_pci){.vendor=p->vendor,.device=p->device,.revision=p->revision,.bar0=reg,.primary=true,
+        .bar={reg,frame},.bar_bytes={0x1000000,0x1000000}};
+    io.vga=windows[ARRAY_SIZE(windows)-1].mapping;
+    return 0;
+}
 static const struct accel_ops *start(const struct fb_device *fb,struct vfs *unused)
 {
     (void)unused;
     const struct pci_func *p=eligible_owner(fb);
     if (!p || !authorized || attempted) { if (p) reason="attempt_not_persisted"; return 0; }
     authorized=false; attempted=true;
-    uint32_t reg=p->bar[0]&~15u,frame=p->bar[1]&~15u;
-    release_safe=true;
-    if (claim(0,reg,0x1000000,"riva128-registers") ||
-        claim(1,frame+0xc00000,NV3_INSTANCE_BYTES,"riva128-instance")) {
-        reason="register_claim_failed"; (void)release(); return 0;
-    }
-    for (unsigned i=0;i<ARRAY_SIZE(windows);i++) {
-        struct window *w=&windows[i];
-        uint32_t physical=(w->offset==NV3_INSTANCE ? frame : reg)+w->offset;
-        if (!map_window(w,physical)) { reason="register_map_failed"; (void)release(); return 0; }
-    }
+    if(acquire(p))return 0;
     int e=fbdev_accel_probe(fb,activation_check,(void *)fb);
     if (e) { (void)fallback(); return 0; }
     reason="none";
@@ -373,8 +398,176 @@ static int cursor_test(const struct accel_ops *selected,uint64_t deadline,bool (
     if (left>NV3_WAIT_US/1000) left=NV3_WAIT_US/1000;
     return nv3_engine_cursor_test(&engine,now_us(0)+left*1000u,cancel,ctx);
 }
+/* Native application/DOS mode transaction. The framebuffer lease is
+ * borrowed only while the display service has stopped its presenter. */
+#define MODE_WINDOW_BYTES DOS_VBE_BYTES
+static const struct pci_func *mode_pci;
+static void *linear_window;
+static volatile uint8_t *linear;
+static uint32_t linear_phys,linear_bytes;
+static int frame_handle;
+static gen_t frame_generation;
+static uint16_t linear_mode;
+static bool published,restore_failed;
+static unsigned strikes;
+static const struct pci_func *single_adapter(void)
+{
+    const struct pci_func *found=0;unsigned count=0;
+    for(unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        if(p && p->class_code==3){found=p;count++;}
+    }
+    return count==1 && probe(found)?found:0;
+}
+static bool mode_tuple(const struct dos_video_mode *m,uint32_t capacity)
+{
+    if(!m || (m->bpp!=8 && m->bpp!=32) || !m->pitch || m->pitch%(m->bpp/8))return false;
+    struct xddx_layout l={m->bpp,m->bpp==8?8:24,m->pitch/(m->bpp/8)};
+    struct xddx_mode want={m->width,m->height,0};
+    return (uint64_t)m->pitch*m->height<=capacity &&
+        !riva_port_mode_valid(0x18,&l,&want,g_boot.display.vram_bytes/1024);
+}
+static bool mode_supported(const struct fb_device *fb,uint16_t number)
+{
+    const struct pci_func *p=single_adapter();
+    uint32_t ram=g_boot.display.vram_bytes;
+    return strikes<3 && !blocked && !engine.quarantined && p && fb && fb->present &&
+        fb->phys==(p->bar[1]&~15u) && ram>=0x8000 && ram<=0x800000 && fb->size<=ram-0x8000 &&
+        mode_tuple(dos_video_mode(number),fb->size);
+}
+static int mode_prepare(const struct fb_device *fb,uint16_t number)
+{
+    if(!mode_supported(fb,number))return -EOPNOTSUPP;
+    if(engine.mode_lease || linear)return -EBUSY;
+    mode_pci=single_adapter();linear_phys=fb->phys;linear_bytes=fb->size;
+    frame_handle=fb->handle;frame_generation=fb->generation;
+    if(!linear_window)linear_window=vmm_reserve_mmio(MODE_WINDOW_BYTES);
+    return linear_window?0:-ENOMEM;
+}
+static bool frame_leased(void)
+{
+    const struct resource *r=registry_get(frame_handle);
+    return r && r->generation==frame_generation && r->state==RS_QUIESCING && r->type==RES_MMIO &&
+        r->start==linear_phys && r->end-r->start>=linear_bytes;
+}
+static int mode_enter(uint16_t number)
+{
+    const struct dos_video_mode *m=dos_video_mode(number);
+    if(!mode_pci || !probe(mode_pci) || !frame_leased() || !mode_tuple(m,linear_bytes))return -EOPNOTSUPP;
+    int e=acquire(mode_pci);
+    if(e)return e;
+    uint32_t ram=g_boot.display.vram_bytes;
+    if(claims[2]<0 && claim(2,linear_phys+ram-0x8000,0x8000,"riva128-reserved"))return -EBUSY;
+    release_safe=false;
+    if(!engine.mode_lease) {
+        struct fb_device fb={.present=true,.phys=linear_phys,.size=m->pitch*m->height,.pitch=m->pitch,
+            .width=m->width,.height=m->height,.bpp=m->bpp,.handle=frame_handle,.generation=frame_generation};
+        if(m->bpp==32){fb.red_pos=16;fb.green_pos=8;fb.red_size=fb.green_size=fb.blue_size=8;}
+        e=nv3_engine_mode_init(&engine,transport,&fb,ram);
+    } else {
+        struct xddx_layout l={m->bpp,m->bpp==8?8:24,m->pitch/(m->bpp/8)};
+        struct xddx_mode want={m->width,m->height,0};
+        e=riva_port_enter(engine.port,&l,&want);
+        if(!e)e=engine.ops.sync(&engine);
+    }
+    if(!e)linear_mode=number;
+    return e;
+}
+static int mode_begin(uint16_t number)
+{
+    if(!mode_pci || !linear_window || engine.port)return -EBUSY;
+    linear_mode=0;published=restore_failed=false;
+    int e=display_fullscreen_checkpoint("native-claim",0);
+    if(!e)e=mode_enter(number);
+    if(!e)linear=vmm_replace_framebuffer(linear_window,MODE_WINDOW_BYTES,linear_phys,linear_bytes);
+    if(!e && !linear)e=-ENOMEM;
+    if(e && e!=-EOPNOTSUPP)strikes++;
+    return e;
+}
+static int mode_set(uint16_t number)
+{
+    if(!engine.mode_lease || published)return -EIO;
+    if(!frame_leased())return -EIO;
+    linear_mode=0;
+    int e=mode_enter(number);
+    if(e && e!=-EOPNOTSUPP)strikes++;
+    return e;
+}
+static int mode_end(void)
+{
+    linear_mode=0;
+    if(linear)vmm_revoke_mmio((void *)linear,linear_bytes);
+    linear=0;
+    if(!engine.port && claims[0]<0)return 0;
+    int e=mode_pci?acquire(mode_pci):-EIO;
+    if(!e && engine.port && engine.touched)e=engine.ops.sync(&engine);
+    if(!e && engine.port)e=riva_port_restore_failed(engine.port);
+    if(!e && engine.port) {
+        struct riva_port_info info;riva_port_info(engine.port,&info);
+        if(info.state==XDDX_ACTIVE)e=riva_port_leave(engine.port);
+        if(!e && engine.touched)e=engine.ops.sync(&engine);
+        if(!e){e=riva_port_destroy(engine.port);if(!e)engine.port=0;}
+    }
+    if(!e) {
+        engine.active=engine.touched=engine.mode_lease=engine.configured=false;
+        engine.cpu_safe=release_safe=true;
+        e=release();
+    }
+    restore_failed=e!=0;
+    return e;
+}
+static void mode_complete(bool recovered)
+{ if(restore_failed && !recovered)strikes++;if(recovered){restore_failed=false;published=false;} }
+static int mode_write(uint32_t offset,const void *data,uint32_t bytes)
+{
+    if(!linear || !frame_leased() || (!data && bytes) || offset>linear_bytes || bytes>linear_bytes-offset)return -EIO;
+    const uint8_t *p=data;
+    for(unsigned i=0;i<bytes;i++)linear[offset+i]=p[i];
+    return 0;
+}
+static int mode_lfb(struct display_lfb *out)
+{
+    const struct dos_video_mode *m=dos_video_mode(linear_mode);
+    if(!out || !m || !linear || !frame_leased())return -EOPNOTSUPP;
+    uint32_t cache=0;
+    if(!vmm_cache_alias_ok(linear_phys,linear_bytes,cache)) {
+        cache=PTE_PCD|PTE_PWT;
+        if(!vmm_cache_alias_ok(linear_phys,linear_bytes,cache))return -EOPNOTSUPP;
+    }
+    *out=(struct display_lfb){.physical=linear_phys,.bytes=linear_bytes,.pitch=m->pitch,
+        .width=m->width,.height=m->height,.bpp=m->bpp,.cache_flags=cache,.mapped=linear};
+    return 0;
+}
+static int mode_publish(struct fb_device *out)
+{
+    struct display_lfb lfb;
+    const struct dos_video_mode *m=dos_video_mode(linear_mode);
+    if(!out || !m || mode_lfb(&lfb))return -EOPNOTSUPP;
+    *out=(struct fb_device){.phys=linear_phys,.size=m->pitch*m->height,.pitch=m->pitch,
+        .width=m->width,.height=m->height,.bpp=m->bpp,.mode_id=m->number};
+    if(m->bpp==32){out->red_pos=16;out->green_pos=8;out->red_size=out->green_size=out->blue_size=8;}
+    vmm_revoke_mmio((void *)linear,linear_bytes);linear=0;
+    /* The framebuffer service takes the published frame next. Its engine
+     * start resumes the same DDX screen without replacing SavedReg. */
+    int e=engine.ops.sync(&engine);
+    if(!e){release_safe=true;e=release();}
+    if(!e){published=true;engine.active=false;engine.touched=false;attempted=false;}
+    return e;
+}
+static int lease_palette(unsigned first,unsigned count,const uint8_t *bgr0)
+{
+    if(!bgr0 || first>255 || count>256-first)return -EINVAL;
+    if(!engine.port || !engine.active || !engine.mode_lease || engine.fb.bpp!=8)return -EOPNOTSUPP;
+    uint8_t rgb[768];
+    for(unsigned i=0;i<count;i++){rgb[i*3]=bgr0[i*4+2];rgb[i*3+1]=bgr0[i*4+1];rgb[i*3+2]=bgr0[i*4];}
+    return riva_port_palette(engine.port,first,count,rgb);
+}
+static const struct display_mode_provider modes={.supported=mode_supported,.prepare=mode_prepare,.begin=mode_begin,
+    .write=mode_write,.end=mode_end,.complete=mode_complete,.lfb=mode_lfb,.publish=mode_publish,
+    .indexed_dac_bits=8,.set_mode=mode_set,.lease_prepare=mode_prepare,.lease_palette=lease_palette};
+
 const struct display_driver riva128_driver={
-    .render3d=&render_family,
+    .render3d=&render_family,.modes=&modes,.mode_adapter=probe,
     .id="riva128",.attempt_files={LEGACY_MARKER_LEAF,MARKER_LEAF},.name="NVIDIA Riva 128",.matches=matches,.match_count=ARRAY_SIZE(matches),
     .framebuffer_bar=1,.probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,

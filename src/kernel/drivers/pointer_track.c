@@ -113,7 +113,8 @@ static void mover_main(void *arg)
  * fields) or the whole record; flag MAP needs the whole record and CLIP. */
 int pointer_track_publish(const struct ciuki_pointer_track *p)
 {
-    if (!p || (p->size != sizeof(*p) && p->size != CIUKI_POINTER_TRACK_V1_SIZE)) return -EINVAL;
+    if (!p || (p->size != sizeof(*p) && p->size != CIUKI_POINTER_TRACK_V1_SIZE && p->size != CIUKI_POINTER_TRACK_V2_SIZE)) return -EINVAL;
+    if (p->size==sizeof(*p) && (p->threshold1>INT32_MAX || p->threshold2>INT32_MAX || p->acceleration>2)) return -EINVAL;
     const struct fb_device *fb = fbdev_get();
     bool armed = (p->flags & CIUKI_POINTER_TRACK_ARMED) != 0;
     if (!armed) { pointer_track_disarm(); return 0; }
@@ -123,7 +124,7 @@ int pointer_track_publish(const struct ciuki_pointer_track *p)
     bool clip = (p->flags & CIUKI_POINTER_TRACK_CLIP) != 0;
     /* Without a map the space is the screen; with one, the desktop's. */
     uint32_t width = map ? p->space_width : fb->width, height = map ? p->space_height : fb->height;
-    if (map && (p->size != sizeof(*p) || !clip || !width || !height || width > 16384u || height > 16384u ||
+    if (map && (p->size < CIUKI_POINTER_TRACK_V2_SIZE || !clip || !width || !height || width > 16384u || height > 16384u ||
                 !p->divisor || p->divisor > 8u || !p->scale || p->scale > 8u ||
                 p->map_x < -65536 || p->map_x > 65535 || p->map_y < -65536 || p->map_y > 65535 ||
                 p->origin_x < -65536 || p->origin_x > 65535 || p->origin_y < -65536 || p->origin_y > 65535))
@@ -140,6 +141,9 @@ int pointer_track_publish(const struct ciuki_pointer_track *p)
         if (!mover) return -ENOMEM;
     }
     struct ptrack_publish q = { .armed = true, .clip = clip, .generation = p->generation, .sequence = p->sequence,
+        .threshold1=p->size==sizeof(*p) ? p->threshold1 : 0,
+        .threshold2=p->size==sizeof(*p) ? p->threshold2 : 0,
+        .acceleration=p->size==sizeof(*p) ? p->acceleration : 0,
         .num = p->speed, .x = p->x, .y = p->y, .rx = p->rx, .ry = p->ry, .hot_x = p->hot_x, .hot_y = p->hot_y,
         .width = (int32_t)width, .height = (int32_t)height,
         .clip_x = p->clip_x, .clip_y = p->clip_y, .clip_w = p->clip_w, .clip_h = p->clip_h,

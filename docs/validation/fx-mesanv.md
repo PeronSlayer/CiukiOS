@@ -318,3 +318,33 @@ the same registries. Nouveau moved from id 8 to the next free id, **10**
 (`CM_NOUVEAU_DRIVER_ID` in `sdk/mesa/drivers/nouveau/wire.h`,
 `NV_MESA_DRIVER_ID` in `nv2d/mesa_owner.h`); one dispatch entry per family in
 `sdk/mesa/drivers.c`, family recipes `r128, radeon, tdfx, mach64, nouveau`.
+
+## Amendment: the DOS hand-off (fx-nv30 round 6, 2026-11-25)
+
+Lead decision (directive fx-nv30, "Round 6"): the v3.3 port adopts the
+owner-stop/restore contract of the other 3D owners instead of refusing a
+mode change while a client is open. Design and evidence:
+`docs/design/f7-family-nvidia-nv30.md` section 18.1-18.2. In short:
+
+- `mesa_platform.c` `nv2d_mesa_owner_stop` is the lent engines' owner stop
+  (`adapter.c` `nv2d_mesa_lend`). Under nv2d's stop (presenter held) it ends
+  the generation's qualification, closes the open client as its CLOSE does
+  (`nv_mesa_destroy`) under the service's DRM exclusion with no request at
+  work, closes the render3d service and gives the engines back; nv2d's stop
+  proves PFIFO/PGRAPH stopped. A request at work, a held exclusion or the
+  probe keeps the refusal (`-EBUSY`); a lost port is not called again (bus
+  mastering off, everything retained).
+- Decision 6 above ("end, after `nouveau_unload`: nv2d's setup and DM9
+  comparison again") still holds for a normal CLOSE; inside the owner stop
+  the take-back is the mode set's 2D start.
+- The VRAM heap claim (`nouveau-heap`) now lives from `begin` to the clean
+  `end` instead of the whole boot: a later, larger mode's framebuffer never
+  conflicts with it.
+- Restore: a fresh probe in the new generation. Lead decision 3 above keeps
+  the probe inside `display.3d_qualification`; whether the probe may also
+  run once on the first OPEN of a new generation is a decision the fx-nv30
+  round-6 report asks for.
+- Host evidence: `tests/host/test_mesa_lock.py` (Nouveau: `handoff`,
+  `handoff_refused`, `handoff_lost` and six mutants), `tests/host/test_nv2d.py`
+  (adapter: lend with owner stops, per-load heap claim). Kernel log:
+  `[3d] nouveau-mesa stop result=... lost=... service=...`, `stop refused=...`.

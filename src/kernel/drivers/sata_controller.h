@@ -1,0 +1,79 @@
+/* Private fx-sata transport boundary. SPDX-License-Identifier: GPL-2.0-only */
+#ifndef CIUKI_SATA_CONTROLLER_H
+#define CIUKI_SATA_CONTROLLER_H
+#include <ciuki/registry.h>
+
+#define SATA_CONFIG 6u
+#define SATA_LEGACY 7u
+#define SATA_DMA_BYTES 65536u
+#define SATA_TABLE_BYTES 4096u
+#define SATA_NO_DEVICE (-19)
+#define SATA_TIMEOUT (-110)
+#define SATA_PACKET 1
+enum sata_kind { SATA_NONE, SATA_SIL, SATA_VIA, SATA_NV, SATA_SIS,
+    SATA_ULI, SATA_SVW, SATA_PDC, SATA_ICH, SATA_AHCI };
+struct sata_id { uint16_t vendor, device; enum sata_kind kind; unsigned ports; const char *name; };
+struct sata_reg { unsigned bar, offset; };
+struct sata_io {
+    uint32_t (*read)(void *, unsigned bar, unsigned offset, unsigned width);
+    void (*write)(void *, unsigned bar, unsigned offset, unsigned width, uint32_t);
+    uint64_t (*now)(void *);
+    int (*delay)(void *, unsigned microseconds);
+    uint32_t (*guard)(void *);
+    void (*unguard)(void *, uint32_t);
+};
+struct sata_host {
+    const struct pci_func *pci;
+    const struct sata_id *id;
+    const struct sata_io *io;
+    void *ctx;
+    uint32_t bar_bytes[6], required[6];
+    uint32_t implemented;
+    uint32_t irq_pending, hotplug_pending;
+    bool configured, failed;
+};
+struct sata_port {
+    struct sata_host *host;
+    unsigned number, units, max_sectors;
+    struct sata_reg tf[8], control, bm, bm2, scr;
+    uint8_t *table, *bounce;
+    uint32_t table_phys, bounce_phys;
+    uint8_t status, error;
+    uint8_t command;
+    uint64_t commands;
+    volatile uint32_t irq_status, errors;
+    volatile bool gone;
+    bool active, dma, frozen, stopped, reset_done, pata;
+};
+const struct sata_id *sata_match(const struct pci_func *);
+const struct sata_id *sata_id_at(unsigned);
+/* Pure planning: no reads or writes before all resource extents are owned. */
+int sata_host_plan(struct sata_host *, const struct pci_func *, const uint32_t sizes[6],
+                   const struct sata_io *, void *);
+int sata_host_configure(struct sata_host *);
+int sata_port_layout(struct sata_port *, struct sata_host *, unsigned);
+int sata_port_start(struct sata_port *, void *table, uint32_t table_phys,
+                     void *bounce, uint32_t bounce_phys);
+int sata_identify(struct sata_port *, unsigned unit, uint8_t id[512]);
+int sata_probe(struct sata_port *, unsigned unit, uint8_t id[512]);
+void sata_port_interrupts(struct sata_port *, bool enable);
+int sata_set_mode(struct sata_port *, unsigned unit, const uint8_t id[512]);
+int sata_rw(struct sata_port *, unsigned unit, bool lba48, uint64_t lba,
+             uint32_t sectors, void *, bool write, bool dma);
+int sata_flush(struct sata_port *, unsigned unit, bool extended);
+int sata_recover(struct sata_port *, unsigned unit, const uint8_t expected[512]);
+bool sata_port_irq(struct sata_port *);
+bool sata_port_stop(struct sata_port *);
+
+struct ata_channel;
+struct ata_device;
+bool sata_native_match(const struct pci_func *);
+unsigned sata_native_channels(const struct pci_func *);
+int sata_native_bind(struct ata_channel *, const struct pci_func *, unsigned);
+bool sata_native_fence(struct ata_channel *);
+bool sata_native_power_fence(struct ata_channel *);
+int sata_native_registry_idle(int, uint32_t);
+int sata_native_flush(struct ata_device *);
+const char *sata_native_driver(const struct ata_channel *);
+int ata_sata_pata_discover(struct ata_channel *);
+#endif

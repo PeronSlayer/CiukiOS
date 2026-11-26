@@ -45,6 +45,29 @@ def build(temp, source, output, extra=()):
                    check=True, env={**os.environ, "TMPDIR": temp})
 
 
+def numeric_pattern_matcher(patterns):
+    """Only complete schema patterns made of literals and hex/dec slots.
+
+    Other classes keep their fuzz, even alongside a numeric slot. Literal
+    separators are escaped so dotted firmware versions cannot match prose.
+    """
+    slots = {"hex": r"(?:(?:0[xX])?[0-9a-fA-F]+|\(nil\))", "dec": r"[+-]?[0-9]+"}
+    expressions = []
+    for pattern in patterns:
+        parts = []
+        for part in pattern:
+            if part[0] == "L":
+                parts.append(re.escape(part[1]))
+            elif part[0] == "S" and part[1] in slots:
+                slot = slots[part[1]]
+                parts.append(r" *" + slot + r" *" if part[2] else slot)
+            else:
+                break
+        else:
+            expressions.append("".join(parts))
+    return re.compile("(?:" + "|".join(expressions) + ")" if expressions else r"(?!)")
+
+
 class TesterLogs(unittest.TestCase):
     def test_bundle_filter_and_zip(self):
         parent = ROOT / "build/host"
@@ -203,6 +226,28 @@ class TesterLogs(unittest.TestCase):
             ("http://alice.example.org/x", ("alice", "example"), False), ("10.1.2.3:8080", ("10.1.2.3",), False),
             ("/CiukiOS/Users/alice/Desktop/x.exe", ("alice",), False), ("\\\\alice-pc\\share\\x", ("alice",), False)]
 
+    def test_numeric_pattern_fuzz_exceptions(self):
+        schema, _ = GEN.build()
+        bios = numeric_pattern_matcher(schema.tags["3d"]["keys"]["bios"])
+        for value in ("192.168.7.77", "01.ab.00.FF"):
+            self.assertIsNotNone(bios.fullmatch(value), value)
+        for value in ("192x168x7x77", "192.168.7.77@example.com", "192.168.7", "alice", "192.168.7.77\n"):
+            self.assertIsNone(bios.fullmatch(value), value)
+        # A numeric class elsewhere in a pattern must not exempt a text slot,
+        # nor can the firmware shape exempt that value under an unrelated key.
+        for cls in GEN.CLASSES:
+            if cls in ("hex", "dec", "literal"):
+                continue
+            with self.subTest(cls=cls):
+                matcher = numeric_pattern_matcher([(("S", "hex", False), ("L", "."), ("S", cls, False))])
+                self.assertIsNone(matcher.fullmatch("192.168.7.77"))
+        dec = numeric_pattern_matcher([(("S", "dec", False),)])
+        self.assertIsNone(dec.fullmatch("192.168.7.77"))
+        self.assertIsNotNone(dec.fullmatch("-17"))
+        literal = numeric_pattern_matcher([(("L", "1.2+3"),)])
+        self.assertIsNotNone(literal.fullmatch("1.2+3"))
+        self.assertIsNone(literal.fullmatch("1x223"))
+
     def test_schema_fuzz(self):
         """Round 4: a generated fuzz of each schema: for every tag and key, a
         record with a value of the wrong class (an account name, a word no
@@ -219,8 +264,13 @@ class TesterLogs(unittest.TestCase):
                     continue
                 classes = {part[1] for p in patterns for part in p if part[0] == "S"}
                 hardware = "hardware" in classes
+                numeric_matcher = numeric_pattern_matcher(patterns)
                 for value, secrets, plain in self.FUZZ:
                     if plain and hardware:
+                        continue
+                    # A dotted VBIOS version can resemble an IPv4 address;
+                    # exempt it only for a key that declares its full shape.
+                    if numeric_matcher.fullmatch(value):
                         continue
                     lines.append(f"{prefix}{key}={value}")
                     # Round 5: an unknown word is a valid diagnostic name,

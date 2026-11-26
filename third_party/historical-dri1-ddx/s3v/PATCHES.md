@@ -18,3 +18,14 @@ after initialization; avoid reading bucket 512 after the last iteration.
 The hash algorithm and the complete PRNG remain upstream implementations.
 `sdk/mesa-historical/libdrm_util.c` supplies the zeroing allocator/free service
 of upstream xf86drm.c without importing its OS/device-I/O personality.
+
+## Round 10 source recovery
+
+The complete original `xc/programs/Xserver/GL/dri/` directory is included
+at this same pin, byte for byte. Git blob checks verify the connector
+response before any file is written. Both revisions have the same DRIInfo
+record and callback signatures (their dri.h differs only in identification
+and author email), not the newer X server 1.7.7 DRIInfo 5.4 layout. No
+server success stub or replacement DRI core is added. These units are not
+yet selected by the kernel; native DIX window/resource dispatch, GLX visual
+ownership and authenticated shared DRM mapping services still need binding.

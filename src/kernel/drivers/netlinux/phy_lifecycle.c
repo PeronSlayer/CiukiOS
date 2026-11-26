@@ -2,9 +2,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "internal.h"
 static int bus_read(void *cookie,unsigned reg)
-{struct mii_bus *b=cookie;return b->read(b,0,(int)reg);}
+{struct mii_bus *b=cookie;return b->read(b,(int)b->phy.mdio.addr,(int)reg);}
 static int bus_write(void *cookie,unsigned reg,u16 value)
-{struct mii_bus *b=cookie;return b->write(b,0,(int)reg,value);}
+{struct mii_bus *b=cookie;return b->write(b,(int)b->phy.mdio.addr,(int)reg,value);}
 struct mii_bus *nlc_linux_mdio_alloc(struct device *d)
 {return d && d->context==nlc_linux_active ? nlc_linux_alloc(sizeof(struct mii_bus),true) : 0;}
 static const u32 dedicated_ids[]={0x00008201,0x001cc910,0x001cc912,0x001cc913,0x001cc800};
@@ -24,6 +24,11 @@ int nlc_linux_mdio_register(struct device *d,struct mii_bus *b)
 {
     if(!d || d->context!=nlc_linux_active || !b || b->parent!=d || !b->read || !b->write)return -EINVAL;
     struct phy_device *p=&b->phy;
+    if(b->phy_mask) {
+        unsigned address=0;while(address<32 && (b->phy_mask&BIT(address)))address++;
+        if(address==32 || (b->phy_mask|BIT(address))!=UINT32_MAX)return -EOPNOTSUPP;
+        p->mdio.addr=address;
+    }
     p->dev=*d;p->cookie=b;p->read=bus_read;p->write=bus_write;
     if(d->context->legacy_tbi) {
         /* Historical RTL8169 fiber has no copper MDIO PHY. Represent its
@@ -62,10 +67,11 @@ int nlc_linux_mdio_register(struct device *d,struct mii_bus *b)
             p->advertising[0]|=ADVERTISED_1000baseT_Half;p->max_speed=SPEED_1000;
         }
     }
+    p->supported[0]=p->advertising[0];
     return 0;
 }
 struct phy_device *nlc_linux_mdio_phy(struct mii_bus *b,int address)
-{return b && !address && b->phy.drv ? &b->phy : 0;}
+{return b && address>=0 && (unsigned)address==b->phy.mdio.addr && b->phy.drv ? &b->phy : 0;}
 int nlc_phy_connect(struct net_device *d,struct phy_device *p,void (*adjust)(struct net_device *),int mode)
 {
     if(!d || !p || !adjust || p->attached_dev || !p->drv || d->context!=p->dev.context ||

@@ -255,8 +255,10 @@ enum desk_v3_opcode {
 #define DESK_INPUT_SETTINGS 83u
 #define DESK_INPUT_STATE 84u
 #define DESK_INPUT_LEGACY_VALUES 21u
-#define DESK_INPUT_VALUES 34u
+#define DESK_INPUT_VALUES 37u
+#define DESK_INPUT_V2_VALUES 34u
 #define DESK_INPUT_ACCESS 8u /* query opt-in to accessibility values 22..34 */
+#define DESK_INPUT_MOUSE 64u /* query opt-in to mouse ballistics values 35..37 */
 #define DESK_INPUT_APPEARANCE 4u
 #define DESK_INPUT_THREAD_LAYOUT 16u /* window-scoped session locale; never persisted */
 /* fx-xprocwin round 4 (lead decision 1): desktop to client, on every part of an
@@ -283,7 +285,8 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
     DESK_INPUT_STICKY, DESK_INPUT_FILTER, DESK_INPUT_FILTER_WAIT, DESK_INPUT_FILTER_DELAY,
     DESK_INPUT_FILTER_REPEAT, DESK_INPUT_FILTER_BOUNCE, DESK_INPUT_ACCESS_TOGGLE,
     DESK_INPUT_MOUSE_KEYS, DESK_INPUT_MOUSE_MAX, DESK_INPUT_MOUSE_TIME, DESK_INPUT_MOUSE_CTRL,
-    DESK_INPUT_TIMEOUT, DESK_INPUT_TIMEOUT_MS };
+    DESK_INPUT_TIMEOUT, DESK_INPUT_TIMEOUT_MS,
+    DESK_INPUT_MOUSE_THRESHOLD1, DESK_INPUT_MOUSE_THRESHOLD2, DESK_INPUT_MOUSE_ACCELERATION };
 /* Active Accessibility broker (v3 connection scope, no descriptors).
  * SUBSCRIBE: enabled u32; PUBLISH/EVENT: event, hwnd, object, child, tid,
  * timestamp, pid. PUBLISH pid is ignored and authenticated by the server.

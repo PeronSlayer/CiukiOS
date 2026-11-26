@@ -533,6 +533,26 @@ static void test_paths(enum model_kind kind)
     CHECK(d.queue_count == NET_QUEUE_MAX && d.stats.rx_dropped == 3 && d.stats.queue_peak == NET_QUEUE_MAX);
     struct net_stats stats; netif_snapshot(&d, &stats); CHECK(stats.queued == NET_QUEUE_MAX);
     for (unsigned i = 0; i < NET_QUEUE_MAX; i++) { struct net_packet packet; CHECK(netif_pop(&d, &packet) && packet.data[0] == i); }
+    /* Test each service gate independently, so READY cannot hide a missing
+     * running/stop/suspend/quarantine gate. An attached source still drains.
+     * Acknowledge without queuing packet service or touching DMA in the ISR. */
+    bool saved_worker_wait_ready=worker_wait_ready;
+    worker_wait_init();
+    for(unsigned state=0;state<5;state++) {
+        model_receive(&h,frame,60,false);
+        d.ready=state!=0;d.running=state!=1;d.stopping=state==2;
+        d.suspended=state==3;d.quarantined=state==4;d.irq_pending=false;
+        unsigned packet_io=h.packet_io,slept=sleeps,wakes=wake_irqs;
+        uint32_t flags=irq_save();
+        d.irq_attached=false;
+        CHECK(!netif_irq(&d));
+        d.irq_attached=true;
+        CHECK(netif_irq(&d) && !netif_irq(&d));irq_restore(flags);
+        CHECK(!d.irq_pending && h.packet_io==packet_io && sleeps==slept && wake_irqs==wakes);
+        d.ready=d.running=true;d.stopping=d.suspended=d.quarantined=false;
+        netif_poll(&d);struct net_packet packet;CHECK(netif_pop(&d,&packet));
+    }
+    worker_wait_ready=saved_worker_wait_ready;
     CHECK(!netif_stop(&d) && !page_count && !d.irq_attached && !d.running && releases == (kind == M_NE ? 2u : 3u));
     CHECK(model_get(h.pci + 4, 2) == 1 && irq_removes == 1);
     CHECK(netif_transmit(&d, d.generation, frame, 60) == -19);

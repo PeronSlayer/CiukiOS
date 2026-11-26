@@ -38,7 +38,15 @@ u64 nlc_linux_resource(struct pci_dev *p,unsigned bar,unsigned which)
 {
     if(!p || !p->dev.context)return 0;
     struct netif *d=p->dev.context->owner;
-    if(bar>=6 || bar!=nlc_netif_bar(d))return 0;
+    if(bar>=6)return 0;
+    if(bar!=nlc_netif_bar(d)) {
+        /* Metadata alone grants no I/O or mapping rights. */
+        u32 value=p->location.bar[bar];
+        if(!value)return 0;
+        if(which==0)return value&(value&1 ? ~3u : ~15u);
+        if(which==2)return value&1 ? IORESOURCE_IO : IORESOURCE_MEM;
+        return 0;
+    }
     if(which==0)return d->mmio ? d->mmio_phys : d->base;
     if(which==1)return d->driver->aperture;
     return which==2 ? (d->mmio ? IORESOURCE_MEM : IORESOURCE_IO) : 0;

@@ -21,8 +21,8 @@ generic: the tracked code, tests and documents never name a private program.
   no file, no directory, no `build-manifest.json` key, no stage folder.
 
 `scripts/build_image.py` calls the hook in `build_with_stage`
-(`add_private_payloads`). The call comes after every built-in payload (the
-q3a block) and before the fx-12 ELF strip, so a private native ELF is
+(`add_private_payloads`). The call comes after built-in payload selection
+and before the ELF strip, so a private native ELF is
 installed without DWARF like every other program.
 
 ## Manifest, schema version 1
@@ -207,3 +207,21 @@ payloads, the image manifest's `cd` record also gets
   refusals.
 
 `tests/host/test_release_stable.py` adds three refusal cases.
+
+
+## Acceptance prerequisites
+
+An acceptance case can declare `private_payloads`, a nonempty list of absolute
+`/Programs/` file paths required in its test image. Before boot the runner uses
+this checkout's normal discovery rules and validates the local manifests and
+source files. Missing or invalid payloads produce `not_run`; the runner never
+copies or installs them. `CIUKI_PRIVATE_PAYLOADS` selects the same directory as
+for the image build, including relative paths and the explicit `none` opt-out.
+Use that same setting when building the local test image. A local manifest
+alone does not establish that an existing image contains the files: launch and
+installation evidence must still pass on the selected image. Such images stay
+private and are refused by public release packaging.
+
+The reserved `/Programs/Installers/` store is unavailable to private manifests;
+use another directory below `/Programs/` and launch its executable from Run.
+Keep the manifest and original installer bytes outside tracked files.

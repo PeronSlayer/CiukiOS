@@ -19,9 +19,30 @@
  * OpenGL keeps the software provider (f7-26). Potential values describe the
  * broader 2D match table, never application caps. */
 const struct render3d_backend *render3d_nouveau_backend(void);
+/* fx-nv30 round 8 (docs/design/f7-family-nvidia-nv30.md 20.4): the board's one
+ * 3D port serves its render3d family (D1/D2: PMC_BOOT_0 at the 2D start):
+ * NV30-NV4x/NV6x boards the Linux 6.1.100 port's backend
+ * (nouveau61_platform.c, linked with scripts/build_kernel.py NOUVEAU61_LINK;
+ * weak: without it those boards keep the software provider), every other
+ * board the v3.3 port's. */
+const struct render3d_backend *nv2d_nv61_backend(void) __attribute__((weak));
+/* fx-nv30 round 10 (design 22.1): the Linux 6.1.100 port binds once per
+ * mode at this owner's device binding (start: nv2d_nv61_detected), after
+ * the desktop's first frame (desktop_presented), under a session marker on
+ * the store attempt_begin names. Weak as the backend: absent without
+ * NOUVEAU61_LINK. */
+void nv2d_nv61_detected(uint32_t, uint64_t (*)(void *), void *) __attribute__((weak));
+void nv2d_nv61_desktop_presented(uint32_t) __attribute__((weak));
+void nv2d_nv61_bind_vfs(struct vfs *) __attribute__((weak));
+static int board_port;
+static const struct render3d_backend *family_backend(void)
+{
+    if (board_port==NV2D_3D_NV61) return nv2d_nv61_backend ? nv2d_nv61_backend() : 0;
+    return render3d_nouveau_backend();
+}
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=4, .potential_texture_size=4096,
-    .backend=render3d_nouveau_backend
+    .backend=family_backend
 };
 
 /* f2-104 amendment 1 approves NV4-NV2x PIO; f2-105 amendment 1
@@ -66,6 +87,23 @@ static bool safe_extent(uint32_t start, uint32_t bytes)
     }
     return true;
 }
+/* fx-nv30 round 9 (directive "Round 9"; docs/design/f7-family-nvidia-nv30.md
+ * 21.1): the framebuffer aperture is BAR1 as the registry sized it at
+ * enumeration (core/registry.c pci_size_bars), bounded by the firmware's
+ * VBE total memory. A board with more VRAM than BAR1 (512 MiB GeForce 7,
+ * 256 MiB BAR1) reaches only the BAR's window through the CPU, so the 2D
+ * owner lays itself out in that window as the upstream drivers do:
+ * xf86-video-nv 2.1.17 nv_setup.c:319-320 clamps the VRAM it uses to
+ * 256 MiB and nv_driver.c:1771, 1786-1793 place the push buffer, scratch
+ * and cursor below FbMapSize, the size libpciaccess maps from BAR1
+ * (nv_driver.c:2013); Linux 6.1.100 nouveau's CPU-reachable VRAM is
+ * BAR1's size (nouveau_bo.c:1222 mappable = resource_size(device, 1)).
+ * 0 when neither figure is known. */
+static uint32_t aperture(const struct pci_func *p)
+{
+    uint32_t bytes=g_boot.display.vram_bytes, bar=p ? pci_bar_bytes(p,1) : 0;
+    return bar && bar<bytes ? bar : bytes;
+}
 static bool owns(const struct fb_device *f)
 {
     const struct pci_func *p=display_driver_owner();
@@ -74,11 +112,13 @@ static bool owns(const struct fb_device *f)
         const struct pci_func *candidate=pci_get(i);
         if (candidate && candidate->class_code==3) displays++;
     }
-    if (displays!=1 || !f || !probe(p) || (p->bar[1]&~15u)!=f->phys ||
-        !nv2d_format(f) || !g_boot.display.vram_bytes || f->size>g_boot.display.vram_bytes ||
-        !safe_extent(f->phys,g_boot.display.vram_bytes) ||
+    if (displays!=1 || !f || !probe(p)) return false;
+    uint32_t window=aperture(p);
+    if ((p->bar[1]&~15u)!=f->phys ||
+        !nv2d_format(f) || !window || f->size>window ||
+        !safe_extent(f->phys,window) ||
         !safe_extent(p->bar[0]&~15u,NV2D_MMIO_BYTES) ||
-        ((uint64_t)(p->bar[0]&~15u)<(uint64_t)f->phys+g_boot.display.vram_bytes &&
+        ((uint64_t)(p->bar[0]&~15u)<(uint64_t)f->phys+window &&
          (uint64_t)f->phys<(uint64_t)(p->bar[0]&~15u)+NV2D_MMIO_BYTES) ||
         f->handle<0 || !registry_valid(f->handle,f->generation)) return false;
     const struct resource *r=registry_get((unsigned)f->handle);
@@ -95,11 +135,11 @@ static bool eligible(const struct fb_device *f)
     else if (!transport_reviewed) declined="transport_review_required";
     else {
         const struct pci_func *p=display_driver_owner();
-        if (p->device==0x01a0 || p->device==0x01f0 || p->device==0x00a0 ||
-            (p->device&0xfff0)==0x0240)
+        if (nv2d_uma(p->device))
             declined="uma_ownership_unproved";
         else if (!ring_transport_reviewed &&
-                 (nv2d_architecture(p->device)>=0x30 || (p->device&0xfff0)==0x00f0))
+                 (nv2d_architecture(p->device)>=0x30 || (p->device&0xfff0)==0x00f0 ||
+                  (p->device&0xfff0)==0x02e0))
             declined="ring_transport_review_required";
         else return true;
     }
@@ -188,15 +228,26 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     if (map_claim(register_phys,NV2D_MMIO_BYTES,"nv2d-registers",&register_claim,
                   &register_generation,&register_window,&registers)) { declined="register_claim_failed"; return NULL; }
     uint16_t chip=nv2d_chipset(&io,display_driver_owner()->device);
+    board_port=nv2d_3d_port(read32(NULL,0));   /* round 8: the render3d family's port */
     unsigned arch=nv2d_architecture(chip);
-    if (!arch || (chip&0xfff0)==0x0240) { declined="chipset_unproved"; return NULL; }
+    if (!arch || nv2d_uma(chip)) { declined="chipset_unproved"; return NULL; }
     uint32_t vram=nv2d_vram(&io,arch);
-    /* NV40 instance storage is at physical chip VRAM's top. Taking a smaller
-     * firmware aperture would reserve the wrong address for that storage. */
-    if (arch>=0x40 && vram!=g_boot.display.vram_bytes) {
-        declined="instance_extent_unproved"; return NULL;
-    }
-    if (vram>g_boot.display.vram_bytes) vram=g_boot.display.vram_bytes;
+    /* Round 9 (design 21.1): the 2D window is the smallest of the VRAM,
+     * the BAR1 aperture and the firmware's figure (aperture above), every
+     * layout limit below derives from it as xf86-video-nv's from FbMapSize
+     * (nv_hw.c:962, 978, 1000, 1186-1187: tile, DMA object and PGRAPH
+     * limits FbMapSize - 1). The NV40 instance storage at the physical end
+     * of VRAM (Linux instmem/nv40.c:164: "PRAMIN aperture maps over the end
+     * of vram") is written only through BAR0's PRAMIN window (dma_hw.c,
+     * hardware.c: 0x710000+, xf86-video-nv nv_setup.c:394) and never through
+     * BAR1: when the window ends below it, nothing of this owner, fbdev or
+     * the 3D heap (inside the window, below nouveau's ram_user) reaches it;
+     * when the window is the whole VRAM the owner's tail covers its end.
+     * Before round 9 an NV40-class board whose firmware figure differed from
+     * its VRAM was refused ("instance_extent_unproved"), so a 512 MiB
+     * GeForce 7 with a 256 MiB BAR1 got neither 2D nor 3D. */
+    uint32_t window=aperture(display_driver_owner());
+    if (vram>window) vram=window;
     tail_bytes=nv2d_tail_bytes(arch);
     vram&=~(tail_bytes-1);
     if (vram<tail_bytes || f->size>vram-tail_bytes) {
@@ -210,6 +261,9 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     int e=fbdev_accel_probe(f,activate_probe,&vram);
     report_pending=true;
     if (e) { declined=engine.reason ? engine.reason : "activation_failed"; return NULL; }
+    /* Round 10: the device binding of an NV30-NV4x/NV6x board (queues the
+     * module's bind; nothing more runs here). */
+    if (board_port==NV2D_3D_NV61 && nv2d_nv61_detected) nv2d_nv61_detected(f->generation,io.now,io.ctx);
     return &engine.ops;
 }
 static void quarantine(const char *reason);
@@ -220,7 +274,7 @@ int nv2d_mesa_view(struct nv2d_mesa_view *v)
     const struct pci_func *p=display_driver_owner();
     if (!v || !p || !engine.active || engine.quarantined || !io_valid(NULL)) return -ENODEV;
     *v=(struct nv2d_mesa_view){.engine=&engine,.fb=activation_fb,.bar0=register_phys,.bar1=activation_fb.phys,
-        .bar1_bytes=g_boot.display.vram_bytes,.vram_bytes=active_vram,.device=engine.device};
+        .bar1_bytes=aperture(p),.vram_bytes=active_vram,.device=engine.device};
     return 0;
 }
 /* Hand-off: the owner's own stop path (idle proof, cursor hidden, inactive). */
@@ -232,12 +286,26 @@ int nv2d_mesa_stop(void)
     engine.lent=true;
     return 0;
 }
-/* The port is gone without a take-back (a lost unload): nothing is lent. */
-void nv2d_mesa_unlend(void) { engine.lent=false; }
+/* fx-nv30 round 5 (DOS hand-off): a port lends the engines through the same
+ * stop and leaves its owner stop for a later 2D stop (a mode change, DOS
+ * full screen: engine.c stop calls it while lent). Round 6: both ports lend
+ * this way, the Linux v3.3 one (mesa_platform.c nv2d_mesa_owner_stop) and
+ * the Linux 6.1.100 one (nouveau61_platform.c nv2d_nv61_owner_stop). */
+int nv2d_mesa_lend(int (*port_stop)(void *), void *ctx)
+{
+    if (!port_stop) return -EINVAL;
+    int e=nv2d_mesa_stop();
+    if (!e) { engine.port_stop=port_stop; engine.port_ctx=ctx; }
+    return e;
+}
+int nv2d_nv61_lend(int (*port_stop)(void *), void *ctx) { return nv2d_mesa_lend(port_stop,ctx); }
+/* The port is gone without a take-back (a lost unload, or a port's owner
+ * stop before a mode change): nothing is lent. */
+void nv2d_mesa_unlend(void) { engine.lent=false; engine.port_stop=NULL; engine.port_ctx=NULL; }
 /* Take-back after nouveau_unload: setup and DM9 comparison again. */
 int nv2d_mesa_restart(void)
 {
-    engine.lent=false;
+    engine.lent=false; engine.port_stop=NULL; engine.port_ctx=NULL;
     if (engine.active || !engine.cpu_safe || !io_valid(NULL)) return -EBUSY;
     uint32_t vram=active_vram;
     int e=fbdev_accel_probe(&activation_fb,activate_probe,&vram);
@@ -245,20 +313,102 @@ int nv2d_mesa_restart(void)
     if (e) quarantine("nouveau_takeback_failed");
     return e;
 }
-/* The port's VRAM heap mapping: one BAR1 claim, pinned for the boot. */
+/* The port's VRAM heap mapping: one BAR1 claim while a port is bound.
+ * fx-nv30 round 6 (the DOS hand-off's "the 3D owner's claims go", design
+ * f7-family-nvidia-nv30.md 18.2): the heap starts at the first MiB after the
+ * scanout of the mode it was claimed in, so a claim pinned for the boot was
+ * left over a later, larger mode's framebuffer (a game's lease, the desktop
+ * after a DOS session): the mode set's framebuffer claim conflicts, the
+ * fx-q3exit failure class. The ports now claim it with their load and
+ * release it (nv2d_mesa_heap_release) once unloaded; a fresh layout claims
+ * it again in the new mode. One VA window serves every claim (vmm.h: reserve
+ * once, replace after ownership is validated). A quarantined claim is never
+ * reused: no 3D for the boot. */
 static int heap_claim=-1;
 static gen_t heap_generation;
 static void *heap_window;
+static uint32_t heap_window_bytes;
 static volatile uint8_t *heap_mapping;
 static uint32_t heap_phys, heap_bytes;
+static bool heap_unmapped;   /* round 8: a claim without a CPU mapping (nv2d_nv61_heap) */
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes)
 {
     if (heap_mapping) return heap_phys==activation_fb.phys+first && heap_bytes==bytes ? heap_mapping : NULL;
-    if (!bytes || first<activation_fb.size || (uint64_t)first+bytes>active_vram-tail_bytes ||
+    if (heap_claim>=0 || !bytes || first<activation_fb.size || (uint64_t)first+bytes>active_vram-tail_bytes ||
         !safe_extent(activation_fb.phys+first,bytes)) return NULL;
-    heap_phys=activation_fb.phys+first; heap_bytes=bytes;
-    if (map_claim(heap_phys,bytes,"nouveau-heap",&heap_claim,&heap_generation,&heap_window,&heap_mapping)) return NULL;
-    return heap_mapping;
+    if (!heap_window) {
+        heap_window=vmm_reserve_mmio(active_vram-tail_bytes);
+        heap_window_bytes=heap_window ? active_vram-tail_bytes : 0;
+    }
+    if (!heap_window || bytes>heap_window_bytes) return NULL;
+    uint32_t phys=activation_fb.phys+first;
+    int h=registry_claim(RES_MMIO,phys,phys+bytes,"nouveau-heap",false);
+    if (h<0) return NULL;
+    gen_t g=registry_get((unsigned)h)->generation;
+    volatile uint8_t *m=vmm_replace_mmio(heap_window,heap_window_bytes,phys,bytes);
+    heap_claim=h; heap_generation=g;
+    if (!m || registry_activate(h,g)) {
+        if (m) vmm_revoke_mmio((void *)m,bytes);
+        registry_quarantine(h,g);
+        return NULL;
+    }
+    heap_phys=phys; heap_bytes=bytes; heap_mapping=m;
+    return m;
+}
+/* fx-nv30 round 8 (directive "Round 8": BAR1 as upstream nouveau maps it;
+ * docs/design/f7-family-nvidia-nv30.md 20.2): the Linux 6.1.100 port claims
+ * the same heap without mapping it whole. Upstream nouveau never maps BAR1
+ * whole into the kernel: TTM ioremaps the range of one object when the
+ * kernel needs it (ttm_bo_util.c ttm_bo_ioremap/ttm_bo_vmap, BAR1 + the
+ * object's VRAM offset, nouveau_bo.c:1128-1139) and a client's mapping
+ * inserts the object's BAR1 frames (ttm_bo_vm.c); the port's owner maps those
+ * ranges on demand (nouveau61_platform.c io_map, linuxdrm_owner.io_map). A
+ * whole-heap window would need the VRAM's size of the kernel's 120 MiB MMIO
+ * region (core/vmm.c MMIO_REGION..MMIO_END), which a 128 MiB board's heap
+ * alone exceeds. The claim and its release are nv2d_mesa_heap's; 0 or
+ * -errno. */
+int nv2d_nv61_heap(uint32_t first, uint32_t bytes)
+{
+    if (heap_claim>=0) return heap_unmapped && heap_phys==activation_fb.phys+first && heap_bytes==bytes ? 0 : -EBUSY;
+    if (!bytes || first<activation_fb.size || (uint64_t)first+bytes>active_vram-tail_bytes ||
+        !safe_extent(activation_fb.phys+first,bytes)) return -EINVAL;
+    uint32_t phys=activation_fb.phys+first;
+    int h=registry_claim(RES_MMIO,phys,phys+bytes,"nouveau-heap",false);
+    if (h<0) return -EBUSY;
+    gen_t g=registry_get((unsigned)h)->generation;
+    heap_claim=h; heap_generation=g;
+    if (registry_activate(h,g)) {
+        registry_quarantine(h,g);
+        return -EIO;
+    }
+    heap_phys=phys; heap_bytes=bytes; heap_unmapped=true;
+    return 0;
+}
+/* The release's idle proof: the caller has unloaded the port (no client,
+ * no channel, bus mastering off), so nothing of it reads or writes the heap
+ * any more; the CPU mapping goes before the claim. */
+static bool heap_unused(int handle, gen_t generation)
+{
+    if (handle!=heap_claim || generation!=heap_generation) return false;
+    if (heap_mapping) { vmm_revoke_mmio((void *)heap_mapping,heap_bytes); heap_mapping=NULL; }
+    return true;
+}
+/* After a port's clean unload only (mesa_platform.c end, nouveau61_platform.c
+ * port_down); a lost port keeps its claim. 0 when nothing is claimed or the
+ * claim is released; a failed release quarantines it (-EIO). */
+int nv2d_mesa_heap_release(void)
+{
+    if (heap_claim<0) return 0;
+    if (!heap_mapping && !heap_unmapped) return -EIO;   /* quarantined at claim time: retained */
+    int e=registry_quiesce(heap_claim,heap_generation,heap_unused);
+    if (!e) e=registry_release(heap_claim,heap_generation);
+    if (e) {
+        if (heap_mapping) { vmm_revoke_mmio((void *)heap_mapping,heap_bytes); heap_mapping=NULL; }
+        registry_quarantine(heap_claim,heap_generation);
+        return -EIO;
+    }
+    heap_claim=-1; heap_phys=heap_bytes=0; heap_unmapped=false;
+    return 0;
 }
 
 static const struct accel_ops *fallback(void)
@@ -273,7 +423,9 @@ static void quarantine(const char *reason)
 static bool summary(bool *ready, bool *used, const char **reason)
 {
     *ready=engine.active && !engine.quarantined; *used=false;
-    *reason=engine.quarantined ? engine.reason : *ready ? "none" : declined;
+    /* fx-nv30 round 10: engines lent to a bound 3D port (the desktop draws
+     * on the CPU meanwhile) are named, not reported with a stale reason. */
+    *reason=engine.quarantined ? engine.reason : *ready ? "none" : engine.lent ? "lent_to_3d_port" : declined;
     return true;
 }
 static void snapshot(struct ciuki_accel_info *out)
@@ -328,6 +480,7 @@ done:
 }
 static int attempt_begin(struct vfs *vfs)
 {
+    if (nv2d_nv61_bind_vfs) nv2d_nv61_bind_vfs(vfs);   /* round 10: the 3D bind's session marker store */
     if (!eligible(fbdev_get())) return -EOPNOTSUPP;
     bool previous=false;
     int e=marker(vfs,false,false,&previous);
@@ -392,18 +545,32 @@ static int selftest(uint64_t deadline, void (*line)(void *, const char *), void 
 }
 /* fx-mesanv stage 2: on an NV04-NV2x board the 3D qualification is the
  * hardware probe of the nouveau port (the only path that admits the DRM
- * driver for this boot); other boards use the generic report. */
+ * driver for this boot); other boards use the generic report.
+ * fx-nv30 round 3 (D1/D2, gpuplat D7): PMC_BOOT_0 picks the one port of the
+ * board; NV30-NV4x/NV6x go to the Linux 6.1.100 port's probe
+ * (nouveau61_platform.c), never to the v3.3 one. Both probes are weak: a
+ * kernel built without a port reports -ENOSYS for its boards. */
 int nv2d_mesa_probe(uint32_t generation) __attribute__((weak)); /* absent from host fixtures */
+int nv2d_nv61_probe(uint32_t generation) __attribute__((weak));
 static int qualify_3d(const struct pci_func *p,const struct fb_device *fb)
 {
-    if(!nv2d_mesa_probe||p->device<0x0020||p->device>=0x0300) return -ENOSYS;
+    int port=io_valid(NULL) ? nv2d_3d_port(read32(NULL,0)) : NV2D_3D_NONE;
+    if (port==NV2D_3D_NV61) return nv2d_nv61_probe ? nv2d_nv61_probe(fb->generation) : -ENOSYS;
+    if(port!=NV2D_3D_V33||!nv2d_mesa_probe||p->device<0x0020||p->device>=0x0300) return -ENOSYS;
     return nv2d_mesa_probe(fb->generation);
+}
+/* Notification only, outside the presenter, after a completed desktop
+ * frame (display_driver.h): round 10, the module's bind worker waits for it. */
+static void desktop_presented(uint32_t generation)
+{
+    if (nv2d_nv61_desktop_presented) nv2d_nv61_desktop_presented(generation);
 }
 const struct display_driver nv2d_driver={
     .render3d=&render_family,
     .id="nv2d",.attempt_files={"nv2d%04x.cfg"},.name="NVIDIA TNT-GeForce6",.matches=nv2d_matches,
     .match_count=ARRAY_SIZE(nv2d_matches),.framebuffer_bar=1,.probe=probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
-    .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,
-    .snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test,.qualify_3d=qualify_3d
+    .attempt_failed=attempt_failed,.desktop_presented=desktop_presented,.record=record,.quarantine=quarantine,
+    .summary=summary,.snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test,
+    .qualify_3d=qualify_3d
 };

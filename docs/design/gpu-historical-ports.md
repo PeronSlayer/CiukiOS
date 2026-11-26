@@ -723,3 +723,110 @@ NV03 source is positively identified but its complete verifiable payload/core
 still needs acquisition. The report retains exact failed curl commands.
 The supplied Resource Kit was read at `wrkc12_1.htm:10–25` and
 `wrkc24_3.htm:202–212` for display fallback context; no private media is copied.
+
+## Round 10: renderer additions and matching server source recovery
+
+Research clock: `date -Is` → `2026-11-26T14:53:00+01:00`.
+The Round 10 owner/lead amendment authorizes new renderer code. Earlier
+statements that forbid filling upstream gaps describe the previous rounds.
+Vendor originals remain unchanged; additions belong in `sdk/mesa-historical/`
+and checked adaptations apply only to temporary compilation copies.
+
+Register sources reviewed before implementation:
+
+- [Original Mesa 6.5.3](https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz),
+  `trident_tris.c:279–413,438–549`: CyberBladeXP command/vertex register
+  ordering, independent triangles and application quad vertex serialization.
+  `trident_state.c` supplies viewport/color packing; the pinned historical
+  `trident_dri.c:473–535` establishes that DDX pitches are pixels, offsets
+  bytes and `cpp` is bytes per pixel. Multiplication by four in the original
+  experimental quad cannot be generalized to other formats.
+- [VIA VT8601A rev. 1.82](https://www.bitsavers.org/components/viaTechnologies/VT8601A_Apollo_PLE133_North_Bridge_200110.pdf),
+  pp. 112–118, readable through its [text mirror](https://device.report/m/d3fa37cfc12b4eea6a4ad0b70eec9e76c7680b123496f8cabcf911099bc34730):
+  CyberBlade i1 uses primitive attribute/type at GEbase+30/+3C and an
+  ascending sequential input window. These are different from the XP
+  experiment's +18/+1C and repeated vertex ports. No XP packet is admitted
+  as an i1/Blade3D packet merely because the names are related.
+- [Intel support record](https://dri.freedesktop.org/wiki/Intel/) names the
+  missing i740 developer manual 290617. A new exact 290617-003
+  [manual lead](https://bugs.freedesktop.org/attachment.cgi?id=143001)
+  was found, but the payload endpoint returns HTTP 403; register bytes
+  have not been inspected. i810 packet locations cannot be assumed.
+- [SiS status](https://dri.freedesktop.org/wiki/SiS/) and the
+  [original DDX author's documentation](https://xorg.freedesktop.org/archive/X11R7.5/doc/SiS.html)
+  distinguish the missing 315/Xabre renderer from 300-series support.
+  Existing queue/2D definitions do not document a 315/330 3D vertex stream.
+
+Initial implementation boundary: application-driven XP and i1 colour triangles
+through the existing Mesa TNL framework and a bounded copied packet sink,
+with explicit refusal of unsupported render state and invalid resources.
+This supplies a missing callback, not texture/depth completion or hardware
+admission. Preserve software display operation while runtime owner/verifier
+integration is unfinished. No success stubs or fabricated register definitions.
+
+The i1 addition follows pp. 115–118 (SE colour/XY stream and primitive
+completion), 126/128 (polygon, clipping) and 133 (stride, pixel format and
+buffer base). `blade_xaa.c:147–177` confirms GEbase 0x2100 and pixel-stride
+units. It supports ARGB8888/RGB565 destination records, colour interpolation
+and finite clipped coordinates, with no depth/texture operation enabled.
+It is restricted to the documented i1 device 1023:8500. Other Blade engines
+require their own register proof; no broad PCI-family admission is added.
+
+The matching Mesa template `tnl_dd/t_dd_vbtmp.h` never populates the old
+Trident setup table's stride column. The tiny-vertex emitter advances by
+four DWORDs regardless of its stride argument; larger formats use padded
+slots. The checked build adaptation assigns a 16-byte tiny stride or the
+existing 64-byte allocation stride, for every context. This fixes the
+unaligned/incorrect vertex indexing exposed by the first actual GL draw.
+The original transform, clip, lighting, colour conversion and TNL traversal
+remain the source of application vertices; no software triangle is used to
+produce the hardware stream.
+
+### Round 10 extended source search
+
+The connected GitHub reader inspected all 148 branches of
+[the DRI XFree86 conversion](https://api.github.com/repos/hatarch/dri-xc/branches?per_page=100),
+all 136 branches of [the old DRM conversion](https://api.github.com/repos/freedesktop-unofficial-mirror/mesa__drm/branches?per_page=100)
+and all 185 branches of [the old Mesa conversion](https://api.github.com/repos/freedesktop-unofficial-mirror/mesa__mesa/branches?per_page=100).
+No branch names identify i740/sis315/sis330; this is branch-name evidence,
+not inspection of every file/commit. The XFree86 main and `nv-0-0-1-branch`
+`xc/lib/GL/mesa/src/drv` directories contain i810/i830 and sis, with no
+i740/315/330 client directory. The retained Mesa 6.5.3 archive and 7.11.2
+inventory agree. `sis310_accel.h` provides only an explicitly uncertain
+`A3D_FUNCTION`/`CLEAR_Z_BUFFER` opcode and queue/status bits; it does not
+specify a 315/330 vertex/state/texture packet. SiS300 fields cannot fill that
+gap. The vendor support endpoint is inaccessible; no vendor Linux GL source
+was obtained. These searches establish no recovered exact-chip GL client.
+
+Utah upstream/FAQ and the source release listing were checked again.
+[Debian's original upload record](https://lists.debian.org/debian-devel-changes/2000/08/msg01622.html)
+adds an exact older archive candidate, `utah-glx_0.0-cvs-20000813.orig.tar.gz`
+(3,224,039 bytes; metadata MD5 `320a9eba59457822652e0b9c88c17412`).
+It is a retrieval lead, not acquired bytes or a SHA-256/licence audit. The
+CVS browser and Debian NV directory remain inaccessible. GitHub searches
+for `utah-glx`, `glx-xf4`, `servGL/hwglx` and `sis315_dri` found no recovered
+driver; the `utah-glx` repository search finds PLD's packaging record only.
+No NVIDIA renderer is reconstructed from a newer engine's driver.
+
+The connected GitHub source tool recovered **all eight files** of each
+matching `xc/programs/Xserver/GL/dri` directory at the existing ViRGE and
+Trident pins. Every original byte count and Git blob identity is verified;
+manifests and deterministic locally packed snapshots include them. These
+are the actual old modules, not X server 1.7.7 substitutes. The two DRI
+implementations need one selected server provider; they must not be linked
+twice under identical external names.
+
+The complete core namespace also isolates ELF COMDAT group signatures, as
+specified by [LLVM](https://llvm.org/docs/LangRef.html#comdats) and supported
+by [objcopy symbol renaming](https://sourceware.org/binutils/docs/binutils/objcopy.html).
+The same source paths give ASan's private globals identical group keys in
+both cores even after external names are separated. Rename the remaining
+local signatures per family, retain both complete cores and instrumentation,
+and verify both `nm` definitions and group-key separation. No sanitizer
+policy is weakened to solve the discarded-section link failure.
+
+Integration credit/release gates exposed an omitted `linux-sata` import.
+The retained manifest/README, [v6.12 donor](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/sata_sil.c)
+and canonical driver-source glob establish that its sequence adaptations
+are compiled. Add only its existing credit, CD source prefix, release
+classification and three licence/provenance paths; change no storage code.

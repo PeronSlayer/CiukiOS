@@ -1,18 +1,30 @@
 {
-  "component": "3dfx Glide 3 (glide3x h5: Banshee, Voodoo3, Voodoo4/5 VSA-100) and the swlibs it builds with",
+  "component": "3dfx Glide 3 (glide3x h5: Banshee, Voodoo3, Voodoo4/5 VSA-100; sst1: Voodoo Graphics; cvg: Voodoo2), 3dfx Glide 2 (glide2x sst1: Voodoo Graphics; cvg: Voodoo2) and the swlibs they build with",
   "repository": "https://github.com/sezero/glide",
   "commit": "2f226f0f9225ce8ee83e6a4a7042981e719d19ee",
   "origin": "fork of the 3dfx Glide open source CVS at https://sourceforge.net/projects/glide/ (README)",
   "fetched": "the lead's f7-sources cache (build/downloads/f7-sources/glide, git checkout of the commit above)",
   "paths": [
-    "LICENSE", "README",
+    "LICENSE",
+    "README",
     "glide3x/{AUTHORS,ChangeLog,COPYING,glide_license.txt,Linux-portability.txt,Makefile.linux,README}",
     "glide3x/h5/{glide3/src,incsrc,minihwc,cinit} (the files the Linux DRI=1 build reads)",
-    "swlibs/{fxmisc,newpci/pcilib,fxmemmap} (the same)"
+    "swlibs/{fxmisc,newpci/pcilib,fxmemmap} (the same)",
+    "glide3x/sst1/{glide3/src,incsrc,init (without init96, tests and vg96drvr.c: SST-96/Rush, not a target),init/initvg} (fx-voodoo12 2026-11-25: the files the Linux FX_GLIDE_HW=sst1 build reads)",
+    "glide3x/cvg/{glide3/src,incsrc,init} (fx-voodoo12 2026-11-25: the files the Linux build reads)",
+    "glide2x/{README,glide_license.txt,Makefile.linux}, glide2x/{sst1,cvg}/glide/src/{Makefile.linux,Makefile.mingw,Makefile.win32,fxgasm.c} and every file the two Linux builds read (glide/src units and headers, incsrc, init; sst1 init/initvg; measured with clang -M over the Makefile.linux objects, USE_X86 unset) (fx-voodoo12 round 3, 2026-11-26: the glide2x.dll Glide 2 API for Glide games)"
   ],
   "build": "glide3x/h5/glide3/src/Makefile.linux with DRI=1, USE_X86 unset, TEXUS2 unset (sdk/mesa/drivers/tdfx/recipe.py checks the object list and CDEFS against it)",
   "hashes": "SHA256SUMS records the original bytes of every vendored file at the commit above",
-  "modified": ["glide3x/h5/glide3/src/gglide.c (dated notice in the file header, license section 3.2(d))", "glide3x/h5/glide3/src/gpci.c (fx-tdfxall 2026-11-25: _grSstDetectResources also probes device 0x7; fx-tdfxold 2026-11-25: also device 0x4 after 0x5; dated notices in the file header, license section 3.2(d))"],
-  "replaced_by_glue": ["swlibs/newpci/pcilib/fxlinux.c", "swlibs/fxmisc/linutil.c"],
-  "license": "3DFX GLIDE Source Code General Public License (LICENSE)"
+  "modified": [
+    "glide3x/h5/glide3/src/gglide.c (dated notice in the file header, license section 3.2(d))",
+    "glide3x/h5/glide3/src/gpci.c (fx-tdfxall 2026-11-25: _grSstDetectResources also probes device 0x7; fx-tdfxold 2026-11-25: also device 0x4 after 0x5; dated notices in the file header, license section 3.2(d))"
+  ],
+  "replaced_by_glue": [
+    "swlibs/newpci/pcilib/fxlinux.c",
+    "swlibs/fxmisc/linutil.c"
+  ],
+  "license": "3DFX GLIDE Source Code General Public License (LICENSE)",
+  "build_sst1_cvg": "not built yet (fx-voodoo12 round 1 vendors byte for byte). The contract lists one upstream change for the next lane: the CiukiOS store seam in sst1/incsrc/sst.h and cvg/incsrc/fxhal.h (GET/SET macros), docs/design/f7-family-3dfx-voodoo.md",
+  "build_glide2x": "sdk/voodoo/glide/recipe.py chips g2-sst1 and g2-cvg: glide2x/<chip>/glide/src/Makefile.linux objects and CDEFS (USE_X86 unset), the CiukiOS store seam and LFB window hooks as listed changes (sdk/voodoo/glide/PATCHES.md), the init and PCI libraries replaced by the glue"
 }

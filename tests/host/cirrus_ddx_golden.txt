@@ -1,0 +1,6 @@
+GD5446 PIO 8-bpp: commands=3 digest=26626b0795aca450
+GD5446 PIO 16-bpp: commands=3 digest=39e1b8266a8ce63a
+GD5446 PIO 24-bpp: commands=3 digest=d72222b5c48c51e0
+GD5446 MMIO 8-bpp: commands=3 digest=da5bc04a58c089de
+GD5446 MMIO 16-bpp: commands=3 digest=a402b40cd9bf0ca2
+GD5446 MMIO 24-bpp: commands=3 digest=27ef8e9199c7dd54

@@ -347,6 +347,8 @@ struct hr_bundle_progress;
 int st_rescue_run(struct st_app *, struct st_rescue_job *, const struct hr_bundle_progress *, char *result, size_t cap);
 void st_rescue_free(struct st_rescue_job *);
 int st_rescue_collect(struct st_app *, char *result, size_t cap);
+/* Show a complete, partial or failed collection result; no disk/network I/O. */
+void st_rescue_result(struct st_app *, const char *result, int error);
 /* The f9-07 Hardware Report of this computer into a->link_text (0), or a
  * negative errno with `reason` and a->link_length 0 (report_link.h reasons). */
 int st_rescue_report_fetch(struct st_app *, char reason[ST_LINK_REASON]);

@@ -88,7 +88,8 @@ static void all_candidates(void)
         software_caps();
         assert(!claims && !maps && !file_ops && !m.reads && !m.traced);
     }
-    puts("PASS 168 family matches: AUTO/SOFTWARE, safe mode, accel=0 and 3d=probe; zero hardware caps, allocations, MMIO or markers; hardware-required refused");
+    printf("PASS %u family matches: AUTO/SOFTWARE, safe mode, accel=0 and 3d=probe; zero hardware caps, allocations, MMIO or markers; hardware-required refused\n",
+           (unsigned)nv2d_driver.match_count);
 }
 
 static uint32_t resource_render(uint32_t context,enum render3d_kind kind)

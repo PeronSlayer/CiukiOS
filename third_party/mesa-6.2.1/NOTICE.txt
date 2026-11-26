@@ -1,0 +1,49 @@
+Mesa 6.2.1 core and fxMesa (3dfx Glide driver) copyright and license notices. Per-file terms govern.
+
+Source: https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.2.1.tar.gz
+(SHA-256 in UPSTREAM.json; SHA256SUMS records the bytes of every file kept here, all unmodified).
+fx-voodoo12 round 3 (2026-11-26): the second GL core of CiukiOS, used only by the 3dfx Voodoo Graphics
+and Voodoo2 modules (ciukigl-voodoo1.dll, ciukigl-voodoo2.dll).
+
+src/mesa/** (core and drivers/glide), include/GL/gl.h, docs/README.3DFX:
+  Mesa 3-D graphics library. Copyright (C) 1999-2005 Brian Paul. All Rights Reserved. Copyright
+  Tungsten Graphics, Inc.; (C) Copyright IBM Corporation 2004 (glapi tables); Copyright (c) 2003
+  Daniel Borca (fxg.c, fxg.h); and the other authors named in each file (fxMesa: David Bucciarelli,
+  Brian Paul, Daryll Strauss, Keith Whitwell, Daniel Borca, Hiroshi Morii).
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+  associated documentation files (the "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+  following conditions: The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+  KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+  PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL BRIAN PAUL BE LIABLE FOR ANY CLAIM, DAMAGES OR
+  OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+  CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+  (Each file carries its own notice; files by Tungsten Graphics and IBM use the same MIT terms with the
+  "including the next paragraph" clause. docs/license.html is Mesa's own licence overview: "Unless
+  otherwise stated, the Mesa source code and documentation is licensed" under these terms.)
+
+src/mesa/drivers/dri/common/spantmp.h, depthtmp.h:
+  No notice in the files (templates from the XFree86 DRI tree, "$XFree86: xc/lib/GL/mesa/src/drv/
+  common/depthtmp.h"); distributed in the Mesa archive under its terms above (docs/license.html).
+
+include/GL/fxmesa.h:
+  Copyright (C) 1995-2001 Brian Paul. GNU Library General Public License, version 2 or (at your option)
+  any later version; the full text is docs/COPYING. (docs/license.html lists the 3Dfx driver and
+  include/GL/fxmesa.h under the Mesa licence; the file's own header is quoted here and governs.)
+
+include/GL/glext.h, include/GL/internal/glcore.h:
+  SGI FREE SOFTWARE LICENSE B (Version 1.1 [02/22/2000]). The Original Code is Copyright (c) 1991-2004
+  (glext.h) / 1991-2000 (glcore.h) Silicon Graphics, Inc. Copyright in any portions created by third
+  parties is as indicated elsewhere herein. All Rights Reserved. Terms in the files (the notice must be
+  kept).
+
+configs/{default,linux-glide,linux-x86-glide}, src/mesa/{sources,Makefile,Makefile.mgw}: the upstream
+build configuration and source lists, kept as the reference for the CiukiOS build recipe
+(sdk/voodoo/mesa/build.py). src/mesa/drivers/glide/fxwgl.c, fxopengl.def (the upstream Win32 WGL
+personality of fxMesa) and src/mesa/drivers/x11/xm_api.c (XMesa's MESA_GLX_FX handling and FXgetImage)
+are references for the CiukiOS frontend (sdk/voodoo/mesa/frontend.c) and are not compiled.
+
+The driver is a client of the 3dfx Glide library (third_party/glide3x, 3DFX GLIDE Source Code General
+Public License); no Glide code is contained in these files.

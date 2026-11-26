@@ -1,4 +1,4 @@
-/* fx-midisf: private SoundFont 2 catalogue, trust boundary and settings,
+/* fx-midisf: private SoundFont 2/3 catalogue, trust boundary and settings,
  * shared by the desktop's MIDI worker and the Control Panel MIDI tab.
  * SPDX-License-Identifier: MIT */
 #ifndef CIUKI_SOUNDFONT_STORE_H
@@ -17,8 +17,8 @@
 #define SF_DEFAULT_GAIN 70u
 /* name: INAM, or empty when the bank has none (spec 2.01 section 5.3:
  * ignore the field; callers show the file name). need: resident bytes the
- * renderer requires (the whole file, its samples are used in place, plus
- * TinySoundFont's preset/region tables and the headroom). */
+ * loader requires (input bank, SF3's normalized S16 bank and temporary hydra,
+ * TinySoundFont's preset/region tables and the headroom). SF2 is borrowed. */
 struct sf_info { char name[64]; uint32_t bytes, presets, regions; uint64_t need; };
 enum { SF_USER, SF_SYSTEM, SF_LEGACY };
 /* builtin: a reserved FluidR3 bank in SF_SYSTEM_DIR. The required reduced
@@ -34,6 +34,11 @@ int sf_validate(const void *, size_t, uint64_t available, struct sf_info *);
 int sf_probe(const char *, uint64_t available, struct sf_info *);
 /* Reads and validates the whole bank; *out is malloc'd. */
 int sf_read(const char *, uint64_t available, void **out, struct sf_info *);
+/* SF3 load only: malloc one normalized SF2 with S16 PCM. SF2 returns NULL
+ * (the renderer borrows its original data). Callback must decode exactly the
+ * supplied mono frame count (EOS granule), with matching sample rate. */
+int sf_expand(const void *, size_t, void **out, unsigned *bytes,
+              int (*decode)(const uint8_t *, unsigned, unsigned, int16_t *, unsigned));
 int sf_catalog(const struct sf_store *, struct sf_entry *, unsigned);
 int sf_install(const struct sf_store *, const char *, int system, uint64_t available);
 int sf_remove(const struct sf_store *, const char *); /* -EPERM for a builtin bank */

@@ -57,7 +57,9 @@ def check_vendored():
     core_test.check_vendored()
     m = gallium.manifest()
     lane = derive.LANE_LIBRARIES['r300']
-    assert m['libraries'] == derive.CORE_LIBRARIES + [lib for libs in derive.LANE_LIBRARIES.values() for lib in libs]
+    # fx-nv30 round 8: a library two lanes share (libgalliumvl_stub: r300 and
+    # nouveau) is listed once, as derive_manifest.ALL_LIBRARIES writes it.
+    assert m['libraries'] == derive.ALL_LIBRARIES
     assert m['libraries'][len(derive.CORE_LIBRARIES):][:len(lane)] == lane, m['libraries']
     assert [lib for lib in gallium.LANE_LINK if lib != 'libdrm_radeon'] == lane
     files = __import__('json').loads((gallium.MESA / 'UPSTREAM.json').read_text())['files']

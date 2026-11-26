@@ -1,0 +1,4 @@
+xf86-video-intel 2.21.15, Copyright Intel Corporation and other upstream authors.
+The complete release and per-file copyright notices are preserved in upstream/.
+See upstream/COPYING for the upstream MIT/X11 license terms.
+CiukiOS platform glue is separate; see PATCHES.md.

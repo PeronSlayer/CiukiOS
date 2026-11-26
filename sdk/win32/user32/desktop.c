@@ -598,7 +598,7 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
   if(p->opcode==DESK_V3_WINDOW_AT) { u32_window_at_answer(p); return; }   /* fx-xprocwin round 2 */
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
-    if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=DESK_INPUT_VALUES;k++)
+    if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=p->count;k++)
       if((!p->index || p->index>=DESK_INPUT_STICKY || k==p->index) && u32_input_value(k)!=p->input_settings[k-1])changed=1;
     UINT values[DESK_INPUT_VALUES];
     for(UINT k=0;k<DESK_INPUT_VALUES;k++)values[k]=k<p->count ? p->input_settings[k] : u32_input_value(k+1);
@@ -620,7 +620,7 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     if(p->appearance_serial) u32_appearance_snapshot(p);
     if(changed && (p->flags&2)) {
       static const UINT actions[DESK_INPUT_VALUES+1]={0,0,23,11,0,33,93,105,87,113,32,91,
-          0,0,0,57,65,65,65,63,63,63,59,51,51,51,51,51,53,55,55,55,55,61,61};
+          0,0,0,57,65,65,65,63,63,63,59,51,51,51,51,51,53,55,55,55,55,61,61,4,4,4};
       for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)
         u32_notify_system(u32_windows[i].handle,0x1a,p->index<sizeof(actions)/sizeof(actions[0]) ? actions[p->index] : 0,0);
     }

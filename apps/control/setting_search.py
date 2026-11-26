@@ -30,6 +30,7 @@ FILES = {
     'programs_owned.inc': ['CP_UNINSTALL'],
     'default_programs.inc': ['CP_DEFAULT_PROGRAMS'],
     'driver_pack_ui.c': ['CP_DEVICES', 'CP_DRIVERS', 'CP_ADDHW'],
+    'voodoo_page.inc': ['CP_DISPLAY'],   # fx-voodoo12 round 3: the 3D add-in board's Display Properties tab
 }
 
 def generate():

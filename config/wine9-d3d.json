@@ -3,40 +3,40 @@
   "cflags": "--target=i686-windows -O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident",
   "dlls": {
     "d3d8.dll": {
-      "base": 1965228032,
+      "base": 1965293568,
       "license": "LGPL-2.1-or-later",
-      "sha256": "9b0ebf3ec8e09a66ecaa3e6d42c7657a3ea627cb77c9ab89459be0ecf62f3037",
+      "sha256": "d8d5ac8dafa80e02c664a2841a259ab5e3269111a803648ff9d8484d60c3b89d",
       "size_of_image": 131072,
       "staged_name": "d3d8.dll"
     },
     "d3d9.dll": {
-      "base": 1965359104,
+      "base": 1965424640,
       "license": "LGPL-2.1-or-later",
-      "sha256": "2bfa35ac0cb4c3abc8cabdd0a084a11cb8bcf5c2e77e8db7e2acbe23ee936420",
+      "sha256": "f1edcc918da57bd6c255cfbde13c59ab5049f1efb7866469c318f86fc8ad4bae",
       "size_of_image": 167936,
       "staged_name": "d3d9.dll"
     },
     "ddraw.dll": {
-      "base": 1965555712,
+      "base": 1965621248,
       "license": "LGPL-2.1-or-later",
-      "sha256": "f67b837d618b5107df5e12a62e99170eebb0e90135ca3fd2d9c167bbe7e242ec",
+      "sha256": "8ea0371b7f85e1c40483089b35a25ca1b234c9775a687d301784df6d2c4b0c41",
       "size_of_image": 356352,
       "staged_name": "wineddraw.dll"
     },
     "wined3d.dll": {
       "base": 1962934272,
       "license": "LGPL-2.1-or-later",
-      "sha256": "000d04f42b34b941f28c68a70188930316116c573be87d9a0d46b85af8af7f82",
-      "size_of_image": 2293760,
+      "sha256": "5819f64b171cf9c2e0130a9eb50a69be5636745fbd573f710f45aae91b1b8ea5",
+      "size_of_image": 2297856,
       "staged_name": "wined3d.dll"
     }
   },
   "image_staged": true,
   "ldflags": "--no-default-config -Wl,-timestamp:0",
-  "platform_patch_sha256": "a001f74adb111837a2893ca32cab376ad35c2ef06d4736502abeb4c44e670b86",
-  "recipe_sha256": "4617ffea71bc5f13d21722213922fb999c390b73661022bdcd0d72853a95da78",
+  "platform_patch_sha256": "f12f8fc9f4833286caa42f4ab929bd4dd53575b07b855b55eb955ca83a2a175b",
+  "recipe_sha256": "e597d30153e6b246b098bb79b760951db6f9cae5dd721a3cac1fb21984110f7b",
   "runtime_qualified": false,
   "schema": 1,
-  "selection": "Direct3D processes: the authored ddraw.dll hands a pristine DirectDraw object to wineddraw.dll (Wine's DirectDraw) at the program's first QueryInterface(IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7), and later DirectDraw objects of that process are Wine's (fx-wormsdd); d3d8.dll and d3d9.dll are Wine's; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) binds the named importers to wineddraw.dll; default: the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE)",
+  "selection": "Direct3D processes: the authored ddraw.dll hands a pristine DirectDraw object to wineddraw.dll (Wine's DirectDraw) at the program's first QueryInterface(IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7), and later DirectDraw objects of that process are Wine's (fx-wormsdd); d3d8.dll and d3d9.dll are Wine's; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) binds the named importers to wineddraw.dll; default: the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE). With a 3dfx Voodoo Graphics or Voodoo2 add-in board (opengl32 gl_board_query, fx-voodoo12): a second adapter whose GL is the board's module, DirectDraw's non-display device, also beside a primary adapter without 3D",
   "version": "wine-9.0"
 }

@@ -14,6 +14,7 @@
 #define MTRR_FIXED     (1ull << 10)
 #define MTRR_CAP_FIXED (1ull << 8)
 #define MTRR_CAP_WC    (1ull << 10)
+#define TYPE_UC        0u
 #define TYPE_WC        1u
 #define TYPE_WB        6u
 
@@ -200,16 +201,31 @@ static const char *plan_wc(const struct mtrr_state *s, uint32_t phys, uint32_t b
     return used < count ? "partial" : "ok";
 }
 
-/* IF is already off. Intel SDM §12.11.8 UP sequence, including globals.
+/* IF is already off. Intel SDM §12.11.8 UP sequence, including globals:
+ * the steps before the MTRR writes (set_begin) and after them (set_end).
  * Preserve CR0, CR4, DEF_TYPE and all BIOS-owned valid pairs. */
+struct set_regs { uint32_t cr0, cr4, cr3; };
+static struct set_regs set_begin(uint64_t def)
+{
+    struct set_regs r = {read_cr0(), read_cr4(), read_cr3()};
+    write_cr0((r.cr0 | CR0_CD) & ~CR0_NW);
+    wbinvd();
+    if (r.cr4 & CR4_PGE) write_cr4(r.cr4 & ~CR4_PGE);
+    else write_cr3(r.cr3);
+    wrmsr(MTRR_DEF, def & ~MTRR_ENABLE);
+    return r;
+}
+static void set_end(uint64_t def, struct set_regs r)
+{
+    wrmsr(MTRR_DEF, def);
+    wbinvd();
+    write_cr3(r.cr3); /* PGE is still clear, so this also flushes global entries */
+    write_cr0(r.cr0);
+    if (r.cr4 & CR4_PGE) write_cr4(r.cr4);
+}
 static bool program_wc(const struct mtrr_state *s, const struct wc_plan *p)
 {
-    uint32_t cr0 = read_cr0(), cr4 = read_cr4(), cr3 = read_cr3();
-    write_cr0((cr0 | CR0_CD) & ~CR0_NW);
-    wbinvd();
-    if (cr4 & CR4_PGE) write_cr4(cr4 & ~CR4_PGE);
-    else write_cr3(cr3);
-    wrmsr(MTRR_DEF, s->def & ~MTRR_ENABLE);
+    struct set_regs regs = set_begin(s->def);
     /* All aliases were revoked. Retire only verified OS-owned pairs. */
     for (unsigned i = 0; i < owned.count; i++) {
         uint32_t msr = MTRR_BASE + 2 * owned.range[i].slot;
@@ -224,11 +240,7 @@ static bool program_wc(const struct mtrr_state *s, const struct wc_plan *p)
         wrmsr(msr, r->base | TYPE_WC);
         wrmsr(msr + 1, (address_mask(s->bits) & ~(r->size - 1)) | MTRR_VALID);
     }
-    wrmsr(MTRR_DEF, s->def);
-    wbinvd();
-    write_cr3(cr3); /* PGE is still clear, so this also flushes global entries */
-    write_cr0(cr0);
-    if (cr4 & CR4_PGE) write_cr4(cr4);
+    set_end(s->def, regs);
     bool ok = rdmsr(MTRR_DEF) == s->def;
     for (unsigned i = 0; i < owned.count; i++) {
         unsigned slot = owned.range[i].slot;
@@ -490,6 +502,131 @@ done:
     irq_restore(flags);
     klog("[mm] pat write-combining result=%s", why);
     return wc;
+}
+
+/* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Kernel:
+ * detection at QUERY and write combining without PAT"): the variable pairs
+ * Glide programs for a Voodoo add-in board, used on CPUs whose PAT cannot
+ * give WC. Glide sst1 sst1InitCachingOn (sst1/init/initvg/sst1init.c:
+ * 872-904): one WC pair over the board's 16 MiB, an existing exact WC pair
+ * reused (pciFindMTRRMatch). Glide cvg sst1InitCaching (cvg/init/
+ * sst1init.c:1135-1215): WC over the first 8 MiB (registers, command FIFO,
+ * LFB) and UC over the first 4 KiB, which takes precedence where they
+ * overlap (Intel SDM Vol. 3A 12.11.4.1), and "we only succeed if we have
+ * them both". Linux v6.1 sstfb.c maps the board with plain ioremap
+ * (:1371-1378) and programs no MTRR. Refused, nothing written, when the
+ * MTRRs or WC are unavailable, a valid pair overlaps the range without
+ * matching it exactly (a BIOS UC pair over the PCI hole would win anyway),
+ * an E820 descriptor other than reserved overlaps it, or too few pairs are
+ * free. One device (the first Voodoo board); a repeated call answers the
+ * first result. Same SDM 12.11.8 sequence as the framebuffer's pairs. */
+static struct mtrr_state device_state;
+static struct { uint32_t phys, wc_bytes, uc_bytes; bool tried, ok; } device;
+static bool exact_pair(const struct mtrr_state *s, const struct mtrr_pair *p, uint64_t base, uint64_t size,
+                       unsigned type)
+{
+    uint64_t b, n;
+    return (p->mask & MTRR_VALID) && decode_pair(s, p, &b, &n) && b == base && n == size && (p->base & 0xFF) == type;
+}
+bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes)
+{
+    uint32_t flags = irq_save();
+    struct mtrr_state *s = &device_state;
+    struct { uint64_t base, size; unsigned type, slot; bool have; } r[2] = {
+        {phys, wc_bytes, TYPE_WC, 0, false}, {phys, uc_bytes, TYPE_UC, 0, false}};
+    unsigned n = uc_bytes ? 2u : 1u, programmed = 0;
+    const char *why = "busy";
+    bool ok = false;
+    uint32_t a, b, c, d;
+    if (device.tried) {
+        ok = device.ok && device.phys == phys && device.wc_bytes == wc_bytes && device.uc_bytes == uc_bytes;
+        irq_restore(flags);
+        return ok;
+    }
+    why = "invalid-range";
+    if (!power_of_two(wc_bytes) || wc_bytes < PAGE_SIZE || (phys & (wc_bytes - 1)) || phys < 0x100000u ||
+        (uint64_t)phys + wc_bytes > 0x100000000ull ||
+        (uc_bytes && (!power_of_two(uc_bytes) || uc_bytes < PAGE_SIZE || uc_bytes > wc_bytes))) goto done;
+    device.tried = true;
+    device.phys = phys; device.wc_bytes = wc_bytes; device.uc_bytes = uc_bytes;
+    why = "no-cpuid";
+    cpuid(0, &a, &b, &c, &d);
+    if (a < 1) goto done;
+    cpuid(1, &a, &b, &c, &d);
+    why = "no-mtrr";
+    if (!(d & (1u << 12))) goto done;
+    why = "no-msr";
+    if (!(d & (1u << 5))) goto done;
+    why = "caches-disabled";
+    if (read_cr0() & (CR0_CD | CR0_NW)) goto done;
+    s->bits = 36;
+    cpuid(0x80000000, &a, &b, &c, &d);
+    if (a >= 0x80000008) { cpuid(0x80000008, &a, &b, &c, &d); s->bits = a & 0xFF; }
+    why = "physical-width";
+    if (s->bits < 32 || s->bits > 52) goto done;
+    s->cap = rdmsr(MTRR_CAP);
+    s->count = s->cap & 0xFF;
+    s->def = rdmsr(MTRR_DEF);
+    why = "no-wc";
+    if (!(s->cap & MTRR_CAP_WC)) goto done;
+    why = "mtrrs-disabled";
+    if (!(s->cap & MTRR_CAP_FIXED) || (s->def & (MTRR_ENABLE | MTRR_FIXED)) != (MTRR_ENABLE | MTRR_FIXED)) goto done;
+    for (unsigned i = 0; i < s->count; i++) {
+        s->pair[i].base = rdmsr(MTRR_BASE + 2 * i);
+        s->pair[i].mask = rdmsr(MTRR_BASE + 2 * i + 1);
+    }
+    for (unsigned i = 0; i < s->count; i++) {
+        if (!(s->pair[i].mask & MTRR_VALID)) continue;
+        uint64_t pb, pn;
+        why = "invalid-bios-range";
+        if (!decode_pair(s, &s->pair[i], &pb, &pn)) goto done;
+        bool matched = false;
+        for (unsigned k = 0; k < n; k++)
+            if (!r[k].have && exact_pair(s, &s->pair[i], r[k].base, r[k].size, r[k].type)) { r[k].have = true; matched = true; }
+        why = "range-in-use";
+        if (!matched && overlaps(phys, wc_bytes, pb, pn)) goto done;
+    }
+    why = "unsafe-range";
+    for (unsigned i = 0; i < g_boot.e820_count; i++) {
+        const struct ciuki_e820 *e = &g_boot.e820[i];
+        if (!e->length || e->type == 2u) continue; /* E820 reserved */
+        if (e->length > UINT64_MAX - e->base || overlaps(phys, wc_bytes, e->base, e->length)) goto done;
+    }
+    for (unsigned i = 0, k = 0; i < s->count && k < n; i++) {
+        if (s->pair[i].mask & MTRR_VALID) continue;
+        while (k < n && r[k].have) k++;
+        if (k < n) { r[k].slot = i; programmed |= 1u << k; k++; }
+    }
+    why = "no-free-range";
+    for (unsigned k = 0; k < n; k++)
+        if (!r[k].have && !(programmed & (1u << k))) goto done;
+    why = "ok";
+    if (programmed) {
+        struct set_regs regs = set_begin(s->def);
+        for (unsigned k = 0; k < n; k++) {
+            if (!(programmed & (1u << k))) continue;
+            uint32_t msr = MTRR_BASE + 2 * r[k].slot;
+            wrmsr(msr + 1, 0); /* disable the free pair before replacing stale fields */
+            wrmsr(msr, r[k].base | r[k].type);
+            wrmsr(msr + 1, (address_mask(s->bits) & ~(r[k].size - 1)) | MTRR_VALID);
+        }
+        set_end(s->def, regs);
+        if (rdmsr(MTRR_DEF) != s->def) why = "readback-failed";
+        for (unsigned k = 0; k < n; k++) {
+            if (!(programmed & (1u << k))) continue;
+            uint32_t msr = MTRR_BASE + 2 * r[k].slot;
+            if (rdmsr(msr) != (r[k].base | r[k].type) ||
+                rdmsr(msr + 1) != ((address_mask(s->bits) & ~(r[k].size - 1)) | MTRR_VALID)) why = "readback-failed";
+        }
+    }
+    ok = why[0] == 'o';
+    device.ok = ok;
+done:
+    irq_restore(flags);
+    klog("[mm] mtrr device wc base=%08x size=%u uc=%u result=%s programmed=%u reused=%u",
+         phys, wc_bytes, uc_bytes, why, (programmed & 1u) + (programmed >> 1 & 1u),
+         (unsigned)r[0].have + (unsigned)(n > 1 && r[1].have));
+    return ok;
 }
 
 void framebuffer_write_drain(void) { if (enabled) cpu_write_drain(); }

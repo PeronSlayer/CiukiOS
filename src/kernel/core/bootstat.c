@@ -17,6 +17,15 @@
 extern struct ciuki_boot_info g_boot;
 #endif
 extern void klog(const char *, ...) __attribute__((weak));
+/* fx-kmod K1 (docs/design/kernel-modules.md KM11): the raw CKA1 attempt store
+ * of audio and network modules binds on the same device and partition, under
+ * the same conditions, right after this record, and follows its completion.
+ * Weak: units that exercise this record alone link without core/keyed_attempt.c. */
+struct blkdev;
+int kattempt_bind(struct blkdev *, uint64_t start, uint64_t count, uint32_t boot) __attribute__((weak));
+void kattempt_reset(void) __attribute__((weak));
+void kattempt_boot_complete(void) __attribute__((weak));
+int kattempt_service(void) __attribute__((weak));
 
 _Static_assert(CIUKI_BOOT_SAFE_MODE == CBI_F_SAFE_MODE && CIUKI_BOOT_VERBOSE == CBI_F_VERBOSE &&
                CIUKI_BOOT_HW_CHECK == CBI_F_HW_CHECK && CIUKI_BOOT_FAILED == CBI_F_BOOT_FAILED &&
@@ -56,6 +65,7 @@ void bootstat_reset(void)
 {
     device = 0; lba = 0; bound = presented = completed = dirty = hold = false; ran = newly = 0;
     memset(&rec, 0, sizeof(rec));
+    if (kattempt_reset) kattempt_reset();
 }
 
 /* The boot partition, after the black box and before FAT. Refuses test
@@ -108,6 +118,12 @@ int bootstat_bind(struct blkdev *d, uint64_t start, uint64_t count)
     e = store();
     if (e) return e;
     bound = true; /* VALID requires a durably committed increment. */
+    if (kattempt_bind) {
+        /* A refusal leaves the module attempts without their store: the
+         * loader logs asd=unavailable (KM9 step 14). It never blocks this record. */
+        int k = kattempt_bind(d, start, count, rec.boots);
+        if (k && klog) klog("[kmod] attempt_store unavailable error=%d", k);
+    }
     if (klog) {
         klog("[bootstat] bound adopt=%u previous_failed=%u failures=%u blamed=0x%x disabled=0x%x skipped=0x%x boot=%u",
              adopt, failed, rec.failures, blamed_before, rec.disabled, rec.skipped, rec.boots);
@@ -141,6 +157,7 @@ static void complete_locked(void)
     bootstat_complete(&rec, ran);
     completed = true;
     dirty = true;
+    if (kattempt_boot_complete) kattempt_boot_complete();   /* memory only; kattempt_service persists */
     if (klog) klog("[bootstat] start complete boot=%u completed=%u", rec.boots, rec.completed);
     /* fx-ota Last Known Good: the version that reached the desktop (or was
      * confirmed over SSH) is the known-good one; the rollback set stays
@@ -185,6 +202,18 @@ void bootstat_hold_completion(bool h)
     if (!hold && presented && !rec.active) complete_locked();
     fs_lock_drop(&guard);
 }
+/* fx-kmod K1: the module loader ends a class bracket (bootstat_end, memory
+ * only) before a device-keyed BEGIN and needs it on disk before module code
+ * runs, so that a hang inside the module is not also blamed on the class
+ * (docs/design/kernel-modules.md KM11 "No double count"). Task context. */
+int bootstat_flush(void)
+{
+    if (!bound) return 0;
+    fs_lock_take(&guard);
+    bool due = dirty;
+    fs_lock_drop(&guard);
+    return due ? store() : 0;
+}
 /* Storage writer task (P_DEVICE): persist ends and the completion. */
 int bootstat_service(void)
 {
@@ -193,7 +222,9 @@ int bootstat_service(void)
     fs_lock_take(&guard);
     bool due = dirty;
     fs_lock_drop(&guard);
-    return due ? store() : 0;
+    int e = due ? store() : 0;
+    if (kattempt_service) { int k = kattempt_service(); if (!e) e = k; }
+    return e;
 }
 
 void bootstat_status(struct ciuki_recovery_status *out)

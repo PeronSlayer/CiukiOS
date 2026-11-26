@@ -9,6 +9,7 @@
 #include "../../src/kernel/drivers/video/nv2d/nv2d.h"
 
 #include "nv2d_fixture.h"
+static void lent_stop(void);
 static unsigned comparisons;
 static struct fb_device setup(uint16_t id, unsigned bpp, bool rgb555)
 {
@@ -41,8 +42,12 @@ static struct fb_device setup(uint16_t id, unsigned bpp, bool rgb555)
         assert(reg(engine.architecture==0x40 ? 0x7120c0 : 0x712060)==
             (engine.architecture==0x40 ? 0x0208009f : 0x0100809f));
         assert(reg(0x400084)==(engine.architecture==0x40 ? 0x401287c0 : 0x40108700));
-        assert(reg(engine.architecture==0x30 || (id&0xfff0)==0x0040 ? 0x4009a4 : 0x4009f0)==0x12345678);
-        assert(reg(engine.architecture==0x30 || (id&0xfff0)==0x0040 ? 0x4009a8 : 0x4009f4)==0x76543210);
+        /* fx-nv30 round 5: G70/G71/G72/G73 take the tile config at 0x400df0
+         * (nv_hw.c:1342-1347) */
+        unsigned g=id&0xfff0;
+        bool g7x=g==0x0090 || g==0x01d0 || g==0x0290 || g==0x0390;
+        assert(reg(engine.architecture==0x30 || g==0x0040 ? 0x4009a4 : g7x ? 0x400df0 : 0x4009f0)==0x12345678);
+        assert(reg(engine.architecture==0x30 || g==0x0040 ? 0x4009a8 : g7x ? 0x400df4 : 0x4009f4)==0x76543210);
         if (engine.architecture==0x40) {
             unsigned group=id&0xfff0;
             assert(reg(group==0x0040 ? 0x100244 : 0x100604)==(8u<<20)-1);
@@ -56,7 +61,12 @@ static struct fb_device setup(uint16_t id, unsigned bpp, bool rgb555)
             }
             if (group==0x00c0) assert(reg(0x400828)==0x007596ff);
             if (group==0x0140) assert(reg(0x400828)==0x0072cb77);
-            if (group==0x0160 || group==0x0220) assert(reg(0x680608)&0x00100000);
+            if (group==0x0160 || group==0x0220 || group==0x01d0) assert(reg(0x680608)&0x00100000);
+            /* fx-nv30 round 5 (nv_hw.c:1214-1255, 1306-1316): G70/G71/G73 */
+            if (group==0x0090 || group==0x0290 || group==0x0390)
+                assert((reg(0x680608)&0x00100000) && reg(0x400828)==0x07830610 && reg(0x40082c)==0x0000016a);
+            if (g7x) assert(reg(0x10060c+14*0x10)==0 && reg(0x100604+14*0x10)==(8u<<20)-1);   /* 15 tile regions */
+            if (g7x) assert(reg(0x400d00)==reg(0x100600) && reg(0x400d00+59*4)==reg(0x100600+59*4));
         }
     }
     assert(reg(0x712004)==8*1024*1024-1);
@@ -126,9 +136,46 @@ static void sequence(uint16_t id, unsigned bpp, bool rgb555)
     engine.lent=false;
     assert(!engine.ops.stop(&engine) && engine.ops.cpu_ready(&engine));
     assert(!engine.ops.capabilities(&engine));
+    lent_stop();
     printf("nv2d %04x/%u%s: object setup, transport, FILL/COPY(81 overlaps)/PATTERN/WRITE, guards PASS\n",
         id,bpp,rgb555 ? "/555" : "");
 }
+/* fx-nv30 round 5 (DOS hand-off): engines lent to the Linux 6.1.100 port
+ * come back through its owner stop (nouveau61_platform.c
+ * nv2d_nv61_owner_stop); the 2D stop then proves PFIFO and PGRAPH stopped.
+ * Without an owner stop (the v3.3 port), with one that refuses or with one
+ * that does not give the engines back, the stop refuses and touches
+ * nothing. */
+static int port_calls, port_result;
+static bool port_unlend;
+static int port_stop(void *ctx)
+{
+    port_calls++;
+    if (port_result) return port_result;
+    if (port_unlend) ((struct nv2d *)ctx)->lent=false;
+    return 0;
+}
+static void lent_stop(void)
+{
+    unsigned writes=m.traced;
+    engine.lent=true; engine.port_stop=NULL;
+    assert(engine.ops.stop(&engine)==-EBUSY && m.traced==writes);
+    port_calls=0; port_result=-EBUSY; port_unlend=false;
+    engine.port_stop=port_stop; engine.port_ctx=&engine;
+    assert(engine.ops.stop(&engine)==-EBUSY && port_calls==1 && engine.lent && m.traced==writes);
+    port_result=0;
+    assert(engine.ops.stop(&engine)==-EBUSY && port_calls==2 && engine.lent && m.traced==writes);
+    /* the port gave the engines back, PGRAPH still busy: the proof fails */
+    port_unlend=true; m.stuck=true;
+    assert(engine.ops.stop(&engine)==-EIO && port_calls==3 && !engine.lent && !engine.ops.cpu_ready(&engine));
+    m.stuck=false; engine.quarantined=false; engine.reason=NULL;
+    engine.lent=true; engine.port_stop=port_stop; engine.port_ctx=&engine;
+    m.regs[0x3200/4]=m.regs[0x3250/4]=m.regs[0x2500/4]=m.regs[0x3220/4]=1;   /* what nvkm left enabled */
+    assert(!engine.ops.stop(&engine) && port_calls==4 && !engine.lent && !engine.port_stop &&
+           engine.ops.cpu_ready(&engine) && !engine.active && !reg(0x3200) && !reg(0x3250) && !reg(0x2500) &&
+           !reg(0x3220));
+}
+
 static void cursors(uint16_t id)
 {
     setup(id,32,false);
@@ -331,11 +378,19 @@ static void dma_refusals(void)
     assert(nv2d_chipset(&model_io,0x00f5)==0); /* excluded GF7 alias */
     m.regs[0x1800/4]=0xde104000;
     assert(nv2d_chipset(&model_io,0x00f1)==0x0040); /* swapped ID */
-    m.regs[0x1800/4]=0x029010de;assert(!nv2d_chipset(&model_io,0x00f1));
+    /* fx-nv30 round 5: a G71 behind a bridge resolves now (GeForce 7 in the
+     * table), a G80 does not; the 02E0 bridges resolve as the 00F0 ones */
+    m.regs[0x1800/4]=0x029010de;assert(nv2d_chipset(&model_io,0x00f1)==0x0290);
+    m.regs[0x1800/4]=0x039110de;assert(nv2d_chipset(&model_io,0x02e0)==0x0391);
+    m.regs[0x1800/4]=0x019110de;assert(!nv2d_chipset(&model_io,0x00f1) && !nv2d_chipset(&model_io,0x02e0));
+    m.regs[0x1800/4]=0x03d010de;assert(nv2d_chipset(&model_io,0x02e0)==0x03d0 && nv2d_uma(0x03d0));
     m.regs[0x1800/4]=0xffffffff;assert(!nv2d_chipset(&model_io,0x00f1));
     m.regs[0x1800/4]=0x00401234;assert(!nv2d_chipset(&model_io,0x00f1));
     m.regs[0x10020c/4]=512u<<20;
-    assert(!nv2d_vram(&model_io,0x40)); /* never guess instance placement at a capped top */
+    /* fx-nv30 round 9: the donor's 256 MiB clamp for every architecture
+     * (xf86-video-nv nv_setup.c:319-320); the NV40 instance storage is
+     * reached through BAR0's PRAMIN window, never through this layout */
+    assert(nv2d_vram(&model_io,0x40)==256u<<20);
     assert(nv2d_vram(&model_io,0x30)==256u<<20);
     m.regs[0x1800/4]=0x004010de;
     m.tail_offset=(8<<20)-NV2D_NV40_TAIL_BYTES;m.scratch_offset=(8<<20)-576*1024;
@@ -349,7 +404,9 @@ static void refusal(void)
     f.bpp=24; assert(nv2d_engine_init(&engine,&model_io,&f,0x0110,8<<20,m.tail)==-EOPNOTSUPP);
     f.bpp=32; f.red_pos=0; assert(!nv2d_format(&f)); f.red_pos=16;
     f.pitch++; assert(!nv2d_format(&f)); f.pitch--;
-    const uint16_t excluded[]={0x0018,0x0329,0x016a,0x0240,0x032f,0x0290,0xffff,0x01a0,0x01f0,0x00a0};
+    /* fx-nv30 round 5: GeForce 7 (016a, 0290) joined; G80 0191 stays out, the
+     * nForce IGPs (0240, 03d0, 0531) are refused by nv2d_uma */
+    const uint16_t excluded[]={0x0018,0x0329,0x0191,0x0240,0x032f,0x03d0,0x0531,0xffff,0x01a0,0x01f0,0x00a0};
     for (unsigned i=0;i<ARRAY_SIZE(excluded);i++)
         assert(nv2d_engine_init(&engine,&model_io,&f,excluded[i],8<<20,m.tail)==-EOPNOTSUPP);
     assert(nv2d_engine_init(&engine,&model_io,&f,0x0110,128<<10,m.tail)==-EOPNOTSUPP);
@@ -372,7 +429,8 @@ static void refusal(void)
 int main(void)
 {
     const uint16_t devices[]={0x0020,0x0028,0x0100,0x0110,0x0150,0x0171,0x0200,0x0250,0x0280,
-        0x0301,0x0311,0x0322,0x0330,0x0341,0x0040,0x00c1,0x0140,0x0161,0x0211,0x0221};
+        0x0301,0x0311,0x0322,0x0330,0x0341,0x0040,0x00c1,0x0140,0x0161,0x0211,0x0221,
+        0x016a,0x0091,0x01d1,0x0291,0x0391};   /* fx-nv30 round 5: GeForce 7 */
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {
         sequence(devices[i],16,false); sequence(devices[i],32,false); cursors(devices[i]);
     }

@@ -139,9 +139,9 @@ static void io_write(void *cookie,u16 port,u32 value,unsigned size)
 }
 #ifndef NLC_FRAMEWORK_TEST
 u32 net_read(struct netif *d,unsigned reg,unsigned width)
-{if(d->mmio) {T(width==4);return d->io.read_mmio(d->io.cookie,d->mmio,reg);}return io_read(d->io.cookie,(u16)(d->base+reg),width);}
+{if(d->mmio) {T(width==4);return d->io.read_mmio(d->io.cookie,d->mmio,reg);}return d->io.read(d->io.cookie,(u16)(d->base+reg),width);}
 void net_write(struct netif *d,unsigned reg,u32 value,unsigned width)
-{if(d->mmio) {T(width==4);d->io.write_mmio(d->io.cookie,d->mmio,reg,value);}else io_write(d->io.cookie,(u16)(d->base+reg),value,width);}
+{if(d->mmio) {T(width==4);d->io.write_mmio(d->io.cookie,d->mmio,reg,value);}else d->io.write(d->io.cookie,(u16)(d->base+reg),value,width);}
 #endif
 static uint64_t now(void *cookie) {return ((struct model *)cookie)->now;}
 static void sleep_ms(void *cookie,u32 ms) {T(flags==0x200);((struct model *)cookie)->now+=ms;}
@@ -149,6 +149,8 @@ static int delay_us(void *cookie,u32 us)
 {struct model *m=cookie;m->now+=us/1000;m->submillisecond_us+=us%1000;
 m->now+=m->submillisecond_us/1000;m->submillisecond_us%=1000;return 0;}
 #ifndef NLC_FRAMEWORK_TEST
+void kmutex_lock(struct kmutex *m) {T(flags==0x200 && !m->owner);m->owner=(void *)1;}
+void kmutex_unlock(struct kmutex *m) {T(m->owner);m->owner=0;}
 unsigned net_take_pending(struct netif *d)
 {u32 f=irq_save();unsigned pending=d->pending;d->pending=0;irq_restore(f);return pending;}
 bool net_expired(struct netif *d,u64 deadline)

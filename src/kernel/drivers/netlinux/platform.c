@@ -29,7 +29,9 @@ int nlc_linux_enter(struct nlc_linux *c)
     }
     if(free_slot==NETIF_MAX) {irq_restore(flags);return -EBUSY;}
     active_contexts[free_slot].task=g_current;active_contexts[free_slot].context=c;
-    irq_restore(flags);return 0;
+    irq_restore(flags);
+    if(c->opened && c->port && c->port->irq_mask)c->port->irq_mask(c,false);
+    return 0;
 }
 void nlc_linux_leave(struct nlc_linux *c)
 {
@@ -50,10 +52,13 @@ int nlc_linux_init(struct nlc_linux *c,struct netif *d)
         .subsystem_vendor=d->pci.sub_vendor,.subsystem_device=d->pci.sub_device,
         .location=d->pci,.revision=d->pci.revision,.irq=d->pci.irq_line,.cfg_size=256,
         .devfn=(u8)((d->pci.dev<<3)|d->pci.fn),.bus=&c->bus};
-    c->bus.number=d->pci.bus;
-    /* First page: coherent descriptor allocations. Remaining six pages:
-     * twelve 2 KiB frame buffers, exactly the original NIC arena ceiling. */
-    return nlc_owner_init(&c->core,d->dma+PAGE_SIZE,d->dma_phys+PAGE_SIZE,6*PAGE_SIZE);
+    c->bus.number=d->pci.bus;c->netdev_limit=1;
+    /* Ordinary units: one descriptor page and twelve 2 KiB buffers. b44
+     * retains two aligned 4 KiB rings plus the filter reserve, leaving
+     * eight buffers. Both layouts stay in the same seven-page claim. */
+    c->descriptor_pages=!strncmp(d->driver->name,"b44",4) ? 3 : 1;
+    unsigned bytes=c->descriptor_pages*PAGE_SIZE;
+    return nlc_owner_init(&c->core,d->dma+bytes,d->dma_phys+bytes,7*PAGE_SIZE-bytes);
 }
 static size_t allocation_charge(size_t size)
 {
@@ -130,7 +135,7 @@ void nlc_linux_release(struct nlc_linux *c)
     for(unsigned i=0;i<NLC_ALLOCATIONS;i++)if(c->allocations[i]) {
         nlc_linux_free(c->allocations[i]);
     }
-    c->netdev=0;c->registered=false;
+    c->netdev=0;memset(c->netdevs,0,sizeof(c->netdevs));c->registered=false;
 }
 void nlc_linux_lock(spinlock_t *l)
 {
@@ -181,19 +186,27 @@ bool nlc_linux_warn(bool bad) {if(bad)fault(nlc_linux_active);return bad;}
 struct net_device *nlc_linux_alloc_netdev(size_t size)
 {
     struct nlc_linux *c=nlc_linux_active;
-    if(!c || c->netdev || size>SIZE_MAX-sizeof(struct net_device))return 0;
-    struct net_device *n=nlc_linux_alloc(sizeof(*n)+size,true);
+    if(!c || !c->netdev_limit || c->netdev_limit>ARRAY_SIZE(c->netdevs) ||
+       size>SIZE_MAX-sizeof(struct net_device)-63)return 0;
+    unsigned slot=0;while(slot<c->netdev_limit && c->netdevs[slot])slot++;
+    if(slot==c->netdev_limit)return 0;
+    struct net_device *n=nlc_linux_alloc(sizeof(*n)+size+63,true);
     if(!n)return 0;
-    n->private=n+1;n->context=c;n->ethtool=&n->ethtool_storage;n->tstats=&n->stats;n->mtu=ETH_DATA_LEN;n->max_mtu=ETH_DATA_LEN;
+    n->private=(void *)(((uintptr_t)(n+1)+63)&~(uintptr_t)63);n->context=c;n->ethtool=&n->ethtool_storage;n->tstats=&n->stats;n->mtu=ETH_DATA_LEN;n->max_mtu=ETH_DATA_LEN;
     n->flags=IFF_ALLMULTI|IFF_MULTICAST;n->queue_stopped=true;
-    ksnprintf(n->name,sizeof(n->name),"%s",c->owner->owner);c->netdev=n;return n;
+    if(slot)ksnprintf(n->name,sizeof(n->name),"%s.%u",c->owner->owner,slot);
+    else ksnprintf(n->name,sizeof(n->name),"%s",c->owner->owner);
+    c->netdevs[slot]=n;if(!c->netdev)c->netdev=n;return n;
 }
 void nlc_linux_free_netdev(struct net_device *n)
 {
     if(!n)return;
     struct nlc_linux *c=n->context;
     if(n->registered || n->running) {fault(c);return;}
-    if(c->netdev==n)c->netdev=0;
+    unsigned slot=0;while(slot<ARRAY_SIZE(c->netdevs) && c->netdevs[slot]!=n)slot++;
+    if(slot==ARRAY_SIZE(c->netdevs)) {fault(c);return;}
+    c->netdevs[slot]=0;
+    if(c->netdev==n)c->netdev=c->netdevs[0] ? c->netdevs[0] : c->netdevs[1];
     nlc_linux_free(n);
 }
 bool nlc_linux_valid_mac(const u8 *a)
@@ -230,7 +243,9 @@ void nlc_linux_unregister_netdev(struct net_device *n)
 {
     if(!n || !n->registered)return;
     if(n->running && n->netdev_ops->ndo_stop(n)) {fault(n->context);return;}
-    n->running=false;n->registered=n->context->registered=false;
+    n->running=false;n->registered=false;n->context->registered=false;
+    for(unsigned i=0;i<ARRAY_SIZE(n->context->netdevs);i++)
+        if(n->context->netdevs[i] && n->context->netdevs[i]->registered)n->context->registered=true;
 }
 struct sk_buff *nlc_linux_alloc_skb(struct net_device *n,unsigned size)
 {
@@ -245,6 +260,7 @@ struct sk_buff *nlc_linux_alloc_skb(struct net_device *n,unsigned size)
 void *nlc_linux_skb_put(struct sk_buff *s,unsigned len)
 {
     if(!s || !s->slot)return 0;
+    if(nlc_isa_skb_cpu(s))return NULL;
     void *p=nlc_skb_put(s->slot,len);
     s->data=s->slot->data;s->len=s->slot->length;return p;
 }
@@ -253,6 +269,7 @@ void nlc_linux_free_skb(struct sk_buff *s)
     if(!s || !s->slot)return;
     struct nlc_linux *c=s->dev ? s->dev->context : 0;
     if(c && c->native && (c->core.fault || c->owner->fault_pending))return;
+    if(nlc_isa_skb_cpu(s))return;
     if(!nlc_skb_free(s->slot)) {
         nlc_native_skb_retired(c,s);memset(s,0,sizeof(*s));
     }
@@ -269,6 +286,10 @@ int nlc_linux_rx(struct sk_buff *s)
 {
     if(!s || !s->dev)return -EINVAL;
     struct nlc_linux *c=s->dev->context;
+    if(c->native && s->dev==c->netdevs[1] &&
+       (!c->owner->sibling || c->owner->sibling->administratively_down)) {
+        s->dev->stats.rx_dropped++;nlc_linux_free_skb(s);return 0;
+    }
     if(c->native && (s->len<ETH_HLEN || s->len>NET_FRAME_MAX)) {
         s->dev->stats.rx_errors++;s->dev->stats.rx_dropped++;nlc_linux_free_skb(s);return 0;
     }
@@ -330,11 +351,11 @@ void nlc_linux_timer_setup(struct timer_list *t,void (*fn)(struct timer_list *),
         if(t->cb.pending || t->cb.running || nlc_callback_remove(&t->cb)) {fault(c);return;}
         break;
     }
-    t->function=fn;if(nlc_callback_init(&c->core,&t->cb,timer_run))fault(c);
+    t->function=fn;t->shutdown=false;if(nlc_callback_init(&c->core,&t->cb,timer_run))fault(c);
 }
 void nlc_linux_timer_add(struct timer_list *t)
 {
-    if(!t)return;
+    if(!t || t->shutdown)return;
     if(t->cb.owner && !t->cb.owner->stopping)t->cb.disabled=false;
     struct nlc_linux *c=nlc_linux_active;if(!c)return;
     u64 now=c->owner->io.now(c->owner->io.cookie);
@@ -382,6 +403,11 @@ u32 nlc_linux_read(const volatile void *p,unsigned width)
     struct nlc_linux *c=nlc_linux_active;unsigned offset;
     if(!io_offset(c,p,width,&offset))return UINT32_MAX;
     u32 value=nlc_linux_read_raw(c,offset,width);
+    /* Linux handlers such as 8139cp check the mask before reading causes.
+     * The worker sees its requested mask while the native top half keeps
+     * the physical source masked until the serialized pass completes. */
+    if(c->native && c->port && offset==c->port->mask_reg && width==c->port->irq_width &&
+       value!=(width==2 ? 0xffffu : UINT32_MAX))return c->desired_mask;
     if(c->native && c->port && offset==c->port->status_reg && width==c->port->irq_width) {
         value|=c->replay;c->replay=0;
     }
@@ -429,8 +455,13 @@ void nlc_linux_dma_error(struct nlc_linux *c,dma_addr_t bus,enum nlc_dma_directi
         struct nlc_dma_map *m=&c->core.maps[i];
         if(m->active && m->bus==bus && m->direction==direction) {
             if(!m->error_counted) {
-                if(direction==NLC_TO_DEVICE)c->software_tx_errors++;
-                else c->software_rx_errors++;
+                unsigned port=0;
+                if(m->skb) {
+                    unsigned slot=(unsigned)(m->skb-c->core.skb);
+                    if(slot<NLC_SKBS && c->netdevs[1] && c->skb[slot].dev==c->netdevs[1])port=1;
+                }
+                if(direction==NLC_TO_DEVICE)c->software_tx_errors[port]++;
+                else c->software_rx_errors[port]++;
                 m->error_counted=true;
             }
             return;
@@ -554,23 +585,29 @@ void *nlc_linux_drvdata(struct device *d)
 int nlc_linux_pci_register(struct pci_driver *p) {(void)p;return -EOPNOTSUPP;}
 void nlc_linux_pci_unregister(struct pci_driver *p) {(void)p;}
 void *nlc_linux_request_region(unsigned long start,unsigned long size,const char *name)
-{(void)start;(void)size;(void)name;return 0;}
+{
+    (void)name;struct nlc_linux *c=nlc_linux_active;
+    if(c && c->port && c->port->isa_probe && start==c->owner->base &&
+       size==c->owner->driver->aperture)return c->owner;
+    return 0;
+}
 int nlc_linux_dma_mask(struct device *dev,u64 mask)
 {
-    if(!dev || !dev->context || mask<UINT32_MAX)return -EIO;
+    if(!dev || !dev->context || !mask || mask>UINT32_MAX)return -EIO;
     struct netif *d=dev->context->owner;
-    return d->dma_phys && d->dma_phys<=UINT32_MAX-7*PAGE_SIZE ? 0 : -EIO;
+    return d->dma_phys && (u64)d->dma_phys+7*PAGE_SIZE-1<=mask ? 0 : -EIO;
 }
 void *nlc_linux_dma_alloc(struct device *dev,size_t size,dma_addr_t *bus,unsigned flags)
 {
     (void)flags;
     if(!dev || !dev->context || !bus || !size)return 0;
     struct nlc_linux *c=dev->context;
-    unsigned limit=PAGE_SIZE-(c->native ? NLC_FILTER_RESERVE : 0);
+    unsigned limit=c->descriptor_pages*PAGE_SIZE-(c->native ? NLC_FILTER_RESERVE : 0);
     if(size>limit || c->core.stopping || c->core.fault)return 0;
-    /* First fit over the borrowed descriptor page. Closing and reopening
-     * an original unit must reuse retired coherent extents. */
-    for(unsigned offset=0;offset<=limit-size;offset+=256) {
+    /* First fit over borrowed descriptor pages. b44 tables retain 4 KiB
+     * alignment; ordinary units use 256-byte alignment. Reopen reuses
+     * retired coherent extents without consuming frame storage. */
+    for(unsigned offset=0;offset<=limit-size;offset+=(c->descriptor_pages>1 ? PAGE_SIZE : 256)) {
         bool overlap=false;
         for(unsigned i=0;i<NLC_COHERENT;i++)if(c->coherent[i].pointer) {
             unsigned start=c->coherent[i].bus-c->owner->dma_phys;

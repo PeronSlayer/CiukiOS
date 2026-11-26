@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdarg.h>
+#include <ciuki/ckm_export.h>
 #include "boot_info.h"
 #include <ciuki/memory_limits.h>
 
@@ -22,18 +23,23 @@
 #define ENOMEM  12
 
 /* lib */
-void *memcpy(void *d, const void *s, size_t n);
-void *memmove(void *d, const void *s, size_t n);
-void *memset(void *d, int c, size_t n);
-int memcmp(const void *a, const void *b, size_t n);
-size_t strlen(const char *s);
-int strncmp(const char *a, const char *b, size_t n);
+CKM_EXPORT void *memcpy(void *d, const void *s, size_t n);
+CKM_EXPORT void *memmove(void *d, const void *s, size_t n);
+CKM_EXPORT void *memset(void *d, int c, size_t n);
+CKM_EXPORT int memcmp(const void *a, const void *b, size_t n);
+CKM_EXPORT size_t strlen(const char *s);
+CKM_EXPORT int strncmp(const char *a, const char *b, size_t n);
 int ksnprintf(char *buf, size_t size, const char *fmt, ...);
 int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
 uint32_t fnv1a32(const void *data, size_t len, uint32_t seed);
 
-/* boot info (copied, validated) */
+/* boot info (copied, validated). Built-in code reads g_boot; modules read it
+ * through the read-only accessor bootinfo_get (KM4 prefers an accessor to a
+ * mutable data export; fx-xddxinteg round 5, lead decision: CIRRUS.CKM's
+ * DDX glue reads the kernel image range, the E820 map and the VRAM size, as
+ * the built-in display registry's owns() does). */
 extern struct ciuki_boot_info g_boot;
+CKM_EXPORT const struct ciuki_boot_info *bootinfo_get(void);
 int bootinfo_validate(const struct ciuki_boot_info *bi, const char **why);
 
 /* output sinks */
@@ -94,7 +100,7 @@ void console_set_quiet(bool on);          /* quiet boot: history and serial only
 bool console_quiet(void);
 void console_wake(void);                  /* quiet boot failure: draw from history */
 void console_pin_page(const char *);      /* pinned text until panic/reboot; caller retains storage */
-void klog(const char *fmt, ...);          /* serial + screen, plain log line */
+CKM_EXPORT void klog(const char *fmt, ...);          /* serial + screen, plain log line */
 void klog_periodic(const char *fmt, ...); /* same sinks, disk runtime ring only */
 void klog_wire(const char *fmt, ...);     /* periodic, serial wire and screen only (fx-accdos) */
 void klog_diag(const char *fmt, ...);     /* DIAG_VERBOSE, droppable disk record */
@@ -106,12 +112,13 @@ __attribute__((noreturn)) void panic(const char *fmt, ...);
 __attribute__((noreturn)) void panic_frame(struct trap_frame *tf, const char *why);
 
 /* time */
-extern volatile uint64_t g_ticks;         /* PIT ticks, nominal 1000 Hz */
+CKM_EXPORT extern volatile uint64_t g_ticks;         /* PIT ticks, nominal 1000 Hz */
 void pit_init(void);
 uint32_t ticks_lo(void);
 
 /* cpu features */
 extern bool g_cpu_fxsr, g_cpu_sse, g_cpu_pse, g_cpu_pge, g_cpu_tsc;
+CKM_EXPORT extern bool g_cpu_tsc;     /* reviewed mutable data export (KM4) */
 extern bool g_cpu_vme;
 extern char g_cpu_vendor[13];
 extern uint32_t g_cpu_signature;

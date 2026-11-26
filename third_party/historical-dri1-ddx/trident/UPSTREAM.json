@@ -6,6 +6,46 @@
   "snapshot_archive": "trident-5311402930543531922c1dc7517f59086236178d.tar.gz",
   "files": [
     {
+      "path": "xc/programs/Xserver/GL/dri/Imakefile",
+      "git_blob": "c8770f6d8eb53b6556060fbaa0809fe7d026b273",
+      "size": 986
+    },
+    {
+      "path": "xc/programs/Xserver/GL/dri/dri-def.cpp",
+      "git_blob": "3389a8aa40a113d2fd33384a4caf02e76f9f9c79",
+      "size": 937
+    },
+    {
+      "path": "xc/programs/Xserver/GL/dri/dri.c",
+      "git_blob": "b0837909993129d3004733873da70f7eb3d3f94a",
+      "size": 62465
+    },
+    {
+      "path": "xc/programs/Xserver/GL/dri/dri.h",
+      "git_blob": "80602d3dd13c3df996219feb9581266e306a12c6",
+      "size": 11248
+    },
+    {
+      "path": "xc/programs/Xserver/GL/dri/drimodule.c",
+      "git_blob": "bb7a89ee042b802e4deec1bb7823089bfd3eab17",
+      "size": 3291
+    },
+    {
+      "path": "xc/programs/Xserver/GL/dri/dristruct.h",
+      "git_blob": "e733ac210923be52fde5b956fe383ca59112dfdb",
+      "size": 3894
+    },
+    {
+      "path": "xc/programs/Xserver/GL/dri/sarea.h",
+      "git_blob": "99c04b9e9db39ba3b1c424f6da01cfc609e858a6",
+      "size": 2743
+    },
+    {
+      "path": "xc/programs/Xserver/GL/dri/xf86dri.c",
+      "git_blob": "7920b217d5c3c476b3a33c1739b0cd867ee220cd",
+      "size": 18588
+    },
+    {
       "path": "xc/programs/Xserver/hw/xfree86/drivers/trident/Imakefile",
       "git_blob": "e4ade3b0570a134d3e56b6ba6d8fd34cad571117",
       "size": 3071

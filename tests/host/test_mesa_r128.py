@@ -18,7 +18,7 @@ units=['drivers/video/rage128/mesa_drm.c','drivers/video/rage128/mesa_owner.c',
 def target_compile():
     flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
     objects=[]
-    for unit in units+['drivers/video/rage128/driver.c','drivers/video/rage128/engine.c',
+    for unit in units+['drivers/video/rage128/driver.c','drivers/video/rage128/engine.c','drivers/video/rage128/ddx.c',
                        'drivers/video/s3savage/mesa_drm.c','drivers/video/rage128/mesa_cce.c',
                        'drivers/video/rage128/mesa_platform.c',
                        # fx-legacydrm: the shared DRI1 interrupt and vblank core and its kernel platform.

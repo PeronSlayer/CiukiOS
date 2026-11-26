@@ -120,12 +120,18 @@ class LedgerTests(unittest.TestCase):
                 self.assertEqual(fams[fid]["functions"][name]["tier"], "not-applicable")
         fid = "display.3dfx.voodoo-graphics"   # one row for both 3D-only add-in boards (fx-tdfxold)
         fam = fams[fid]
-        self.assertFalse(fam["owner"]["driver"])
+        # fx-voodoo12 round 2: the kernel binding owns both IDs (voodoo/driver.c
+        # matches, Linux sstfb_id_tbl). Round 3: the Mesa 6.2.1 fxMesa modules
+        # and Direct3D's second adapter exist, host-tested, not yet staged in
+        # the image and without board evidence: partial.
+        self.assertEqual(fam["owner"]["driver"], "voodoo")
         self.assertEqual(fam["ids"], [hw.I("121a", "0001", "Voodoo Graphics"), hw.I("121a", "0002", "Voodoo2")])
         self.assertEqual([fam["functions"][n]["tier"] for n in ("2d", "opengl", "direct3d")],
-                         ["not-applicable", "absent", "absent"])
+                         ["not-applicable", "partial", "partial"])
         bad = copy.deepcopy(ledger)
-        next(f for f in bad["families"] if f["id"] == fid)["functions"]["opengl"]["tier"] = "implemented"
+        row = next(f for f in bad["families"] if f["id"] == fid)
+        row["functions"]["opengl"]["tier"] = "implemented"
+        row["owner"]["driver"] = None
         self.assertTrue(any("owning driver" in e for e in self.errors(bad)))
         banshee = fams["display.3dfx.banshee"]
         self.assertEqual(banshee["functions"]["opengl"]["tier"], "implemented")   # fx-tdfxold
@@ -214,14 +220,16 @@ class LedgerTests(unittest.TestCase):
         self.assertIn("audio.sis.7018: 1039:7018 is not matched", "\n".join(macro_errors))
         shutil.copy(ROOT / dependency, dst)
         cirrus = root / "src/kernel/drivers/video/cirrus/driver.c"
-        cirrus.write_text(cirrus.read_text().replace("{0x1013,0x00b8,3,255}", "{0x1013,0x00b8,3,255},{0x1013,0x00bc,3,255}"))
+        # GD5480 (00bc) is now covered by the merged DDX. Inject a still
+        # unlisted synthetic ID so this continues to test added-ID drift.
+        cirrus.write_text(cirrus.read_text().replace("{0x1013,0x00b8,3,255}", "{0x1013,0x00b8,3,255},{0x1013,0x00bd,3,255}"))
         ids = root / "src/kernel/drivers/video/s3savage/savage_ids.h"
         ids.write_text(ids.read_text().replace("SAVAGE_DEVICE(0x8a22, SAVAGE_4)\n", ""))
         xl = root / "src/kernel/drivers/net_3c90x.c"
         xl.write_text(xl.read_text().replace("p->device == 0x9055 || ", ""))
         families, errors = hw.build_families(root)
         text = "\n".join(errors)
-        self.assertIn("1013:00bc", text)                                  # a new driver ID in no family
+        self.assertIn("1013:00bd", text)                                  # a new driver ID in no family
         self.assertIn("net.3com.3c90x: 10b7:9055 is not matched", text)   # a hand-listed ID the driver dropped
         savage = next(f for f in families if f["id"] == "display.s3.savage")
         self.assertNotIn("8a22", json.dumps(savage))                      # selected IDs follow the driver

@@ -124,7 +124,8 @@ Bool ciuki_m64_keep_scanout(ATIPtr pATI, ATIHWPtr pATIHW)
 }
 
 static const struct xddx_driver driver = {
-    &MACH64, waits, sizeof(waits) / sizeof(*waits), m64_port_mode_valid, generation_end, last_row, kept_hook
+    &MACH64, waits, sizeof(waits) / sizeof(*waits), m64_port_mode_valid, generation_end, last_row, kept_hook,
+    NULL /* hooks: every server hook keeps its default (xddx.h struct xddx_hooks) */
 };
 int m64_port_open(const struct xddx_pci *pci, const struct xddx_services *sv,
                   const struct xddx_option *options, unsigned count, struct xddx **out)

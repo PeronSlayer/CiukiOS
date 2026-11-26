@@ -1,0 +1,26 @@
+fx-i915 round 6: i915_upload_program re-uploads the fragment program when
+its declarations change, not only its instructions.
+
+Mesa 7.11.2 src/mesa/drivers/dri/i915/i915_program.c i915_upload_program
+(549-557; unchanged up to the last classic release, 21.3.9) compares the
+hardware copy with the new program from the first instruction on, after
+the declarations. Two programs that differ only in a declaration (DCL S n
+with another D0_SAMPLE_TYPE: the same texture combiner on a 2D map and on
+a cube or volume map) are taken for the same program, and the hardware
+keeps the earlier one: a 2D map is then sampled with a cube or volume
+declaration (reading the cube/volume layout's extent beyond a 2D map's
+object), or a cube map through a 2D declaration. The comparison now also
+covers the declarations (they begin with the program header, which carries
+the length). CiukiOS change listed in third_party/mesa-7.11.2/I915-PATCHES.md.
+
+--- a/src/mesa/drivers/dri/i915/i915_program.c
++++ b/src/mesa/drivers/dri/i915/i915_program.c
+@@ -547,6 +547,8 @@
+    /* Could just go straight to the batchbuffer from here:
+     */
+    if (i915->state.ProgramSize != (program_size + decl_size) ||
++       memcmp(i915->state.Program, p->declarations,
++              decl_size * sizeof(int)) != 0 ||
+        memcmp(i915->state.Program + decl_size, p->program,
+               program_size * sizeof(int)) != 0) {
+       I915_STATECHANGE(i915, I915_UPLOAD_PROGRAM);

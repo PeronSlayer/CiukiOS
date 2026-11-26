@@ -173,6 +173,13 @@ def strong_symbols(path):
     return symbols
 
 
+def comdat_symbols(path):
+    """ELF group signatures are independent of nm's external definitions."""
+    listing = subprocess.check_output(
+        ['readelf', '--section-groups', '--wide', str(path)], text=True)
+    return set(re.findall(r"COMDAT group section \[.*?\].*?\[(.*?)\] contains", listing))
+
+
 def whole_module(out, family, driver, core, platform, utilities):
     """Keep every section, resolve private ABI, isolate the entire old core."""
     for path in (driver, core, platform, utilities):
@@ -188,6 +195,15 @@ def whole_module(out, family, driver, core, platform, utilities):
     mapping.write_text(''.join(f'{s} gpuhist_{family}_{s}\n' for s in sorted(symbols)
                                if not s.startswith('gpuhist_')))
     subprocess.run(['objcopy', '--redefine-syms=' + str(mapping), str(obj)], check=True)
+    # ASan gives private globals/string records local COMDAT signatures
+    # derived from the original source path. Both cores come from the same
+    # files, so external-symbol isolation alone leaves equal group keys.
+    # Keep instrumentation and every record; isolate the remaining local
+    # signatures as well (LLVM LangRef COMDAT / binutils redefine-syms).
+    groups = out / (family + '-comdat-symbols.txt')
+    groups.write_text(''.join(f'{s} gpuhist_{family}_comdat_{s}\n'
+        for s in sorted(comdat_symbols(obj)) if not s.startswith('gpuhist_')))
+    subprocess.run(['objcopy', '--redefine-syms=' + str(groups), str(obj)], check=True)
     undefined = {line.split()[-1] for line in subprocess.check_output(
         ['nm', '-u', str(obj)], text=True).splitlines() if line.split()}
     # Full matching Mesa core/loader closure must never rely on libGL or on
@@ -317,6 +333,37 @@ extern unsigned int gpuhist_trident_read(unsigned char *, unsigned int);
     patch_s3v_transport(mesa)
     patch_failure_paths(mesa)
     patch_drawable_lifetime(mesa)
+    patch_trident_renderer(mesa)
+
+
+def patch_trident_renderer(mesa):
+    """Owner-authorized CiukiOS renderer additions, never vendor edits."""
+    path = mesa / 'src/mesa/drivers/dri/trident/trident_tris.c'
+    data = path.read_text()
+    marker = '#include "trident_context.h"'
+    assert data.count(marker) == 1
+    data = data.replace(marker, marker + '\n#include "trident_render.h"\n'
+        'static void gpuhist_trident_application_triangle(tridentContextPtr,\n'
+        ' const tridentVertex *, const tridentVertex *, const tridentVertex *);')
+    marker = ('\t\t\t\t const tridentVertex *v2 )\n{\n}')
+    assert data.count(marker) == 1, 'original empty Trident triangle changed'
+    data = data.replace(marker, marker[:-1] +
+        '   gpuhist_trident_application_triangle(tmesa, v0, v1, v2);\n}')
+    path.write_text(data)
+    # The shared template initializes format/size, never stride. Its tiny
+    # emitter packs four DWORDs contiguously (and ignores its stride arg).
+    # Larger formats use the original 64-byte allocation's padded slots.
+    path = mesa / 'src/mesa/drivers/dri/trident/trident_vb.c'
+    data = path.read_text()
+    old = ('      tmesa->vertex_size = setup_tab[ind].vertex_size;\n'
+           '      tmesa->vertex_stride_shift = setup_tab[ind].vertex_stride_shift;')
+    assert data.count(old) == 1
+    data = data.replace(old, '')
+    marker = '   if (setup_tab[ind].vertex_format != tmesa->vertex_format) {'
+    assert data.count(marker) == 1
+    path.write_text(data.replace(marker,
+        '   tmesa->vertex_size = setup_tab[ind].vertex_size;\n'
+        '   tmesa->vertex_stride_shift = setup_tab[ind].vertex_size == 4 ? 4 : 6;\n' + marker))
 
 
 def patch_drawable_lifetime(mesa):
@@ -750,10 +797,12 @@ def build(out, mesa, family):
     directory = mesa / 'src/mesa/drivers/dri' / family
     originals = driver_sources(mesa, family)
     sources = originals + ([HERE / 's3v_transport.c', HERE / 's3v_records.c']
-                           if family == 's3v' else [])
+                           if family == 's3v' else [HERE / 'trident_render.c'])
     for source in sources:
         original = source
         extra = ['-I', str(directory)]
+        if source.name == 'trident_render.c':
+            extra += ['-Wall', '-Wextra', '-Werror']
         if source.name == family + '_tris.c':
             source = HERE / (family + '_probe.c')
             extra += ['-I', str(directory)]

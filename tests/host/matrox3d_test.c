@@ -40,7 +40,11 @@ static void prepare(unsigned w,unsigned h,bool full)
     model_reset(); engine=model_engine();
     device=(struct matrox3d_device){.engine=&engine,.generation=42,.heap={model.first,model.bytes},
         .texture_bytes=512*1024,.encoding=1,.g400=true,.qualified=true,.fullsize_testing=true,.perspective_qualified=true,
-        .mode_width=w,.mode_height=h,.memory={&model,model_read_memory,model_write_memory,model_enter,model_leave}};
+        .mode_width=w,.mode_height=h,
+        /* fx-legacydrm round 6 added park/resume (both or neither): this
+         * render3d model has no retained Mesa ring, so neither (fx-xddxinteg
+         * round 3: the fixture compiled again under -Wmissing-field-initializers). */
+        .memory={&model,model_read_memory,model_write_memory,model_enter,model_leave,NULL,NULL}};
     resources(&hardware,w,h,true,full); resources(&reference,w,h,false,full); device.consumer=&hardware;
 }
 static void finish(void)

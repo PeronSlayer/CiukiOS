@@ -355,10 +355,12 @@ static int stop(void *ctx)
  * first as Linux r128_do_cce_stop does (PM4_MICRO_CNTL 0, PM4_BUFFER_CNTL
  * NONPM4|NOUPDATE: r128_cce.c 249-256), so no queued flip moves the scanout
  * again, then the scanout r128_engine_init qualified: CRTC_OFFSET_CNTL 0
- * (no flip latch) and CRTC_OFFSET 0. The 2D owner never runs the CCE. */
+ * (no flip latch) and CRTC_OFFSET 0. The 2D owner never runs the CCE.
+ * Shared with the DDX owner (ddx.c, fx-xddxinteg round 2): its attached
+ * scanout is also CRTC_OFFSET 0 with no flip latch (r128_port_attach). */
 #define R128_PANIC_PM4_MICRO_CNTL 0x07fcu
 #define R128_PANIC_PM4_NOUPDATE (1u<<27)
-static void panic_home(void *ctx)
+void r128_engine_panic_home(void *ctx)
 {
     struct r128_engine *s=ctx;
     if (!s->io.write) return;
@@ -411,7 +413,7 @@ int r128_engine_init(struct r128_engine *s, const struct fb_device *d, struct r1
     s->io=io; s->fb=*d; s->cursor=cursor; s->cursor_offset=cursor_offset;
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,.panic_home=panic_home,.power=power,
+        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,.panic_home=r128_engine_panic_home,.power=power,
         .wait_vblank=wait_vblank};
     s->reason="unsupported_scanout";
     /* Read-only scanout proof. Nonzero offsets/tiling and CRTC2 ownership

@@ -41,3 +41,16 @@ typedef unsigned int gid_t;
 #include <math.h>
 #undef signbit
 #define signbit(x) __builtin_signbit(x)
+
+/* Windows 98 msvcrt.dll has no round() either (a C99 function, exported from
+ * msvcr120 on, which _MSVCR_VER 120 above declares). Mesa 7.11.2's
+ * i915_state.c (fx-i915) is the first classic driver that calls it (the point
+ * size). Answered inline with msvcrt's floor(), C99 semantics: halfway cases
+ * round away from zero; NaN and infinities pass through. Mesa is unchanged. */
+static inline double ciuki_pe_round(double x)
+{
+    double a = x < 0 ? -x : x, r = floor(a);
+    if (a - r >= 0.5) r += 1.0;
+    return x < 0 ? -r : r;
+}
+#define round(x) ciuki_pe_round(x)

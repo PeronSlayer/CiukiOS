@@ -44,7 +44,7 @@ static void start(uint16_t device, uint16_t subdevice, uint32_t vram, unsigned w
     chip.tracing = true;
     services = chip_services_template;
     services.ctx = &chip;
-    struct xddx_pci pci = {0x121a, device, 1, CHIP_BAR0, true, {0}, {0}};
+    struct xddx_pci pci = {.vendor=0x121a, .device=device, .revision=1, .bar0=CHIP_BAR0, .primary=true};
     pci.bar[0] = CHIP_BAR0; pci.bar_bytes[0] = 0x2000000;
     pci.bar[1] = CHIP_BAR1; pci.bar_bytes[1] = 2 * vram;
     pci.bar[2] = CHIP_IO; pci.bar_bytes[2] = 256;

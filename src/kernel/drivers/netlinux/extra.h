@@ -81,7 +81,7 @@ struct msix_entry {u32 vector;u16 entry;};
 struct ethhdr {u8 h_dest[6],h_source[6];u16 h_proto;} __packed;
 struct vlan_ethhdr {u8 h_dest[6],h_source[6];u16 h_vlan_proto,h_vlan_TCI,h_vlan_encapsulated_proto;} __packed;
 struct sockaddr {u16 sa_family;u8 sa_data[14];};
-struct ethtool_regs {u32 version;};
+struct ethtool_regs {u32 version,len;};
 struct ethtool_ringparam {u32 rx_max_pending,tx_max_pending,rx_pending,tx_pending,rx_mini_pending,rx_jumbo_pending;};
 struct kernel_ethtool_ringparam {unsigned unused;};
 struct netlink_ext_ack {unsigned unused;};

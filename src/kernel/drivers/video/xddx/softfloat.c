@@ -288,6 +288,11 @@ uint32_t ciuki_sf_to_uint(uint64_t a)
     if (e > 31) return UINT32_MAX;
     return (uint32_t)(((a & FRAC) | HIDDEN) >> (52 - e));
 }
+/* binary32 arithmetic (fx-ddxr128 and fx-svga round 2 added the same four
+ * operations; one definition each, after ciuki_sf_to_single above). */
+
+uint32_t ciuki_sf_single_from_uint(uint32_t a)
+{ return ciuki_sf_to_single(ciuki_sf_from_uint(a)); }
 
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
@@ -299,6 +304,8 @@ uint32_t ciuki_sf_to_uint(uint64_t a)
 #if !defined(__i386__)
 #error "the run-time wrappers assume the i386 soft-float calling convention"
 #endif
+/* rint is newlib's s_rint.c (xddx/math/rint.c, the one libm of every port,
+ * fx-xddxinteg round 2); fabs is the exact builtin of libc/math.h. */
 uint64_t __adddf3(uint64_t a, uint64_t b) { return ciuki_sf_add(a, b); }
 uint64_t __subdf3(uint64_t a, uint64_t b) { return ciuki_sf_sub(a, b); }
 uint64_t __muldf3(uint64_t a, uint64_t b) { return ciuki_sf_mul(a, b); }
@@ -331,10 +338,12 @@ unsigned __fixunsdfsi(uint64_t a) { return ciuki_sf_to_uint(a); }
 unsigned __fixunssfsi(uint32_t a) { return ciuki_sf_to_uint(ciuki_sf_from_single(a)); }
 uint32_t __floatunsisf(unsigned a) { return ciuki_sf_to_single(ciuki_sf_from_uint(a)); }
 int __eqsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
-int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __unordsf2(uint32_t a, uint32_t b) { return ciuki_sf_compare(ciuki_sf_from_single(a), ciuki_sf_from_single(b)) == 2; }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 #endif
+

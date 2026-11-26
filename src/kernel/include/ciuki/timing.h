@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 
 #define CRIT_BUDGET_US 100u
 
@@ -51,7 +52,7 @@ struct timing_stats {
     uint32_t unclassified_task_id, unclassified_worker_site;
 };
 
-extern uint64_t g_tsc_per_ms;
+CKM_EXPORT extern uint64_t g_tsc_per_ms;
 void crit_begin(void);
 void crit_end(void);
 bool crit_begin_inactive(void) __attribute__((weak));

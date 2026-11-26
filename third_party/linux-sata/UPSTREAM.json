@@ -1,0 +1,26 @@
+{
+  "repository": "https://github.com/torvalds/linux",
+  "ref": "v6.12",
+  "source": "GitHub raw file content at the immutable release tag; UTF-8 bytes retained",
+  "files": {
+    "LICENSES/preferred/GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+    "drivers/ata/ahci.c": "3b283507006aa09b857dd9ff1e1ff16b47ee7ba920520989559b448a0157196a",
+    "drivers/ata/ahci.h": "b3c61e43e6b8baeecb5236d53cde9579786fedc7299b49d7830a13fbce5d4071",
+    "drivers/ata/ata_piix.c": "19aaed35fc7ab6c2710bf068616d24b22f825874c731a08ac9ac5ed046966ddd",
+    "drivers/ata/libahci.c": "5b775a7c3658ffab31f23b1975d7444f64aae8c902d0cc0d0884c05ca56105ff",
+    "drivers/ata/pata_hpt37x.c": "308644303ddb2114efc2311945e1aa1fa201448ab8de06fb6c59f8a7e65316d8",
+    "drivers/ata/pata_hpt3x2n.c": "192566e8b1d49cdbe30273f76cbf65a62e80e5b3886a76ab2811f0def0f670b3",
+    "drivers/ata/pata_sis.c": "b9721b7e831b09d971584f796f6445d6c8d0bfc8fb9ee24e20222ee58a7abad2",
+    "drivers/ata/sata_nv.c": "54877420c22abf3ccd1a7c2aedaa22778eb72b09dbaa2b68dd19c568e8b02c38",
+    "drivers/ata/sata_promise.c": "d111946778d30cae86c16890a06515f2b513f4cbd78d77d7ad38e91282d88f95",
+    "drivers/ata/sata_promise.h": "d12218450905f446a0ef787950654e3ae2023d1744c13725a392dd52b42fbb59",
+    "drivers/ata/sata_sil.c": "eec5387081547535e289001ea90451e62c92f200168b02376ad5ca975e8c7eef",
+    "drivers/ata/sata_sis.c": "cd2f803c256542ff6a9ecbd1d4918f69d5970645723560475a7cc0945ed92fa0",
+    "drivers/ata/sata_svw.c": "d8525831d3032d510a3b4c4963e8ec6cb8085d8bc29ef0d0836cb068bdf3aaf9",
+    "drivers/ata/sata_uli.c": "bf1b274bf612ad62eddae1ff75e2e668ec20ea564901851906f0df0c554eebfb",
+    "drivers/ata/sata_via.c": "2764d9b6a641c8a0a959e63cb464c1618286f5c24242df013751e1d0f369a04b",
+    "drivers/ata/sis.h": "7a35f8478541649e8a8ff92aa4113d1879a92bd099a6e88781b77b22ba901e91",
+    "include/linux/ata.h": "6580428c991d5d7391f1dc660836c3f3b2d72a94c69d5990f88d60598602722b",
+    "include/linux/pci_ids.h": "eea958f8ad7bc107fd5547455d4ff50ae00eeecd5d964f85b6ef8468e3ab6901"
+  }
+}

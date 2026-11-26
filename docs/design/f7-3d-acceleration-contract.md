@@ -1703,3 +1703,12 @@ re-admission remains specific to the two families that actually cache
 mode-independent evidence. No backend gains formats, registers or hardware
 qualification through this scheduling audit. Research and host evidence:
 [f7-bgqual validation](../validation/f7-bgqual.md).
+
+## fx-i915 amendment (2026-11-25): Intel gen2/gen3
+
+The Intel 830–865 rows above (sections 4 and 11, the background-qualification table)
+describe the retired `intel3d` backend. Since fx-i915 round 1 gen2 and gen3 report
+`R3D_NOT_IMPLEMENTED` until the complete stack of
+[f7-family-intel-gen2-gen3.md](f7-family-intel-gen2-gen3.md) (Mesa 7.11.2 classic i915 for
+gen2, Mesa 21.3.9 Gallium i915 for gen3, the Linux v6.1.100 i915 module port) has its DRM
+client (port plan P3); the GL harness's `i830` family is removed with the backend.

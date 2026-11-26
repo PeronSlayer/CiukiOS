@@ -168,6 +168,22 @@ static void test_ali_voice_routes(void)
     second_pci_count=0;
     puts("ALi firmware routes: M1533/M1563, all 16 links/codes, zero/out-of-range refusal, readback only PASS");
 }
+static void ali_irq_not_ready(void)
+{
+    struct audio_dma_device *d=&audio_dma;
+    bool ready=d->state.ready;d->state.ready=false;
+    CHECK(d->irq_attached && !d->proving);
+    unsigned starts=vh.starts;uint32_t active=vh.active[0];
+    vh.pending[0]=3;
+    CHECK(backend_irq(11,d->name) && !vh.pending[0]);
+    CHECK(!backend_irq(11,d->name) && vh.starts==starts && vh.active[0]==active);
+    d->irq_attached=false;
+    unsigned writes=vh.writes;vh.pending[0]=2;
+    CHECK(!backend_irq(11,d->name) && vh.writes==writes && vh.pending[0]==2);
+    d->irq_attached=true;
+    CHECK(backend_irq(11,d->name) && !vh.pending[0]);
+    d->state.ready=ready;
+}
 static void test_voice_engines(void)
 {
     unsigned baseline = pages_used;
@@ -183,6 +199,7 @@ static void test_voice_engines(void)
         CHECK(kind == AUDIO_ALI5451 ? ali5451_match(&d->pci, &match) : trident_match(&d->pci, &match));
         CHECK(match == kind && audio_voice_mask(d) == (kind == AUDIO_ALI5451 ? 0x7fffffffu : 0x3fffffffu));
         CHECK(!backend_dma_init(d) && d->state.ready && !d->state.running && vh.starts == 1);
+        if(kind==AUDIO_ALI5451)ali_irq_not_ready();
         CHECK(voice_pins==1 && backend_pins[0].direction==MM_PIN_TO_DEVICE);
         uint64_t began=vh.tick; uint16_t codec_value;
         vh.codec_busy_until=vh.tick+80; vh.command_delay=80;
@@ -276,7 +293,10 @@ static void test_voice_engines(void)
         CHECK(backend_irq(11, d->name) && vh.pending[bank] == 0x80);
         CHECK(!backend_irq(11, d->name) && vh.pending[bank] == 0x80);
         unsigned sleep_pages=pages_used; uint32_t sleep_phys=d->phys;
-        CHECK(!audio_backend_suspend() && !audio_backend_resume());
+        CHECK(!audio_backend_suspend());
+        if(kind==AUDIO_ALI5451)ali_irq_not_ready();
+        CHECK(!audio_backend_resume());
+        if(kind==AUDIO_ALI5451)ali_irq_not_ready();
         CHECK(d->state.ready && d->phys==sleep_phys && pages_used==sleep_pages);
         audio_backend_shutdown(); CHECK(!audio.quarantined && pages_used == baseline && !audio.commitment_pages);
         CHECK(!voice_pins);

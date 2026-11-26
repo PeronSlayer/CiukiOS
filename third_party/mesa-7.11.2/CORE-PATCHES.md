@@ -1,0 +1,28 @@
+# Mesa 7.11.2 shared classic core: changes to upstream code
+
+The vendored files stay byte-identical to `MesaLib-7.11.2.tar.bz2` (SHA-256 in
+`UPSTREAM.json`). A listed change is a unified diff in `sdk/mesa/patches/`,
+applied exactly (`patch --fuzz=0`) by `sdk/mesa/build.py` (`CORE_PATCHES`,
+`core_patched`) to a copy in `build/external/mesa-7.11.2-core-ciuki/`, which
+every classic driver, profile (host, ciuki-i686, PE) and test tier compiles in
+place of the vendored file. Driver-specific changes are listed beside their
+driver (`I915-PATCHES.md`).
+
+| File | Patch | Change | Origin |
+| --- | --- | --- | --- |
+| `src/mesa/program/prog_cache.c` | `sdk/mesa/patches/0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch` | `struct cache_item` keeps its key's size; `_mesa_search_program_cache` compares it before `memcmp` (the `last` shortcut and the bucket walk); both insert functions record it | Backport of upstream Mesa commit `c4629ad3f9440ec7ad3d9f4881d0aba41a93f2f5` ("mesa: don't memcmp() off the end of a cache key.", Chris Forbes, authored 2013-04-01, committed to master 2013-04-06, Reviewed-by Paul Berry, marked a stable-branch candidate; parent `302f53dc2059`; Mesa 21.3.9 `prog_cache.c` 179-191 still has it). Commit checked 2026-11-25 on the Android mirror of Mesa's history, https://android.googlesource.com/platform/external/mesa3d/+/c4629ad3f9440ec7ad3d9f4881d0aba41a93f2f5 (one file, hunks `-37,6 +37,7`, `-174,7 +175,8`, `-183,7 +185,10`, `-207,6 +212,7`, `-235,6 +241,7`, identical to the listed patch); review thread https://lists.freedesktop.org/archives/mesa-dev/2013-March/036949.html, .../2013-April/037012.html, .../2013-April/037121.html. The upstream diff unchanged; it applies to the 7.11.2 release file with no offset. |
+
+## Why (fx-i915 round 7, lead directive)
+
+Mesa 7.11.2's `_mesa_search_program_cache` (173-190) compared a cached key
+with `memcmp(c->key, key, keysize)`, the size of the key being looked up: a
+read past a shorter cached key. The fixed-function program keys differ in size
+(`texenvprogram.c` `make_state_key` returns `offsetof(struct state_key,
+unit[nr_enabled_units])`), so any classic context that keeps fixed-function
+fragment programs reads beyond a heap block; Mesa 7.11.2's i915 context (E7221)
+showed it under ASan in fx-i915 round 6, which then suppressed the report in
+its test. The backport removes the read; the suppression is gone.
+
+Test: `tests/host/test_mesa_prog_cache.py` (`tests/host/mesa_prog_cache_test.c`,
+ASan/UBSan): the patched copy passes; the unpatched release file stops with
+`heap-buffer-overflow` in `_mesa_search_program_cache` on both paths.

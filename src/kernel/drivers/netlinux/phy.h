@@ -12,7 +12,8 @@ struct phy_device {
     int (*write)(void *,unsigned,u16);
     unsigned locks;
     int error;
-    unsigned long advertising[1];
+    unsigned long advertising[1],supported[1];
+    struct {unsigned addr;} mdio;
     u32 phy_id;
     int speed,duplex,autoneg;
     unsigned max_speed;

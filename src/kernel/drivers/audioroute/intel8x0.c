@@ -52,6 +52,28 @@ static int intel_stable(struct audioroute_context *c,unsigned port)
     }
     return -ETIMEDOUT;
 }
+/* fx-irqstall: halt one engine before its stop proof without upstream PM
+ * state. Upstream TRIGGER_SUSPEND writes the same CR=0 (ALi: pause + CR=0),
+ * but it also sets ichdev->suspended, and snd_intel8x0_update() then returns
+ * before its SR write-1-to-clear and its LVI refill until TRIGGER_RESUME.
+ * Linux issues SUSPEND only from snd_pcm_suspend_all(), and intel8x0_suspend()
+ * frees the IRQ; this owner keeps its shared member attached and restarts
+ * with START, so the latch left BCIS/LVBCI set and the level INTx asserted
+ * (ICH4 datasheet 14.2.4, 14.2.9) while the handler still answered
+ * IRQ_HANDLED, and the ring halted at the last LVI written by prepare. */
+int audioroute_intel_halt(struct audioroute_context *c,unsigned s)
+{
+    struct intel8x0 *chip=c->card.private_data;
+    if(!chip || !c->pcm[0] || s>1)return -EINVAL;
+    struct ichdev *dev=get_ichdev(c->pcm[0]->streams[s].substream);if(!dev)return -EINVAL;
+    if(chip->device_type==DEVICE_ALI) {
+        u32 dma=igetdword(chip,ICHREG(ALI_DMACR));
+        if(dma==UINT32_MAX)return -EIO;
+        iputdword(chip,ICHREG(ALI_DMACR),dma|(1u<<(dev->ali_slot+16)));
+    }
+    iputbyte(chip,dev->reg_offset+ICH_REG_OFF_CR,0);
+    return c->error?c->error:0;
+}
 struct snd_ac97 *audioroute_intel_codec(struct audioroute_context *c)
 {struct intel8x0 *chip=c->card.private_data;return chip?chip->ac97[0]:0;}
 int audioroute_intel_stopped(struct audioroute_context *c,unsigned s)

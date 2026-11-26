@@ -321,7 +321,8 @@ void cp_display_sync(struct cp_app *a)
     for (unsigned i = 0; i < a->depth_count; i++) a->depth_items[i].selected = i == a->depth;
     w = du_get(a->ui, CP_APPLY);
     if (w) w->disabled = a->mode_state || a->display_write ||
-        (!a->display_dirty && (!active_mode(a) || !cp_display_selected_mode(a) || cp_display_selected_mode(a)==active_mode(a)));
+        (!a->display_dirty && !a->voodoo_dirty /* fx-voodoo12 round 3 */ &&
+         (!active_mode(a) || !cp_display_selected_mode(a) || cp_display_selected_mode(a)==active_mode(a)));
     w=du_get(a->ui,CP_OK); if (w) w->disabled=a->mode_state || a->display_write;
     w=du_get(a->ui,CP_DISPLAY_TABS_ID); if (w) w->disabled=a->mode_state || a->display_write;
     w = du_get(a->ui, CP_REFRESH); if (w) w->disabled = a->mode_state != CP_MODE_IDLE;

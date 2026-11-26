@@ -279,3 +279,10 @@ __asm__(".text\n"
         "    movl 4(%eax), %eax\n"
         "    pushl %eax\n"
         "    ret\n");
+
+/* fx-i915 round 7: getpagesize, one of the two POSIX calls libdrm 2.4.110
+ * libdrm_intel makes that msvcrt.dll does not export
+ * (sdk/mesa/compat-pe/msvcrt-exports.json): the i386 page, as
+ * sysconf(_SC_PAGESIZE) answers (above). Round 8: the other,
+ * posix_memalign, is platform/pe_aligned.c. */
+int getpagesize(void) { return 4096; }

@@ -23,9 +23,9 @@ struct pipe_resource;
  * for families the kernel never reports (sdk/mesa/device.c refuses unknown
  * numbers), selected by the front end itself. */
 #define CG_FAMILY_R300     11u      /* fx-r300: r300.c */
-#define CG_FAMILY_NV30     12u      /* fx-nv30-gallium (reserved) */
+#define CG_FAMILY_NV30     12u      /* fx-nv30: nv30 Gallium (sdk/gallium/nouveau/nv30_family.c) */
 #define CG_FAMILY_SVGA     13u      /* fx-svga-gallium (reserved) */
-#define CG_FAMILY_I915     14u      /* fx-intel-i915-complete, Gallium gen3 (reserved) */
+#define CG_FAMILY_I915     14u      /* fx-i915, Gallium gen3 (915G/915GM/945G/945GM/945GME): i915.c */
 #define CG_FAMILY_SOFTPIPE 0x8001u  /* softpipe on the CiukiOS software winsys */
 
 /* The display memory a software family presents into (cm_display fields):
@@ -55,6 +55,9 @@ extern const struct cg_family *const cg_families[];
 extern const struct cg_family cg_softpipe_family;
 extern const struct cg_family cg_r300_family; /* fx-r300: r300.c */
 extern const struct cg_family cg_svga_family; /* fx-svga round 2 (svga.c) */
+extern const struct cg_family cg_i915_family; /* fx-i915 round 4 (i915.c) */
+/* fx-nv30: GeForce FX / GeForce 6 (sdk/gallium/nouveau/nv30_family.c). */
+extern const struct cg_family cg_nv30_family;
 
 /* The software winsys (winsys_sw.c): display targets in process memory; its
  * displaytarget_display copies into the cm_display passed as the context

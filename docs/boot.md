@@ -157,6 +157,12 @@ Design and Windows 98 sources: [startup-recovery](design/startup-recovery.md).
   progress until the desktop's first frame, and which driver class was
   activating; a class that stops the start twice is skipped
   (`[asd] skip class=...`) until System Configuration enables it again.
+- **Module attempts.** Partition sectors 10 and 11 (`CKA1`, two alternating
+  copies, `docs/design/kernel-modules.md` KM11) record which audio or network
+  module attempt is in progress, per device. A module attempt that dies
+  twice is held for that device; a damaged record is repaired or rebuilt, and
+  never blocks a module by itself. The real-mode loader does not touch these
+  sectors; `scripts/build_image.py` writes them as zero.
 
 ## Verbose boots (unchanged console)
 

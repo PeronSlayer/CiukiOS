@@ -46,18 +46,31 @@ static void slice_checked(void)
     if (us>max_model_us) max_model_us=us;
     if (cpu_us>max_cpu_us) max_cpu_us=cpu_us;
 }
+/* fx-kmod KM6: ordinary requests take the module band last, so the free
+ * NORMAL pages are no longer one run once anything is allocated: the hold
+ * takes free extents in address order until only low-1 pages stay free. */
+static struct { unsigned count; uint32_t phys[8], pages[8]; } held_runs;
 static uint32_t pressure_hold(void)
 {
     struct mm_ledger v=snapshot();
-    uint32_t pages=v.zone[ZONE_NORMAL].free-v.low+1, p=pmm_alloc_contig(pages);
-    CHECK(p && ledger_pressure()); return p;
+    uint32_t pages=v.zone[ZONE_NORMAL].free-v.low+1;
+    held_runs.count=0;
+    for (uint32_t pfn=PMM_NORMAL_START_PFN; pages && pfn<PMM_MAX_PAGES && held_runs.count<8;) {
+        if (used(pfn)) { pfn++; continue; }
+        uint32_t end=pfn;
+        while (end<PMM_MAX_PAGES && !used(end) && end-pfn<pages) end++;
+        uint32_t p=alloc_run_in(ZONE_NORMAL,pfn,end,end-pfn,1,false);
+        CHECK(p==pfn*PAGE_SIZE);
+        held_runs.phys[held_runs.count]=p; held_runs.pages[held_runs.count++]=end-pfn;
+        pages-=end-pfn; pfn=end;
+    }
+    CHECK(!pages && held_runs.count && ledger_pressure()); return held_runs.phys[0];
 }
 static void release_pressure(uint32_t p)
 {
-    uint32_t count=0;
-    while (p/PAGE_SIZE+count<descriptor_count && !pmm_page_free(p/PAGE_SIZE+count) &&
-           (pmm_descriptor(p+count*PAGE_SIZE)->reserved&MM_PAGE_OWNER_MASK)==MM_KERNEL) count++;
-    release_run(p,count);
+    CHECK(held_runs.count && p==held_runs.phys[0]);
+    for (unsigned i=0;i<held_runs.count;i++) release_run(held_runs.phys[i],held_runs.pages[i]);
+    held_runs.count=0;
 }
 static void fit_after_cache(void)
 {
@@ -347,7 +360,8 @@ static void eager_alias_reuse(void)
 }
 int main(void)
 {
-    ram=calloc(1,64u<<20); CHECK(ram);
+    /* fx-kmod KM6: the PFN descriptors sit at the top of RAM (128 MiB profiles). */
+    ram=calloc(1,768u<<20); CHECK(ram);
     fit_after_cache(); owner_traces(); aliases_and_budget(); eager_alias_reuse(); sampler_owner_policy(); CHECK(!wakes);
     memory_objects(); CHECK(snapshot().reclaim_stalls>=2 && !resident_head && !sample_spaces);
     spare_low_water();

@@ -26,6 +26,7 @@
 #include "../../../apps/files/model.h"
 #include "../../../apps/files/operations.h"
 #include "../../../apps/desktop/explorer_settings.h"
+#include "../../../apps/desktop/mouse_settings.h"
 #include "../../../apps/desktop/foreground_settings.h"   /* fx-xprocwin round 3 */
 #include "../../../apps/w32srv/registry.h"
 
@@ -231,8 +232,27 @@ static void bob(struct fm_model *m)
  * SPI_SETFOREGROUNDFLASHCOUNT kept as Windows keeps them,
  * HKCU\Control Panel\Desktop ForegroundLockTimeout and ForegroundFlashCount
  * (REG_DWORD; apps/desktop/foreground_settings.h). */
+static void mouse_registry_roundtrip(void)
+{
+    uint32_t values[4]={6,10,1,10},read[4]={0}; unsigned present;
+    assert(!desk_mouse_registry_write(exchange,values,15));
+    assert(!desk_mouse_registry_read(exchange,read,&present) && present==15 && !memcmp(values,read,sizeof(read)));
+    uint8_t bytes[16];unsigned got;uint32_t type;
+    assert(!reg_get("Control Panel\\Mouse","MouseSpeed",bytes,sizeof(bytes),&got,&type) && type==1 && got==2 && !memcmp(bytes,"1",2));
+    reg_set("Control Panel\\Mouse","MouseThreshold1",1,"2147483647",11);
+    reg_set("Control Panel\\Mouse","MouseThreshold2",1,"42949672960",12);
+    reg_dword("Control Panel\\Mouse","MouseSpeed",4,2);
+    reg_set("Control Panel\\Mouse","MouseSensitivity",1,"21",3);
+    assert(!desk_mouse_registry_read(exchange,read,&present) && present==1 && read[0]==INT32_MAX);
+    values[2]=2; assert(!desk_mouse_registry_write(exchange,values,15));
+    assert(!desk_mouse_registry_read(exchange,read,&present) && present==15 && read[2]==2);
+    registry_down=1;assert(desk_mouse_registry_read(exchange,read,&present)==-EPIPE);registry_down=0;
+    refuse_create=1;assert(desk_mouse_registry_write(exchange,values,15)==-EACCES);refuse_create=0;
+    puts("PASS fx-mouseaccel HKCU decimal REG_SZ roundtrip, malformed values, refused/unreachable store");
+}
 static void foreground(void)
 {
+    mouse_registry_roundtrip(); creates=0;
     struct desk_fg_registry v={.timeout_ms=1,.flash_count=1,.present=3};
     assert(!desk_fg_registry_read(exchange,&v) && !v.present);                 /* nothing stored yet */
     struct desk_fg_registry w={.timeout_ms=5000,.flash_count=7};

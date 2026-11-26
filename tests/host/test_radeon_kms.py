@@ -103,7 +103,7 @@ def mesa_shared():
 
 
 def pins():
-    counts = {d: sums(ROOT / "third_party" / d) for d in ("linux-radeon-6.1.100", "libdrm-2.4.110-radeon",
+    counts = {d: sums(ROOT / "third_party" / d) for d in ("linux-radeon-6.1.100", "libdrm-2.4.110",
                                                          "linux-drm-6.1.100")}
     counts["mesa-21.3.9 (shared, round-1 pins)"] = mesa_shared()
     for name, digest in FIRMWARE.items():

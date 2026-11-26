@@ -1,5 +1,9 @@
 # Cirrus GD54xx synchronous 2D port
 
+Superseded by [the complete X.Org DDX port](cirrus-ddx-port.md), directive
+fx-ddxcirrus. The donor engine and its tests have been retired from the
+canonical build; the description below records the earlier implementation.
+
 The f2-116 port uses the Linux **v6.12** donor, not the X.Org driver.
 Primary sources checked before implementation:
 

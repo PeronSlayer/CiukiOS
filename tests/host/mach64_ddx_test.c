@@ -52,7 +52,7 @@ static void start(uint16_t device, bool panel, unsigned bpp, const struct xddx_o
     chip.tracing = true;
     services = chip_services_template;
     services.ctx = &chip;
-    struct xddx_pci pci = {0x1002, device, variant_rev, CHIP_BAR0, true, {0}, {0}};
+    struct xddx_pci pci = {.vendor=0x1002, .device=device, .revision=variant_rev, .bar0=CHIP_BAR0, .primary=true};
     pci.bar[0] = CHIP_BAR0; pci.bar_bytes[0] = 0x1000000;
     pci.bar[1] = CHIP_BAR1; pci.bar_bytes[1] = 256;
     if (!variant_no_bar2) { pci.bar[2] = CHIP_BAR2; pci.bar_bytes[2] = 4096; }

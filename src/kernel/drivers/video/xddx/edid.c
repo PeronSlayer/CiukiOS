@@ -1,11 +1,22 @@
-/* Shared native EDID parsing: preserve the pinned X server parser, copy
- * ephemeral DDC input and check the base block before interpreting it.
+/* Opt-in EDID entry for a driver that hands xf86InterpretEDID an ephemeral
+ * buffer (xf86-video-sis SiSDoPrivateDDC passes a stack array, which the
+ * pristine parser would retain as rawData). The shared layer compiles the
+ * pinned X server 1.7.7 interpret_edid.c once and unchanged (build.py SHARED);
+ * this helper only checks the base block and gives that parser an owned copy.
+ * A driver selects it in its own config.h with
+ *     #define xf86InterpretEDID xddx_interpret_edid_copy
+ * every other caller keeps the upstream entry point and its ownership rules.
  * SPDX-License-Identifier: MIT */
-#include <math.h>
-#define xf86InterpretEDID xddx_interpret_edid_raw
-#include "../../../../../third_party/xorg-server-headers/src/interpret_edid.c"
+#ifdef HAVE_XORG_CONFIG_H
+#include <xorg-config.h>
+#endif
+#include "misc.h"
+#include "xf86.h"
+#include "xf86DDC.h"
+#include <string.h>
 #undef xf86InterpretEDID
-xf86MonPtr xf86InterpretEDID(int screen, Uchar *bytes)
+xf86MonPtr xddx_interpret_edid_copy(int screen, Uchar *bytes);
+xf86MonPtr xddx_interpret_edid_copy(int screen, Uchar *bytes)
 {
     static const Uchar header[8] = {0,255,255,255,255,255,255,0};
     if (!bytes) return NULL;
@@ -16,7 +27,7 @@ xf86MonPtr xf86InterpretEDID(int screen, Uchar *bytes)
     Uchar *copy = xalloc(128);
     if (!copy) return NULL;
     memcpy(copy, bytes, 128);
-    xf86MonPtr monitor = xddx_interpret_edid_raw(screen, copy);
+    xf86MonPtr monitor = xf86InterpretEDID(screen, copy);
     if (!monitor) xfree(copy);
     return monitor;
 }

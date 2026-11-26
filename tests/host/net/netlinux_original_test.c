@@ -127,6 +127,14 @@ static void firmware_tests(void)
 #include "netlinux_services_test.inc"
 #include "netlinux_phy_lifecycle_test.inc"
 #include "netlinux_native_test.inc"
+#include "netlinux_remaining_test.inc"
+#include "netlinux_skge_test.inc"
+#include "netlinux_sky2_test.inc"
+#include "netlinux_velocity_test.inc"
+#include "netlinux_b44_test.inc"
+
+#include "netlinux_3c509_test.inc"
+#include "netlinux_ne_isa_test.inc"
 int main(void)
 {static const unsigned ids[]={0x01c3,0x0066,0x00d6,0x0086,0x008c,0x00e6,0x00df,0x0056,0x0057,0x0037,0x0038};
 for(unsigned i=0;i<ARRAY_SIZE(ids);i++)forcedeth_tests(ids[i]);static const unsigned xids[]={0,0x008,0x040,0x100,0x180,0x980,0x300};
@@ -142,4 +150,19 @@ for(unsigned family=0;family<3;family++)native_bad_frame_test(family);
 for(unsigned family=0;family<3;family++)native_ring_register_tests(family);
 for(unsigned family=0;family<3;family++)native_link_tests(family);
 native_scd_vlan_test();native_cold_init_tests();
-phy_tests();sis_tests(0);sis_tests(1);service_tests();firmware_tests();file_tests();services_round2_tests();phy_lifecycle_tests();printf("netlinux original units: %u checks passed\n",checks);return 0;}
+phy_tests();sis_tests(0);sis_tests(1);service_tests();firmware_tests();file_tests();services_round2_tests();shared_hardware_service_tests();phy_lifecycle_tests();
+for(unsigned family=0;family<3;family++)more_tests(family);
+for(more_variant=1;more_variant<=2;more_variant++) {more_tests(1);more_tests(2);}more_variant=0;
+velocity_tests();
+bcm_tests(0x4401,3,false);bcm_tests(0x4402,7,false);bcm_tests(0x170c,7,true);
+for(unsigned kind=0;kind<7;kind++)bcm_fault_tests(kind);
+bcm_bad_receive_tests();bcm_probe_rejection_tests();
+mv_tests(CHIP_ID_YUKON,1,false);mv_tests(CHIP_ID_YUKON_LITE,2,false);mv_tests(CHIP_ID_YUKON_LP,1,true);
+for(unsigned kind=0;kind<5;kind++)mv_fault_tests(kind);
+sy_tests(0xb3,1,true);sy_tests(0xb6,2,false);sy_tests(0xb5,1,false);
+for(unsigned kind=0;kind<10;kind++)sy_fault_tests(kind);
+sy_unowned_status_test();
+el_tests();ni_tests();
+for(unsigned family=0;family<3;family++)for(unsigned kind=0;kind<3;kind++)more_fault_tests(family,kind);
+for(unsigned kind=0;kind<3;kind++)velocity_fault_tests(kind);
+printf("netlinux original units: %u checks passed\n",checks);return 0;}

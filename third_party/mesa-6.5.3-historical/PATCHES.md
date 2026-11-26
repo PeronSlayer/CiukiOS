@@ -196,3 +196,40 @@ host context test now aborts on **any** raw ioctl. It tests reset refusal
 through the actual shared callback and requires full constructor rollback;
 successful resets only reach the RAM-only model callback. This does not
 authorize a runtime reset or establish idle-proved release/quarantine.
+
+## Round 10: owner-authorized CiukiOS renderer additions
+
+The archive and every exposed upstream file remain byte-identical. The
+following additions are CiukiOS code in `sdk/mesa-historical/`, not recovered
+upstream functionality:
+
+- `trident_render.c`: `extent`, `gpuhist_trident_xp_packet` and
+  `gpuhist_trident_i1_packet`. XP uses the original application's quad/vertex
+  encoding as its source; i1 uses VIA VT8601A rev.1.82 pp.115-118,126,128,133
+  and X.Org `blade_xaa.c`'s base/stride definitions. They construct bounded
+  copied colour streams. No texture/depth renderer or kernel verifier is
+  implied. Only i1 1023:8500 and XP 1023:9910 are recognized by these helpers.
+- `trident_probe.c`: `gpuhist_trident_application_triangle` binds real Mesa
+  TNL output to those additions. The build copy fills the original empty
+  `trident_draw_triangle` body with this call. The original debug experiment
+  remains distinct. There is no runtime GPU mapping or registered backend.
+- `trident_vb.c` build-copy adaptation: initialize the actual emitted stride
+  on every vertex setup: 16 bytes for the tiny emitter (its loop advances by
+  four DWORDs), 64-byte padded slots for larger formats, as allocated by the
+  original driver. The original table's stride column was never populated
+  by Mesa 6.5.3's shared template. Size initialization also runs independently
+  of the cached format comparison. No transform/lighting/clip replacement.
+- `probe.h`: shared private copied-sink record for the host module fixture;
+  `trident_render.h`: private target/vertex records. Neither is installed.
+- Build namespace isolation now also covers ELF COMDAT group signatures.
+  ASan derives private global/string group keys from source paths shared by
+  both cores. Rename those keys per family without dropping instrumentation,
+  globals, or code. The combined primitive gate retains both complete cores;
+  `nm` checks all external definitions and `readelf` checks group separation.
+
+State/resource/format/clip refusal is explicit and output construction is
+atomic. Sticky sink errors remain errors on later GL draws. The viewport's
+original 0.125 Y offset is accepted at the clip boundary. Exact silicon edge
+rules, textured/depth rendering, other Blade variants, full DRI/DDX binding,
+trusted kernel ownership/verifier and native/PE/WGL packaging remain open.
+See `docs/design/gpu-historical-ports.md` for sources and the precise boundary.

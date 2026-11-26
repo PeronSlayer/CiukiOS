@@ -2,3 +2,6 @@ X.Org xf86-video-sis 0.12.0
 Copyright Thomas Winischhofer and the other authors named in upstream files.
 The complete release and original notices are retained in upstream/.
 See upstream/COPYING and per-file license notices. CiukiOS adaptations: PATCHES.md.
+pow, sin and cos (and rint, shared by every DDX port) are the Sun fdlibm subset of
+Newlib 4.5.0.20241231 (third_party/newlib-xddx-math; COPYING.NEWLIB is shipped as
+trident-math-COPYING.txt).

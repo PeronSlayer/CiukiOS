@@ -7,7 +7,7 @@
 #define RTL_TX 12288u
 #define RTL_IRQS 0x807fu
 static bool rtl_match(const struct pci_func *p)
-{ return p->vendor == 0x10ec && p->device == 0x8139 && p->class_code == 2 && p->subclass == 0; }
+{ return p->vendor == 0x10ec && p->device == 0x8139 && p->revision < 0x20 && p->class_code == 2 && p->subclass == 0; }
 static bool rtl_idle(struct netif *d)
 { unsigned cr = net_read(d, 0x37, 1); return cr != 0xff && !(cr & 0x1c); }
 static void rtl_irq_enable(struct netif *d, bool enable)

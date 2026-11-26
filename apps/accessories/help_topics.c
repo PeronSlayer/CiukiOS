@@ -5,6 +5,8 @@
  * program name in /Programs (the argument of du_help_topic). */
 #include "help.h"
 #include "l10n.h"
+#include "../hwreport/report_destination.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -919,8 +921,10 @@ N_("Reporting a problem\n\n"
 "(a USB stick, a floppy disk, another disk or Documents) and click Save.\n\n"
 "Before saving, user, computer and network names, user folders and file\n"
 "names, IP and MAC addresses, e-mail, IRC and Telegram names and typed text\n"
-"are removed. Nothing is sent anywhere: send the file as the beta release\n"
-"notes describe in \"How to report a problem\".\n\n"
+"are removed. Nothing is sent automatically. Open %s; the report page\n"
+"is linked there. Upload the ZIP by hand through the form, with a\n"
+"description of the problem. You can use another computer with Internet\n"
+"access.\n\n"
 "When CiukiOS does not start: start it in Safe mode and collect the logs\n"
 "there, or start the computer from the Setup CD and use Rescue > Collect\n"
 "logs, which reads the installed disk and saves on a USB stick. For a\n"
@@ -982,7 +986,17 @@ static int compare_nocase(const char *a, const char *b)
  * id lookups see); every displayed or searched string goes through these. */
 const char *help_title(unsigned topic) { return topic < help_topic_count ? _(help_topics[topic].title) : ""; }
 const char *help_keywords(unsigned topic) { return topic < help_topic_count ? _(help_topics[topic].keywords) : ""; }
-const char *help_text(unsigned topic) { return topic < help_topic_count ? _(help_topics[topic].text) : ""; }
+const char *help_text(unsigned topic)
+{
+    if (topic >= help_topic_count) return "";
+    const char *text = _(help_topics[topic].text);
+    if (!strcmp(help_topics[topic].id,"reportproblem")) {
+        static char report[4096];
+        snprintf(report,sizeof(report),text,CIUKI_REPORT_URL);
+        return report;
+    }
+    return text;
+}
 
 int help_topic_find(const char *id)
 {

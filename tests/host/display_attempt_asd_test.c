@@ -33,6 +33,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/bootstat.h>
 #include <ciuki/hangdiag.h>
+#include <ciuki/keyed_attempt.h>
 #include "../../src/kernel/drivers/video/attempt_session.h"
 
 void display_attempt_host_boot(void);
@@ -670,7 +671,54 @@ static void family_storage_cuts(void)
     puts("Savage session ASD storage cuts: 40 count/rearm/BEGIN cuts never double count, 36 device retry cuts clear marker and history before consume PASS");
 }
 
+/* fx-kmod K1: the policy is include/ciuki/keyed_attempt.h, the one DM8's files
+ * and the raw CKA1 store (tests/host/kmod_attempt_store_test.c) apply. The
+ * vectors above run it through DM8's files; this group pins the pure
+ * functions themselves, record by record, so that neither store can drift. */
+static void shared_policy(void)
+{
+    static const struct { unsigned f, e, phase; bool present, left, session, readonly; uint32_t boot; enum kattempt_action want; } rows[]={
+        /* a leftover: count below the limit, held at it */
+        {0,0,ARMED,false,true,false,false,5,KATTEMPT_COUNT},
+        {1,0,ARMED,true,true,false,false,5,KATTEMPT_COUNT},
+        {1,1,ARMED,true,true,false,false,5,KATTEMPT_COUNT},
+        {2,0,HELD,true,true,false,false,5,KATTEMPT_DISABLED},
+        {2,1,HELD,true,true,false,true,5,KATTEMPT_DISABLED},
+        /* a cut re-arm resumes, once; a read-only store resumes nothing */
+        {1,0,COUNTED,true,true,false,false,5,KATTEMPT_RESUME},
+        {1,0,COUNTED,true,false,false,false,5,KATTEMPT_RESUME},
+        {1,0,COUNTED,true,true,false,true,5,KATTEMPT_NONE},
+        /* no leftover: an activated record ends the run, anything else stays */
+        {1,0,ACTIVATED,true,false,false,false,5,KATTEMPT_CLEAR_HISTORY},
+        {1,0,ACTIVATED,true,false,false,true,5,KATTEMPT_KEPT},
+        {1,0,ARMED,true,false,false,false,5,KATTEMPT_KEPT},
+        {2,0,HELD,true,false,false,false,5,KATTEMPT_KEPT},
+        {0,0,ARMED,false,false,false,false,5,KATTEMPT_NONE},
+        /* a session never counts its own boot twice */
+        {1,0,ARMED,true,true,true,false,5,KATTEMPT_ALREADY},
+        {1,0,ARMED,true,true,true,false,6,KATTEMPT_COUNT},
+    };
+    for (unsigned i=0; i<ARRAY_SIZE(rows); i++) {
+        struct kattempt_record r={.failures=rows[i].f,.exempt=rows[i].e,.phase=rows[i].phase,.boot=5,.present=rows[i].present};
+        if (kattempt_classify(&r,rows[i].left,rows[i].session,rows[i].readonly,rows[i].boot)!=rows[i].want) {
+            fprintf(stderr,"policy row %u\n",i); assert(!"kattempt_classify");
+        }
+    }
+    struct kattempt_record r={.failures=0,.exempt=0,.phase=ARMED,.boot=3,.present=true}, n;
+    n=kattempt_count(&r,9,false); assert(n.failures==1 && !n.exempt && n.phase==COUNTED && n.boot==9);
+    r.failures=1; n=kattempt_count(&r,9,false); assert(n.failures==2 && n.phase==HELD);
+    n=kattempt_count(&r,9,true); assert(n.failures==1 && n.exempt==1 && n.phase==COUNTED);   /* unrelated: the exemption, no count */
+    struct kattempt_record m=kattempt_malformed(); assert(m.present && m.failures==1 && m.exempt==1 && m.phase==ARMED);
+    assert(kattempt_session_previous(&(struct kattempt_record){0},true,5));
+    assert(kattempt_session_previous(&(struct kattempt_record){.failures=2,.phase=HELD,.present=true},false,5));
+    assert(kattempt_session_previous(&(struct kattempt_record){.failures=1,.phase=ARMED,.boot=5,.present=true},false,5));
+    assert(!kattempt_session_previous(&(struct kattempt_record){.failures=1,.phase=ACTIVATED,.boot=5,.present=true},false,5));
+    assert(!kattempt_session_previous(&(struct kattempt_record){.failures=1,.phase=ARMED,.boot=4,.present=true},false,5));
+    puts("shared policy: classify and count rows, malformed record, session previous PASS");
+}
+
 static const struct { const char *name; void (*run)(void); } groups[]={
+    {"policy",shared_policy},
     {"family_sessions",family_sessions},{"family_cuts",family_storage_cuts},{"trial",trial_sequence},{"installed",installed_on_trial_machine},{"two_failures",two_failures},
     {"attribution",attribution},{"breadcrumb",breadcrumb},{"scope",same_boot_and_scope},
     {"count_cut",count_cut},{"cuts_first_count",cuts_first_count},{"pending_begin",pending_begin},{"cuts_clear",cuts_clear},

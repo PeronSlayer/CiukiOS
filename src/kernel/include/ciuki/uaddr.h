@@ -127,6 +127,41 @@ void ua_unpin(struct uaddr *u, struct ua_pin *pin);
  * keeps the frame; the caller reads only while it holds the pin. */
 const void *ua_pinned_view(struct uaddr *u, const struct ua_pin *pin, uint32_t va, uint32_t *bytes);
 void ua_cancel_pins(struct uaddr *u, const struct task *task);
+/* fx-i915 round 9: long-lived pins of user memory, Linux mm/gup.c
+ * pin_user_pages_fast(FOLL_PIN | FOLL_LONGTERM) as gem/i915_gem_userptr.c
+ * takes a USERPTR object's pages (the kernel platform's user_pin,
+ * drivers/video/linuxdrm/kernel.c). ua_user_pin pins `pages` pages from the
+ * page-aligned BASE (WRITE: FOLL_WRITE, the range must be writable); every
+ * page becomes the space's own private frame (a zero or copy-on-write frame
+ * is copied first, as FOLL_PIN breaks COW) and its frame address is stored
+ * in PHYS[i]. The frames stay allocated, resident and never reused (no
+ * reclaim, no Win32 spare) until ua_user_unpin, also after their range is
+ * unmapped or the space destroyed (a pinned page outlives its mapping until
+ * unpin_user_pages). Only private object memory is pinned: a device area, a
+ * shared area, an eager frame without a backing object or a hole answers
+ * -EFAULT (get_user_pages refuses VM_IO|VM_PFNMAP); -ENOMEM; the waits of
+ * ua_pin (-EBUSY). All or nothing. ua_user_unpin may run in any task, after
+ * the space is gone. ua_user_plain: 1 when [BASE, BASE + BYTES) is memory
+ * ua_user_pin accepts (I915_USERPTR_PROBE's VMA walk), 0 otherwise. */
+struct ua_user_pin;
+int ua_user_pin(struct uaddr *u, uint32_t base, uint32_t pages, bool write, uint32_t *phys,
+                struct ua_user_pin **out);
+void ua_user_unpin(struct ua_user_pin *pin);
+int ua_user_plain(struct uaddr *u, uint32_t base, uint32_t bytes);
+/* The memory-change notifier (Linux include/linux/mmu_notifier.h): called,
+ * in the mutating task before anything changes and with no space lock held,
+ * for every range whose user memory a space is about to remove or change:
+ * munmap, mprotect, brk shrink, Win32 decommit/protect/release, a thread's
+ * own mappings, a private-copy alias of the source range (Linux notifies
+ * the COW write-protect), and the destroy (EXITING true, the whole range:
+ * exit_mmap's mmu_notifier_release). IDENTITY is ua_init's. One notifier;
+ * NULL removes it. Counts in ua_user_get_stats. */
+typedef void (*ua_user_notifier)(void *identity, uint32_t base, uint32_t end, bool exiting);
+void ua_set_user_notifier(ua_user_notifier fn);
+struct ua_user_stats {
+    uint32_t pins, unpins, refused, pages_pinned, pages_live, pages_orphaned, notifications;
+};
+void ua_user_get_stats(struct ua_user_stats *out);
 /* Supervisor transfer via direct-map backing, including original RX loads. */
 int ua_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
 int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes);

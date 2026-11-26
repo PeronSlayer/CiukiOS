@@ -824,7 +824,9 @@ static bool modem_idle(struct ac97_device *d, const struct pci_func *peer)
 static bool ac97_irq(unsigned irq, const char *owner)
 {
     (void)irq; (void)owner;
-    if (!ac97.ready || ac97.stopping) return false;
+    /* A completion can arrive during pause/shutdown's sleeping stop proof.
+     * Registers remain owned until the shared member has been detached. */
+    if ((!ac97.ready || ac97.stopping) && !ac97.irq_attached) return false;
     uint64_t start = ktime_cycles();
     uint16_t status = rd(&ac97, 0x16, 2);
     if (status==0xffff || (ac97.ali && status==0xff)) return false;

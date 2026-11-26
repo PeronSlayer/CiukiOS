@@ -1,5 +1,5 @@
-"""Quake III Arena demo installer (owner decision 2026-10-25): pin, desktop folder layout,
-notices, no built-in Start-menu entry and Setup CD assignment. Host only."""
+"""Historical Q3 archive/helper verification and fx-cdfit media exclusion.
+The retained helper is not a system-image or Setup CD build input. Host only."""
 # SPDX-License-Identifier: GPL-2.0-only
 import hashlib
 import importlib.util
@@ -105,18 +105,11 @@ class Q3ADemoTests(unittest.TestCase):
 
     def test_cd_component(self):
         config = json.loads((ROOT / "config/cd-components.json").read_text())
-        row = next(c for c in config["components"] if c["id"] == "q3a-demo")
-        self.assertEqual((row["class"], row["package"]), ("bundled-shareware", "q3a-demo-installer"))
-        self.assertTrue(row["conditions"].strip())
-        with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
-            sources, _, _, _ = q3a.payloads(tmp)
-            games = ["q3a-demo-installer"]
-            assignment, present, _ = cd.eligibility(config, sorted(sources) + ["/Games/CIUKIGAM.IMG", "/system/VMM.ELF"], games)
-            for path in sources:
-                self.assertEqual(assignment[path], "q3a-demo", path)
-            self.assertEqual(assignment["/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe"], "q3a-demo")
-            self.assertEqual(assignment["/Games/CIUKIGAM.IMG"], "games")
-            self.assertIn("q3a-demo", present)
+        self.assertNotIn("q3a-demo", {c["id"] for c in config["components"]})
+        self.assertNotIn("q3a-demo", {c["id"] for c in config["optional_components"]})
+        self.assertNotIn("q3a.payloads(", (ROOT / "scripts/build_image.py").read_text())
+        spec = load("cdfit_components", ROOT / "scripts/setup_components.py")
+        self.assertFalse(any("Quake III" in p for p in spec.SHARED_BOOT_PATHS))
 
 
 if __name__ == "__main__":

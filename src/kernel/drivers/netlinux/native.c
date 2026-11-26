@@ -12,7 +12,11 @@ struct filter_cache {u32 magic,count,flags,checksum;u8 addresses[32][6];};
 _Static_assert(sizeof(struct filter_cache)<=NLC_FILTER_RESERVE,"filter cache extent");
 #define FILTER_MAGIC 0x46434c4eu
 static struct filter_cache *filter_cache(struct nlc_linux *c)
-{return (void *)(c->owner->dma+PAGE_SIZE-NLC_FILTER_RESERVE);}
+{
+    unsigned index=c->netdev==c->netdevs[1];
+    return (struct filter_cache *)(c->owner->dma+c->descriptor_pages*PAGE_SIZE-NLC_FILTER_RESERVE)+index;
+}
+_Static_assert(2*sizeof(struct filter_cache)<=NLC_FILTER_RESERVE,"two port filters");
 static u32 filter_checksum(const struct filter_cache *p)
 {
     u32 hash=p->count^p->flags^0x6d2b79f5u;
@@ -24,7 +28,7 @@ static int filter_save(struct nlc_linux *c)
 {
     struct net_device *n=c->netdev;struct filter_cache *p=filter_cache(c);
     if(n->multicast_count>ARRAY_SIZE(n->multicast)) {nlc_linux_warn(true);return -EIO;}
-    memset(p,0,NLC_FILTER_RESERVE);p->count=n->multicast_count;p->flags=n->flags&(IFF_PROMISC|IFF_ALLMULTI);
+    memset(p,0,sizeof(*p));p->count=n->multicast_count;p->flags=n->flags&(IFF_PROMISC|IFF_ALLMULTI);
     for(unsigned i=0;i<p->count;i++)memcpy(p->addresses[i],n->multicast[i].addr,6);
     p->checksum=filter_checksum(p);nlc_dma_barrier();p->magic=FILTER_MAGIC;
     return 0;
@@ -47,6 +51,16 @@ static const struct nlc_port_ops *port_for(const struct netif *d)
     if(!strncmp(d->driver->name,"forcedeth",10))return &nlc_forcedeth_port;
     if(!strncmp(d->driver->name,"sis900",7))return &nlc_sis900_port;
     if(!strncmp(d->driver->name,"r8169",6))return &nlc_r8169_port;
+    if(d->driver==&nlc_net_8139cp)return &nlc_8139cp_port;
+    if(d->driver==&nlc_net_natsemi)return &nlc_natsemi_port;
+    if(d->driver==&nlc_net_epic100)return &nlc_epic100_port;
+    if(d->driver==&nlc_net_velocity)return &nlc_velocity_port;
+    if(d->driver==&nlc_net_b44)return &nlc_b44_port;
+    if(d->driver==&nlc_net_skge)return &nlc_skge_port;
+    if(d->driver==&nlc_net_sky2)return &nlc_sky2_port;
+    if(d->driver==&nlc_net_3c515)return &nlc_3c515_port;
+    if(d->driver==&nlc_net_3c509)return &nlc_3c509_port;
+    if(d->driver==&nlc_net_ne_isa)return &nlc_ne_isa_port;
     return 0;
 }
 static int failed(struct nlc_linux *c)
@@ -68,6 +82,7 @@ static u32 read_device(struct netif *d,unsigned reg,unsigned width)
 bool nlc_native_idle(struct netif *d)
 {
     const struct nlc_port_ops *port=port_for(d);if(!port)return false;
+    if(port->idle)return port->idle(d);
     if(port==&nlc_forcedeth_port) {
         u32 tx=read_device(d,0x84,4),rx=read_device(d,0x94,4);
         u32 ts=read_device(d,0x88,4),rs=read_device(d,0x98,4);
@@ -97,13 +112,16 @@ int nlc_native_init(struct netif *d)
     if(e) {kpages_free_owner(c,sizeof(*c),MM_NET);return e;}
     d->driver_context=c;c->port=port_for(d);c->native=true;c->record_owned=true;
     e=nlc_linux_enter(c);if(e)return e;
-    const struct pci_driver *driver=c->port->driver();
-    const struct pci_device_id *id=match_id(driver,&c->pci);
+    const struct pci_driver *driver=c->port->driver ? c->port->driver() : 0;
+    const struct pci_device_id *id=driver ? match_id(driver,&c->pci) : 0;
     e=nlc_linux_firmware_bind(c,firmware_vfs);
-    if(!e)e=id ? driver->probe(&c->pci,id) : -ENODEV;
+    if(!e)e=c->port->isa_probe ? c->port->isa_probe(c) : id ? driver->probe(&c->pci,id) : -ENODEV;
     c->probed=!e;
     if(!e && (!healthy(c) || !c->netdev || !c->registered))e=failed(c);
-    if(!e && filter_restore(c))e=failed(c);
+    if(!e)for(unsigned i=0;i<ARRAY_SIZE(c->netdevs);i++)if(c->netdevs[i]) {
+        c->netdev=c->netdevs[i];if(filter_restore(c))e=failed(c);
+    }
+    c->netdev=c->netdevs[0];
     if(!e)memcpy(d->address,c->netdev->dev_addr,6);
     nlc_linux_leave(c);
     /* A failed original probe may have touched hardware. The native owner
@@ -115,9 +133,12 @@ int nlc_native_start(struct netif *d)
     struct nlc_linux *c=d ? d->driver_context : 0;
     if(!healthy(c) || !c->probed || c->opened)return -EIO;
     int e=nlc_linux_enter(c);if(e)return e;
-    c->netdev->running=true;
-    e=c->netdev->netdev_ops->ndo_open(c->netdev);
-    if(!e)c->opened=true;
+    for(unsigned i=0;i<ARRAY_SIZE(c->netdevs) && !e;i++)if(c->netdevs[i]) {
+        struct net_device *n=c->netdevs[i];n->running=true;
+        e=n->netdev_ops->ndo_open(n);
+        if(!e && c->port->activate_queue)netif_start_queue(n);
+        if(!e)c->opened=true;
+    }
     if(!e && (!healthy(c) || c->port->guard(c)))e=failed(c);
     nlc_linux_leave(c);return e;
 }
@@ -125,7 +146,10 @@ void nlc_native_skb_retired(struct nlc_linux *c,struct sk_buff *s)
 {
     if(!c || !c->native)return;
     for(unsigned i=0;i<4;i++)if(c->native_tx[i]==s) {
-        c->native_tx[i]=0;c->owner->tx_used[i]=false;return;
+        if(!c->closing)c->tx_bytes_retired+=s->len;
+        c->native_tx[i]=0;
+        if(c->native_tx_owner[i])c->native_tx_owner[i]->tx_used[i]=false;
+        c->native_tx_owner[i]=0;return;
     }
 }
 static void sample_stats(struct nlc_linux *c,struct rtnl_link_stats64 *s)
@@ -133,17 +157,28 @@ static void sample_stats(struct nlc_linux *c,struct rtnl_link_stats64 *s)
     memset(s,0,sizeof(*s));struct net_device *n=c->netdev;
     if(c->port && c->port->stats)c->port->stats(c,s);
     else if(n->netdev_ops->ndo_get_stats64)n->netdev_ops->ndo_get_stats64(n,s);
+    else if(n->netdev_ops->ndo_get_stats)nlc_linux_stats_copy(s,n->netdev_ops->ndo_get_stats(n));
     else nlc_linux_stats_copy(s,&n->stats);
-    if(s->tx_errors<c->software_tx_errors)s->tx_errors=c->software_tx_errors;
-    if(s->rx_errors<c->software_rx_errors)s->rx_errors=c->software_rx_errors;
+    if(c->port==&nlc_3c515_port && s->tx_bytes<c->tx_bytes_retired)s->tx_bytes=c->tx_bytes_retired;
+    unsigned port=n==c->netdevs[1];
+    if(s->tx_errors<c->software_tx_errors[port])s->tx_errors=c->software_tx_errors[port];
+    if(s->rx_errors<c->software_rx_errors[port])s->rx_errors=c->software_rx_errors[port];
 }
 static void merge_stats(struct nlc_linux *c)
 {
     struct rtnl_link_stats64 s;sample_stats(c,&s);
     if(!healthy(c))return;
+    if(c->port->pio) {
+        if(s.tx_packets>c->pio_completed) {
+            c->pio_completed=s.tx_packets;
+            c->tx_deadline=c->pio_completed<c->pio_issued ? c->owner->io.now(c->owner->io.cookie)+NET_TX_TIMEOUT_MS : 0;
+        }
+    }
+    struct rtnl_link_stats64 *reported=&c->reported[c->netdev==c->netdevs[1]];
+    struct netif *d=nlc_native_endpoint(c);
     /* Donor counters can wrap or be reset on recovery. Publication is
      * monotonic; never subtract an unsigned counter that went backwards. */
-#define MERGE(src,dst) do {if(s.src>c->reported.src) {c->owner->stats.dst+=s.src-c->reported.src; c->reported.src=s.src;}} while(0)
+#define MERGE(src,dst) do {if(s.src>reported->src) {d->stats.dst+=s.src-reported->src; reported->src=s.src;}} while(0)
     MERGE(tx_packets,tx_completed);MERGE(tx_bytes,tx_bytes);
     MERGE(tx_errors,tx_errors);MERGE(rx_errors,rx_errors);
     MERGE(tx_dropped,tx_dropped);MERGE(rx_dropped,rx_dropped);
@@ -152,7 +187,9 @@ static void merge_stats(struct nlc_linux *c)
 static int recover(struct nlc_linux *c)
 {
     struct netif *d=c->owner;struct net_device *n=c->netdev;
-    if(c->recovery_used || !healthy(c))return failed(c);
+    /* A shared device cannot restart one port while its sibling still owns
+     * descriptors. Quarantine both on timeout; stop/reprobe remains explicit. */
+    if(c->port==&nlc_sky2_port || c->netdevs[1] || c->recovery_used || !healthy(c))return failed(c);
     c->recovery_used=true;c->closing=true;
     c->operation_deadline=d->io.now(d->io.cookie)+2000;
     nlc_native_irq_enable(d,false);
@@ -180,7 +217,7 @@ static int recover(struct nlc_linux *c)
         if(!healthy(c) || net_expired(d,c->operation_deadline))e=-EIO;
         if(!e)e=c->port->guard(c);
         if(!e) {
-            sample_stats(c,&c->reported);
+            sample_stats(c,&c->reported[0]);
             c->closing=false;
         }
     }
@@ -191,6 +228,8 @@ int nlc_native_transmit(struct netif *d,const u8 *data,unsigned length)
 {
     struct nlc_linux *c=d ? d->driver_context : 0;
     if(!healthy(c) || !c->opened || c->closing)return -EIO;
+    d=nlc_native_endpoint(c);
+    if(!d || d->administratively_down)return -EIO;
     if(!data || length<ETH_HLEN || length>NET_FRAME_MAX)return -EINVAL;
     int e=nlc_linux_enter(c);if(e)return e;
     struct net_device *n=c->netdev;
@@ -208,12 +247,17 @@ int nlc_native_transmit(struct netif *d,const u8 *data,unsigned length)
         void *p=nlc_linux_skb_put(s,bytes);memcpy(p,data,length);
         if(bytes>length)memset((u8 *)p+length,0,bytes-length);
         /* Publish before original xmit: an immediate drop can free the skb. */
-        c->native_tx[slot]=s;c->native_tx_deadline[slot]=d->io.now(d->io.cookie)+NET_TX_TIMEOUT_MS;
+        c->native_tx[slot]=s;c->native_tx_owner[slot]=d;
+        c->native_tx_deadline[slot]=d->io.now(d->io.cookie)+NET_TX_TIMEOUT_MS;
         d->tx_deadline[slot]=c->native_tx_deadline[slot];
         d->tx_used[slot]=true;d->tx_length[slot]=(u16)bytes;
         if(n->netdev_ops->ndo_start_xmit(s,n)==NETDEV_TX_BUSY) {
-            c->native_tx[slot]=0;d->tx_used[slot]=false;
+            c->native_tx[slot]=0;c->native_tx_owner[slot]=0;d->tx_used[slot]=false;
             nlc_linux_free_skb(s);e=-EBUSY;
+        }
+        if(!e && c->port->pio) {
+            c->pio_issued++;
+            if(!c->tx_deadline)c->tx_deadline=d->io.now(d->io.cookie)+NET_TX_TIMEOUT_MS;
         }
         if(!healthy(c))e=-EIO;
     }
@@ -222,8 +266,11 @@ int nlc_native_transmit(struct netif *d,const u8 *data,unsigned length)
 bool nlc_native_interrupt(struct netif *d)
 {
     struct nlc_linux *c=d ? d->driver_context : 0;
-    if(!c || !c->opened || c->closing)return false;
+    /* The registry lease outlives ndo_stop and the Linux allocations. Raw
+     * status/mask I/O needs neither a live netdev nor packet service. */
+    if(!c || ((!c->opened || c->closing) && !d->irq_attached))return false;
     const struct nlc_port_ops *p=c->port;
+    if(p->irq_top)return p->irq_top(d);
     u32 status=nlc_linux_read_raw(c,p->status_reg,p->irq_width);
     u32 missing=p->irq_width==2 ? 0xffff : UINT32_MAX;
     if(status==missing) {
@@ -244,6 +291,7 @@ void nlc_native_irq_enable(struct netif *d,bool enable)
     struct nlc_linux *c=d ? d->driver_context : 0;
     if(!c)return;
     const struct nlc_port_ops *p=c->port;
+    if(p->irq_mask) {p->irq_mask(c,enable && healthy(c) && c->opened && !c->closing && !d->pending);return;}
     u32 flags=irq_save();
     bool pending=d->pending || c->replay;
     for(unsigned i=0;i<NLC_CALLBACKS;i++)
@@ -271,7 +319,8 @@ int nlc_native_poll(struct netif *d,u8 *out)
         if(!healthy(c))e=-EIO;
         for(unsigned i=0;i<4 && !e;i++)if(c->native_tx[i] &&
             net_expired(d,c->native_tx_deadline[i])) {e=recover(c);break;}
-        if(!e)e=nlc_rx_copy(&c->core,out,NET_FRAME_MAX);
+        if(!e && c->port->pio && c->tx_deadline && net_expired(d,c->tx_deadline))e=failed(c);
+        if(!e)e=nlc_native_rx_copy(c,c->netdev,out);
     }
     nlc_linux_leave(c);return e;
 }
@@ -282,7 +331,10 @@ enum net_link nlc_native_link(struct netif *d)
     if(nlc_linux_enter(c))return NET_LINK_UNKNOWN;
     if(c->port->link)c->port->link(c);
     enum net_link link=healthy(c) ? c->netdev->carrier ? NET_LINK_UP : NET_LINK_DOWN : NET_LINK_UNKNOWN;
-    nlc_linux_leave(c);return link;
+    if(c->port==&nlc_ne_isa_port || c->link_unknown)link=NET_LINK_UNKNOWN;
+    nlc_linux_leave(c);
+    if(c->port->irq_mask)nlc_native_irq_enable(d,d->irq_attached && !d->irq_pending && !d->budget_poll);
+    return link;
 }
 void nlc_native_mac(struct netif *d,u8 address[6])
 {memcpy(address,d->address,6);}
@@ -327,16 +379,31 @@ int nlc_native_stop(struct netif *d)
     int e=nlc_linux_enter(c);if(e)return e;
     c->closing=true;nlc_native_irq_enable(d,false);
     if(c->opened) {
-        unsigned aborted=0;
-        for(unsigned i=0;i<4;i++)aborted+=c->native_tx[i]!=0;
+        unsigned aborted[2]={0,0};
+        for(unsigned i=0;i<4;i++)if(c->native_tx[i])aborted[c->native_tx_owner[i]==d->sibling]++;
         e=c->port->guard(c);
-        if(!e) {merge_stats(c);if(!healthy(c))e=-EIO;}
+        for(unsigned i=0;i<ARRAY_SIZE(c->netdevs) && !e;i++)if(c->netdevs[i]) {
+            if(i && !d->sibling)continue;
+            c->netdev=c->netdevs[i];merge_stats(c);if(!healthy(c))e=-EIO;
+        }
+        c->netdev=c->netdevs[0];
         if(!e)e=c->port->quiesce(c);
-        if(!e && healthy(c))e=c->netdev->netdev_ops->ndo_stop(c->netdev);
+        for(unsigned i=0;i<ARRAY_SIZE(c->netdevs) && !e && healthy(c);i++)if(c->netdevs[i]) {
+            struct net_device *n=c->netdevs[i];
+            e=n->netdev_ops->ndo_stop(n);if(!e)n->running=false;
+        }
         if(!healthy(c))e=-EIO;
-        if(!e) {d->stats.tx_errors+=aborted;c->netdev->running=false;c->opened=false;}
+        if(!e) {
+            d->stats.tx_errors+=aborted[0];
+            if(d->sibling)d->sibling->stats.tx_errors+=aborted[1];
+            c->netdev->running=false;c->opened=false;
+        }
     }
-    if(!e && c->probed) {c->port->driver()->remove(&c->pci);c->probed=false;}
+    if(!e && c->probed) {
+        if(c->port->isa_remove)c->port->isa_remove(c);
+        else c->port->driver()->remove(&c->pci);
+        c->probed=false;
+    }
     if(!healthy(c))e=-EIO;
     if(!e) {
         for(unsigned i=0;i<4;i++)c->native_tx[i]=0;

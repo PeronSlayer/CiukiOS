@@ -480,13 +480,14 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->index=desk_get32(b);p->values[0]=desk_get32(b+4);p->flags=desk_get32(b+8);
         p->count=1+(n-12)/4;
         if (p->count>1 && !((p->index==DESK_INPUT_FILTER && p->count==5) ||
-            (p->index==DESK_INPUT_MOUSE_KEYS && p->count==4) || (p->index==DESK_INPUT_TIMEOUT && p->count==2))) return 0;
+            (p->index==DESK_INPUT_MOUSE_KEYS && p->count==4) || (p->index==DESK_INPUT_TIMEOUT && p->count==2) ||
+            (p->index==DESK_INPUT_MOUSE_THRESHOLD1 && p->count==3))) return 0;
         p->input_settings[0]=p->values[0];
         for (unsigned k=1;k<p->count;k++) p->input_settings[k]=desk_get32(b+8+k*4);
-        if(p->index>DESK_INPUT_VALUES || (p->flags&~(3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_THREAD_LAYOUT)) ||
+        if(p->index>DESK_INPUT_VALUES || (p->flags&~(3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_MOUSE|DESK_INPUT_THREAD_LAYOUT)) ||
             ((p->flags&DESK_INPUT_THREAD_LAYOUT) && (p->index!=DESK_INPUT_LAYOUT || p->count!=1 ||
                 !p->window_id || p->flags!=DESK_INPUT_THREAD_LAYOUT)) ||
-            ((p->flags&(DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS)) && (p->index || p->values[0]))) return 0;
+            ((p->flags&(DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_MOUSE)) && (p->index || p->values[0]))) return 0;
         expected=n;break;
     case DESK_REGIONAL:
         /* fx-gap61 w32r3: field index and a 48-byte NUL-padded printable ASCII value (REG_VALUE). */
@@ -546,7 +547,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
     }
     case DESK_INPUT_STATE: {
         if(client || m->fd_count)return 0;
-        unsigned values=(n==DESK_INPUT_LEGACY_VALUES*4+8 || n==DESK_INPUT_LEGACY_VALUES*4+16+DESK_APPEARANCE_PART_BYTES) ? DESK_INPUT_LEGACY_VALUES : DESK_INPUT_VALUES;
+        unsigned values=(n==DESK_INPUT_LEGACY_VALUES*4+8 || n==DESK_INPUT_LEGACY_VALUES*4+16+DESK_APPEARANCE_PART_BYTES) ? DESK_INPUT_LEGACY_VALUES :
+            (n==DESK_INPUT_V2_VALUES*4+8 || n==DESK_INPUT_V2_VALUES*4+16+DESK_APPEARANCE_PART_BYTES) ? DESK_INPUT_V2_VALUES : DESK_INPUT_VALUES;
         if(n!=values*4+8 && n!=values*4+16+DESK_APPEARANCE_PART_BYTES)return 0;
         p->count=values;
         for(unsigned k=0;k<values;k++)p->input_settings[k]=desk_get32(b+4*k);
@@ -938,7 +940,8 @@ int desk_parse(const struct ciuki_message *m, int client,
         if(p->index>DESK_INPUT_VALUES || p->flags>3) return 0;
         n=16;break;
     case DESK_INPUT_STATE: {
-        unsigned values=m->length==12+DESK_INPUT_LEGACY_VALUES*4 ? DESK_INPUT_LEGACY_VALUES : DESK_INPUT_VALUES;
+        unsigned values=m->length==12+DESK_INPUT_LEGACY_VALUES*4 ? DESK_INPUT_LEGACY_VALUES :
+            m->length==12+DESK_INPUT_V2_VALUES*4 ? DESK_INPUT_V2_VALUES : DESK_INPUT_VALUES;
         if(client || m->length!=12+values*4 || m->fd_count)return 0;
         p->count=values;
         for(unsigned k=0;k<values;k++)p->input_settings[k]=desk_get32(m->data+4+k*4);

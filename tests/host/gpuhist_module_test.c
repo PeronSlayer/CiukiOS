@@ -18,6 +18,8 @@
 #ifdef GPUHIST_TRIDENT
 #include "trident_dri.h"
 #include "trident_context.h"
+#include "../../sdk/mesa-historical/trident_render.h"
+#include "gpuhist_trident_model.h"
 #define RECORD TRIDENTDRIRec
 #define API gpuhist_trident_api
 #define INIT_VB tridentInitVB
@@ -27,6 +29,7 @@
 #define RECORD S3VDRIRec
 #define API gpuhist_s3v_api
 #define INIT_VB s3vInitVB
+
 #endif
 /* Mesa's mtypes.h defines NDEBUG late. Re-enable the host oracle before
  * any test-only header re-includes assert.h; setup calls must execute. */
@@ -856,11 +859,131 @@ static void gl_triangle_test(s3vContextPtr driver)
     glVertexPointer(3, GL_FLOAT, 0, NULL);
     puts("Actual ViRGE glDrawArrays: six permutations, copied original packets, no software fallback, 300 matching colour pixels PASS");
 }
+#else
+static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
+{
+    /* Real API and original transform/clip/TNL; only the missing hardware
+     * triangle slot is a CiukiOS addition. No debug/probe emitter is called. */
+    const GLfloat source[3][3] = {{-.75f, -.75f, -1},
+                                  {.75f, -.75f, -1}, {-.75f, .75f, -1}};
+    const unsigned permutations[6][3] = {{0,1,2}, {0,2,1}, {1,0,2},
+                                         {1,2,0}, {2,0,1}, {2,1,0}};
+    tridentScreenPtr s = driver->tridentScreen;
+    tridentScreenRec saved = *s;
+    TRIDENTDRIPtr record = driver->driScreen->pDevPriv;
+    unsigned saved_device = record->deviceID;
+    int saved_bytes = driver->driScreen->fbSize;
+    struct gpuhist_pair pairs[46];
+    struct gpuhist_trident_capture sink = {pairs, 0, 46, 0};
+    s->mmio.map = (void *)&sink;
+    s->cpp = 4; s->depthOffset = 4096; s->depthPitch = 32;
+    s->frontOffset = s->backOffset = 0;
+    s->frontPitch = s->backPitch = 32;
+    record->deviceID = chip;
+    driver->drawOffset = 0; driver->drawPitch = 32;
+    driver->driScreen->fbSize = 8192;
+    glColor3ub(255, 128, 64);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    for (unsigned p = 0; p < 6; ++p) {
+        GLfloat vertices[3][3];
+        for (unsigned i = 0; i < 3; ++i)
+            memcpy(vertices[i], source[permutations[p][i]], sizeof(vertices[i]));
+        glVertexPointer(3, GL_FLOAT, 0, vertices);
+        sink.count = 0;
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFlush();
+        GLenum error = glGetError();
+        if (error || sink.error) {
+            fprintf(stderr, "XP GL error=%x sink=%d format=%u size=%u stride=%u pitch=%d\n",
+                error, sink.error, driver->vertex_format, driver->vertex_size,
+                driver->vertex_stride_shift, driver->drawPitch);
+            for (unsigned j = 0; j < 3; ++j) {
+                const float *v = (void *)(driver->verts + (j << driver->vertex_stride_shift));
+                fprintf(stderr, "TNL vertex %u: %g %g %g\n", j, v[0], v[1], v[2]);
+            }
+        }
+        assert(error == GL_NO_ERROR);
+        assert(driver->vertex_stride_shift == 4);
+        assert(!driver->Fallback && !sink.error && sink.count == (chip == 0x8500 ? 15 : 23));
+        /* Decode the FIFO independently: viewport scale/flip and application
+         * colour must survive real Mesa vertex generation, in every order. */
+        struct gpuhist_trident_model_vertex raster[3];
+        for (unsigned i = 0; i < 3; ++i) {
+            float x, y;
+            unsigned at = chip == 0x8500 ? 6 + i * 3 : 11 + i * 4;
+            if (chip == 0x8500) {
+                assert(pairs[at].reg == 0x2140 + i * 12);
+                memcpy(&x, &pairs[at+1].value, sizeof(x));
+                memcpy(&y, &pairs[at+2].value, sizeof(y));
+                assert(pairs[at].value == 0xffff8040u);
+            } else {
+                assert(pairs[at].reg == 0x2820 && pairs[at+1].reg == 0x2824);
+                memcpy(&x, &pairs[at].value, sizeof(x));
+                memcpy(&y, &pairs[at+1].value, sizeof(y));
+                assert(pairs[at+3].value == 0xffff8040u);
+            }
+            assert(x == (source[permutations[p][i]][0] + 1) * 16);
+            assert(y == (1 - source[permutations[p][i]][1]) * 16 + .125f);
+            raster[i] = (struct gpuhist_trident_model_vertex){x, y, 0xffff8040};
+        }
+        uint32_t pixels[32][32] = {{0}};
+        assert(gpuhist_trident_raster(raster, pixels) == 276);
+        assert(pixels[16][8] == 0xffff8040u && !pixels[31][31]);
+    }
+    /* The viewport's original SUBPIXEL_Y offset puts a clipped vertex
+     * at height + 0.125. Hardware clipping, rather than an invented client
+     * position cap, must retain this valid full-frustum draw. */
+    const GLfloat boundary[3][3] = {{-1, -1, -1}, {1, -1, -1}, {-1, 1, -1}};
+    glVertexPointer(3, GL_FLOAT, 0, boundary);
+    sink.count = 0;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    assert(glGetError() == GL_NO_ERROR && !sink.error);
+    assert(sink.count == (chip == 0x8500 ? 15 : 23));
+    /* The loop-local permuted arrays have expired; these later fault draws
+     * must point at the function-lifetime source instead. */
+    glVertexPointer(3, GL_FLOAT, 0, source);
+    sink.count = 0; sink.capacity = chip == 0x8500 ? 14 : 22;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    assert(glGetError() == GL_INVALID_OPERATION);
+    assert(sink.error == -ENOSPC && !sink.count);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    assert(glGetError() == GL_INVALID_OPERATION); /* Sticky error, no lost draw. */
+    assert(sink.error == -ENOSPC && !sink.count);
+    sink.error = 0; sink.capacity = 46;
+    glEnable(GL_DEPTH_TEST);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    assert(glGetError() == GL_INVALID_OPERATION);
+    assert(sink.error == -EOPNOTSUPP && !sink.count);
+    glDisable(GL_DEPTH_TEST);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, NULL);
+    *s = saved;
+    record->deviceID = saved_device;
+    driver->driScreen->fbSize = saved_bytes;
+    printf("Actual Trident %04x glDrawArrays: six permutations, application colours/viewport, atomic capacity and unsupported-state refusal PASS (host copied sink)\n", chip);
+}
+static void gl_triangle_test(tridentContextPtr driver)
+{
+    gl_triangle_test_for_device(driver, 0x9910);
+    gl_triangle_test_for_device(driver, 0x8500);
+}
 #endif
 
 static void current_test(const struct __DriverAPIRec *api, __DRIscreenPrivate *screen,
                          const __GLcontextModes *visual, unsigned baseline)
 {
+#ifdef GPUHIST_TRIDENT
+    /* The renderer fixture uses real 8888 attachments and a matching visual,
+     * rather than reinterpreting the earlier RGB565 lifetime-test buffer. */
+    tridentScreenPtr trident_screen = screen->private;
+    unsigned saved_cpp = trident_screen->cpp;
+    trident_screen->cpp = 4;
+    __GLcontextModes draw_visual = *visual;
+    draw_visual.redBits = draw_visual.greenBits = draw_visual.blueBits = 8;
+    draw_visual.alphaBits = 8;
+    draw_visual.rgbBits = 32;
+    visual = &draw_visual;
+#endif
     __DRIcontextPrivate context = {.driScreenPriv = screen, .hHWContext = 1};
     drm_clip_rect_t clip = {0, 0, 32, 32};
     __DRIdrawablePrivate drawable = {.driScreenPriv = screen, .driContextPriv = &context,
@@ -881,9 +1004,7 @@ static void current_test(const struct __DriverAPIRec *api, __DRIscreenPrivate *s
     glGetIntegerv(GL_VIEWPORT, viewport);
     assert(viewport[0] == 0 && viewport[1] == 0 && viewport[2] == 32 && viewport[3] == 32);
     assert(glGetError() == GL_NO_ERROR);
-#ifndef GPUHIST_TRIDENT
     gl_triangle_test(context.driverPrivate);
-#endif
     unsigned bound_live = live;
     /* Four core framebuffer references retain the attachments after the
      * DRI drawable releases its own reference. Null-current must drop them. */
@@ -895,6 +1016,9 @@ static void current_test(const struct __DriverAPIRec *api, __DRIscreenPrivate *s
     api->DestroyContext(&context);
     assert(!context.driverPrivate && live == baseline);
     assert(api->MakeCurrent(NULL, NULL, NULL));
+#ifdef GPUHIST_TRIDENT
+    trident_screen->cpp = saved_cpp;
+#endif
     puts("Actual MakeCurrent/null-current: viewport, four framebuffer references and drawable-before-context close PASS");
 }
 

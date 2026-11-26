@@ -71,7 +71,7 @@ identity assets in this research directive. Its separate fix needs a directive.
 | --- | ---: | ---: | --- |
 | ATI Radeon, all generations in the pack | 197 | 0 | R100/R200/R300/R400 dominate the in-scope ATI candidates, but the pack also contains R500/Xpress and later refreshes. No Mach64 or Rage128 models. |
 | NVIDIA TNT through GeForce6 lineage | 140 | 140 | TNT/TNT2 6; GeForce2 7; GeForce3 4; GeForce4 32; FX 40; GeForce6 51. No Riva128 or GeForce256 model. Includes Quadro/mobile/rebadged and later same-lineage products. |
-| NVIDIA GeForce7/later | 27 | 27 | Excluded from the requested engine families; not retro-baseline demand. |
+| NVIDIA GeForce7/later | 27 | 27 | Excluded from the requested engine families; not retro-baseline demand. fx-nv30 round 5 (owner decision 2026-11-25: every graphics-card family): the GeForce 7 rows of `NVKnownChipsets` (G70/G71/G72/G73, 016a), the AGP-bridged G7x 02e0–02e4 and the nForce IGP rows (C61 03d0–03d5, MCP67/68 0531–053e, declined for unproved UMA ownership) joined nv2d's table; G80 and later stay excluded. |
 | Intel i830/i845/i855/i865/i915G | 6 | 6 | `3577 2562 3582 2572 2582 2782`; the last is the i915G secondary function, not another board. |
 | Intel later/mobile915GM and newer | 14 | 14 | Kept separate from the explicitly requested 1998–2004 set. |
 | VIA UniChrome proper (`1106`) | 4 | 2 | `3108 3118 3122 7205`; labels include UniChrome Pro. |
@@ -398,6 +398,11 @@ software replay. Host tests exercise the new transport independently.
   NVIDIA ID, including the donor's endian normalization, and must name an
   exact FX/6 entry. No alias determines architecture by its PCI prefix.
   Integrated 024x remains refused for unproved UMA ownership. No GF7 IDs.
+  fx-nv30 round 5 (owner decision 2026-11-25): the GeForce 7 entries of
+  `NVKnownChipsets` (016a, 009x, 01dx, 029x, 039x) and their NVLoadStateExt
+  branches join; the 02e0–02e4 AGP bridges resolve through BAR0+1800 like
+  the 00f ones; the C61 (03dx) and MCP67/68 (053x) IGP entries join and are
+  refused with 024x (`nv2d_uma`). See f7-family-nvidia-nv30.md section 17.5.
 - **Ownership/reservation:** retain the sole-display BAR1/VBE ownership and
   UC BAR0 claims. NV30 reserves the final 128 KiB: scratch at +0, the 32 KiB
   ring at +16 KiB, cursor at +64 KiB. NV40 reserves the final 1 MiB; it keeps

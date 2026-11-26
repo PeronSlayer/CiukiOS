@@ -1125,4 +1125,31 @@ static void caretblink_case(void)
     du_window_focus(&ui,0);assert(!du_active_text_caret(&ui).w);st_free(&a);
     puts("PASS Setup caret: secret canvas, exact rate, rectangle-only renderer, steady, focus and production loop tick");
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+/* fx-reportdest: focused frames avoid unrelated installer/storage scenarios. */
+static void reportdest_frames(void)
+{
+    for(int it=0;it<2;it++) {
+        fixture();init();assert(!st_language_choose(&a,it?"it":"en"));
+        st_action(&a,ST_ID_RESCUE);
+        const char *help=st_help(ST_PAGE_RESCUE);
+        assert(strstr(help,"https://") && strstr(help,it?"modulo":"form"));
+        tap(DU_KEY_F1);assert(ui.dialog.kind);
+        frame(it?"it-report-destination-help":"report-destination-help");
+        tap(DU_KEY_ESC);
+        for(int partial=0;partial<2;partial++) {
+            st_rescue_result(&a,partial?"CIUKILOG.ZIP (25 KB); MANIFEST.TXT.":"CIUKILOG.ZIP (25 KB).",0);
+            assert(ui.dialog.kind && strstr(ui.dialog.text,"https://"));
+            assert(strstr(ui.dialog.text,it?"modulo":"form"));
+            assert(strstr(ui.dialog.text,it?"descrizione":"description"));
+            assert(strstr(ui.dialog.text,it?"automaticamente":"automatically"));
+            if(partial) assert(strstr(ui.dialog.text,"MANIFEST.TXT"));
+            frame(it?(partial?"it-report-partial":"it-report-destination"):(partial?"report-partial":"report-destination"));
+            tap(DU_KEY_ESC);
+        }
+        st_rescue_result(&a,"Failed: CIUKILOG.ZIP.",-EIO);
+        assert(ui.dialog.kind && !strstr(ui.dialog.text,"https://"));
+        tap(DU_KEY_ESC);
+        assert(!st_language_choose(&a,"en"));st_free(&a);
+    }
+}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

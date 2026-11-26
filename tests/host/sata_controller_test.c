@@ -1,0 +1,428 @@
+/* Register/medium models for the production fx-sata transport.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ciuki/kernel.h>
+#include "../../src/kernel/fs/fs_port.h"
+#include "../../src/kernel/drivers/sata_controller.h"
+
+static unsigned failures;
+void sata_pdc_oracle(const uint8_t[8],const uint8_t[8],unsigned,int,int,int,unsigned,uint8_t[128]);
+#define CHECK(c) do {if(!(c)){fprintf(stderr,"FAIL %s:%u: %s\n",__FILE__,__LINE__,#c);failures++;}}while(0)
+enum fault { GOOD, TIMEOUT, DEVICE_ERROR, DMA_ERROR };
+struct model {
+    struct pci_func pci;
+    struct sata_host host;
+    struct sata_port port;
+    uint8_t regs[8][4096],id[512],media[65536];
+    _Alignas(4096) uint8_t table[4096],bounce[65536];
+    unsigned tfbar,base,stride,ctlbar,ctl,bm,bm2,scrbar,scr,number;
+    unsigned words,offset,bytes,command,selected,commands,starts,writes,seq;
+    unsigned command_order,start_order,order,acks,prd_entries;
+    uint8_t low[8],high[8],status;
+    uint64_t us,lba,ready_at;
+    bool absent[2],write,dma,bm_running,stuck,reset_stuck,packet,ready_stuck;
+    enum fault fault;
+};
+static uint32_t raw(struct model *m,unsigned b,unsigned r,unsigned w)
+{
+    CHECK(b<8 && r<=4096-w);
+    if(b>=8 || r>4096-w)return UINT32_MAX;
+    if(w==4)return fs_rd32(m->regs[b]+r);
+    if(w==2)return fs_rd16(m->regs[b]+r);
+    return m->regs[b][r];
+}
+static void store(struct model *m,unsigned b,unsigned r,unsigned w,uint32_t v)
+{
+    CHECK(b<8 && r<=4096-w);
+    if(b>=8 || r>4096-w)return;
+    if(w==4)fs_wr32(m->regs[b]+r,v);
+    else if(w==2)fs_wr16(m->regs[b]+r,(uint16_t)v);
+    else m->regs[b][r]=(uint8_t)v;
+}
+static void *physical(struct model *m,uint32_t address,unsigned bytes)
+{
+    if(address>=0x200000 && (uint64_t)address+bytes<=0x201000)return m->table+(address-0x200000);
+    if(address>=0x210000 && (uint64_t)address+bytes<=0x220000)return m->bounce+(address-0x210000);
+    CHECK(false);return m->table;
+}
+static void transfer(struct model *m)
+{
+    CHECK(m->bytes<=65536);
+    if(m->command==0xec) {memcpy(m->bounce,m->id,512);return;}
+    for(unsigned i=0;i<m->bytes;i++) {
+        unsigned at=(unsigned)((m->lba*512+i)%sizeof(m->media));
+        if(m->write)m->media[at]=m->bounce[i];else m->bounce[i]=m->media[at];
+    }
+}
+static void prds(struct model *m)
+{
+    unsigned left=m->bytes,at=0;
+    m->prd_entries=0;
+    for(unsigned n=0;n<16;n++) {
+        unsigned address=fs_rd32(m->table+8*n),v=fs_rd32(m->table+8*n+4);
+        unsigned len=m->host.id->kind==SATA_SIL ? v&0x7fffffff : v&65535;
+        if(!len)len=65536;
+        CHECK(address==0x210000+at && len<=left);
+        if(m->host.id->kind!=SATA_SIL)CHECK((address&65535)+len<=65536);
+        at+=len;left-=len;m->prd_entries++;
+        if(v&0x80000000u)break;
+    }
+    CHECK(left==0);
+}
+static void complete(struct model *m,bool hba)
+{
+    if(m->fault==TIMEOUT) {m->status=0x80;return;}
+    if(m->bytes) {if(!hba)prds(m);if(m->fault==GOOD)transfer(m);}
+    m->status=m->fault==DEVICE_ERROR ? 0x51 : 0x50;
+    m->bm_running=false;
+    enum sata_kind k=m->host.id->kind;
+    if(k==SATA_AHCI) {
+        unsigned b=0x100+0x80*m->number;
+        store(m,5,b+0x38,4,0);store(m,5,b+0x20,4,m->status|(m->fault==DEVICE_ERROR ? 0x400 : 0));
+        store(m,5,b+0x10,4,m->fault==GOOD ? 1 : 1u<<30);store(m,5,8,4,1u<<m->number);
+    } else if(k==SATA_PDC) {store(m,3,0x40,4,1u<<m->seq);store(m,3,m->base+0x48,4,m->fault==DMA_ERROR ? 0x100 : 0);}
+    else if(k==SATA_SIL)store(m,5,m->bm2,4,(1u<<18)|(m->fault==DMA_ERROR ? 1u<<17 : 0));
+    else store(m,k==SATA_SVW ? 5 : 4,m->bm+2,1,4|(m->fault==DMA_ERROR ? 2 : 0));
+    if(k==SATA_NV)store(m,5,(m->pci.device==0x008e || m->pci.device==0x00e3 || m->pci.device==0x00ee ? 0x10 : 0x440),1,1u<<(4*m->number));
+}
+static void decode(struct model *m,unsigned command)
+{
+    m->command=command;m->commands++;m->command_order=++m->order;m->offset=0;
+    bool ext=command==0x24 || command==0x25 || command==0x34 || command==0x35;
+    m->lba=m->low[3]|(uint64_t)m->low[4]<<8|(uint64_t)m->low[5]<<16;
+    if(ext)m->lba|=(uint64_t)m->high[3]<<24|(uint64_t)m->high[4]<<32|(uint64_t)m->high[5]<<40;
+    else m->lba|=(uint64_t)(m->low[6]&15)<<24;
+    unsigned n=m->low[2]|(ext ? (unsigned)m->high[2]<<8 : 0);
+    m->write=command==0x30 || command==0x34 || command==0xca || command==0x35;
+    m->dma=command==0xc8 || command==0x25 || command==0xca || command==0x35;
+    m->bytes=command==0xec ? 512 : command==0xef || command==0xe7 || command==0xea ? 0 : n*512;
+    if(command==0xef && m->low[1]==3 && (m->low[2]&0xf8)==0x40)
+        fs_wr16(m->id+176,(uint16_t)((fs_rd16(m->id+176)&255)|(1u<<(8+(m->low[2]&7)))));
+    m->status=m->fault==TIMEOUT ? 0x80 : m->dma || !m->bytes ? 0x50 : 0x58;
+    if(m->fault==DEVICE_ERROR)m->status=0x51;
+    if(m->packet && command==0xec)m->status=0x51;
+    if(m->dma && m->bm_running)complete(m,false);
+}
+static uint32_t model_read(void *ctx,unsigned b,unsigned r,unsigned w)
+{
+    struct model *m=ctx;enum sata_kind k=m->host.id ? m->host.id->kind : SATA_NONE;
+    if(k==SATA_AHCI) {
+        if(m->ready_at && !m->ready_stuck && m->us>=m->ready_at) {
+            unsigned port=0x100+0x80*m->number;
+            store(m,5,port+0x20,4,0x50);store(m,5,port+0x24,4,0x101);m->ready_at=0;
+        }
+        return raw(m,b,r,w);
+    }
+    if(m->packet && b==m->tfbar && m->command==0xec) {
+        if(r==m->base+4*m->stride)return 0x14;
+        if(r==m->base+5*m->stride)return 0xeb;
+    }
+    if((b==m->ctlbar && r==m->ctl) || (b==m->tfbar && r==m->base+7*m->stride)) {
+        if(b==m->tfbar && r==m->base+7*m->stride)m->acks++;
+        return m->absent[m->selected] ? 0xff : m->status;
+    }
+    if(b==m->tfbar && r==m->base && w==2) {
+        CHECK(m->offset+2<=m->bytes && !m->write);
+        uint16_t v=m->command==0xec ? fs_rd16(m->id+m->offset) :
+            fs_rd16(m->media+(m->lba*512+m->offset)%sizeof(m->media));
+        m->offset+=2;if(m->offset==m->bytes)m->status=0x50;return v;
+    }
+    if(b==m->tfbar && r==m->base+m->stride)return m->fault==DEVICE_ERROR ? 4 : 0;
+    if(k==SATA_PDC && b==3 && r==0x40) {
+        unsigned v=raw(m,b,r,w);store(m,b,r,w,0);return v;
+    }
+    return raw(m,b,r,w);
+}
+static void model_write(void *ctx,unsigned b,unsigned r,unsigned w,uint32_t v)
+{
+    struct model *m=ctx;enum sata_kind k=m->host.id ? m->host.id->kind : SATA_NONE;
+    m->writes++;
+    if(k==SATA_NV && b==5 && (r==0x10 || r==0x440)) {store(m,b,r,w,raw(m,b,r,w)&~v);return;}
+    if(k==SATA_PDC && b==3 && (r==0x60 || r==0x6c)) {
+        store(m,b,r,w,(v&~0xffu)|(raw(m,b,r,w)&~v&0xff));return;
+    }
+    if(k==SATA_AHCI && b==5) {
+        unsigned p=0x100+0x80*m->number;
+        if(r==4 && (v&1)) {store(m,b,r,w,m->reset_stuck ? v : v&~1u);return;}
+        if(r==p+0x18) {
+            v=(v&~0xc000u)|((v&1) || m->stuck ? 0x8000 : 0)|((v&0x10) ? 0x4000 : 0);
+            store(m,b,r,w,v);return;
+        }
+        if(r==p+0x10 || r==8 || r==p+0x30) {store(m,b,r,w,raw(m,b,r,w)&~v);return;}
+        if(r==p+0x2c && !(v&1)) {
+            /* DET reports an online PHY before the signature FIS arrives. */
+            m->ready_at=m->us+200000;
+            store(m,5,p+0x20,4,0x80);store(m,5,p+0x24,4,UINT32_MAX);store(m,5,p+0x38,4,0);
+        }
+        if(r==p+0x38) {
+            store(m,b,r,w,v);
+            uint8_t *header=physical(m,raw(m,5,p,4),32);
+            CHECK((fs_rd32(header)&31)==5);
+            uint8_t *fis=physical(m,fs_rd32(header+8),144);
+            CHECK(fis[0]==0x27 && fis[1]==0x80);
+            m->low[1]=fis[3];m->low[3]=fis[4];m->low[4]=fis[5];m->low[5]=fis[6];m->low[6]=fis[7];
+            m->high[3]=fis[8];m->high[4]=fis[9];m->high[5]=fis[10];m->low[2]=fis[12];m->high[2]=fis[13];
+            decode(m,fis[2]);
+            if(m->bytes) {
+                CHECK((fs_rd32(header)>>16)==1 && fs_rd32(fis+128)==0x210000 && fs_rd32(fis+132)==0);
+                CHECK((fs_rd32(fis+140)&0x3fffff)+1==m->bytes);
+            }
+            complete(m,true);return;
+        }
+    }
+    if(k==SATA_PDC && b==3 && r==m->base+0x40) {
+        uint8_t *packet=physical(m,v,128);
+        CHECK(packet[12]==0x36 && packet[14]==0x2e);
+        CHECK(fs_rd32(packet+4)==0x200000 && !fs_rd32(packet+8));
+        m->seq=packet[2];CHECK(m->seq==m->number+1);
+        unsigned at=12,command=0;
+        while(at<80) {
+            unsigned desc=packet[at++],count=desc>>5,reg=desc&7;
+            CHECK(count==1 || count==2);
+            if(reg==7) {command=packet[at];break;}
+            if((desc&15)!=14) {
+                if(count==2)m->high[reg]=packet[at++];
+                m->low[reg]=packet[at++];
+            } else at+=count;
+        }
+        _Alignas(4) uint8_t expected[128];bool ext=command==0x25 || command==0x35;
+        bool write=command==0xca || command==0x35;
+        bool dma=command==0xc8 || command==0x25 || write;
+        sata_pdc_oracle(m->low,m->high,command,ext,write,dma,m->selected,expected);
+        expected[2]=(uint8_t)m->seq;CHECK(!memcmp(packet,expected,128));
+        decode(m,command);complete(m,false);return;
+    }
+    if(k!=SATA_AHCI && b==m->ctlbar && r==m->ctl) {
+            if(!(v&4) && !m->stuck)m->status=0x50;
+            store(m,b,r,w,v);return;
+    }
+    if(k!=SATA_AHCI && b==m->tfbar) {
+        if(r==m->base && w==2) {
+            CHECK(m->write && m->offset+2<=m->bytes);
+            fs_wr16(m->media+(m->lba*512+m->offset)%sizeof(m->media),(uint16_t)v);
+            m->offset+=2;if(m->offset==m->bytes)m->status=0x50;return;
+        }
+        if(r>=m->base && r<=m->base+7*m->stride && !((r-m->base)%m->stride)) {
+            unsigned n=(r-m->base)/m->stride;
+            if(n==7) {decode(m,v);return;}
+            m->high[n]=w==2 ? (uint8_t)(v>>8) : m->low[n];m->low[n]=(uint8_t)v;
+            if(n==6)m->selected=(v>>4)&1;
+        }
+    }
+    if((b==4 && r==m->bm+2) || ((k==SATA_SIL || k==SATA_SVW) && b==5 && r==m->bm+2)) {
+        store(m,b,r,w,raw(m,b,r,w)&~(v&6));
+        if(k==SATA_SIL)store(m,5,m->bm2,4,raw(m,5,m->bm2,4)&~(3u<<17));
+        return;
+    }
+    if((b==4 && r==m->bm) || ((k==SATA_SIL || k==SATA_SVW) && b==5 && r==(k==SATA_SIL ? m->bm2 : m->bm) && w==1)) {
+        store(m,b,r,w,v);m->bm_running=(v&1)!=0 || m->stuck;
+        if(v&1) {
+            m->starts++;m->start_order=++m->order;
+            if(m->dma && k!=SATA_SVW)complete(m,false);
+        }
+        if(k!=SATA_SIL)store(m,k==SATA_SVW ? 5 : 4,m->bm+2,1,(raw(m,k==SATA_SVW ? 5 : 4,m->bm+2,1)&~1u)|(m->bm_running ? 1 : 0));
+        else store(m,5,m->bm2,4,(raw(m,5,m->bm2,4)&~(1u<<16))|(m->bm_running ? 1u<<16 : 0));
+        return;
+    }
+    if(b==m->scrbar && r==m->scr+4 && k!=SATA_SIL) {store(m,b,r,w,raw(m,b,r,w)&~v);return;}
+    store(m,b,r,w,v);
+}
+static uint64_t model_now(void *ctx) {return ((struct model *)ctx)->us/1000;}
+static int model_delay(void *ctx,unsigned us) {((struct model *)ctx)->us+=us;return 0;}
+static const struct sata_io io={.read=model_read,.write=model_write,.now=model_now,.delay=model_delay};
+
+static void fixture(struct model *m,unsigned vendor,unsigned device,bool ahci)
+{
+    memset(m,0,sizeof(*m));
+    m->pci=(struct pci_func){.vendor=(uint16_t)vendor,.device=(uint16_t)device,.class_code=1,
+        .subclass=ahci ? 6 : 1,.prog_if=ahci ? 1 : 0x85,.command=7,
+        .bar={0xd001,0xd101,0xd201,0xd301,0xc001,0xe001},.irq_line=11,.irq_pin=1};
+    if(vendor==0x1095 || vendor==0x1166 || ahci)m->pci.bar[5]=0xf0000000;
+    if(vendor==0x105a)m->pci.bar[3]=0xf0000000;
+    if(vendor==0x10de && device!=0x008e)m->pci.bar[5]=0xf0000000;
+    m->tfbar=0;m->stride=1;m->ctlbar=1;m->ctl=2;m->scrbar=5;
+    if(vendor==0x1095) {m->tfbar=5;m->ctlbar=5;m->base=0x80;m->ctl=0x8a;m->bm2=0x10;m->scr=0x100;store(m,5,0x104,4,3);}
+    else if(vendor==0x1166) {m->tfbar=5;m->ctlbar=5;m->stride=4;m->ctl=0x20;m->bm=0x30;m->scr=0x40;}
+    else if(vendor==0x105a) {m->tfbar=3;m->ctlbar=3;m->base=0x200;m->stride=4;m->ctl=0x238;m->scrbar=3;m->scr=0x400;}
+    else if(vendor==0x1039) {m->scrbar=SATA_CONFIG;m->scr=0xc0;}
+    else if(vendor==0x10b9) {m->scrbar=SATA_CONFIG;m->scr=0x90;}
+    else if(vendor==0x1106 && device==0x3249){m->ctl=10;m->ctlbar=0;}
+    else if(ahci) {m->scr=0x128;store(m,5,0x124,4,0x101);store(m,5,0,4,3);store(m,5,0x0c,4,15);}
+    m->status=0x50;
+    if(vendor!=0x1095)store(m,m->scrbar,m->scr,4,3);
+    if(ahci)store(m,5,0x120,4,0x50);
+    for(unsigned i=0;i<sizeof(m->media);i++)m->media[i]=(uint8_t)(i*13+i/512);
+    fs_wr16(m->id+98,0x300);fs_wr16(m->id+106,4);fs_wr16(m->id+176,0x7f);
+    fs_wr32(m->id+120,128);fs_wr16(m->id+166,0x7400);fs_wr16(m->id+174,0x4000);
+    fs_wr32(m->id+200,128);
+    const char model[]="HOST SATA MODEL                         ";
+    for(unsigned i=0;i<40;i++)m->id[54+(i^1)]=(uint8_t)model[i];
+    uint32_t sizes[6]={16,16,16,16,32,4096};
+    if(vendor==0x105a)sizes[3]=4096;
+    CHECK(!sata_host_plan(&m->host,&m->pci,sizes,&io,m));
+    CHECK(!sata_host_configure(&m->host));CHECK(!sata_port_layout(&m->port,&m->host,0));
+    CHECK(!sata_port_start(&m->port,m->table,0x200000,m->bounce,0x210000));
+}
+static void move_port(struct model *m,unsigned n)
+{
+    CHECK(sata_port_stop(&m->port));m->number=n;
+    enum sata_kind k=m->host.id->kind;
+    m->tfbar=2*(n&1);m->ctlbar=m->tfbar+1;m->base=0;m->ctl=2;m->bm=8*n;m->scrbar=5;m->scr=0;
+    if(k==SATA_SIL) {
+        static const unsigned base[]={0x80,0xc0,0x280,0x2c0},bm[]={0,8,0x200,0x208},scr[]={0x100,0x180,0x300,0x380};
+        m->tfbar=m->ctlbar=5;m->base=base[n];m->ctl=base[n]+10;m->bm=bm[n];m->bm2=bm[n]+16;m->scr=scr[n];
+    } else if(k==SATA_SVW) {m->tfbar=m->ctlbar=5;m->base=256*n;m->ctl=m->base+32;m->bm=m->base+48;m->scr=m->base+64;}
+    else if(k==SATA_PDC) {m->tfbar=m->ctlbar=3;m->base=0x200+n*128;m->ctl=m->base+56;m->scrbar=3;m->scr=0x400+n*256;}
+    else if(k==SATA_ULI) {m->scrbar=SATA_CONFIG;m->scr=0x90+16*(n<2 ? n : n+2);if(n>=2){m->base=8;m->ctl=6;}}
+    else if(k==SATA_SIS) {m->scrbar=SATA_CONFIG;m->scr=0xc0+16*n;}
+    else if(k==SATA_NV)m->scr=64*n;
+    else if(k==SATA_VIA) {
+        if(m->pci.device==0x3249) {m->tfbar=m->ctlbar=n;m->ctl=10;m->scr=64*n;}
+        else m->scr=128*n;
+    } else if(k==SATA_AHCI) {m->tfbar=5;m->base=0x100+128*n;m->scr=0x128+128*n;store(m,5,0x124+128*n,4,0x101);store(m,5,0x120+128*n,4,0x50);}
+    store(m,m->scrbar,m->scr+(k==SATA_SIL ? 4 : 0),4,3);
+    CHECK(!sata_port_layout(&m->port,&m->host,n));
+    CHECK(!sata_port_start(&m->port,m->table,0x200000,m->bounce,0x210000));
+    CHECK(m->port.tf[0].bar==m->tfbar && m->port.tf[0].offset==m->base);
+    if(k!=SATA_AHCI)CHECK(m->port.control.bar==m->ctlbar && m->port.control.offset==m->ctl);
+}
+static void hotplug(struct model *m)
+{
+    enum sata_kind k=m->host.id->kind;unsigned n=m->number;
+    if(m->port.pata)return;
+    m->port.frozen=false;m->port.gone=false;
+    if(k==SATA_SIL) {store(m,5,m->scr+8,4,1u<<16);store(m,5,m->bm2,4,0x10);}
+    else if(k==SATA_NV)store(m,5,(m->pci.device==0x008e || m->pci.device==0x00e3 || m->pci.device==0x00ee) ? 0x10 : 0x440,1,8u<<(4*n));
+    else if(k==SATA_VIA && m->pci.device==0x3249)store(m,5,m->scr+4,4,1u<<16);
+    else if(k==SATA_PDC && m->pci.device!=0x3371 && m->pci.device!=0x3373 && m->pci.device!=0x3375 && m->pci.device!=0x3376)store(m,3,0x60,4,1u<<n);
+    else if(k==SATA_AHCI)store(m,5,0x110+128*n,4,1u<<22);
+    else return;
+    unsigned commands=m->commands;
+    CHECK(sata_port_irq(&m->port) && m->port.gone);
+    uint8_t data[512];CHECK(sata_rw(&m->port,0,true,0,1,data,false,true)<0 && m->commands==commands);
+}
+static void exercise(unsigned vendor,unsigned device,bool ahci,unsigned number,unsigned map)
+{
+    struct model *m=aligned_alloc(4096,sizeof(*m));CHECK(m!=NULL);if(!m)return;
+    fixture(m,vendor,device,ahci);
+    if(map)store(m,SATA_CONFIG,0x90,1,map);
+    if(number || map)move_port(m,number);
+    uint8_t id[512],data[4096],expected[4096];
+    int probe=sata_probe(&m->port,0,id);
+    if(probe)fprintf(stderr,"probe %04x:%04x result=%d status=%x time=%llu\n",vendor,device,probe,m->status,(unsigned long long)m->us);
+    CHECK(!probe && !memcmp(id,m->id,512));
+    int mode=sata_set_mode(&m->port,0,id);
+    if(mode<0)fprintf(stderr,"mode %04x:%04x error=%d status=%x errors=%x irq=%x\n",vendor,device,mode,m->status,m->port.errors,m->port.irq_status);
+    CHECK(mode>=0);
+    if(m->port.units&2) {
+        uint8_t peer_id[512];
+        CHECK(!sata_identify(&m->port,1,peer_id) && m->selected==1);
+        CHECK(sata_set_mode(&m->port,1,peer_id)>=0);
+        CHECK(!sata_rw(&m->port,1,true,0,1,data,false,true) && m->selected==1);
+    }
+    for(unsigned ext=0;ext<2;ext++)for(unsigned dma=0;dma<2;dma++) {
+        uint64_t lba=ext ? 0x123456789ull : 7;
+        memcpy(expected,m->media+(lba*512)%65536,sizeof(expected));
+        CHECK(!sata_rw(&m->port,0,ext,lba,8,data,false,dma));CHECK(!memcmp(data,expected,sizeof(data)));
+        CHECK(m->lba==lba);
+        for(unsigned i=0;i<sizeof(data);i++)data[i]=(uint8_t)(i^0x5a^ext^dma);
+        CHECK(!sata_rw(&m->port,0,ext,lba,8,data,true,dma));
+        CHECK(m->lba==lba);
+        CHECK(!memcmp(data,m->media+(lba*512)%65536,sizeof(data)));
+        CHECK(!sata_flush(&m->port,0,ext));
+        if(dma && vendor==0x1166)CHECK(m->start_order<m->command_order);
+        if(dma && vendor==0x105a)CHECK(m->prd_entries==2);
+    }
+    unsigned before=m->commands;
+    CHECK(sata_rw(&m->port,0,false,1ull<<28,1,data,false,true)==-FS_EINVAL && m->commands==before);
+    m->fault=TIMEOUT;
+    CHECK(sata_rw(&m->port,0,true,1,1,data,false,true)==SATA_TIMEOUT);
+    CHECK(m->port.frozen && !m->port.active && !m->port.stopped);
+    m->fault=GOOD;m->status=0x50;
+    CHECK(!sata_recover(&m->port,0,id));CHECK(!m->port.frozen);
+    CHECK(!sata_rw(&m->port,0,true,1,1,data,false,true));
+    m->fault=DMA_ERROR;
+    CHECK(sata_rw(&m->port,0,true,1,1,data,false,true)==-FS_EIO);
+    m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id));
+    m->fault=DEVICE_ERROR;
+    CHECK(sata_rw(&m->port,0,true,1,1,data,false,true)==-FS_EIO);
+    m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id));
+    m->id[20]^=1;m->port.frozen=true;
+    CHECK(sata_recover(&m->port,0,id)==-FS_EIO && m->port.frozen);
+    hotplug(m);
+    fprintf(stderr,"%s %04x:%04x port %u: identify, PIO/DMA LBA28/48 R/W/flush, range, recovery, identity/hotplug\n",
+        m->host.id->name,vendor,device,number);
+    free(m);
+}
+static void refusals(void)
+{
+    struct model *m=aligned_alloc(4096,sizeof(*m));CHECK(m!=NULL);if(!m)return;
+    fixture(m,0x1095,0x3112,false);
+    unsigned before=m->writes;uint32_t sizes[6]={16,16,16,16,32,4096};
+    struct pci_func bad=m->pci;struct sata_host host;
+    bad.bar[5]=0xf0000004; /* unsupported 64-bit memory BAR */
+    CHECK(sata_host_plan(&host,&bad,sizes,&io,m)==-FS_EINVAL && m->writes==before);
+    bad=m->pci;bad.command=1;
+    CHECK(sata_host_plan(&host,&bad,sizes,&io,m)==-FS_EINVAL && m->writes==before);
+    sizes[5]=128;
+    CHECK(sata_host_plan(&host,&m->pci,sizes,&io,m)==-FS_EINVAL && m->writes==before);
+    CHECK(sata_port_start(&m->port,m->table,0x210000,m->bounce,0x210000)==-FS_EINVAL && m->writes==before);
+    uint8_t data[512];CHECK(sata_rw(NULL,0,false,0,1,data,false,true)==-FS_EINVAL);
+    CHECK(sata_identify(NULL,0,data)==-FS_EINVAL && sata_identify(&m->port,0,NULL)==-FS_EINVAL);
+    m->stuck=true;
+    CHECK(!sata_port_stop(&m->port));
+    fixture(m,0x8086,0x24d1,false);store(m,SATA_CONFIG,0x90,1,2);m->host.configured=false;before=m->writes;
+    CHECK(sata_host_configure(&m->host)==-FS_EINVAL && m->writes==before); /* reserved map: no PCS mutation */
+    fixture(m,0x8086,0x2652,true);m->host.configured=false;m->reset_stuck=true;
+    CHECK(sata_host_configure(&m->host)==SATA_TIMEOUT && m->host.failed);
+    bad=m->pci;bad.subclass=4;
+    CHECK(!sata_match(&bad)); /* RAID personality is never converted to AHCI */
+    fixture(m,0x8086,0x24d1,false);m->packet=true;
+    uint8_t id[512];CHECK(sata_probe(&m->port,0,id)==SATA_PACKET && !m->port.frozen);
+    fixture(m,0x8086,0x2652,true);m->ready_stuck=true;
+    CHECK(sata_probe(&m->port,0,id)==SATA_TIMEOUT && !m->commands);
+    free(m);
+    puts("PASS SATA refusals: BAR type/size/decode, DMA alias, null request, stuck stop/reset/readiness and reserved/RAID modes");
+}
+static void compatibility_ports(void)
+{
+    struct model *m=aligned_alloc(4096,sizeof(*m));CHECK(m!=NULL);if(!m)return;
+    for(unsigned n=0;n<2;n++) {
+        fixture(m,0x8086,0x24d1,false);m->pci.prog_if=0x80;
+        uint32_t sizes[6]={0,0,0,0,32,0};
+        CHECK(!sata_host_plan(&m->host,&m->pci,sizes,&io,m));
+        CHECK(!m->host.required[0] && !m->host.required[1] && !m->host.required[2] && !m->host.required[3]);
+        CHECK(!sata_host_configure(&m->host));m->number=n;m->bm=8*n;
+        m->tfbar=m->ctlbar=SATA_LEGACY;m->base=n ? 0x170 : 0x1f0;m->ctl=n ? 0x376 : 0x3f6;
+        CHECK(!sata_port_layout(&m->port,&m->host,n));
+        CHECK(m->port.tf[0].bar==SATA_LEGACY && m->port.tf[0].offset==m->base && m->port.control.offset==m->ctl);
+        CHECK(!sata_port_start(&m->port,m->table,0x200000,m->bounce,0x210000));
+        uint8_t id[512],data[512];
+        CHECK(!sata_probe(&m->port,0,id) && sata_set_mode(&m->port,0,id)>=0);
+        CHECK(!sata_rw(&m->port,0,true,0,1,data,false,true) && !memcmp(data,m->media,512));
+    }
+    free(m);puts("PASS ICH compatibility ports: legacy taskfiles, PIO identify and DMA on both channels");
+}
+int main(void)
+{
+    for(unsigned i=0;sata_id_at(i);i++) {
+        const struct sata_id *id=sata_id_at(i);bool ahci=id->kind==SATA_AHCI;
+        struct pci_func pci={.vendor=id->vendor,.device=id->device,.class_code=1,
+            .subclass=ahci ? 6 : 1,.prog_if=ahci ? 1 : 0x85};
+        CHECK(sata_match(&pci)==id);
+        for(unsigned n=0;n<id->ports;n++) {
+            if(id->kind==SATA_ICH && id->device==0x2653 && n==1)continue; /* NA/NA in the donor's map 00 */
+            exercise(id->vendor,id->device,ahci,n,0);
+        }
+    }
+    /* Both combined orientations, and both Intel generation maps. */
+    exercise(0x8086,0x24d1,false,1,4);exercise(0x8086,0x24d1,false,0,6);
+    exercise(0x8086,0x2651,false,0,1);exercise(0x8086,0x2651,false,1,2);
+    exercise(0x1039,0x0180,false,1,0x10);exercise(0x1039,0x0180,false,0,0x30);
+    refusals();
+    compatibility_ports();
+    printf("sata controller models: %s (%u failures)\n",failures ? "FAIL" : "PASS",failures);
+    return failures ? 1 : 0;
+}

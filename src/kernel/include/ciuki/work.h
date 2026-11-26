@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 
 #define KWORK_CAPACITY 64u
 typedef void (*kwork_fn)(void *arg);
@@ -25,7 +26,15 @@ struct kwork_stats {
  * The worker also yields after every callback, so short callbacks cannot
  * accumulate into an unbounded batch. */
 int kwork_init(void);
-bool kwork_queue(kwork_fn fn, void *arg);
+CKM_EXPORT_RETAINS(kwork, kwork_cancel_matching) bool kwork_queue(kwork_fn fn, void *arg);
+/* fx-kmod KM10.7, the analogue of Linux cancel_work_sync (kernel/workqueue.c
+ * v6.12 4355-4370): kwork_cancel_matching removes the queued entries whose
+ * callback and argument both match and returns how many (any context);
+ * kwork_flush_matching waits (task context, bounded to one second) until the
+ * entry the worker is running no longer matches. It returns false when called
+ * from the worker itself or on timeout. Both ignore other entries. */
+CKM_EXPORT unsigned kwork_cancel_matching(kwork_fn fn, void *arg);
+CKM_EXPORT bool kwork_flush_matching(kwork_fn fn, void *arg);
 /* Count represented by the current callback, saturated at UINT32_MAX. A
  * notification during execution reserves a later turn rather than chaining. */
 unsigned kwork_notifications(void);

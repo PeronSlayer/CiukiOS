@@ -98,6 +98,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import resources as res  # noqa: E402
 from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
 from guest_time import GuestTime, GUEST_RATE_MIN, GUEST_RATE_MAX, GUEST_MS  # noqa: E402
@@ -107,13 +108,14 @@ import dos_output  # noqa: E402
 import dos_extender_matrix  # noqa: E402
 import acceptance_selftest  # noqa: E402
 import win32_play  # noqa: E402
+import private_payloads  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
              'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
-             'base_image', 'serial_log_bytes'}
+             'base_image', 'serial_log_bytes', 'private_payloads'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources', 'when'}
@@ -684,6 +686,15 @@ def validate_case(case, root=ROOT):
     refuse(type(case.get('resets', 0)) is int and 0 <= case.get('resets', 0) <= 3, 'resets 0..3')
     patterns(case.get('forbid'), 'forbid')
     pending = case.get('pending')
+    payloads = case.get('private_payloads')
+    if 'private_payloads' in case:
+        refuse(isinstance(payloads, list) and bool(payloads) and all(
+            isinstance(p, str) and p.startswith('/Programs/') and
+            not p.casefold().startswith('/programs/installers/') and
+            len(p) <= private_payloads.PATH_MAX and
+            all(part and part not in ('.', '..') for part in p.split('/')[1:]) and
+            all(32 <= ord(c) <= 126 and c not in '\\:*?"<>|' for c in p) for p in payloads),
+            'private_payloads: nonempty list of absolute /Programs/ file paths')
     if pending is not None:
         refuse(isinstance(pending, dict) and set(pending) <= {'directive', 'requires', 'reason', 'blocking'} and pending.get('reason')
                and isinstance(pending.get('requires', []), list), 'pending: directive, requires (paths), reason')
@@ -1268,6 +1279,18 @@ class Session:
             self._private_qmp.withhold_screendump = None
         self.private_until = None; self._private_qmp = None
     def precheck(self):
+        if 'private_payloads' in self.case:
+            # Use the build's discovery rules, including its environment override
+            # and explicit opt-out. Never stage or copy the private files here.
+            try:
+                available = {f['path'].casefold()
+                             for manifest in private_payloads.discover(self.root)
+                             for f in private_payloads.load(manifest)['files']}
+            except (OSError, ValueError) as error:
+                raise EvidenceNotRun('private payload manifests unavailable or invalid') from error
+            missing = [p for p in self.case['private_payloads'] if p.casefold() not in available]
+            if missing:
+                raise EvidenceNotRun('required private payload absent: ' + ', '.join(missing))
         if 'play_gate' in self.case:
             try:
                 spec = self.case['play_gate']

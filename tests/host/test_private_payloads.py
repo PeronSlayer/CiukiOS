@@ -102,7 +102,7 @@ class RegressionTests(unittest.TestCase):
         self.assertIn("private_module().mark(payloads, private_paths)", source)
         self.assertIn("private_module().mark(metadata[\"native_elf\"], private_paths)", source)
         # The hook runs after every built-in payload and before the ELF strip.
-        self.assertLess(source.index("q3a.payloads("), source.index("add_private_payloads("))
+        self.assertLess(source.index("soundfont_payloads("), source.index("add_private_payloads("))
         self.assertLess(source.index("add_private_payloads("), source.index("strip_payloads(sources, stage)"))
 
 

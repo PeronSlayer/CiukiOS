@@ -1,0 +1,37 @@
+CiukiOS listed change 2 (third_party/linux-nouveau-6.1.100/PATCHES.md):
+the per-channel verifier state of listed change 1 is released with the
+abi16 channel, after the channel is idle; an object freed by GPUOBJ_FREE
+leaves the verifier's shadow, after the channel is idle and before nvkm
+frees its instance.
+--- a/drivers/gpu/drm/nouveau/nouveau_abi16.c
++++ b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+@@ -36,6 +36,7 @@
+ #include "nouveau_chan.h"
+ #include "nouveau_abi16.h"
+ #include "nouveau_vmm.h"
++#include "ciuki_nv61_vpush.h"	/* CiukiOS: listed change 2 (PATCHES.md) */
+ 
+ static struct nouveau_abi16 *
+ nouveau_abi16(struct drm_file *file_priv)
+@@ -129,6 +130,10 @@
+ 	/* wait for all activity to stop before cleaning up */
+ 	if (chan->chan)
+ 		nouveau_channel_idle(chan->chan);
++
++	/* CiukiOS: the channel's verifier state and copies go with it. */
++	if (chan->chan)
++		ciuki_nv61_vpush_chan_fini(chan->chan);
+ 
+ 	/* cleanup notifier state */
+ 	list_for_each_entry_safe(ntfy, temp, &chan->notifiers, head) {
+@@ -628,8 +633,10 @@
+ 	nouveau_channel_idle(chan->chan);
+ 
+ 	list_for_each_entry(ntfy, &chan->notifiers, head) {
+ 		if (ntfy->object.handle == fini->handle) {
++			/* CiukiOS: the verifier forgets it (PATCHES.md) */
++			ciuki_nv61_vpush_object_fini(chan->chan, fini->handle);
+ 			nouveau_abi16_ntfy_fini(chan, ntfy);
+ 			ret = 0;
+ 			break;
+ 		}

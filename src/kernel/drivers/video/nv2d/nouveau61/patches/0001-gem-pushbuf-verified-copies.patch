@@ -1,0 +1,53 @@
+CiukiOS listed change 1 (third_party/linux-nouveau-6.1.100/PATCHES.md):
+GEM_PUSHBUF executes verified kernel copies of the client's ranges
+(docs/design/f7-family-nvidia-nv30.md sections 15.1 and 16.4; fx-gpuplat
+decision D5; lead decision 2 of fx-nv30 round 4).
+--- a/drivers/gpu/drm/nouveau/nouveau_gem.c
++++ b/drivers/gpu/drm/nouveau/nouveau_gem.c
+@@ -39,6 +39,8 @@
+ #include <nvif/class.h>
+ #include <nvif/push206e.h>
+ 
++#include "ciuki_nv61_vpush.h"	/* CiukiOS: listed change 1 (PATCHES.md) */
++
+ static vm_fault_t nouveau_ttm_fault(struct vm_fault *vmf)
+ {
+ 	struct vm_area_struct *vma = vmf->vma;
+@@ -730,6 +732,7 @@
+ 	struct nouveau_channel *chan = NULL;
+ 	struct validate_op op;
+ 	struct nouveau_fence *fence = NULL;
++	struct ciuki_nv61_vpush *vpush = NULL;
+ 	int i, j, ret = 0;
+ 	bool do_reloc = false, sync = false;
+ 
+@@ -822,6 +825,12 @@
+ 		}
+ 	}
+ 
++	/* CiukiOS: copy every pushed range into kernel memory, verify the
++	 * copies and execute only them (gpuplat decision D5). */
++	ret = ciuki_nv61_vpush_verify(abi16, chan, req, push, bo, &vpush);
++	if (ret)
++		goto out;
++
+ 	if (chan->dma.ib_max) {
+ 		ret = nouveau_dma_wait(chan, req->nr_push + 1, 16);
+ 		if (ret) {
+@@ -848,7 +857,7 @@
+ 			struct nouveau_bo *nvbo = (void *)(unsigned long)
+ 				bo[push[i].bo_index].user_priv;
+ 
+-			PUSH_CALL(chan->chan.push, nvbo->offset + push[i].offset);
++			PUSH_CALL(chan->chan.push, ciuki_nv61_vpush_addr(vpush, i, nvbo->offset + push[i].offset));
+ 			PUSH_DATA(chan->chan.push, 0);
+ 		}
+ 	} else {
+@@ -904,6 +913,7 @@
+ 	}
+ 
+ out:
++	ciuki_nv61_vpush_end(&vpush, fence);
+ 	validate_fini(&op, chan, fence, bo);
+ 	nouveau_fence_unref(&fence);
+ 

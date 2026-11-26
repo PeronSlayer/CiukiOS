@@ -77,7 +77,7 @@ PUBLIC_HEADER = ROOT / "src/kernel/include/ciuki/update_key.h"
 MAGIC = b"CUP1"
 HEADER = struct.Struct("<4sIII")
 # The mandatory baseline, exactly scripts/build_image.py SFC_INCLUDE.
-INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
+INCLUDE = ("/programs/", "/system/vmm.elf", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
            "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
            "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe",
            "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/", "/system/dos/bases/",
@@ -112,6 +112,76 @@ STAGE_MARGIN = 4 << 20
 # accepts the next package (the img34 manual split deferred /System/DOS/).
 DEFERRABLE = ("/system/dos/", "/system/fonts/", "/system/icons/", "/system/cursors/", "/system/sounds/",
               "/system/wallpapers/", "/system/assets/", "/system/netsurf/", "/system/web/", "/windows/fonts/")
+
+
+# fx-kmod KM16: a kernel and its modules are one unit. /system/modules/ is NOT in
+# DEFERRABLE (module files are code that the kernel of the same package verifies),
+# and every target, intermediate ones included, must satisfy the closure check below.
+KMOD_UNIT = ("/system/vmm.elf", "/system/modules/")
+assert not any("/system/modules/".startswith(d) for d in DEFERRABLE)
+
+
+def split_core_pool(changes):
+    """The automatic splitter's first part (`core`) and the changes it may move to later
+    parts (`pool`). /system/vmm.elf and /system/modules/ always travel in the first part,
+    together (KM16): a split can never separate a kernel from its modules."""
+    core = [e for e in changes if e[3].casefold().startswith(KMOD_UNIT) or not e[3].casefold().startswith(DEFERRABLE)]
+    pool = [e for e in changes if e[3].casefold().startswith(DEFERRABLE) and e not in core]
+    return core, pool
+
+
+def kmod_build():
+    spec = importlib.util.spec_from_file_location("update_kmod_build", ROOT / "scripts/kmod_build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def kmod_closure_errors(files: dict[str, tuple[str, int]], sources, scratch: Path) -> list[str]:
+    """KM16 closure for ONE target file set (path -> (sha256, size)): the manifest is
+    read from the target's own /System/VMM.ELF (its .kmod_manifest output section,
+    validated first, through llvm-objcopy --dump-section); every listed module is in
+    the same set with the recorded size and SHA-256, and no other .CKM is. A target
+    kernel without the section predates K1 and must carry no .CKM."""
+    kb = kmod_build()
+    modules = {p.casefold(): (r[1], r[0]) for p, r in files.items() if p.casefold().startswith("/system/modules/")}
+    vmm = next(((p, r) for p, r in files.items() if p.casefold() == "/system/vmm.elf"), None)
+    if vmm is None:
+        return ["the target has no /System/VMM.ELF"] if modules else []
+    data = sources.find(vmm[0], vmm[1][0], vmm[1][1])
+    if data is None:
+        if not modules:
+            # nothing to prove without the bytes: the target carries no module file
+            print(f"make_update: the bytes of the target {vmm[0]} are unknown; module closure not checked "
+                  "(no .CKM in the target)", file=sys.stderr)
+            return []
+        return [f"the bytes of the target {vmm[0]} are unknown (pass --base-image)"]
+    scratch.mkdir(parents=True, exist_ok=True)
+    kernel = scratch / "target-VMM.ELF"
+    kernel.write_bytes(data)
+    try:
+        manifest = kb.manifest_of_kernel(kernel, scratch)
+    except kb.ModuleError as error:
+        if not modules and "not an ELF32" in str(error):
+            return []          # a fixture or foreign kernel image: no section, no module file
+        return [f"the target kernel's module manifest is invalid: {error}"]
+    finally:
+        kernel.unlink(missing_ok=True)
+    return kb.closure_errors(manifest, modules)
+
+
+def check_module_closure(parts, sources, scratch: Path):
+    """Every target (each intermediate one and the last), after defer/split and before signing."""
+    try:
+        for k, files in enumerate(parts, 1):
+            errors = kmod_closure_errors(files, sources, scratch)
+            if errors:
+                raise SystemExit(f"make_update: module closure of target {k}/{len(parts)}: " + "; ".join(errors))
+    finally:
+        try:
+            scratch.rmdir()
+        except OSError:
+            pass
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -620,7 +690,7 @@ def restart_path(path: str) -> bool:
         return False
     if p.startswith("/system/dos/") and p.endswith(".img"):
         return False  # VMs retain a VFS handle to the exact base they use.
-    if p.endswith((".sys", ".vxd", ".drv", ".ko")):
+    if p.endswith((".sys", ".vxd", ".drv", ".ko", ".ckm")):
         return True
     if p.startswith(("/programs/", "/library/", "/help/", "/documents/",
                      "/system/assets/", "/system/icons/", "/system/licenses/",
@@ -937,10 +1007,12 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         elif not reads:
             print("make_update: the installed kernel predates `file patch` (no patch=cdl1 marker): whole files only", file=sys.stderr)
     builder = Builder(image, sources, use_deltas, delta_threshold, overrides)
+    kmod_scratch = image.parent / ".kmod-closure"
     marker = "-private" if private or (with_private_payloads and prior_private) else ""      # a package with private payloads says so in its name
     stem = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}{marker}.cup"
     entries = builder.with_patches(diff_entries(old_files, new_files), old_files)
     if budget is None and package_fits(entries, builder.payload_of, part_limit):
+        check_module_closure([new_files], sources, kmod_scratch)
         check_staging_space([(new_files, entries)], builder, old_files, free_bytes, rollback_bytes, cluster)
         package = write_package(builder, entries, stem, key, pub, package_version(version), base_image, base_identity, target_identity,
                                 part_limit)
@@ -955,6 +1027,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         return [(package, state_out)]
     print(f"make_update: planning parts with maximum {part_limit} bytes each", file=sys.stderr)
     parts = plan_split(image, builder, old_files, new_files, budget, rollback_bytes, cluster, private, part_limit)
+    check_module_closure([files for files, _ in parts], sources, kmod_scratch)
     check_staging_space(parts, builder, old_files, free_bytes, rollback_bytes, cluster)
     labels = [package_version(version, k, len(parts)) for k in range(1, len(parts) + 1)]
     results = []
@@ -984,8 +1057,7 @@ def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int 
     if sfc_list_text(new_files, exclude).encode("ascii") != builder.new_bytes(sfc_key, *new_files[sfc_key]):
         raise SystemExit("make_update: automatic splitting needs sfc_list_text to reproduce the image's SFC.LST")
     changes = [e for e in diff_entries(old_files, new_files) if e[3].casefold() not in IDENTITY_LAST]
-    core = [e for e in changes if not e[3].casefold().startswith(DEFERRABLE)]
-    pool = [e for e in changes if e[3].casefold().startswith(DEFERRABLE)]
+    core, pool = split_core_pool(changes)
     fold_new = {p.casefold(): p for p in new_files}
 
     def files_after(state, chosen, first: bool):

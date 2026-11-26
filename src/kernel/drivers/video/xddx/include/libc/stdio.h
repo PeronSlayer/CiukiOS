@@ -7,6 +7,7 @@
 #define CIUKI_DDX_STDIO_H
 #include <stddef.h>
 #include <stdarg.h>
+typedef struct xddx_file FILE;
 int vsnprintf(char *, size_t, const char *, va_list);
 int snprintf(char *, size_t, const char *, ...) __attribute__((format(printf, 3, 4)));
 int sprintf(char *, const char *, ...) __attribute__((format(printf, 2, 3)));

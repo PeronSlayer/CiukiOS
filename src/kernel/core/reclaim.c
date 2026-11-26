@@ -8,6 +8,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/sync.h>
 #include <ciuki/pager.h>
+#include <ciuki/kmod.h>
 
 extern void ledger_reclaim_account(const struct reclaim_result *, unsigned, unsigned, unsigned);
 extern void ledger_reclaim_owner_delta(unsigned, int32_t);
@@ -285,6 +286,10 @@ void reclaim_slice(void)
     /* 500 us dispatch guard leaves 500 us for the final bounded step and
      * snapshot. Every empty translation/descriptor/cursor advance counts. */
     unsigned limit=g_tsc_per_ms?RECLAIM_SLICE_PAGES:1u;
+    /* fx-kmod KM6: at most one retired module text run per slice, inside the
+     * guard. Never from reclaim_wake (PMM exclusion); kmod_run_return makes
+     * the run writable before pmm_free. */
+    if (kmod_reclaim_step && reclaim_us(start)<500) (void)kmod_reclaim_step();
     for (unsigned steps=0;steps<limit && reclaim_us(start)<500;steps++) {
         if (!ledger_pressure()) break;
         struct reclaim_result r={.scanned=1};

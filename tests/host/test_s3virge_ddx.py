@@ -45,7 +45,7 @@ def run(argv, **kw):
 
 def is_port(source):
     """CiukiOS code (strict warnings, UBSan) as opposed to imported code."""
-    return 'upstream' not in source.parts and 'xorg-server-headers' not in source.parts
+    return not ({'upstream', 'gen', 'xorg-server-headers'} & set(source.parts))
 
 
 def kernel_flags():
@@ -70,6 +70,8 @@ class S3VirgeDdx(unittest.TestCase):
     def build(self, name, bits, test, extra_sources=()):
         """The whole port + one test program. bits 64: native doubles with
         sanitizers; bits 32: no x87/SSE, doubles through xddx/softfloat.c."""
+        if bits == 32 and os.environ.get('CIUKI_SKIP_I386') == '1':
+            raise unittest.SkipTest('sandbox seccomp: lead runs i386 model outside')
         out = self.out / name
         out.mkdir()
         objects = []
@@ -109,8 +111,10 @@ class S3VirgeDdx(unittest.TestCase):
     def test_model_and_digests(self):
         golden = (HOST / 's3virge_ddx_golden.txt').read_text()
         self.assertGreater(len(golden.splitlines()), 900)
-        for bits in (64, 32):
+        for bits in ((64,) if os.environ.get('CIUKI_DDX_NATIVE_ONLY') == '1' else (64, 32)):
             with self.subTest(bits=bits):
+                if bits == 32 and os.environ.get("CIUKI_SKIP_H1") == "1":
+                    self.skipTest("i386 H1 execution excluded; lead reruns outside sandbox")
                 binary = self.build(f'model{bits}', bits, 's3virge_ddx_test.c')
                 with self.subTest(stage='model'):
                     done = subprocess.run([str(binary)], capture_output=True, text=True)

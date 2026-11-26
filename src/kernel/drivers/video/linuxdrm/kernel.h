@@ -58,6 +58,18 @@
  *                     (doc 12.4), the bridge brought up at a whole module's
  *                     first request with its owner function as the
  *                     requester; cant_use_aperture 1
+ *   user_pin, user_unpin, user_plain
+ *                     fx-i915 round 9 (listed layer change): proc/uaddr.c
+ *                     ua_user_pin/ua_user_unpin/ua_user_plain on the named
+ *                     live process's space (long-lived frame holds that
+ *                     outlive the range until the unpin); the memory core's
+ *                     change notifier (ua_set_user_notifier, installed at
+ *                     init) forwards munmap, mprotect, brk, Win32 decommit/
+ *                     protect/release, thread mappings, private-copy aliases
+ *                     and the destroy to linuxdrm_user_invalidate/_release
+ *                     under the DRM reservation (w32_render3d_locked)
+ *   pat_enabled       fx-i915 round 9: mtrr_pat_write_combining (core/mtrr.c,
+ *                     PAT programmed at boot)
  *   wake, hotplug: NULL. wake: polled handlers run inside the waiting
  *                     thread's own step. hotplug: no PROVIDER module is
  *                     linked yet. */
@@ -75,6 +87,7 @@ struct linuxdrm_kernel_stats {
     uint32_t caching_refused, vmap_refused;
     uint32_t caching_kept_wb;   /* round 6 (N7): write-combining requests left write-back (no PAT) */
     uint32_t ioremaps, ioremap_refused;   /* fx-r300 round 8 (D24): the platform's ioremap */
+    uint32_t user_notifications;          /* fx-i915 round 9: memory changes forwarded to the layer */
 };
 /* Installs the kernel's platform once (linuxdrm_init). 0 when the layer runs
  * on it, also on later calls; otherwise the layer's answer, kept. */

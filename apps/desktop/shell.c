@@ -8,6 +8,7 @@
  * (shell.h). Integer-only. */
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "desktop.h"
+#include <ciuki/mouse_motion.h>
 #include "numeric_alt.h"
 #include "utf8_match.h"
 #include "../libdeskui/internal.h"
@@ -7652,10 +7653,11 @@ void desk_shell_tick(struct desktop *d)
 void desk_shell_scale_motion(struct desktop *d, int32_t *dx, int32_t *dy)
 {
     int num = d->shell ? cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8;
-    if (num == 8) return;
-    int32_t ax = *dx * num + d->sh.motion_rx, ay = *dy * num + d->sh.motion_ry;
-    *dx = ax / 8; *dy = ay / 8;
-    d->sh.motion_rx = ax - *dx * 8; d->sh.motion_ry = ay - *dy * 8;
+    unsigned t1=d->shell ? (unsigned)d->sh.cfg.mouse_threshold1 : 6u;
+    unsigned t2=d->shell ? (unsigned)d->sh.cfg.mouse_threshold2 : 10u;
+    unsigned accel=d->shell ? (unsigned)d->sh.cfg.mouse_acceleration : 1u;
+    *dx=ciuki_mouse_motion(*dx,t1,t2,accel,(unsigned)num,&d->sh.motion_rx);
+    *dy=ciuki_mouse_motion(*dy,t1,t2,accel,(unsigned)num,&d->sh.motion_ry);
 }
 void desk_shell_clock_damage(struct desktop *d, uint64_t previous)
 {
@@ -8797,6 +8799,7 @@ void desk_shell_reset(struct desktop *d)
     d->sh.text_editor=NULL;d->sh.text_editor_mode=0;
     free(d->sh.shutdown_ui);d->sh.shutdown_ui=NULL;d->sh.shutdown_ui_window=0;
     cfg_defaults(&d->sh.cfg);
+    d->input_volatile_mask=0;
     pp_defaults(&d->sh.power_cfg);
     d->sh.power_disk_sent = CIUKI_POWER_UNKNOWN;
     d->sh.custom_drag=d->sh.custom_item=-1;
@@ -8824,7 +8827,6 @@ void desk_shell_apply(struct desktop *d)
     d->sh.wall_valid = 0;
     if (d->sh.levels) desk_menu_close(d);
     d->shell_caret_next=0;d->shell_caret_hidden=0;
-    d->input_volatile_mask=0;
     d->pointer_trail_count=0;
     d->input_change_flags=2;d->input_change_key=0;
     desk_preferences_changed(d);d->input_change_flags=0;

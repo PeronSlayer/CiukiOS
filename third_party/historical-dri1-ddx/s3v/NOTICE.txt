@@ -23,3 +23,11 @@ The libdrm header and utility files retain Precision Insight's permissive
 grant, attribution and warranty disclaimer in full.
 
 Source recovery does not qualify runtime support or exact-chip acceleration.
+
+Round 10: the eight matching X server GL/dri files are also retained,
+including dri.c, dri.h, dristruct.h, sarea.h, drimodule.c, xf86dri.c
+and both build/export lists. Total retained original files: 32.
+The original server files retain Precision Insight and VA Linux Systems
+permission notices, attribution and warranty disclaimer. The snapshot was
+repacked deterministically to cover this expanded, verified subset at the
+same original commit. UPSTREAM.json enumerates every original Git blob.

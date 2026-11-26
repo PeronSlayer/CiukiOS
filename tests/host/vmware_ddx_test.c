@@ -52,7 +52,7 @@ static void start(enum svga_profile profile, unsigned fw_w, unsigned fw_h, const
     dev_init(&dev, profile, fw_w, fw_h);
     services = dev_services_template;
     services.ctx = &dev;
-    struct xddx_pci pci = {0x15ad, 0x0405, 0, DEV_IO, true, {0}, {0}};
+    struct xddx_pci pci = {.vendor=0x15ad, .device=0x0405, .revision=0, .bar0=DEV_IO, .primary=true};
     pci.bar[0] = DEV_IO; pci.bar_bytes[0] = 16;
     pci.bar[1] = DEV_FB; pci.bar_bytes[1] = dev.vram_bytes;
     pci.bar[2] = DEV_FIFO; pci.bar_bytes[2] = dev.fifo_bytes;
@@ -626,7 +626,7 @@ static void test_modes(void)
     dev_init(&dev, SVGA_VBOX, 800, 600);
     services = dev_services_template;
     services.ctx = &dev;
-    struct xddx_pci pci = {0x15ad, 0x0406, 0, DEV_IO, true, {0}, {0}};
+    struct xddx_pci pci = {.vendor=0x15ad, .device=0x0406, .revision=0, .bar0=DEV_IO, .primary=true};
     struct xddx *other = NULL;
     CHECK_EQ(vmware_port_open(&pci, &services, NULL, 0, &other), -ENODEV);
     CHECK(other == NULL);

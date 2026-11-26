@@ -45,12 +45,333 @@ debug_end=EXA.index('#define ExaOffscreenValidate(s)\n#endif\n')+len('#define Ex
 exa+='#line %d "xorg-server-1.7.7/exa/exa_offscreen.c"\n'%(EXA[:debug_start].count('\n')+1)+EXA[debug_start:debug_end]
 parts=[exa_function(n) for n in EXA_NAMES]
 exa+=''.join(p[0] for p in parts)+''.join(p[1] for p in parts)
-outputs={'vga_mode.inc':mode,'vga_constants.h':const,'exa_offscreen.inc':exa}
+# The native vgaHW unit is xddx/generate.py's ciuki/gen/vgaHW.c (N1, N4, N5);
+# fx-xddxinteg removed the fx-ddxintel copy that carried N1 alone.
+
+# Native DDC only: retain the pinned VBE initialization/read/free routines.
+# Modesetting remains the native driver's job, outside this service.
+vbe=(ROOT/'src/vbe.c').read_text()
+vbe=vbe[:vbe.index('#define GET_UNALIGNED2')]
+vbe=vbe.replace('    strcpy(page,vbeVersionString);', '    memcpy(page,vbeVersionString,sizeof(vbeVersionString));')
+vbe=vbe.replace('#include <X11/Xarch.h>', '').replace('#include <X11/extensions/dpmsconst.h>', '')
+for old,new in (
+    # The shared parser leaves a rejected block to its caller (xddx D2/D3).
+    ('    pMonitor = xf86InterpretEDID(pVbe->pInt10->scrnIndex, DDC_data);\n',
+     '    pMonitor = xf86InterpretEDID(pVbe->pInt10->scrnIndex, DDC_data);\n    if (!pMonitor) xfree(DDC_data);\n'),
+    ('    vip = (vbeInfoPtr)xnfalloc(sizeof(vbeInfoRec));',
+     '    vip = (vbeInfoPtr)xnfalloc(sizeof(vbeInfoRec));\n    if (!vip) goto error;'),
+    ('    options = xnfalloc(sizeof(VBEOptions));',
+     '    options = xnfalloc(sizeof(VBEOptions));\n    if (!options) return NULL;'),
+    ('  \ttmp = (unsigned char *)xnfalloc(128);',
+     '  \ttmp = (unsigned char *)xnfalloc(128);\n        if (!tmp) goto error;'),
+):
+    assert vbe.count(old)==1, old
+    vbe=vbe.replace(old,new)
+# The EDID parser, EDID modes, mode helpers, CVT and GTF are the single
+# xddx/generate.py views (ddc.c, monitor.c); fx-xddxinteg moved the
+# fx-ddxintel decoder corrections there (PATCHES.md D7, E9, E10).
+def replace_once(text, old, new):
+    assert text.count(old)==1, old
+    return text.replace(old,new)
+# DIX/FB object lifetimes. Keep the complete private subsystem and generic
+# callback manager; select the CPU pixmap routines independently of rendering.
+privates=(ROOT/'src/privates.c').read_text()
+privates=re.sub(r'#include [^\n]+\n', '', privates)
+privates=replace_once(privates,'struct _Private {', '#include "xddx_objects.h"\n\nstruct _Private {')
+privates=replace_once(privates,'static int nextPriv;', 'static int nextPriv = 1;')
+privates=replace_once(privates,'    if (!*key) {', '    if (!key || *key < 0 || *key >= PRIV_MAX) return NULL;\n    if (!*key) {')
+privates=replace_once(privates,'    return items + *key;',
+    '    if (items[*key].key != key) return NULL;\n    return items + *key;')
+privates=replace_once(privates,'    return *key && *privates &&',
+    '    return privates && key && *key > 0 && *key < nextPriv && items[*key].key == key && *privates &&')
+privates=replace_once(privates,'    newsize = (*key / PRIV_STEP + 1) * PRIV_STEP;',
+    '    if (!privates || !item) return NULL;\n    if (privateExists(privates, key)) return &(*privates)[*key].value;\n    newsize = (*key / PRIV_STEP + 1) * PRIV_STEP;')
+privates=replace_once(privates,'    ptr->state = 1;\n', '')
+privates=replace_once(privates,'    calldata.key = key;', '    ptr->state = 1;\n    calldata.key = key;')
+# Screen and Pixmap are real native objects. Other protocol objects are
+# still opaque; reporting their offsets would invent an ABI.
+for name in ('WindowRec','CursorRec','ColormapRec'):
+    privates=replace_once(privates,f'offsetof({name}, devPrivates)', '-1')
+start=privates.index('    /* resize offsets table if necessary */')
+end=privates.index('\n    offsets[type] = offset;',start)
+privates=privates[:start]+'''    /* Checked native bound and failure-atomic growth. */
+    if (type >= 4096) return FALSE;
+    if (type >= (RESTYPE)offsetsSize) {
+        int count = offsetsSize ? offsetsSize : 16;
+        while (type >= (RESTYPE)count) count *= 2;
+        int *fresh = xddx_global_realloc(offsets, count * sizeof(int));
+        if (!fresh) return FALSE;
+        for (int i = offsetsSize; i < count; i++)
+            fresh[i] = i < sizeof(offsetDefaults)/sizeof(offsetDefaults[0]) ? offsetDefaults[i] : -1;
+        offsets = fresh;
+        offsetsSize = count;
+    }
+'''+privates[end:]
+privates=replace_once(privates,'    assert(type < offsetsSize);\n    return offsets[type];',
+    '''    if (type < (RESTYPE)offsetsSize) return offsets[type];
+    return type < sizeof(offsetDefaults)/sizeof(offsetDefaults[0]) ? offsetDefaults[type] : -1;''')
+privates=replace_once(privates,'    nextPriv = 1;', '    memset(items, 0, sizeof(items));\n    nextPriv = 1;')
+start=privates.index('    offsetsSize = sizeof(offsetDefaults);')
+end=privates.index('    return TRUE;',start)
+privates=privates[:start]+'    offsets = NULL;\n    offsetsSize = 0;\n'+privates[end:]
+utils=(ROOT/'src/dixutils.c').read_text()
+callbacks=utils[:utils.index('#ifdef HAVE_DIX_CONFIG_H')]+ '#include "xddx_objects.h"\n'
+callbacks+=utils[utils.index('static int numCallbackListsToCleanup'):]
+callbacks=replace_once(callbacks,'\t(*(cbr->proc)) (pcbl, cbr->data, call_data);',
+    '\tif (!cbr->deleted) (*(cbr->proc)) (pcbl, cbr->data, call_data);')
+callbacks=replace_once(callbacks,'\t    ++(cbl->numDeleted);',
+    '\t    if (cbr->deleted) return FALSE;\n\t    ++(cbl->numDeleted);')
+callbacks=replace_once(callbacks,'''    listsToCleanup = (CallbackListPtr **)xnfrealloc(listsToCleanup,
+		sizeof(CallbackListPtr *) * (numCallbackListsToCleanup+1));''',
+    '''    CallbackListPtr **fresh = xddx_global_realloc(listsToCleanup,
+                sizeof(CallbackListPtr *) * (numCallbackListsToCleanup+1));
+    if (!fresh) { xfree(cbl); *pcbl = NULL; return FALSE; }
+    listsToCleanup = fresh;''')
+callbacks=callbacks.replace('xalloc(', 'xddx_global_alloc(')
+callbacks=replace_once(callbacks,'xddx_global_alloc(sizeof(CallbackRec))', 'xddx_global_alloc(sizeof(CallbackRec), 0)')
+callbacks=replace_once(callbacks,'xddx_global_alloc(sizeof(CallbackListRec))', 'xddx_global_alloc(sizeof(CallbackListRec), 0)')
+structs=(ROOT/'reference/dixstruct.h').read_text()
+start=structs.index('typedef struct _CallbackRec {')
+end=structs.index('} CallbackListRec;',start)+len('} CallbackListRec;')
+callback_header=structs[:structs.index('#ifndef DIXSTRUCT_H')]
+callback_header+='/* Generated callback records from pinned include/dixstruct.h. */\n'+structs[start:end]+'\n'
+private_header=(ROOT/'reference/privates.h').read_text()
+private_header=replace_once(private_header,'#include "dix.h"', '#include "xddx_dix.h"')
+private_header=replace_once(private_header,'typedef int *DevPrivateKey;\n', '')
+private_header=replace_once(private_header,'typedef struct _Private PrivateRec;\n', '')
+pixmaps=(ROOT/'src/pixmap.c').read_text()
+start=pixmaps.index('/*\n *  Scratch pixmap management')
+pixmaps=pixmaps[:pixmaps.index('#ifdef HAVE_DIX_CONFIG_H')]+ '#include "xddx_objects.h"\n'+pixmaps[start:]
+pixmaps=replace_once(pixmaps,'    if (pScreen->totalPixmapSize > ((size_t)-1) - pixDataSize)',
+    '    if (!pScreen || pixDataSize < 0 || pScreen->totalPixmapSize < sizeof(PixmapRec) ||\n        pScreen->totalPixmapSize > ((size_t)-1) - (size_t)pixDataSize)')
+pixmaps=replace_once(pixmaps,'    pPixmap->devPrivates = NULL;',
+    '    if (!xddx_pixmap_track(pPixmap, pScreen)) { xfree(pPixmap); return NullPixmap; }\n    pPixmap->devPrivates = NULL;')
+# The original screen scratch cleanup leaves a dangling cached pointer.
+pixmaps=replace_once(pixmaps,'    FreeScratchPixmapHeader(screenInfo.screens[scrnum]->pScratchPixmap);',
+    '''    ScreenPtr s = screenInfo.screens[scrnum];
+    PixmapPtr pixmap = s->pScratchPixmap;
+    s->pScratchPixmap = NULL;
+    if (pixmap) (*s->DestroyPixmap)(pixmap);''')
+fb=(ROOT/'src/fbpixmap.c').read_text()
+fb=fb[:fb.index('#define ADDRECT')]
+fb=re.sub(r'#include [^\n]+\n', '', fb)
+fb=replace_once(fb,'PixmapPtr\nfbCreatePixmapBpp', '#include "xddx_objects.h"\n\nPixmapPtr\nfbCreatePixmapBpp')
+fb=replace_once(fb,'    paddedWidth = ((width * bpp',
+    '''    if (!pScreen || pScreen->totalPixmapSize > 0x1000000U ||
+        width < 0 || width > 32767 || height < 0 || height > 32767 ||
+        !BitsPerPixel(depth) || (bpp != 1 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) ||
+        depth > bpp || (depth == 1) != (bpp == 1)) return NullPixmap;
+    paddedWidth = ((width * bpp''')
+# The native heap also imposes its existing 16 MiB allocation budget.
+fb=replace_once(fb,'    pPixmap = AllocatePixmap(pScreen, datasize);',
+    '    if (datasize > 0x7fffffffU) return NullPixmap;\n    pPixmap = AllocatePixmap(pScreen, (int)datasize);')
+fb=replace_once(fb,'    if(--pPixmap->refcnt)',
+    '    if (!pPixmap || pPixmap->refcnt <= 0) return FALSE;\n    if(--pPixmap->refcnt)')
+fb=replace_once(fb,'    xfree(pPixmap);',
+    '    pPixmap->devPrivates = NULL;\n    if (xddx_pixmap_untrack(pPixmap)) xfree(pPixmap);')
+mi=(ROOT/'src/miscrinit.c').read_text()
+start=mi.index('Bool\nmiModifyPixmapHeader(')
+end=mi.index('\n}',start)+2
+mi=mi[:mi.index('#ifdef HAVE_DIX_CONFIG_H')]+ '#include "xddx_objects.h"\n'+mi[start:end]+'\n'
+# Validate the resulting header atomically before the original update.
+mi=replace_once(mi,'    /*\n     * If all arguments', '''    int w = width > 0 ? width : pPixmap->drawable.width;
+    int h = height > 0 ? height : pPixmap->drawable.height;
+    int d = depth > 0 ? depth : pPixmap->drawable.depth;
+    int b = bitsPerPixel > 0 ? bitsPerPixel :
+        bitsPerPixel < 0 && depth > 0 ? BitsPerPixel(d) : pPixmap->drawable.bitsPerPixel;
+    if (width > 32767 || height > 32767 || w > 32767 || h > 32767 ||
+        !BitsPerPixel(d) || (b != 1 && b != 8 && b != 16 && b != 24 && b != 32) ||
+        d > b || (d == 1) != (b == 1)) return FALSE;
+    int pitch = devKind > 0 ? devKind : devKind < 0 && (width > 0 || depth > 0) ?
+        PixmapBytePad(w, d) : pPixmap->devKind;
+    if (pitch < (w * b + 7) / 8) return FALSE;
+
+    /*
+     * If all arguments''')
+# Whole MI region abstraction and shared 16-bit integer pixman algorithm.
+region_header=(ROOT/'reference/regionstr.h').read_text()
+region_header=replace_once(region_header,'typedef struct pixman_region16 RegionRec, *RegionPtr;', '')
+region_header=replace_once(region_header,'typedef struct pixman_region16_data RegDataRec, *RegDataPtr;', '')
+region_header=replace_once(region_header,'#include "miscstruct.h"', '')
+region_header=replace_once(region_header,
+    '#define REGION_SZOF(n) (sizeof(RegDataRec) + ((n) * sizeof(BoxRec)))',
+    'static inline size_t xddx_region_data_size(long n) {\n    return n < 0 || (unsigned long)n > (0x7fffffffU - sizeof(RegDataRec)) / sizeof(BoxRec) ? 0 :\n        sizeof(RegDataRec) + (size_t)n * sizeof(BoxRec);\n}\n#define REGION_SZOF(n) xddx_region_data_size(n)')
+region_header += '\n/* Exact internal clip ordering values, include/gc.h. */\n'
+region_header += ''.join(l+'\n' for l in (ROOT/'reference/gc.h').read_text().splitlines() if re.match(r'#define CT_',l))
+regions=(ROOT/'src/miregion.c').read_text()
+regions=re.sub(r'#include [^\n]+\n', '', regions)
+regions=replace_once(regions,'#undef assert', '#include "xddx_regions.h"\n\n#undef assert')
+regions=regions.replace('pixman_region_', 'xddx_region16_')
+# The native allocator is recoverable, and external counts must not wrap.
+regions=replace_once(regions,'#define xallocData(n) xalloc(REGION_SZOF(n))',
+    'static void *region_data_alloc(int n) {\n    if (n <= 0 || (unsigned)n > (0x7fffffffU - sizeof(RegDataRec)) / sizeof(BoxRec)) return NULL;\n    return xalloc(REGION_SZOF((unsigned)n));\n}\n#define xallocData(n) region_data_alloc(n)')
+regions=replace_once(regions,'    RegDataPtr\tdata;\n',
+    '    RegDataPtr data;\n    if (n < 0 || n > 0x3fffffff ||\n        (pRgn->data && pRgn->data->numRects > 0x3fffffff - n))\n        return miRegionBreak(pRgn);\n')
+regions=replace_once(regions,'    if (!nrects)\n',
+    '    if (nrects < 0 || (nrects && !prect) ||\n        (unsigned)nrects > (0x7fffffffU - sizeof(RegDataRec)) / sizeof(BoxRec)) {\n        miRegionBreak(pRgn); return pRgn;\n    }\n    if (!nrects)\n')
+regions=replace_once(regions,'    xddx_region16_reset (pReg, pBox);',
+    '    if (pBox->x1 >= pBox->x2 || pBox->y1 >= pBox->y2) { miRegionEmpty(pReg); return; }\n    xddx_region16_reset (pReg, pBox);')
+regions=replace_once(regions,'    xddx_region16_translate (pReg, x, y);',
+    '    if (x <= -65535 || x >= 65535 || y <= -65535 || y >= 65535) { miRegionEmpty(pReg); return; }\n    xddx_region16_translate (pReg, x, y);')
+regions=replace_once(regions,'    pptLast = ppt + nspans;',
+    '    if (nspans <= 0 || !ppt || !pwidth || !pptNew || !pwidthNew) return 0;\n    pptLast = ppt + nspans;')
+assert regions.count('x2 = x1 + *pwidth;') == 2
+regions=regions.replace('x2 = x1 + *pwidth;',
+    'x2 = *pwidth <= 0 ? x1 : (int64_t)x1 + *pwidth > MAXSHORT ? MAXSHORT : x1 + *pwidth;')
+# Ownership fix present in the vendored pixman validator: ri[0] owns
+# the old input storage, including when a later work allocation fails.
+regions=replace_once(regions,'    ri[0].reg.data->numRects = 1;',
+    '    ri[0].reg.data->numRects = 1;\n    badreg->extents = miEmptyBox;\n    badreg->data = &miEmptyData;')
+regions=replace_once(regions,'\tnumRI -= half;', '\tnumRI -= half;\n        if (!ret) goto bail;')
+# The same pinned operation predates recoverable OOM: check all callbacks
+# and release detached destination storage through the modern common bail.
+regions=replace_once(regions,'RECTALLOC(newReg, newRects);', 'RECTALLOC_BAIL(newReg, newRects, bail);')
+a=regions.index('static Bool\nmiRegionOp(')
+b=regions.index('\n}',a)+2
+op=regions[a:b]
+op=replace_once(op,'\t    return FALSE;', '\t    goto bail;')
+op,n=re.subn(r'(?m)^(\s*)miAppendNonO\(([^;]+)\);',r'\1if (!miAppendNonO(\2)) goto bail;',op)
+assert n == 4
+op=replace_once(op,'    (* overlapFunc)(newReg, r1, r1BandEnd, r2, r2BandEnd, ytop, ybot,\n\t\t\t    pOverlap);',
+    '    if (!(* overlapFunc)(newReg, r1, r1BandEnd, r2, r2BandEnd, ytop, ybot,\n\t\t\t    pOverlap)) goto bail;')
+op=replace_once(op,'    return TRUE;\n}', '    return TRUE;\nbail:\n    if (oldData) xfree(oldData);\n    return miRegionBreak(newReg);\n}')
+regions=regions[:a]+op+regions[b:]
+regions=replace_once(regions,'    \tpRgn->data = pData;',
+    '    \tpRgn->data = pData;\n        if (pData->numRects == 1) {\n            pRgn->extents = *REGION_BOXPTR(pRgn);\n            xfree(pData); pRgn->data = NULL; return pRgn;\n        }')
+region16=(ROOT.parent/'pixman/pixman-region.c').read_text()
+assert hashlib.sha256(region16.encode()).hexdigest()=='d1b9ed3adfbc7565eda1c18e00490bc705b0d8fbe595c869827dfbf0487429e4'
+region16=re.sub(r'#include [^\n]+\n', '', region16)
+# These unreferenced float/image/diagnostic entry points are outside the
+# integer region API; no fake image accessor or FPU operation is supplied.
+for name in ('_print','_init_rectf','_intersect_rectf','_union_rectf','_translatef','_contains_pointf','_init_from_image'):
+    match=re.search(r'(?m)^(?:PIXMAN_EXPORT )?[^\n]+\nPREFIX ?\('+name+r'\) ?\([^;{]*\)\s*\{',region16)
+    assert match,name
+    end=region16.index('\n}',match.end())+2
+    region16=region16[:match.start()]+region16[end:]
+a=region16.index('#define READ(_ptr)')
+region16=region16[:a] # bitmap-only helper follows init_rects
+prefix='#include "xddx_regions.h"\n#define PIXMAN_EXPORT\n#define FUNC __func__\n#define unlikely(e) __builtin_expect((e),0)\n#define _pixman_log_error(f,m) ErrorF("%s: %s\\n", (f), (m))\n#define return_if_fail(e) do { if (!(e)) return; } while (0)\n#define return_val_if_fail(e,v) do { if (!(e)) return (v); } while (0)\n#define critical_if_fail(e) do { if (!(e)) _pixman_log_error(FUNC,#e); } while (0)\n#define malloc(n) xalloc(n)\n#define realloc(p,n) xrealloc(p,n)\n#define free(p) xfree(p)\ntypedef BoxRec box_type_t;\ntypedef RegDataRec region_data_type_t;\ntypedef RegionRec region_type_t;\ntypedef int16_t primitive_t;\ntypedef int32_t overflow_int_t;\n#define PREFIX(x) xddx_region16##x\n#define PIXMAN_REGION_MAX INT16_MAX\n#define PIXMAN_REGION_MIN INT16_MIN\n'
+# Preserve original copyright before native include/configuration.
+a=region16.index('#define PIXREGION_NIL')
+region16=region16[:a]+prefix+region16[a:]
+region16+='\nvoid xddx_region16_set_static_pointers(BoxPtr b, RegDataPtr e, RegDataPtr f) {\n    pixman_region_empty_box=b; pixman_region_empty_data=e; pixman_broken_data=f;\n}\n'
+# Original XVideo source/destination clip helper, now using real regions.
+xv=(ROOT/'src/xf86xv.c').read_text()
+a=xv.index('Bool\nxf86XVClipVideoHelper('); b=xv.index('\n}',a)+2
+xv=xv[:xv.index('#ifdef HAVE_XORG_CONFIG_H')]+ '#include "xddx_regions.h"\n'+xv[a:b]+'\n'
+xv=replace_once(xv,'    INT32 delta;', '    double delta;')
+xv=replace_once(xv,'    double xsw, xdw, ysw, ydw;',
+    '    if (!dst || !xa || !xb || !ya || !yb || !reg || REGION_NIL(reg) || REGION_NAR(reg) ||\n        width <= 0 || height <= 0 || width > 32767 || height > 32767 ||\n        dst->x1 >= dst->x2 || dst->y1 >= dst->y2 ||\n        dst->x2 <= reg->extents.x1 || dst->x1 >= reg->extents.x2 ||\n        dst->y2 <= reg->extents.y1 || dst->y1 >= reg->extents.y2 ||\n        *xa < -32767 || *ya < -32767 || *xb > 32767 || *yb > 32767 ||\n        *xb <= 0 || *yb <= 0 || *xa >= width || *ya >= height ||\n        *xb <= *xa || *yb <= *ya ||\n        (int64_t)*xb - *xa > 32767 || (int64_t)*yb - *ya > 32767) return FALSE;\n    double xsw, xdw, ysw, ydw;')
+for name in ('x','y'):
+    xv=replace_once(xv,f'(*{name}b - *{name}a) << 16', f'(*{name}b - *{name}a) * 65536')
+    xv=replace_once(xv,f'*{name}a <<= 16; *{name}b <<= 16;', f'*{name}a *= 65536; *{name}b *= 65536;')
+for name,limit in [('x','width'),('y','height')]:
+    xv=replace_once(xv,f'delta = *{name}b - ({limit} << 16);', f'delta = (double)*{name}b - (double){limit} * 65536;')
+xv=replace_once(xv,'\tREGION_INTERSECT(DummyScreen, reg, reg, &clipReg);',
+    '\tif (!REGION_INTERSECT(DummyScreen, reg, reg, &clipReg)) {\n            REGION_UNINIT(DummyScreen, &clipReg); return FALSE;\n        }')
+xv=replace_once(xv,'    return TRUE;\n}', '    return REGION_NOTEMPTY(DummyScreen, reg);\n}')
+# The whole FB bit engines share the pinned bit/ROP vocabulary. Select
+# only their header section, before the GC/drawable/server definitions.
+fbh=(ROOT/'reference/fb.h').read_text()
+bits=fbh[:fbh.index('/* Macros for dealing with dashing */')]
+bits=re.sub(r'#include [^\n]+\n', '', bits)
+bits=replace_once(bits, '#define _FB_H_',
+    '#define _FB_H_\n#include "xddx.h"\n#define LOG2_BITMAP_PAD 5\n#define GLYPHPADBYTES 4\n#define modulus(a,b,r) do { (r) = (a) % (b); if ((r) < 0) (r) += (b); } while (0)')
+# fbrop needs FbBits/FbStip defined, as in the original include order.
+bits=replace_once(bits, '#if BITMAP_BIT_ORDER == LSBFirst',
+    '#include "native_fbrop.h"\n\n#if BITMAP_BIT_ORDER == LSBFirst')
+bits+=fbh[fbh.index('#define FbPowerOfTwo'):fbh.index('/*\n * fb24_32.c')]
+# Declarations are selected verbatim, not hand-written calling conventions.
+names=('fbBlt','fbBlt24','fbBltOne','fbBltOne24','fbBltPlane','fbSolid','fbSolid24',
+       'fbTransparentSpan','fbEvenStipple','fbOddStipple','fbStipple','fbEvenTile',
+       'fbOddTile','fbTile','fbReplicatePixel','fbReduceRasterOp')
+for name in names:
+    m=re.search(r'extern _X_EXPORT [^;]+\n'+name+r'\s*\([^;]+;',fbh)
+    assert m, name
+    bits+='\n'+m.group()+'\n'
+bits+='\n#endif /* _FB_H_ */\n'
+bits=bits.replace('_FB_H_', 'XDDX_NATIVE_FBBITS_H')
+bit_views={}
+for name in ('fbsolid','fbblt','fbbltone','fbtile','fbstipple','fbutil'):
+    text=(ROOT/'src'/ (name+'.c')).read_text()
+    text=replace_once(text,'#include "fb.h"','#include "native_fbbits.h"')
+    if name=='fbblt':
+        # Forward same-row copies may overlap even with reverse == FALSE.
+        # memmove preserves the original byte-copy result and the C contract.
+        assert text.count('MEMCPY_WRAPPED(') == 2
+        text=text.replace('MEMCPY_WRAPPED(', 'memmove(')
+    bit_views['native_'+name+'.c']=text
+# Full pinned GC records; the shim supplies the existing pointer vocabulary.
+# PixUnion is defined by pixmap.h upstream, not by gcstruct.h.
+gch=(ROOT/'reference/gcstruct.h').read_text()
+gc_header=gch[:gch.index('#ifndef GCSTRUCT_H')]
+gc_header+='#ifndef XDDX_NATIVE_GCSTRUCT_H\n#define XDDX_NATIVE_GCSTRUCT_H\n'
+gc_header+='typedef union { PixmapPtr pixmap; unsigned long pixel; } PixUnion;\n'
+gc_header+=gch[gch.index('typedef struct _GCFuncs'):gch.index('#endif /* GCSTRUCT_H */')]
+gc_header+='#endif\n'
+gc_views={}
+for name,entry in (('fbfillrect','fbPolyFillRect'),('fbfillsp','fbFillSpans')):
+    text=(ROOT/('src/'+name+'.c')).read_text()
+    text=replace_once(text,'#include "fb.h"','#include "xddx_gc.h"')
+    text=replace_once(text,'void\n'+entry, 'int\nxddx_gc_raw_'+entry)
+    # Keep the exact upstream clipping/order loops; each clipped draw now
+    # returns the native checked bitmap service's error to its batch caller.
+    text,n=re.subn(r'fbFill \(([^;]+)\);',r'if ((error = xddx_gc_fill_box(\1))) return error;',text)
+    assert n==2, name
+    text=replace_once(text,'    RegionPtr', '    int error;\n    RegionPtr')
+    end=text.rindex('}')
+    text=text[:end]+'    return 0;\n'+text[end:]
+    gc_views['native_'+name+'.c']=text
+# Pinned MI pixmap composite clipping. Windows need the real Window tree,
+# and are deliberately not compiled into this checked pixmap-only service.
+mi_gc=(ROOT/'src/migc.c').read_text()
+notice=mi_gc[:mi_gc.index('#ifdef HAVE_DIX_CONFIG_H')]
+def mi_gc_function(name):
+    start=mi_gc.index('void\n'+name+'(')
+    end=mi_gc.index('\n}',start)+2
+    return mi_gc[start:end]+'\n'
+mi_gc_view=notice+'#include "xddx_gc.h"\n'
+mi_gc_view+=mi_gc_function('miDestroyGC')+mi_gc_function('miDestroyClip')
+start=mi_gc.index('\tBoxRec          pixbounds;')
+end=mi_gc.index('    }\t/* end of composite clip for pixmap */',start)
+pixclip=mi_gc[start:end]
+pixclip=replace_once(pixclip,'\t    pGC->pCompositeClip = REGION_CREATE(pScreen, &pixbounds, 1);',
+    '\t    pGC->pCompositeClip = REGION_CREATE(pScreen, &pixbounds, 1);\n'
+    '        if (!pGC->pCompositeClip || REGION_NAR(pGC->pCompositeClip)) return -12;')
+pixclip,n=re.subn(r'REGION_INTERSECT\(([^;]+)\);',r'if (!REGION_INTERSECT(\1)) return -12;',pixclip)
+assert n==2
+mi_gc_view+='int\nxddx_gc_raw_composite(GCPtr pGC, DrawablePtr pDrawable)\n{\n'
+mi_gc_view+='    ScreenPtr pScreen = pGC->pScreen;\n'+pixclip+'    return 0;\n}\n'
+# The already imported FB pixmap file also owns bitmap -> region conversion.
+# Keep its run detection/coalescing verbatim, with recoverable allocation
+# failure. Storage validation and CPU/device synchronization precede this unit.
+bitmap=(ROOT/'src/fbpixmap.c').read_text()
+bitmap_notice=bitmap[:bitmap.index('#ifdef HAVE_DIX_CONFIG_H')]
+bitmap=bitmap[bitmap.index('#define ADDRECT'):bitmap.index('\n#ifdef FB_DEBUG\n\n#ifndef WIN32')]
+bitmap=replace_once(bitmap, '\tmiRectAlloc(reg, 1);',
+    '\tif (!miRectAlloc(reg, 1)) { REGION_DESTROY(pPix->drawable.pScreen, reg); return NullRegion; }')
+bitmap=replace_once(bitmap, 'fbPixmapToRegion(PixmapPtr pPix)', 'xddx_fb_raw_bitmap_region(PixmapPtr pPix)')
+bitmap=replace_once(bitmap, '    if(!pReg)\n\treturn NullRegion;',
+    '    if (!pReg || REGION_NAR(pReg)) {\n'
+    '        if (pReg) REGION_DESTROY(pPix->drawable.pScreen, pReg);\n'
+    '        return NullRegion;\n    }')
+bitmap=replace_once(bitmap, '    fbPrepareAccess(&pPix->drawable);', '')
+bitmap=replace_once(bitmap, '    fbFinishAccess(&pPix->drawable);', '')
+bitmap=replace_once(bitmap, '#ifdef DEBUG\n    if (!miValidRegion(pReg))\n\tFatalError("Assertion failed file %s, line %d: expr\\n", __FILE__, __LINE__);\n#endif\n', '')
+bitmap=bitmap_notice+'#include "xddx_fb.h"\n'+bitmap
+outputs={'native_fbbitmap.c':bitmap, 'native_migc.c':mi_gc_view, 'native_gcstruct.h':gc_header, **gc_views, 'native_regions.h':region_header, 'native_regions.c':regions, 'native_region16.c':region16, 'native_xvclip.c':xv,
+         'native_fbbits.h':bits, 'native_fbrop.h':(ROOT/'reference/fbrop.h').read_text(), **bit_views,
+         'native_privates.c':privates, 'native_callbacks.c':callbacks,
+         'native_privates.h':private_header,
+         'native_callbacks.h':callback_header, 'native_pixmap.c':pixmaps,
+         'native_fbpixmap.c':fb, 'native_mipixmap.c':mi,
+         'native_vbe.c':vbe,
+         'vga_mode.inc':mode,'vga_constants.h':const,'exa_offscreen.inc':exa}
 for name,value in outputs.items():
     p=ROOT/'ciuki'/name
     if '--check' in sys.argv:
-        if p.read_text()!=value:raise ValueError('stale '+name)
-    else:p.write_text(value)
+        if p.read_text(errors='surrogateescape')!=value:raise ValueError('stale '+name)
+    else:p.write_text(value,errors='surrogateescape')
 if '--check' in sys.argv:
     for line in (ROOT/'SHA256SUMS').read_text().splitlines():
         digest,path=line.split('  ',1)

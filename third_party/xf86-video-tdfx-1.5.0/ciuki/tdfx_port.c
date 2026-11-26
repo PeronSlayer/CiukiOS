@@ -192,18 +192,21 @@ static const struct xddx_wait waits[] = {
     {STATUS, 32, true, 0x0000001fu, 0, 1},
     {SST_FIFO_RDPTRL0, 32, true, 0, 0, 1},
 };
-/* xddx.h link-time hook: the read pointer's answer is computed. */
-uint32_t xddx_wait_answer(const struct xddx_wait *w)
+/* xddx.h port hook (wait_answer): the read pointer's answer is computed. */
+static uint32_t wait_answer(const struct xddx_wait *w)
 {
     return w == &waits[1] ? fifo_read_answer() : w->done;
 }
-/* xddx.h link-time hook. PreInit fails without the "ddc" module
+/* xddx.h port hook (driver_modules). PreInit fails without the "ddc" module
  * (TDFXPreInit); its EDID readers find no monitor (xddx), so the default
  * mode list applies. */
 static const char *const modules[] = {"ddc", NULL};
-const char *const *xddx_driver_modules(void) { return modules; }
+static const char *const *driver_modules(void) { return modules; }
+/* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
+ * one X server for every port, so they are registered, not link-time). */
+static const struct xddx_hooks hooks = {.wait_answer = wait_answer, .driver_modules = driver_modules};
 static const struct xddx_driver driver = {
-    &TDFX, waits, sizeof(waits) / sizeof(*waits), tdfx_port_mode_valid, generation_end, last_row, kept_hook
+    &TDFX, waits, sizeof(waits) / sizeof(*waits), tdfx_port_mode_valid, generation_end, last_row, kept_hook, &hooks
 };
 int tdfx_port_open(const struct xddx_pci *pci, uint16_t subvendor, uint16_t subdevice, const struct xddx_services *sv,
                    const struct xddx_option *options, unsigned count, struct xddx **out)

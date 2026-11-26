@@ -145,6 +145,7 @@ class DirectDrawTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS',result.stdout)
         return result.stdout
+    def test_com_classes_initialization_and_lifetime(self):self.execute('com')
     def test_exclusive_clipboard_pixels(self):self.execute('clipboard')
     def test_span_blt_matches_the_per_pixel_reference(self):
         # fx-gamesquit: blit.c's span transfer against the earlier per-pixel loop.

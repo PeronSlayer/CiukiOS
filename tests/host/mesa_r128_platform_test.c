@@ -47,6 +47,13 @@ static struct pci_func pci_model={.device=0x5046};
 static struct vfs vfs_model;
 static unsigned char *vram;
 static uint32_t registers_model[0x4000/4];
+static unsigned ddx_reclaims;
+static int ddx_reclaim_model(void *ctx)
+{
+    assert(ctx==&engine_model);
+    for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)assert(registers_model[shared_registers[i]/4]==0x12340000u+i);
+    ddx_reclaims++;return 0;
+}
 static int in_section;
 static unsigned next_pfn,held_pages,held_pins,allocations,revoked,stuck,valid_model=1;
 static bool pfn_live[256];
@@ -212,6 +219,7 @@ int main(void) {
     vram=malloc(0xf00000);assert(vram);resource_model.state=RS_RELEASED;
     engine_model.fb=(struct fb_device){.generation=7,.width=640,.height=480,.bpp=32,.size=0x100000,.phys=0xe0000000,.pitch=2560};
     engine_model.active=true;engine_model.io=(struct r128_io){.read=read_model,.write=write_model,.now=now_model,.drain=drain_model,.valid=valid_io};
+    engine_model.ddx_reclaim=ddx_reclaim_model;
     registers_model[0x1740/4]=64;registers_model[0x7b8/4]=128;
     for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)registers_model[shared_registers[i]/4]=0x12340000u+i;
     struct render3d_service *s=calloc(1,sizeof(*s));assert(s);
@@ -222,6 +230,7 @@ int main(void) {
      * (r128_driver_irq_preinstall left GEN_INT_CNTL off), the line claimed. */
     assert(irq_claims==1 && irq_member && irq_member_line==10 && platform.owner.irq==10 && !registers_model[0x40/4]);
     for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)assert(registers_model[shared_registers[i]/4]==0x12340000u+i);
+    assert(ddx_reclaims==1);
     assert(r128_mesa_owner_stop()==-EBUSY);
     uint32_t pixel=0x89abcdef;a.kind=CIUKI_DRM_UPLOAD;a.format=CIUKI_DRM_TEXTURE;a.resource=0;a.bytes=4;
     assert(!drm_dispatch(s,10,&a,&pixel,4,&engine_model.fb,true));a.kind=CIUKI_DRM_READ;pixel=0;
@@ -273,15 +282,20 @@ int main(void) {
          * module's idle and stop, the 2D owner's registers back. */
         drm_reap(s,lease_live);
         assert(claim_parked && platform.retained);
+        assert(ddx_reclaims==1);   /* parked: the 2D registers are still the 3D's */
         clock_us+=R128_MESA_HOLD_US;
         drm_reap(s,lease_live);
         assert(!claim_held && !platform.parked && !platform.retained && engine_model.cpu_safe && !s->quarantined);
+        /* fx-xddxinteg round 2: the release gives the DDX owner the engine
+         * back once the CCE stopped and the 2D registers are restored. */
+        assert(ddx_reclaims==2);
         assert(!(registers_model[0x7fc/4]&(1u<<30)));   /* the CCE stopped */
         shared_registers_are_2d();
         /* A pending mode change: the request releases at once instead of parking. */
         change_pending=1;
         assert(!control(s,DRM_R128_CLEAR,clear_args,0,NULL) && !claim_held && !platform.retained);
         shared_registers_are_2d();
+        assert(ddx_reclaims==3);
         change_pending=0;
         /* PRESENT waits for its swap: nothing it queued writes the scanout
          * when the claim parks, so the desktop's CPU presents may pass. */
@@ -303,12 +317,15 @@ int main(void) {
          * resumes the parked claim and starts the CCE again. */
         in_section=1;
         assert(r128_mesa_owner_power(true)==-EINVAL);
+        assert(ddx_reclaims==3);   /* PRESENT parked again: no release */
         assert(!r128_mesa_owner_power(false) && platform.suspended && platform.cce && !platform.retained);
+        assert(ddx_reclaims==3);
         assert(!(registers_model[0x7fc/4]&(1u<<30)));
         assert(r128_mesa_owner_power(false)==-EINVAL);
         for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)registers_model[shared_registers[i]/4]=0;
         registers_model[0x700/4]=registers_model[0x17c/4]=0;pci_command&=~4u;
         assert(!r128_mesa_owner_power(true) && !platform.suspended && (pci_command&4u));
+        assert(ddx_reclaims==4);   /* fx-xddxinteg round 2: resume reclaims as a release does */
         assert(registers_model[0x700/4] && registers_model[0x17c/4]);
         shared_registers_are_2d();
         in_section=0;

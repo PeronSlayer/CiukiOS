@@ -10,6 +10,7 @@
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
 #include "matrox.h"
+#include "ddx.h"
 
 #include "../render3d.h"
 #include "../accel_recovery.h"
@@ -196,6 +197,7 @@ static int runtime_stop(void *ctx)
     if (matrox3d_owner_stop) {
         int stopped=matrox3d_owner_stop(&engine); if (stopped) return stopped;
     }
+    if (engine.ddx_restore) { e=matrox_ddx_stop(&engine); if(e)return e; }
     engine.active=false; engine.shape=false;
     e=release_claim(&cursor_claim,cursor_generation,cursor_idle);
     if (!e) e=release_claim(&reg_claim,reg_generation,registers_idle);
@@ -229,7 +231,10 @@ static int activate(void *ctx)
 {
     const struct fb_device *fb=ctx;
     volatile uint8_t *cursor=engine.cursor;
-    int e=matrox_engine_init(&engine,fb,&activation_io,cursor,engine.cursor_offset);
+    const struct pci_func *p=display_driver_owner();
+    uint32_t ram=g_boot.display.vram_bytes;
+    if(ram>16u*1024*1024)ram=16u*1024*1024;
+    int e=matrox_ddx_start(&engine,fb,&activation_io,registers,cursor,engine.cursor_offset,p,ram);
     runtime_ops=engine.ops; runtime_ops.stop=runtime_stop; runtime_ops.sync=runtime_sync;
     if (e) return e;
     /* Native-only saved block, under fbdev's presenter and drawing claim.
@@ -340,7 +345,7 @@ static void record(void)
     const struct pci_func *p=display_driver_owner();
     const char *chip=p && p->device==0x0525 ? (p->revision<=0x80 ? "G400" : "G450") :
         p && p->device==0x2527 ? "G550" : "G200";
-    klog("[accel] driver=matrox family=%s ready=%u cpu_safe=%u quarantined=%u reason=%s",
+    klog("[accel] driver=matrox ddx=xf86-video-mga-2.0.1 family=%s ready=%u cpu_safe=%u quarantined=%u reason=%s",
          chip,engine.active,engine.cpu_safe,engine.quarantined,engine.quarantined ? engine.reason : reason);
     /* Outside the presenter lock, after activation, like the 2D record. */
     if (matrox3d_boot_diagnostic && engine.active && !engine.quarantined) matrox3d_boot_diagnostic(&engine,fbdev_get());
@@ -360,12 +365,13 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
     int hidden=ops->cursor_show(ops->ctx,false);
     return e ? e : hidden;
 }
+bool matrox_ddx_allowed(void) { return !blocked && !engine.quarantined; }
 static const struct display_match matches[]={
     {0x102b,0x0520,3,255},{0x102b,0x0521,3,255},
     {0x102b,0x0525,3,255},{0x102b,0x2527,3,255}
 };
 const struct display_driver matrox_driver={
-    .render3d=&render_family,
+    .render3d=&render_family,.modes=&matrox_ddx_modes,.mode_adapter=matrox_probe,
     .id="matrox",.attempt_files={LEGACY_LEAF,MARKER_LEAF,"accel-3d-matrox-102b-%04x.cfg"},.attempt_3d_mask=1u<<2,.name="Matrox G200/G400/G450/G550",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=matrox_probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,

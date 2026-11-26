@@ -55,3 +55,4 @@
 {85,"/Programs","/Program Files"},
 {86,"/Programs/Common Files","/Program Files/Common Files"},
 {88,"/RECYCLER","/RECYCLED"},
+{90,"/CiukiOS/System/Modules","/System/Modules"},

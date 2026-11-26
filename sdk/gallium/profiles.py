@@ -134,7 +134,7 @@ EXCLUDED_UNITS = {
 }
 # CiukiOS platform units added to the module (glue, -Werror).
 PLATFORM_UNITS = {'ciuki-i686': ['platform/posix_ext.c', 'platform/dl.c', 'platform/cxx_runtime.cpp'],
-                  'pe': ['platform/pe_runtime.c', 'platform/pe_pthread.c', 'platform/pe_files.c', 'platform/pe_math.c',
+                  'pe': ['platform/pe_runtime.c', 'platform/pe_aligned.c', 'platform/pe_pthread.c', 'platform/pe_files.c', 'platform/pe_math.c',
                          'platform/pe_libc.c',
                          'platform/dl.c', 'platform/cxx_runtime.cpp']}
 # PE glue units that include ciuki/abi.h (the kernel wire: sdk/mesa/device.h)
@@ -156,17 +156,75 @@ OMITTED_LIBRARIES = {'libmesa_sse41'}
 # only the module's families (CG_MODULE_FAMILY_*).
 # fx-r300's libraries and glue are listed so the softpipe and svga modules
 # leave them out; its own module (MODULE_FAMILIES, libdrm_radeon in the
-# profile link) is the fx-r300 lane's to add.
+# profile link) is the fx-r300 lane's to add. fx-nv30 (round 7): the same
+# for the nouveau libraries (libnouveau, libnouveauwinsys, libdrm 2.4.110's
+# libdrm_nouveau and the video stub it shares with r300) and the nv30 glue;
+# round 8: the nv30 module itself (ciukigl-nv30.dll, MODULE_FAMILIES below,
+# docs/design/f7-family-nvidia-nv30.md 20.5).
+# fx-i915 round 6: the gen3 family (CG_FAMILY_I915): Mesa's driver_i915
+# (libi915 + libi915drm, src/gallium/meson.build) and libdrm 2.4.110
+# libdrm_intel (build.py LINK_ORDER/LIBDRM_INTEL), its glue i915.c; listed so
+# every other profile module leaves them out (families.c
+# CG_MODULE_FAMILY_I915 lists softpipe + i915 for its own module).
 FAMILY_LIBRARIES = {'svga': ('libsvga', 'libsvgadrm'),
-                    'r300': ('libr300', 'libradeonwinsys', 'libgalliumvl_stub')}
-FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c'), 'r300': ('r300.c',)}
+                    'r300': ('libr300', 'libradeonwinsys', 'libgalliumvl_stub'),
+                    'i915': ('libi915', 'libi915drm', 'libdrm_intel'),
+                    'nv30': ('libnouveau', 'libnouveauwinsys', 'libdrm_nouveau', 'libgalliumvl_stub')}
+FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c'), 'r300': ('r300.c',), 'i915': ('i915.c',),
+               'nv30': ('nouveau/nv30_family.c',)}
+# Glue a family's profile module adds (never the host module, which carries
+# every upstream unit). fx-nv30 round 8: nouveau/nv30_module.c answers the
+# winsys' NV50+ screen entry points (FAMILY_EXCLUDED_UNITS below).
+FAMILY_PROFILE_GLUE = {'nv30': ('nouveau/nv30_module.c',)}
 # Units of a family's own libraries its module leaves out, with the reason
 # (lead decision R4-G2: nv30 lists libnouveau's 28 NV50+ codegen units,
 # src/gallium/drivers/nouveau/codegen/nv50_ir*.cpp). Their functions must be
 # unreachable: the PE link refuses an undefined name (link_pe), the native
 # module's link test runs ciuki-cc --no-undefined (test_gallium_profiles.py).
-FAMILY_EXCLUDED_UNITS = {}
-MODULE_FAMILIES = ('softpipe', 'svga')
+_NOUVEAU = 'src:src/gallium/drivers/nouveau/'
+# fx-nv30 round 8 (lead decision R4-G2 applied; design 20.5): the nv30 module
+# serves the boards the kernel binds to the Linux 6.1.100 nouveau port, NV30-
+# NV4x and the NV6x IGPs, whose screens are nv30_screen_create's
+# (nouveau_drm_winsys.c:88-93). Left out:
+# - the 28 units of the NV50+ shader compiler (codegen/nv50_ir*.cpp): they
+#   need <deque>, <map> and <set>, which the profiles' C++ subset lacks;
+# - the NV50 (Tesla) and NVC0+ (Fermi and later) pipe drivers, which call
+#   that compiler (nv50_program.c, nvc0_program.c: nv50_ir_generate_code),
+#   and the VP3+ video decoder they alone use (nouveau_vp3_video*.c, called
+#   from nv50/nv84_video*.c, nv98_video*.c and nvc0/nvc0_video*.c).
+# The winsys still names nv50_screen_create and nvc0_screen_create for
+# chipsets 0x50-0x160 (nouveau_drm_winsys.c:94-111); nouveau/nv30_module.c
+# answers them with NULL, which the winsys handles as an unsupported board
+# (its err path, :119-140). The PE link refuses any other undefined name.
+_NV50PLUS = ('vp3 VP3+ video decoder, called only from the NV50/NVC0 video units',
+             'nv50 NV50 (Tesla) pipe driver, needs the NV50+ shader compiler',
+             'nvc0 NVC0+ pipe driver, needs the NV50+ shader compiler',
+             'codegen NV50+ shader compiler: <deque>, <map>, <set> outside the profiles\' C++ subset (R4-G2)')
+
+
+def _nv30_excluded():
+    m = json.loads((HERE / 'manifest.json').read_text())
+    out = {}
+    for g in m['units'].get('libnouveau', ()):
+        for src in g['sources']:
+            rel = src[len(_NOUVEAU):] if src.startswith(_NOUVEAU) else ''
+            if rel.startswith('codegen/'):
+                out[src] = _NV50PLUS[3]
+            elif rel.startswith('nv50/'):
+                out[src] = _NV50PLUS[1]
+            elif rel.startswith('nvc0/'):
+                out[src] = _NV50PLUS[2]
+            elif rel.startswith('nouveau_vp3_video'):
+                out[src] = _NV50PLUS[0]
+    return out
+
+
+FAMILY_EXCLUDED_UNITS = {'nv30': _nv30_excluded()}
+# fx-i915 round 7: the gen3 family's module, ciukigl-i915.dll (opengl32's
+# gl_module_dll for GL_MODULE_FAMILY_I915): softpipe + Mesa's driver_i915 +
+# libdrm 2.4.110 libdrm_intel compiled for the profile (build.py
+# profile_libdrm_commands), its glue i915.c.
+MODULE_FAMILIES = ('softpipe', 'svga', 'i915', 'nv30')
 
 
 def module_name(family):
@@ -177,7 +235,10 @@ def module_name(family):
 def family_omitted_libraries(family):
     if family not in MODULE_FAMILIES:
         raise ValueError('unknown module family ' + str(family))
-    return {lib for f, libs in FAMILY_LIBRARIES.items() if f != family for lib in libs}
+    # A library two families share (libgalliumvl_stub: r300 and nv30) stays
+    # in the module of either.
+    own = set(FAMILY_LIBRARIES.get(family, ()))
+    return {lib for f, libs in FAMILY_LIBRARIES.items() if f != family for lib in libs} - own
 
 
 def family_omitted_glue(family):

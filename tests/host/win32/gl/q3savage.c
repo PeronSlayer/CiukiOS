@@ -14,7 +14,7 @@
 #ifndef GL_ADD
 #define GL_ADD 0x0104
 #endif
-#if !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_I810) && !defined(GL_KERNEL_FAMILY_I830) && \
+#if !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_I810) && \
     !defined(GL_KERNEL_FAMILY_RAGE128) && !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && \
     !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_VMWARE) && \
     !defined(GL_KERNEL_FAMILY_UNICHROME)

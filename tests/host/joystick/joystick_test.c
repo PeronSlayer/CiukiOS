@@ -11,6 +11,7 @@
 #include "../../../apps/dosbox/joystick_settings.h"
 #include "../../../src/kernel/vm/dosvm_internal.h"
 unsigned joystick_irq_depth;
+unsigned gameport_references(uint32_t lo,uint32_t hi);   /* kmod.h declares it (weak) for the loader */
 volatile uint64_t g_ticks;
 uint64_t arch_w32_counter(void) { assert(!"physical clock access"); return 0; }
 unsigned settings_logs;
@@ -254,13 +255,20 @@ static void borrowed_audio_port(void)
  struct gameport_io io={model_read,model_trigger,model_clock,&m};
  int h=registry_claim(RES_MMIO,0xe1000000,0xe1040000,"audiomore",false);CHECK(h>=0);
  gen_t generation=registry_get(h)->generation;CHECK(!registry_activate(h,generation));
+ uint32_t read_at=(uint32_t)(uintptr_t)model_read,ctx=(uint32_t)(uintptr_t)&m;
+ unsigned all0=gameport_references(0,UINT32_MAX),read0=gameport_references(read_at,read_at+1);   /* ports other tests left */
  CHECK(!gameport_admit_borrowed(0x300,0,&io,h,generation));g_ticks+=1001;gameport_poll();
  struct ciuki_joystick_control old=query(259);CHECK(old.attached);
- unsigned before=triggers;gameport_withdraw(0x300,&m);g_ticks+=1001;gameport_poll();CHECK(registry_valid(h,generation));
+ /* fx-kmod KM10.7: gameport_references counts a borrowed port whose callbacks or
+  * context lie in the module's range, and nothing once it is withdrawn. */
+ {CHECK(gameport_references(read_at,read_at+1)==read0+1 && gameport_references(ctx,ctx+sizeof m)==1);
+  CHECK(gameport_references(read_at+1,read_at+2)==0 && gameport_references(0,UINT32_MAX)==all0+1);}
+ unsigned before=triggers;gameport_withdraw(0x300,&m); CHECK(gameport_references(0,UINT32_MAX)==all0);g_ticks+=1001;gameport_poll();CHECK(registry_valid(h,generation));
  struct ciuki_joystick_control stale=request(CIUKI_JOY_QUERY,259,old.generation);CHECK(joystick_control(&stale)==-ENODEV);
  CHECK(triggers>=before); /* the independent legacy port may still be sampled */
  CHECK(!gameport_admit_borrowed(0x300,0,&io,h,generation));
  g_ticks+=1001;gameport_poll();CHECK(query(259).generation!=old.generation);gameport_withdraw(0x300,&m);
+ CHECK(gameport_references(0,UINT32_MAX)==all0);
  puts("PASS borrowed audio gameport lease, withdrawal and generation retirement");
 }
 int main(void) { settings();pci();CHECK(!joystick_session());gameport_poll();CHECK(!joystick_session());entropy_ready=true;analog();usb_and_vm();printf("PASS joystick: %u assertions\n",assertions);fflush(stdout);return 0; }

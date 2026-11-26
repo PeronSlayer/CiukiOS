@@ -13,6 +13,7 @@
 #include "network_admin.h"
 #include "certificates.h"
 #include "default_programs.h"
+#include "voodoo_settings.h"   /* fx-voodoo12 round 3 */
 struct cp_setup_result {
     struct cp_component rows[CP_COMPONENT_MAX];
     int count, error, action;
@@ -71,7 +72,8 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_MONITOR_W 120
 #define CP_MONITOR_H 84
 #define CP_MONITOR_BOX ((struct du_rect){CP_MONITOR_CX-CP_MONITOR_W/2-8,CP_MONITOR_Y-8,CP_MONITOR_W+16,CP_MONITOR_H+30})
-enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_WEB, CP_DISPLAY_TABS };
+/* fx-voodoo12 round 3: CP_VOODOO, the 3D add-in board's tab (voodoo_page.inc), fifth in the tab bar. */
+enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_WEB, CP_VOODOO, CP_DISPLAY_TABS };
 enum { CP_DISPLAY_TABS_ID = 960, CP_OK, CP_CANCEL, CP_CATEGORY, CP_POWER_ACTION, CP_OPEN_LOG, CP_LOG_PREV, CP_LOG_NEXT, CP_LOG_VIEW, CP_LOG_STATUS };
 enum { CP_HOME_SEARCH=9900, CP_HOME_SEARCH_LABEL, CP_HOME_TASK0, CP_HOME_TASK1, CP_HOME_DESCRIPTION,
        CP_BREADCRUMB, CP_INTERNET_WEB, CP_INTERNET_PARENT, CP_PRINTERS_OPEN };
@@ -326,6 +328,16 @@ struct cp_host {
     int (*font_catalog)(void *, struct cp_font_entry *, unsigned);
     int (*font_install)(void *, const char *, int copy);
     int (*font_remove)(void *, const struct cp_font_entry *);
+    /* fx-voodoo12 round 3 (voodoo_page.inc): the 3D add-in board's PCI
+     * device (0x0001 Voodoo Graphics, 0x0002 Voodoo2) or 0, and the Win32
+     * registry exchange its page writes through (desk_w32_exchange); either
+     * NULL hides the page. */
+    unsigned (*voodoo_board)(void *);
+    uint32_t (*voodoo_registry)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+    /* fx-voodoo12 round 5 (point 4): %WINDIR%\GLIDEENV.BAT of a Voodoo
+     * Graphics board's page (voodoo_settings.h cpv_file_fn; uses host.ctx).
+     * NULL: the Voodoo Graphics page cannot read or save its Glide values. */
+    int (*voodoo_glideenv)(void *, int, char *, unsigned, unsigned *);
 };
 enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH, CP_WEB_NEW };
 /* fx-animfluid round 4: the loads of a deferred start, in the order they run. */
@@ -512,6 +524,11 @@ struct cp_app {
     struct du_item icon_font_items[DESK_FONTS];
     char icon_font_labels[DESK_FONTS][64];
     int display_tab, display_session, display_dirty, display_preview, display_write;
+    /* fx-voodoo12 round 3: the 3D add-in board's page (voodoo_page.inc) */
+    struct cp_voodoo_settings voodoo;
+    unsigned voodoo_device, voodoo_mode;
+    int voodoo_loaded, voodoo_dirty;
+    struct du_item voodoo_gl_items[3], voodoo_mode_items[CP_VOODOO_MODES], voodoo_rate_items[CP_VOODOO_SST1_RATES + 1];   /* round 5: 6 on a Voodoo Graphics */
     int display_accept, display_leaving, close_pending;
     int navigation_pending, next_page;
     uint16_t display_original_mode;
@@ -564,6 +581,7 @@ struct cp_app {
     char codec_labels[CPC_MAX][96],codec_note[160];
     unsigned codec_selected,codec_serial,codec_action,codec_install_kind,codec_install_handler;
     int codec_open,codec_busy,codec_refresh_needed;
+    struct du_item mouse_accel_items[3];
     int mouse_tab; unsigned pointer_role, pointer_count;
     struct cp_job pointer_job;
     char pointer_path[CFG_PATH_MAX];

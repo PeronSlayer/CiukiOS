@@ -608,7 +608,7 @@ static const char *const kernel_tasks[]={"3d-probe","acpi-power","apm","ata-surv
     "console","cpustat","d48-log","devices-heartbeat","device-work","dialup","display-marker","display-recovery",
     "display-watchdog","display-window","dos-image","dosvm","entropy","f3-heartbeat","f3-starve-heartbeat",
     "firmware-queue","floppy","gameport","hungtask","idle","input-survivor","internet-time","jitter",
-    "joystick-settings","layout-request","lpt-pnp","net-control","net-input","net-sockets","optical-media","pager",
+    "joystick-settings","kmod","layout-request","lpt-pnp","net-control","net-input","net-sockets","optical-media","pager",
     "pagerman","pid1-reaper","pointer","power-flush","power-policy","power-quiesce","probes","quiet-watchdog",
     "reclaim","selftest-watchdog","share-notify","startup-log","storage-io","storage-writer",
     "tcpip_thread","thinkpad-volume","usb-hid","vm-cdaudio","vm-cdread","vm-clock",

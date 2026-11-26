@@ -18,6 +18,8 @@ struct model {
     u16 codec[64];
     uint64_t tick;
     unsigned frames[2],writes,uploads,maps,revokes,pins,unpins,acks,samples,map_attempts,map_fail_at;
+    unsigned hisr_reads;
+    bool intena;
     bool dsp,no_progress,stop_stuck,busy,codec_reject,clock_fail,map_fail,gone;
     bool power_stuck,reset_stuck,master_stuck;
 };
@@ -61,6 +63,15 @@ static u32 reg_read(void *cookie,unsigned off,unsigned width)
     if(m.gone)return UINT32_MAX;
     if(off>=0x10000){CHECK(off<0x50000);return m.ba1[(off-0x10000)/4];}
     CHECK(off<4096);
+    if(m.dsp && off==0) {
+        /* Crystal PCI Audio Design Guide 3.7.5: source snapshot consumed at
+         * the end of the read, INTENA cleared only for a pending source. */
+        u32 status=(m.ba0[0]&0x7fffffff)|(m.intena?0x80000000u:0);
+        m.hisr_reads++;m.ba0[0]=0;
+        if(status&0x7fffffff)m.intena=false;
+        return status;
+    }
+    if(m.dsp && off==8)return m.intena?1:0;
     if(off==0x400 && !m.dsp && !m.clock_fail)return m.ba0[off/4]|0x1000000;
     if(off==0x464)return m.clock_fail?0:3;
     if(off==0x4e4)return 0; /* no secondary codec */
@@ -87,7 +98,12 @@ static void reg_write(void *cookie,unsigned off,u32 v,unsigned width)
     }
     CHECK(off<4096);
     if(m.power_stuck && off==0x400 && !v)return;
-    if(off==8){m.acks++;m.ba0[0]=0;return;}
+    if(off==8){
+        m.acks++;
+        if(m.dsp) {if(v&2)m.intena=(v&1)!=0;}
+        else m.ba0[0]=0;
+        return;
+    }
     if(off==0x460 && (v&8)) {
         unsigned r=m.ba0[0x46c/4]/2;CHECK(r<64);
         bool secondary=(v&0x40)!=0;
@@ -191,7 +207,16 @@ void crystal_model_test(void)
         struct audio_frame pcm[AUDIO_QUANTUM];for(unsigned i=0;i<AUDIO_QUANTUM;i++)pcm[i]=(struct audio_frame){1234,-2345};
         for(unsigned i=0;i<8;i++)CHECK(!audio_dma_publish(&audio_dma,pcm));
         CHECK(!audio_dma_start(&audio_dma));
-        unsigned ack=m.acks;m.ba0[0]=0;CHECK(!crystal_host_irq() && ack==m.acks);
+        /* One event, one snapshot: the pre-read used to consume this event
+         * before upstream could claim it. Test simultaneous play/capture. */
+        bool ready=audio_dma.state.ready;audio_dma.state.ready=false;
+        m.ba0[0]=0x80000003u;unsigned reads=m.hisr_reads,ack=m.acks;
+        CHECK(crystal_host_irq() && !(m.ba0[0]&3));
+        if(m.dsp)CHECK(m.hisr_reads==reads+1 && m.acks==ack+1 && m.intena);
+        ack=m.acks;reads=m.hisr_reads;
+        CHECK(!crystal_host_irq() && m.acks==ack+(m.dsp?1u:0u));
+        if(m.dsp)CHECK(m.hisr_reads==reads+1 && m.intena);
+        audio_dma.state.ready=ready;
         for(unsigned i=0;i<20;i++) {sleep_ms(&m,1);CHECK(!audio_dma_progress(&audio_dma));if(i==2)CHECK(crystal_host_irq());}
         CHECK(m.samples>0);CHECK(!audio_dma_stop(&audio_dma));
         /* Capture uses the public copied helper and its own pinned pages. */

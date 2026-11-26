@@ -28,6 +28,7 @@ ALLOWED = {
     'probes/f5_probes_core.c', # f5-03 personality mechanism controller
     'probes/f5_probes_observers.c', # fx-q3hang q3-lease-eio interactive reproduction controller
     'probes/f6_probes_net.c', # f6-01 bounded ARP controller
+    'probes/kmod_probe.c', # fx-kmod K1 f6:kmod-cycle controller (module unload/reload), records only
     'probes/f4_probes_vm_audio.c', # f4-05 DOS VM audio output controller (f4:vm-audio)
     'probes/f3_probes_vm.c',
     'probes/f3_probes_dos_conformance.c', # f3-51 explicit-only differential controller

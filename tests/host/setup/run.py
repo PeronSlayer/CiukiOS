@@ -50,12 +50,13 @@ def main():
         assert len(names)==len(set(names)), "duplicate exported symbol"
         # fx-l10n: the Italian frames read the compiled catalogs.
         subprocess.run(["python3","-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
-        subprocess.run([str(binary),str(portrait),str(folder)],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale")))
+        subprocess.run([str(binary),str(portrait),str(folder), *(["--reportdest"] if "--reportdest" in sys.argv else [])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale")))
         review_spec=importlib.util.spec_from_file_location("setup_frame_review",ROOT/"tests/host/desktop/frame_review.py")
         review=importlib.util.module_from_spec(review_spec);review_spec.loader.exec_module(review)
         for frame in folder.glob("*.frame"): review.capture("setup-"+frame.stem,frame.read_bytes(),640,480)
         actual={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.glob("*.frame"))}
         gold=ROOT/"tests/host/setup/goldens.json"
+        if "--reportdest" in sys.argv: gold=ROOT/"tests/host/setup/reportdest-goldens.json"
         if "--record" in sys.argv: gold.write_text(json.dumps(actual,indent=2,sort_keys=True)+"\n")
         else:
             expected=json.loads(gold.read_text())

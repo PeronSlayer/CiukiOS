@@ -5503,6 +5503,9 @@ static void pointer_track_state(struct desktop *d)
         struct desk_box b=pointer_box(d);
         t.generation=d->accel_generation; t.flags=CIUKI_POINTER_TRACK_ARMED; t.sequence=d->input_sequence;
         t.x=d->mouse_x; t.y=d->mouse_y; t.hot_x=d->mouse_x-b.x; t.hot_y=d->mouse_y-b.y;
+        t.threshold1=d->shell ? (uint32_t)d->sh.cfg.mouse_threshold1 : 6u;
+        t.threshold2=d->shell ? (uint32_t)d->sh.cfg.mouse_threshold2 : 10u;
+        t.acceleration=d->shell ? (uint32_t)d->sh.cfg.mouse_acceleration : 1u;
         t.speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u;
         t.rx=d->shell ? d->sh.motion_rx : 0; t.ry=d->shell ? d->sh.motion_ry : 0;
         if (v && (v->v3_pointer&DESK_V3_CLIP)) {
@@ -5521,6 +5524,9 @@ static void pointer_track_state(struct desktop *d)
             t=(struct ciuki_pointer_track){.size=sizeof(t),.generation=lp->generation,
                 .flags=CIUKI_POINTER_TRACK_ARMED|CIUKI_POINTER_TRACK_CLIP,.sequence=d->input_sequence,
                 .x=d->mouse_x,.y=d->mouse_y,.hot_x=lp->hot_x,.hot_y=lp->hot_y,
+                .threshold1=d->shell ? (uint32_t)d->sh.cfg.mouse_threshold1 : 6u,
+                .threshold2=d->shell ? (uint32_t)d->sh.cfg.mouse_threshold2 : 10u,
+                .acceleration=d->shell ? (uint32_t)d->sh.cfg.mouse_acceleration : 1u,
                 .speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u,
                 .rx=d->shell ? d->sh.motion_rx : 0,.ry=d->shell ? d->sh.motion_ry : 0,
                 .clip_x=lc.x,.clip_y=lc.y,.clip_w=lc.w,.clip_h=lc.h};

@@ -1145,10 +1145,40 @@ static void test_wormsmouse_copy_stats(void)
            "counts once, a superseded undelivered position leaves no maximum)\n");
 }
 
+static void test_mouse_acceleration(void)
+{
+    reset_native(); lease_input_disarm("mouse-accel"); drain_native();
+    struct ciuki_input_lease s=arm_state(CIUKI_INPUT_LEASE_RELATIVE);
+    int32_t x=400,y=300;
+    static const int dx[]={7,14,14},dy[]={11,22,44};
+    for(unsigned level=0;level<3;level++) {
+        s.threshold1=6; s.threshold2=10; s.acceleration=level;
+        /* Renewal must retain the authoritative cursor and fractional
+         * carry, even when the caller supplies an older position. */
+        s.x=400; s.y=300; s.rx=7; s.ry=-7;
+        if(!level) s.rx=s.ry=0;
+        CHECK(!lease_input_route(&desktop_proc,&s));
+        CHECK(s.x==x && s.y==y && !s.rx && !s.ry);
+        packet(7,-11,false);
+        int32_t rx=0,ry=0; unsigned raws=0;
+        for(;;) {
+            int n=read_lease(&game_proc); if(n==-EAGAIN) break; CHECK(n>0); if(n<=0) break;
+            for(int i=0;i<n;i++) if(user_events[i].type==CIUKI_INPUT_MOTION && user_events[i].code==1) {
+                rx+=user_events[i].value; ry+=user_events[i].value2; raws++;
+            }
+        }
+        CHECK(raws==2 && rx==7 && ry==11); /* PS/2 Y is inverted before input delivery */
+        x+=dx[level]; y+=dy[level];
+        CHECK(lease.pos.x==x && lease.pos.y==y);
+    }
+    s=desktop_disarm(); CHECK(s.x==x && s.y==y); drain_native();
+    puts("lease input: PASS fx-mouseaccel all levels, live renewal preserves cursor/carry, unchanged DirectInput raw counts");
+}
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_lease_routing();
+    test_mouse_acceleration();
     test_cover_route();
     test_sclat_split();
     test_phantomclick();

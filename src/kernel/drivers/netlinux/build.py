@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import runpy
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -150,6 +151,7 @@ def prepare(output):
             header = header.replace(old, '\tRTL_GIGA_MAC_VER_01,')
         (target / name).write_text(header)
     (target / 'r8169_phy_config.c').write_bytes((donor / 'upstream/r8169_phy_config.c').read_bytes())
+    runpy.run_path(str(HERE / 'prepare_remaining.py'))['prepare'](output)
     return Path(output)
 
 
@@ -159,4 +161,4 @@ def includes(output):
 
 def sources():
     return [HERE / (name + '.c') for name in
-            ('core', 'platform', 'extra', 'mac', 'phy', 'phy_lifecycle', 'firmware', 'firmware_native', 'sis900', 'sis_services', 'forcedeth', 'r8169_firmware', 'r8169_phy_config', 'r8169_main', 'native')]
+            ('core', 'platform', 'extra', 'mac', 'phy', 'phy_lifecycle', 'firmware', 'firmware_native', 'sis900', 'sis_services', 'forcedeth', 'r8169_firmware', 'r8169_phy_config', 'r8169_main', 'remaining', '8139cp', 'natsemi', 'epic100', 'via_velocity', 'ssb', 'b44', 'marvell', 'skge', 'sky2', 'isa', '3c509', '3c515', 'ne_isa', 'native', 'native_ports')]

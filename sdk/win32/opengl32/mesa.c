@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Shared WGL-to-static-Mesa bridge. Device nomination and all chip code are
  * behind the copied device protocol and sdk/mesa's adapter registry. */
+#define GL_MESA_IMPLEMENTATION 1   /* fx-voodoo12 round 3: this unit sets the module slot itself */
 #include "internal.h"
 #include "mesa.h"
 #if defined(W32_HOST_MODEL) && !defined(CIUKI_MESA_HOST)
@@ -22,9 +23,13 @@ int gl_mesa_window_present(struct gl_context *c) { (void)c; return 0; }
 int gl_mesa_share(struct gl_context *s,struct gl_context *d) { (void)s;(void)d;return 1; }
 int gl_mesa_extension(const char *name) { (void)name;return 1; }
 void gl_mesa_shutdown(void) {}
+int gl_mesa_board(struct gl_context *c) { (void)c; return 0; }
+BOOL W32API w32_gl_board_query(DWORD *out) { (void)out; return 0; }
+BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;return 0; }
 #else
 #include "../../mesa/device.h"
 #include "module.h"
+#include "../../../src/kernel/drivers/video/voodoo/voodoo_wire.h"
 struct shared_device { struct cm_device *device; unsigned refs; int lost_logged; unsigned rebinds_logged; uint32_t refused_logged; };
 struct mesa_state {
     struct shared_device *shared;
@@ -38,9 +43,28 @@ struct mesa_state {
      * software provider (CIUKI_GL_SOFTWARE=softpipe): no device, its frames
      * land in the context's RAM back buffer, which present.c shows. */
     unsigned software, software_refused;
+    /* fx-voodoo12 round 2: a context of the 3D add-in board's module
+     * (voodoo_bind): no device, the module's own session with the board. */
+    unsigned voodoo;
     struct cm_display display;
 };
 static struct shared_device *shared;
+/* fx-voodoo12 round 3 (module.h): the boundary calls that follow go to the
+ * module of this context's adapter (the board's slot for a board context,
+ * the primary adapter's otherwise). */
+static struct mesa_state *use(struct gl_context *c) {
+    struct mesa_state *m=c?c->mesa_private:0;
+    gl_module_use_board(m && m->voodoo);
+    return m;
+}
+int gl_mesa_board(struct gl_context *c) {
+    struct mesa_state *m=c?c->mesa_private:0;
+    return m && m->voodoo;
+}
+void *gl_mesa_current_proc(const char *name) {
+    (void)use(gl_current());
+    return gl_module_get_proc(name);
+}
 static int open_error; /* fx-q3native: the kernel's answer to the last DRM_OPEN */
 static uint32_t reply_family; /* fx-gpuplat round 4: the family of the last DRM OPEN/QUERY reply */
 static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload) {
@@ -158,8 +182,11 @@ static struct cm_device *open_device(struct gl_context *c,struct ciuki_w32_rende
 BOOL W32API w32_gl_caps_gamma(HDC dc) {
     GL_GUARD;
     struct gl_context *c=gl_current();
-    struct mesa_state *m=c && c->capability && c->dc==dc ? c->mesa_private : 0;
-    return m && cm_device_lease_gamma(m->shared->device);
+    struct mesa_state *m=c && c->capability && c->dc==dc ? use(c) : 0;
+    /* fx-voodoo12 round 3: the board's capability context (WineD3D's second
+     * adapter): its ramp is the board's own CLUT (CM_VOODOO_GAMMA), not a
+     * family's lease path; not offered (round 2 gap). */
+    return m && !m->voodoo && cm_device_lease_gamma(m->shared->device);
 }
 /* fx-d3dsav round 6 (lead decision 2026-11-23 03:25 item 1): WineD3D's
  * WINED3DCAPS2_CANRENDERWINDOWED / WINEDDCAPS2_CANRENDERWINDOWED (Wine 9
@@ -176,8 +203,12 @@ BOOL W32API w32_gl_caps_window(HDC dc) {
     extern int W32API GetDeviceCaps(HDC,int);
     GL_GUARD;
     struct gl_context *c=gl_current();
-    struct mesa_state *m=c && c->capability && c->dc==dc ? c->mesa_private : 0;
-    return m && cm_device_window_present(m->shared->device) && GetDeviceCaps(dc,12 /* BITSPIXEL */)>=24;
+    struct mesa_state *m=c && c->capability && c->dc==dc ? use(c) : 0;
+    /* fx-voodoo12 round 3: the board shows windows only through the
+     * xm_glide window copy (a CPU read-back into the software provider's
+     * buffer), not on the GPU: not reported (the 3dfx Voodoo2 kit's Direct3D
+     * driver renders full screen through the pass-through relay). */
+    return m && !m->voodoo && cm_device_window_present(m->shared->device) && GetDeviceCaps(dc,12 /* BITSPIXEL */)>=24;
 }
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {
@@ -193,12 +224,27 @@ BOOL W32API w32_gl_caps_format(HDC dc,int format) {
     return !exchange(0,&a,&info) && info.version==CIUKI_DRM_VERSION &&
         info.color_bits==a.format && info.depth_bits==a.levels;
 }
+/* fx-voodoo12 round 3: the same question for WineD3D's second adapter, the
+ * 3D add-in board (Wine 9 platform patch: adapter_gl.c
+ * wined3d_adapter_init_fb_cfgs and context_gl.c context_choose_pixel_format
+ * on the board's adapter). Voodoo Graphics and Voodoo2 have a 16-bit depth
+ * buffer that shares the aux buffer with destination alpha, and no stencil
+ * (Glide3x grDepthBufferMode/grAlphaCombine; Mesa 6.2.1 drivers/glide/
+ * fxapi.c fxMesaCreateContext: stencil only on Voodoo4/5), so a format
+ * qualifies with 16 depth bits, no stencil and no alpha; the board renders
+ * RGB565 whatever the desktop's depth. No request: the board's limits. */
+BOOL W32API w32_gl_caps_format_board(HDC dc,int format) {
+    GL_GUARD;
+    PIXELFORMATDESCRIPTOR pfd;
+    if(!DescribePixelFormat(dc,format,sizeof(pfd),&pfd)) return 0;
+    return pfd.cDepthBits==16 && !pfd.cStencilBits && !pfd.cAlphaBits;
+}
 void *gl_mesa_context(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private; return m?m->context:0;
 }
 int gl_mesa_window_present(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private;
-    return m && !m->software && c->mesa_window && !c->capability && cm_device_window_present(m->shared->device);
+    return m && !m->software && !m->voodoo && c->mesa_window && !c->capability && cm_device_window_present(m->shared->device);
 }
 static void text(char *line,unsigned *at,const char *s);
 static void number(char *line,unsigned *at,const char *key,uint64_t n);
@@ -291,12 +337,139 @@ static int software_bind(struct gl_context *c) {
     gl_sw_record(c,0);
     return 1;
 }
+/* fx-voodoo12 round 2 (docs/design/f7-family-3dfx-voodoo.md, fx-voodoo12
+ * sections 3-5): the 3dfx Voodoo Graphics / Voodoo2 add-in board. As on
+ * Windows 9x with such a board, the desktop stays on the primary adapter
+ * (Windows 98 Resource Kit: a secondary display must be a display adapter
+ * with a secondary-display driver; the Voodoo boards are 3D-only), and a
+ * GL program reaches the board through a GL that drives Glide: Mesa's
+ * fxMesa opengl32 (drivers/windows/fx/fxwgl.c) or 3dfx's own ICD, both of
+ * which take the board full screen. So by default a full-screen context
+ * (the window holds the full-screen lease, USER's captionless top-level
+ * popup) uses the board, which shows its frames through the VGA
+ * pass-through relay; windowed contexts stay on the primary adapter. The
+ * setting (gl_module_voodoo_mode, MESA_GLX_FX) may also send windowed
+ * contexts to the board ('w': xm_glide's window copy, each frame read back
+ * into the software provider's RAM buffer, which present.c shows) or keep
+ * the board out ('d'). The board's request channel is the kernel owner's
+ * private wire (voodoo_wire.h) under CIUKI_DRM_VOODOO_TOKEN (abi.h). */
+static int voodoo_ioctl(void *opaque,unsigned request,void *data,size_t bytes) {
+    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+        .kind=CIUKI_DRM_CONTROL,.token=CIUKI_DRM_VOODOO_TOKEN,.resource=request,.bytes=(uint32_t)bytes};
+    return exchange(opaque,&a,data);
+}
+static const char gl_voodoo_reason[]="voodoo";
+static unsigned voodoo_refused_logged;
+static void voodoo_record(const char *what,uint32_t device,int fullscreen,int error) {
+    char line[192]; unsigned at=0;
+    text(line,&at,what);
+    text(line,&at," dll="); text(line,&at,gl_module_voodoo_dll(device)?gl_module_voodoo_dll(device):"none");
+    text(line,&at,fullscreen?" mode=fullscreen":" mode=window");
+    number(line,&at," error=",(unsigned)(error<0?-error:error));
+    text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+}
+/* The board as opengl32 reports it to WineD3D (gl_board_query) and binds
+ * it: present (QUERY answered with a known device), a module named for it,
+ * and the setting not 'd' (the 3dfx control panel's "disable"). */
+static int voodoo_present(struct cm_voodoo_info *info) {
+    *info=(struct cm_voodoo_info){0};
+    /* QUERY needs no session (fx-voodoo12 round 3: the kernel answers the
+     * memory from Glide's own detection path): ENODEV without a board. */
+    return gl_module_voodoo_mode()!=GL_MODULE_VOODOO_DISABLE && !voodoo_ioctl(0,CM_VOODOO_QUERY,info,sizeof(*info)) &&
+           gl_module_voodoo_dll(info->device);
+}
+/* fx-voodoo12 round 3: the largest drawable a capability context asks the
+ * board for: 640x480, the mode every Voodoo Graphics (4 MiB) and Voodoo2
+ * board opens (voodoo_modes.inc), whatever the desktop's size. */
+#define VOODOO_CAPS_WIDTH 640u
+#define VOODOO_CAPS_HEIGHT 480u
+static int voodoo_bind(struct gl_context *c,int fullscreen) {
+    /* Round 2: the process's first context, full screen (or windowed with
+     * 'w'). Round 3: a context of WineD3D's second adapter (board_adapter)
+     * always asks the board, whatever the primary module serves; its
+     * capability context opens a windowed session without the relay. */
+    if(!c->board_adapter && (c->capability || gl_module_selected())) return 0;
+    if(!c->back_color || !c->sw.width || !c->sw.height) return 0;
+    if(c->capability) fullscreen=0;
+    int mode=gl_module_voodoo_mode();
+    if(!c->board_adapter && !fullscreen && mode!=GL_MODULE_VOODOO_WINDOW) return 0;
+    struct cm_voodoo_info info;
+    if(!voodoo_present(&info) || gl_module_select_voodoo(info.device)!=1) return 0;
+    gl_module_use_board(1);
+    struct mesa_state *m=gl_alloc(sizeof(*m));
+    int e=-12;
+    if(m) {
+        unsigned w=c->sw.width,h=c->sw.height;
+        if(c->capability && w>VOODOO_CAPS_WIDTH) w=VOODOO_CAPS_WIDTH;
+        if(c->capability && h>VOODOO_CAPS_HEIGHT) h=VOODOO_CAPS_HEIGHT;
+        m->voodoo=1;
+        m->display=(struct cm_display){.driver=GL_MODULE_FAMILY_VOODOO,.chipset=info.device,.width=w,
+            .height=h,.color_bits=32,.alpha_bits=c->alpha_bits?8u:0u,.depth_bits=c->depth_bits?16u:0u,
+            .stencil_bits=c->stencil_bits?8u:0u,.double_buffer=c->doublebuffer?1:0,.color_pitch=c->sw.width*4u,
+            .framebuffer=(unsigned char *)c->back_color,.framebuffer_bytes=c->sw.width*c->sw.height*4u,
+            .ioctl=voodoo_ioctl,.page_flip=fullscreen?1u:0u,
+            /* fx-voodoo12 round 4: the module's Glide reads the 3dfx control
+             * panel's keys through opengl32 (the module cannot import
+             * advapi32): the Display page's refresh, gamma and swap interval
+             * reach this context as they reach a Glide game. */
+            .registry=gl_module_registry};
+        m->context=cm_create(&m->display,0);
+        e=m->context && cm_make_current(m->context)?0:-5;
+    }
+    if(e) {
+        /* A failed board session: no context of the module exists, the
+         * module is released (gl_module_release_voodoo). Round 2 contexts
+         * fall back to the primary adapter's family; a second-adapter
+         * context fails (gl_mesa_bind). Recorded once per process. */
+        if(m && m->context) cm_destroy(m->context);
+        gl_dealloc(m);
+        gl_module_release_voodoo();
+        gl_module_use_board(0);
+        if(!voodoo_refused_logged++) voodoo_record("[gl] module refused reason=open",info.device,fullscreen,e);
+        return 0;
+    }
+    gl_module_voodoo_created();
+    c->mesa_private=m;
+    if(c->capability) return 1;
+    if(!c->doublebuffer) {
+        ((void (*)(unsigned))cm_get_proc("glDrawBuffer"))(GL_FRONT);
+        ((void (*)(unsigned))cm_get_proc("glReadBuffer"))(GL_FRONT);
+    }
+    voodoo_record("[gl] voodoo opened",info.device,fullscreen,0);
+    c->path_hardware=1; c->path_reason=gl_voodoo_reason;
+    gl_sw_record(c,0);
+    return 1;
+}
+/* fx-voodoo12 round 3: WineD3D's second adapter (gl_board_query): the
+ * board's PCI device (out[0]), revision (out[1]), frame-buffer and texture
+ * memory in bytes (out[2], out[3]: FBI and TMU 0, the memory Glide's
+ * grSstQueryHardware reports) when a board is present and the setting does
+ * not disable it; FALSE otherwise. One QUERY, no session. */
+BOOL W32API w32_gl_board_query(DWORD *out) {
+    GL_GUARD;
+    struct cm_voodoo_info info;
+    if(!out || !voodoo_present(&info)) return 0;
+    out[0]=info.device; out[1]=info.revision; out[2]=info.fbi_mb<<20; out[3]=info.tmu_mb[0]<<20;
+    return 1;
+}
 int gl_mesa_bind(struct gl_context *c) {
     struct ciuki_w32_render3d_args a={0};
-    struct mesa_state *m=c->mesa_private;
-    if(m && m->software) return cm_make_current(m->context)?1:-1;
-    if(!m && c->mesa_selected) return c->capability?-1:0;
+    struct mesa_state *m=use(c);
+    if(m && (m->software || m->voodoo)) return cm_make_current(m->context)?1:-1;
+    if(!m && c->mesa_selected) return c->capability || c->board_adapter?-1:0;
     c->mesa_selected=1;
+    /* fx-voodoo12 round 3: a second-adapter context is the board's or
+     * nothing (never the primary family's, never the software provider). */
+    if(c->board_adapter) {
+        int window=1;
+        if(!c->capability) {
+            int leased=gl_mesa_lease(c,&a);
+            window=!leased || c->mesa_window;
+        }
+        if(!voodoo_bind(c,!window)) return -1;
+        if(!c->capability && c->mesa_window) gl_mesa_window_refused(c,0);
+        return 1;
+    }
     if(c->capability) {
         if(m) return cm_make_current(m->context)?1:-1;
         /* Query the nominated driver for this DC's color/depth configuration. */
@@ -314,7 +487,18 @@ int gl_mesa_bind(struct gl_context *c) {
         if(!m->context) { cm_device_close(device);gl_dealloc(local);gl_dealloc(m);return -1; }
         c->mesa_private=m;return 1;
     }
-    if(!gl_mesa_lease(c,&a)) {
+    int leased=gl_mesa_lease(c,&a);
+    /* fx-voodoo12 round 2: the first context of a process with a board
+     * (voodoo_bind); a window drawable's GPU region goes back, the window
+     * shows the RAM copy. */
+    if(!m && !shared) {
+        int window=!leased || c->mesa_window;
+        if(voodoo_bind(c,!window)) {
+            if(c->mesa_window) gl_mesa_window_refused(c,0);
+            return 1;
+        }
+    }
+    if(!leased) {
         if(!m && software_bind(c)) return 1;
         if(!m) provider_record(c);
         /* q3vid: a hardware context whose lease is momentarily gone (the
@@ -386,8 +570,8 @@ static void error_record(struct gl_context *c,struct mesa_state *m,unsigned valu
     text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
 }
 void gl_mesa_close(struct gl_context *c) {
-    struct mesa_state *m=c->mesa_private; if(!m) return;
-    if(m->software) { cm_destroy(m->context); c->mesa_private=0; gl_dealloc(m); return; }
+    struct mesa_state *m=use(c); if(!m) return;
+    if(m->software || m->voodoo) { cm_destroy(m->context); c->mesa_private=0; gl_dealloc(m); return; }
     if(m->gl_errors) {
         char line[256]; unsigned at=0;
         number(line,&at,"[gl] mesa errors=",m->gl_errors); number(line,&at," c=",(uintptr_t)c->handle);
@@ -400,18 +584,22 @@ void gl_mesa_close(struct gl_context *c) {
     gl_dealloc(m);
 }
 void gl_mesa_unbind(struct gl_context *c) {
-    struct mesa_state *m=c->mesa_private;
+    struct mesa_state *m=use(c);
     if(m) { if(!c->capability) (void)cm_finish(m->context); (void)cm_make_current(NULL); }
 }
 int gl_mesa_share(struct gl_context *s,struct gl_context *d) {
     if(s->capability || d->capability) return 0;
-    struct mesa_state *src=s->mesa_private,*dst=d->mesa_private;
+    struct mesa_state *src=s->mesa_private,*dst=use(d);
     if(!dst) return 1;
     if(src && (src->software || dst->software)) return src->software && dst->software && cm_share(dst->context,src->context);
+    if(src && (src->voodoo || dst->voodoo)) return src->voodoo && dst->voodoo && cm_share(dst->context,src->context);
     return src && src->shared==dst->shared && cm_share(dst->context,src->context);
 }
 int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,union gl_arg *result) {
     if(!c->mesa_private) return 0;
+    /* fx-voodoo12 round 3: the generated cases keep one entry cache per
+     * module slot (mesa_dispatch.inc, sdk/mesa/generate_dispatch.py). */
+    const unsigned dispatch_slot=gl_mesa_board(c)?1u:0u;
     if(c->capability && (id==ID_glBegin || id==ID_glDrawArrays || id==ID_glDrawElements ||
         id==ID_glRectd || id==ID_glRectdv || id==ID_glRectf || id==ID_glRectfv ||
         id==ID_glRecti || id==ID_glRectiv || id==ID_glRects || id==ID_glRectsv ||
@@ -421,7 +609,7 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
         id==ID_glCopyTexSubImage2D || id==ID_glCallList || id==ID_glCallLists)) {
         gl_error(c,GL_INVALID_OPERATION);return 1;
     }
-    struct mesa_state *m=c->mesa_private;
+    struct mesa_state *m=use(c);
     if(!cm_make_current(m->context)) { gl_error(c,GL_INVALID_OPERATION); return 1; }
     if(id==ID_glGetError && c->error) { result->i=c->error; c->error=0; error_record(c,m,(unsigned)result->i); return 1; }
     switch(id) {
@@ -436,7 +624,7 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
         ((void (*)(unsigned,int *))cm_get_proc("glGetIntegerv"))(GL_DRAW_BUFFER,&buffer);
         /* A softpipe frame reaches the window through the software
          * presenter (gl_present shows the RAM buffer it drew into). */
-        if((buffer==GL_FRONT || buffer==GL_FRONT_AND_BACK) && !(m->software?gl_present(c,1):gl_mesa_present(c,1)))
+        if((buffer==GL_FRONT || buffer==GL_FRONT_AND_BACK) && !(m->software || m->voodoo?gl_present(c,1):gl_mesa_present(c,1)))
             cm_error(GL_INVALID_OPERATION);
     }
     return 1;
@@ -465,15 +653,38 @@ int gl_mesa_software(struct gl_context *c) {
     return m && m->software;
 }
 int gl_mesa_swap_control(struct gl_context *c) {
-    struct mesa_state *m=c->mesa_private;
+    struct mesa_state *m=use(c);
     return m && cm_swap_control(m->context);
 }
 int gl_mesa_swap_interval(struct gl_context *c,int interval) {
-    struct mesa_state *m=c->mesa_private;
+    struct mesa_state *m=use(c);
     return m && !cm_set_swap_interval(m->context,interval);
 }
 int gl_mesa_present(struct gl_context *c,int front) {
-    struct mesa_state *m=c->mesa_private; if(!m) return -1;
+    struct mesa_state *m=use(c); if(!m) return -1;
+    if(m->voodoo) {
+        /* fx-voodoo12 round 2: the board's swap (grBufferSwap). The module
+         * answers 1 when the board shows the frame itself (the session
+         * holds the pass-through relay: nothing to present here), 0 when it
+         * copied the frame into the RAM buffer it was created on (the
+         * window copy, or a full-screen session whose relay was refused):
+         * -2 tells present.c to show that buffer. A drawable that changed
+         * size since the bind is refused, as softpipe's. */
+        if((unsigned char *)c->back_color!=m->display.framebuffer || c->sw.width!=m->display.width ||
+           c->sw.height!=m->display.height) {
+            if(!m->software_refused++) {
+                char line[96]; unsigned at=0;
+                text(line,&at,"[gl] voodoo resized drawable refused");
+                number(line,&at," c=",(uintptr_t)c->handle); text(line,&at,"\n"); line[at]=0;
+                gl_debug_write(line,at);
+            }
+            return 0;
+        }
+        int e=(front || !c->doublebuffer)?cm_finish(m->context):cm_swap(m->context);
+        if(e<0) return 0;
+        m->frames++;
+        return e==1?1:-2;
+    }
     if(m->software) {
         /* A softpipe frame lands in the RAM back buffer it was created on;
          * -2 tells present.c to show that buffer. A drawable that changed

@@ -1486,6 +1486,23 @@
       "registry": null,
       "environment": [],
       "view_kind": "data"
+    },
+    {
+      "id": 90,
+      "key": "MODULES",
+      "path": "Y/Modules",
+      "english": "Modules",
+      "italian_resource": "folder.modules",
+      "italian": "Moduli",
+      "policy": "SEALED",
+      "compatibility": [
+        "/System/Modules"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
     }
   ]
 }

@@ -377,7 +377,7 @@ def build(out=None):
                      for path in game_files for depth in range(1, path.strip("/").count("/") + 1)}
         directories = (*directories, *sorted(game_dirs - set(directories), key=lambda d: (d.count("/"), d)))
         identity, licenses, metadata = unified.install(out, files, directories, game_files,
-            source_output=out.parent.parent / "ciukidos-unified-source.zip")
+            source_output=out.parent.parent / "ciukidos-unified-source.tar.xz")
     guest_files, _ = unified.fork_guest_files()
     files.update(guest_files)
     files["/D48/UNI.JSN"] = (json.dumps(identity,sort_keys=True,indent=2)+"\n").encode()

@@ -1,0 +1,45 @@
+CiukiOS listed change to Glide2x (sezero/glide 2f226f0f9225ce8ee83e6a4a7042981e719d19ee),
+2026-11-26, fx-voodoo12 round 3; see sdk/voodoo/glide/PATCHES.md.
+Glide2x cvg: the board-access macros of cvg/incsrc/fxhal.h call the CiukiOS
+glue under CIUKI_GLIDE_SEAM, as patch 0002 does for Glide3x cvg.
+
+--- a/glide2x/cvg/incsrc/fxhal.h
++++ b/glide2x/cvg/incsrc/fxhal.h
+@@ -1,3 +1,8 @@
++/* CiukiOS listed change, 2026-11-26 (sdk/voodoo/glide/PATCHES.md, patch 0006):
++ * GET8/GET16/GET/SET8/SET16/SET/SETF call the CiukiOS glue under CIUKI_GLIDE_SEAM.
++ * Notice required by the 3DFX GLIDE Source Code General Public License,
++ * section 3.2(d): this file was changed by the CiukiOS project on the date
++ * above; the change is listed in sdk/voodoo/glide/PATCHES.md. */
+ #ifndef __FXHAL_H__
+ #define __FXHAL_H__
+ 
+@@ -107,6 +112,20 @@
+ FX_ENTRY FxBool FX_CALL fxHalVsyncNot(SstRegs *sst);
+ 
+ 
++#ifdef CIUKI_GLIDE_SEAM
++/* CiukiOS store seam (see the notice at the top of this file): every load
++ * and store Glide makes through these macros reaches the CiukiOS glue with
++ * its address and the size of the lvalue; the glue forwards board stores to
++ * the kernel owner, which verifies them before they reach the device. */
++#include "ciuki_glide_seam.h"
++	#define GET8(s) CIUKI_GLIDE_GET(s)
++	#define GET16(s) CIUKI_GLIDE_GET(s)
++	#define GET(s) CIUKI_GLIDE_GET(s)
++	#define SET8(d,s) CIUKI_GLIDE_SET(d,s)
++	#define SET16(d,s) CIUKI_GLIDE_SET(d,s)
++	#define SET(d,s) CIUKI_GLIDE_SET(d,s)
++	#define SETF(d,s) CIUKI_GLIDE_SETF(d,s)
++#else
+ 	#define GET8(s) s
+ 	#define GET16(s) s
+ 	#define GET(s) s
+@@ -114,6 +133,7 @@
+ 	#define SET16(d,s) d = s
+ 	#define SET(d,s) d = s
+ 	#define SETF(d,s) (*(float *)&(d)) = s
++#endif /* CIUKI_GLIDE_SEAM */
+ 
+ //---------------------------------------------------------------------------
+ // internal HAL stuff not meant for external use

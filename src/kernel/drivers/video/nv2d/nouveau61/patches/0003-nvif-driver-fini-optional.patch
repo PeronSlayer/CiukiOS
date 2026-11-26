@@ -1,0 +1,17 @@
+CiukiOS listed change 3 (third_party/linux-nouveau-6.1.100/PATCHES.md):
+nvif_driver_nvkm (nouveau_nvif.c) has no .fini; nvif_driver_init called it
+when .init failed (nvkm_client_new out of memory): a NULL call on that error
+path (docs/design/f7-family-nvidia-nv30.md section 12 item 1).
+--- a/drivers/gpu/drm/nouveau/nvif/driver.c
++++ b/drivers/gpu/drm/nouveau/nvif/driver.c
+@@ -48,7 +48,9 @@
+ 						   &client->object.priv);
+ 			if (ret == 0)
+ 				break;
+-			client->driver->fini(client->object.priv);
++			/* CiukiOS: listed change 3 (PATCHES.md) */
++			if (client->driver->fini)
++				client->driver->fini(client->object.priv);
+ 		}
+ 	}
+ 

@@ -6836,7 +6836,14 @@ static void input_state(struct desktop *d, int i, uint32_t request)
     unsigned offset=c->version==DESK_V3_VERSION ? 16 : 4;
     struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
     int appearance=offset==16 && peer->v3_appearance;
-    unsigned values=offset==16 && peer->v3_input_access ? DESK_INPUT_VALUES : DESK_INPUT_LEGACY_VALUES;
+    unsigned values=offset==16 && peer->v3_input_mouse ? DESK_INPUT_VALUES :
+        offset==16 && peer->v3_input_access ? DESK_INPUT_V2_VALUES : DESK_INPUT_LEGACY_VALUES;
+    /* fx-mouseaccel: 37 values plus appearance exceed the 256-byte channel.
+     * Send a complete plain snapshot first, then the existing 34-value parts. */
+    if(appearance && values==DESK_INPUT_VALUES) {
+        peer->v3_appearance=0; input_state(d,i,request); peer->v3_appearance=1;
+        values=DESK_INPUT_V2_VALUES;
+    }
     desk_message(&m,DESK_INPUT_STATE,offset+values*4+8+(appearance ? 8+DESK_APPEARANCE_PART_BYTES : 0));
     if(offset==16) {
         m.data[0]=DESK_V3_VERSION;desk_put32(m.data+4,request);
@@ -7283,6 +7290,11 @@ static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
         }
     for (unsigned k=0;k<count;k++) {
         unsigned key=p->index+k;
+        if(p->flags&1) {
+            if(key==DESK_INPUT_MOUSE_SPEED) d->mouse_registry_dirty|=8u;
+            if(key>=DESK_INPUT_MOUSE_THRESHOLD1 && key<=DESK_INPUT_MOUSE_ACCELERATION)
+                d->mouse_registry_dirty|=1u<<(key-DESK_INPUT_MOUSE_THRESHOLD1);
+        }
         uint64_t bit=UINT64_C(1)<<(key-1);
         if(p->flags&1)d->input_volatile_mask&=~bit;
         else if(!(d->input_volatile_mask&bit)) {
@@ -7512,8 +7524,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(!error && !p.index) {
             anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
             anchor->v3_input_access=!!(p.flags&DESK_INPUT_ACCESS);
+            anchor->v3_input_mouse=!!(p.flags&DESK_INPUT_MOUSE);
         }
         if(!error && p.index>=DESK_INPUT_STICKY)anchor->v3_input_access=1;
+        if(!error && p.index>=DESK_INPUT_MOUSE_THRESHOLD1)anchor->v3_input_mouse=1;
         if(!error)input_state(d,peer,p.request);
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
@@ -7686,8 +7700,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(!error && !p.index) {
             anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
             anchor->v3_input_access=!!(p.flags&DESK_INPUT_ACCESS);
+            anchor->v3_input_mouse=!!(p.flags&DESK_INPUT_MOUSE);
         }
         if(!error && p.index>=DESK_INPUT_STICKY)anchor->v3_input_access=1;
+        if(!error && p.index>=DESK_INPUT_MOUSE_THRESHOLD1)anchor->v3_input_mouse=1;
         if(!error)input_state(d,i,p.request);
         break;
     case DESK_DAMAGE: case DESK_V3_PRESENT: {

@@ -149,7 +149,7 @@ struct dd_device {
    * frame); cleared by a pass that finds nothing left (objects.c). */
   DWORD linger;
   /* fx-wormsdd (direct3d.c): how the object was created (DirectDrawCreateEx:
-   * created_ex 1) and its driver argument (NULL, DDCREATE_HARDWAREONLY 1,
+   * created_ex 1; COM factory: 2) and its driver argument (NULL, DDCREATE_HARDWAREONLY 1,
    * DDCREATE_EMULATIONONLY 2), replayed on Wine's DirectDraw when
    * QueryInterface(IID_IDirect3D*) hands the object over; handover: that
    * hand-over is running; wine[]: Wine's IDirectDraw, 2, 4 and 7 a
@@ -159,6 +159,7 @@ struct dd_device {
    * (round 2: the program only ever holds this object's own interfaces, so
    * its COM identity survives the hand-over). */
   DWORD created_ex, handover;
+  DWORD com_pending; /* COM activation requires Initialize before device methods. */
   uintptr_t driver;
   void *wine[4], *wine_d3d[4];
   /* fx-d3dsav round 14 (glcaps.c): DDCAPS2_CANRENDERWINDOWED, asked of
@@ -191,6 +192,14 @@ BOOL dd_unlink(struct dd_object *); /* objects.c: off the object list */
  * window at display depth BITS), asked without the DirectDraw lock; the
  * export, library load and unload resolvers (host tests replace them). */
 BOOL dd_gl_window_rendering(DWORD bits);
+/* fx-voodoo12 round 3 (glcaps.c, device.c): the 3D add-in board, DirectDraw's
+ * non-display device: opengl32's gl_board_query (INFO: PCI device, revision,
+ * frame-buffer and texture bytes), FALSE without a board. Round 4: its GUIDs
+ * as the 3dfx kit INFs register them, [0] Voodoo Graphics (121a:0001), [1]
+ * Voodoo2 (121a:0002), shared with the Wine 9 platform patch's DirectDraw
+ * (CIUKI_VOODOO_DEVICE_GUID). */
+BOOL dd_gl_board(DWORD info[4]);
+extern const DDGUID dd_voodoo_guids[2];
 extern void *(*dd_gl_proc)(const char *module, const char *name);
 extern void *(*dd_gl_load)(const char *module, BOOL *loaded);
 extern BOOL(API *dd_gl_free)(void *module);
@@ -229,6 +238,7 @@ void *dd_alloc(DWORD);
 void dd_free(void *);
 void dd_init(struct dd_object *, DWORD, DWORD, const DWORD *,
              const void *const *const *, DWORD);
+DDRESULT dd_com_create(const DDGUID *, void **);
 DDRESULT API dd_query(DD *, const DDGUID *, void **);
 DWORD API dd_add(DD *);
 DWORD API dd_release(DD *);

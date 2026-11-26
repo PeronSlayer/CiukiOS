@@ -409,7 +409,8 @@ void lease_input_disarm(const char *reason)
 int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
 {
     if (!lease_buffers) return -ENOMEM;
-    if (!desktop || s->size != sizeof(*s)) return -EINVAL;
+    if (!desktop || (s->size != sizeof(*s) && s->size != CIUKI_INPUT_LEASE_V1_SIZE)) return -EINVAL;
+    if (s->size==sizeof(*s) && (s->threshold1>INT32_MAX || s->threshold2>INT32_MAX || s->acceleration>2)) return -EINVAL;
     uint32_t g = irq_save();
     const char *reason = kernel_reason; kernel_reason = 0;
     irq_restore(g);
@@ -493,6 +494,9 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     lease.holder = s->holder;
     lease.relative = (s->flags & CIUKI_INPUT_LEASE_RELATIVE) != 0;
     lease.swap = (s->flags & CIUKI_INPUT_LEASE_SWAP) != 0;
+    lease.pos.threshold1=s->size==sizeof(*s) ? s->threshold1 : 0;
+    lease.pos.threshold2=s->size==sizeof(*s) ? s->threshold2 : 0;
+    lease.pos.acceleration=s->size==sizeof(*s) ? s->acceleration : 0;
     lease.pos.num = s->speed; lease.pos.width = s->width; lease.pos.height = s->height;
     lease.pos.clip = (s->flags & CIUKI_INPUT_LEASE_CLIP) != 0;
     lease.pos.clip_x = s->clip_x; lease.pos.clip_y = s->clip_y; lease.pos.clip_w = s->clip_w; lease.pos.clip_h = s->clip_h;

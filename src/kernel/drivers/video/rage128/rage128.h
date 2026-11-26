@@ -32,12 +32,16 @@ struct r128_engine {
     void *pause_arg;
     int (*dma_idle)(void *);
     void *dma_context;
+    int (*ddx_reclaim)(void *); /* presenter held, CCE stopped and registers restored */
 };
 bool r128_format(const struct fb_device *);
 int r128_engine_init(struct r128_engine *, const struct fb_device *, struct r128_io,
                      volatile uint8_t *, uint32_t);
 int r128_engine_idle_2d(struct r128_engine *);
 void r128_quarantine(struct r128_engine *, const char *);
+/* accel_ops.panic_home of both 2D owners (engine.c; ddx.c since
+ * fx-xddxinteg round 2): no lock, no wait, register writes only. */
+void r128_engine_panic_home(void *);
 /* Staged for f2-101d: no public opcode or capability allocated here. */
 int r128_invert(struct r128_engine *, const struct fb_rect *);
 extern const struct display_driver rage128_driver;

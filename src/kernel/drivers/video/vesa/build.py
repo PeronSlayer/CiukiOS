@@ -10,6 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 XDDX = runpy.run_path(str(HERE.parent / "xddx/build.py"))
+EXPORTS = "vesa_ddx_*"
 ALLOWED_UNDEFINED = XDDX["ALLOWED_UNDEFINED"]
 
 
@@ -26,4 +27,4 @@ def flags(frame_limit):
 
 
 def combine(run, objects, output):
-    return XDDX["combine"](run, objects, output, "vesa_ddx_*")
+    return XDDX["combine"](run, objects, output, EXPORTS)

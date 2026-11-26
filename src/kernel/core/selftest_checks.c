@@ -182,13 +182,17 @@ CHECK(check_memory_end)
 }
 
 #include <ciuki/edid.h>
+#pragma weak display_driver_bound_id
+#pragma weak display_driver_enter
+#pragma weak display_driver_leave
 #pragma weak display_monitor_query
 #pragma weak display_query
 /* ---- display --------------------------------------------------------- */
 static const char *driver_name(void)
 {
-    const struct display_driver *d = display_driver_bound();
-    return d && d->id ? d->id : "none";
+    /* fx-kmod KM10.7 rule 1: the id of a module-bound driver is read under its
+     * binding and returned as the registry's own copy. */
+    return display_driver_bound_id ? display_driver_bound_id() : (display_driver_bound() ? display_driver_bound()->id : "none");
 }
 CHECK(check_display_info)
 {
@@ -337,12 +341,17 @@ static bool driver_3d_probe(struct selftest_result *r)
     const struct pci_func *p = display_driver_owner();
     const struct fb_device *fb = fbdev_get();
     if (!d || !d->qualify_3d || !p || !fb || !fb->present) return false;
+    /* KM10.3: an unlocked path into provider code enters its binding. */
+    struct display_binding_ref token = {0, 0};
+    if (display_driver_enter && !display_driver_enter(&token)) return false;
     int e = d->qualify_3d(p, fb);
+    if (display_driver_leave) display_driver_leave(&token);
     if (e == -ENOSYS) return false;
-    selftest_figures(r, "nouveau_probe=%d pci=%04x:%04x", e, p->vendor, p->device);
+    /* fx-i915 round 3: the hook serves nv2d (nouveau) and intel2d (i915). */
+    selftest_figures(r, "driver_probe=%d driver=%s pci=%04x:%04x", e, d->id ? d->id : "-", p->vendor, p->device);
     if (!e) pass(r);
     else if (e == -ENODEV || e == -EOPNOTSUPP) skip(r, "no_3d_backend");
-    else fail(r, "nouveau_probe");
+    else fail(r, "driver_probe");
     return true;
 }
 CHECK(check_3d)
@@ -1253,8 +1262,8 @@ CHECK(check_accel_after)
     }
     if (recovered || refused) {
         char tokens[SELFTEST_FIGURES] = "";
-        selftest_token(tokens, sizeof(tokens), "recover_trigger", v.last_recover_trigger ? v.last_recover_trigger : "-");
-        selftest_token(tokens, sizeof(tokens), "recover_why", v.last_recover_why ? v.last_recover_why : "-");
+        selftest_token(tokens, sizeof(tokens), "recover_trigger", v.last_recover_trigger[0] ? v.last_recover_trigger : "-");
+        selftest_token(tokens, sizeof(tokens), "recover_why", v.last_recover_why[0] ? v.last_recover_why : "-");
         selftest_detail(c->id, "recover_error=%d recoveries=%u %s", v.last_recover_error, v.recoveries, tokens);
     }
     if (r3d_failed) {

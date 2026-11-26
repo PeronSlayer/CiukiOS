@@ -263,6 +263,15 @@ static void provoke_spin(void);
 #define HANGDIAG_SPIN() provoke_spin()
 /* ---- the module under test ---- */
 #include "../../src/kernel/core/hangdiag.c"
+/* fx-kmod KM12: a module's text addresses are named <NAME>+0x<off>; the kernel
+ * (kmod.c, lane loader) provides this NMI-safe lookup, here a fixed range. */
+static bool sym_on;
+bool kmod_symbolize(uint32_t address, char *out, size_t size)
+{
+    if (!sym_on || address < 0xc0111000u || address >= 0xc0112000u) return false;
+    snprintf(out, size, "FAKE.CKM+0x%x", (unsigned)(address - 0xc0111000u));
+    return true;
+}
 
 /* ---- polled NIC transmit (netlog panic path) ---- */
 static unsigned frames;
@@ -672,6 +681,42 @@ static void healthy_and_recovered(void)
     puts("PASS healthy: 10 min of kicks without a reset, a 20 s stall recovers, a contained GPU hang is an event");
 }
 
+/* fx-kmod K1: copies of event strings (KM10.7.1 rule 1), the reporter scanner
+ * (KM10.7) and module-aware stack records (KM12). */
+static void module_services(void)
+{
+    machine(true, 0); boot(); stuck_frame();
+    hangdiag_start();
+    run(3000, true);
+    /* hangdiag_event keeps copies: the module's buffers are poisoned after the call. */
+    char source[16] = "savage", reason[48] = "engine_timeout";
+    hangdiag_event(HD_EVENT_GPU, source, reason);
+    memset(source, 'Z', sizeof(source) - 1); memset(reason, 'Y', sizeof(reason) - 1);
+    run(1000, true);
+    CHECK(logged("[hangdiag] event=gpu source=savage reason=engine_timeout phase="));
+    CHECK(!strcmp(hd.event_source, "savage") && !strcmp(hd.event_reason, "engine_timeout"));
+    /* Longer than the copies: the last kept character is ~. */
+    hangdiag_event(HD_EVENT_GPU, "0123456789abcdefXYZ", "0123456789abcdefghijklmnopqrstuvwxyz-reason");
+    CHECK(strlen(hd.event_source) == 15 && hd.event_source[14] == '~' && strlen(hd.event_reason) == 31 && hd.event_reason[30] == '~');
+    hangdiag_event(HD_EVENT_GPU, 0, 0);
+    run(1000, true);
+    CHECK(logged("source=- reason=-"));
+    /* Scanner: the display reporter lies in the range, or it does not; NULL clears it with one store. */
+    uint32_t fn = (uint32_t)(uintptr_t)display_report;
+    CHECK(hangdiag_references(fn, fn + 1) == 1 && hangdiag_references(fn + 1, fn + 2) == 0 && hangdiag_references(0, UINT32_MAX) == 1);
+    hangdiag_display_reporter(0);
+    CHECK(!hd.display && hangdiag_references(0, UINT32_MAX) == 0);
+    hangdiag_display_reporter(display_report);
+    /* A hard lockup with module code on the kernel stack names it. */
+    sym_on = true;
+    run(11000, false);
+    CHECK(logged("[hangdiag] hard-lockup ms=10000"));
+    CHECK(logged("[hangdiag] stack c0123456,c0111111,c0222222"));
+    CHECK(logged("[hangdiag] stack_modules c0111111=FAKE.CKM+0x111\n"));
+    sym_on = false;
+    puts("PASS module services: event strings copied (poisoned, truncated), hangdiag_references, stack records name module code");
+}
+
 static void nmi_variants(void)
 {
     /* QEMU TCG: the counter MSRs are ignored, no NMI ever comes. */
@@ -1065,6 +1110,7 @@ int main(void)
     usb_worker_named();
     healthy_and_recovered();
     nmi_variants();
+    module_services();
     power_paths();
     long_operations();
     stall_disk_policy();

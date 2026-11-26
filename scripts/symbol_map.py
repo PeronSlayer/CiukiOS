@@ -23,6 +23,15 @@ its symbols as absolute addresses.
 log folder name, scripts/make_update.py identity_of). scripts/ciuki_deploy.py
 copies the map of the identity it deployed into that log folder.
 
+  - kernel modules (fx-kmod KM12; /System/Modules/<NAME>.CKM): `kind` "ckm",
+    the symbols of the unstripped `<NAME>.dbg` that scripts/kmod_build.py keeps
+    beside the module (build/f0/modules, never inside the image), by offset in
+    the module's read-only run: the kernel prints a module address as
+    `<NAME>+0x<off>` (panic `eip=`/`calls=`, hang-diagnostic stacks), and
+    `lookup --map <map> CIRRUS.CKM+0x1c4` or the symbolized logs turn it into
+    `CIRRUS.CKM!function+0x..`. A module has no fixed address; `sha256` is the
+    file's, the identity of the module the offsets belong to.
+
 Profile records resolved (`profile`): `[3d] prof` (4 KiB pages) and
 `[3d] prof64` (64-byte lines), whose `top=ADDR:COUNT,...` name the sampled
 addresses of a present-lease holder (Win32 games and native programs), and
@@ -47,6 +56,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import gzip
+import hashlib
 import io
 import json
 import re
@@ -218,6 +228,24 @@ def elf_module(path: str, source: Path, kind: str = "elf"):
             "symbols": finish(symbols, high)}
 
 
+# ---- kernel modules (fx-kmod KM12) ------------------------------------------
+
+def ckm_module(path: str, source: Path):
+    """A `.CKM` of the image, with the symbols of its `<NAME>.dbg` sidecar (None
+    without one: the kernel then prints offsets the host cannot name)."""
+    dbg = source.with_suffix(".dbg")
+    if not dbg.is_file():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("symbol_map_kmod_build", ROOT / "scripts/kmod_build.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    info = build.module_symbols(dbg)
+    return {"path": path, "kind": "ckm", "name": Path(path).name, "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            "base": 0, "end": info["ro_bytes"], "text_bytes": info["text_bytes"], "ranges": [[0, info["ro_bytes"]]],
+            "symbols_from": "dbg", "symbols": finish(info["symbols"], info["ro_bytes"])}
+
+
 # ---- map ---------------------------------------------------------------
 
 def finish(symbols, end):
@@ -256,6 +284,7 @@ def build_map(sources: dict, kernel: Path, identity: str, image_sha256: str, bui
         with source.open("rb") as stream:
             head = stream.read(4)
         module = pe_module(path, source) if head[:2] == b"MZ" else \
+            ckm_module(path, source) if head == b"\x7fELF" and path.casefold().endswith(".ckm") else \
             elf_module(path, source) if head == b"\x7fELF" else None
         if module and module["symbols"]:
             seen.add(path.casefold())
@@ -286,13 +315,29 @@ class Resolver:
         self.identity = mapping.get("identity")
         self.shared = []      # kernel and PE modules: one address space for all
         self.native = {}      # program basename (case-folded) -> module
+        self.modules = {}     # kernel module name (upper case) -> module (fx-kmod)
         for m in mapping["modules"]:
             m["_addresses"] = [row[0] for row in m["symbols"]]
-            if m["kind"] == "elf":
+            if m["kind"] == "ckm":
+                self.modules[m["name"].upper()] = m
+            elif m["kind"] == "elf":
                 self.native[Path(m["path"]).name.casefold()] = m
             else:
                 self.shared.append(m)
         self.shared.sort(key=lambda m: m["base"])
+
+    CKM_ADDRESS = re.compile(r"\b([A-Z0-9_]{1,8}\.CKM)\+0x([0-9a-fA-F]+)")
+
+    def resolve_module(self, name: str, offset: int) -> str | None:
+        """`<NAME>+0x<off>` of the kernel's records (offset in the module's RO run)."""
+        m = self.modules.get(name.upper())
+        if m is None:
+            return None
+        i = bisect.bisect_right(m["_addresses"], offset) - 1
+        if offset >= m["end"] or i < 0 or offset >= m["symbols"][i][0] + m["symbols"][i][1]:
+            return f"{m['name']}+{offset:#x}"
+        start, size, symbol = m["symbols"][i]
+        return f"{m['name']}!{symbol}" + (f"+{offset - start:#x}" if offset != start else "")
 
     def by_name(self, name: str):
         """The PE module of the map with this file name (case-insensitive)."""
@@ -371,6 +416,12 @@ def symbolize(lines, resolver: Resolver, out=sys.stdout, pid_filter=None):
     relocations = {}   # pid -> [Relocation], until the pid exits (pids are reused)
     for line in lines:
         line = line.rstrip("\n")
+        found = [(a, resolver.resolve_module(a[0], int(a[1], 16))) for a in resolver.CKM_ADDRESS.findall(line)]
+        if found and pid_filter is None:
+            print(line, file=out)
+            for (name, off), text in found:
+                print(f"    {name}+0x{off} {text or '?'}", file=out)
+            continue
         m = PROGRAM.search(line)
         if m:
             programs[int(m.group(2))] = m.group(1)
@@ -428,6 +479,10 @@ def main(argv=None):
     resolver = Resolver(mapping)
     if args.command == "lookup":
         for text in args.addresses:
+            module = resolver.CKM_ADDRESS.fullmatch(text)
+            if module:
+                print(f"{text} {resolver.resolve_module(module.group(1), int(module.group(2), 16)) or '?'}")
+                continue
             value = int(text, 16)
             print(f"{value:08x} {resolver.resolve(value, args.program, args.relocated) or '?'}")
         return 0

@@ -18,6 +18,14 @@ static void outl(uint16_t port,uint32_t value) { assert(port==0xcf8);config_addr
 static uint16_t cpu_inw(uint16_t port) { assert(port==0xcfc);return config_command; }
 static void cpu_outw(uint16_t port,uint16_t value) { assert(port==0xcfc);if(!config_refuses) config_command=value; }
 #include "../../src/kernel/drivers/video/matrox/driver.c"
+/* Isolate the existing lease/marker adapter tests from the whole DDX,
+ * whose real upstream sequences have their own fake-board test. */
+int matrox_ddx_start(struct matrox_engine *s,const struct fb_device *f,const struct matrox_io *io,
+                    volatile uint8_t *regs,volatile uint8_t *cursor,uint32_t page,
+                    const struct pci_func *p,uint32_t ram)
+{ (void)regs;(void)p;(void)ram;return matrox_engine_init(s,f,io,cursor,page); }
+int matrox_ddx_stop(struct matrox_engine *s) { (void)s;return 0; }
+const struct display_mode_provider matrox_ddx_modes={0};
 #include "../../src/kernel/drivers/video/registry.c"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
@@ -144,7 +152,7 @@ static void pci_paths(void)
         boot(); gpu[0].device=ids[i];
         assert(display_driver_bind(&fake.fb)==&matrox_driver && eligible(&fake.fb));
         assert(!claims && !maps && !fake.writes && !fake.reads);
-        assert(!matrox_driver.modes);
+        assert(matrox_driver.modes==&matrox_ddx_modes && matrox_driver.mode_adapter==matrox_probe);
     }
     const uint16_t family_ids[]={0x0520,0x0521,0x0525,0x0525,0x2527};
     const uint8_t revs[]={0,0,0x80,0x81,0};

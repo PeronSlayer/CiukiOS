@@ -184,6 +184,16 @@ newly pinned payload and reuses vacant service lease slots. Resume drains the
 old IRQ membership, restores/releases the controller context, rebuilds it under
 the same BAR/payload leases and pins, reattaches IRQs before silent-DMA START/proof.
 
+fx-irqstall amendment (2026-11-26, `docs/validation/fx-irqstall.md`): for the
+intel8x0 family the halt before the stop proof is the glue's
+`audioroute_intel_halt`, which writes CR=0 (ALi: the DMACR pause bit, then
+CR=0); it is no longer `TRIGGER_SUSPEND`. Upstream SUSPEND also sets
+`ichdev->suspended`. `snd_intel8x0_update` then stops writing SR back and
+refilling LVI until a `TRIGGER_RESUME` this owner never issues; Linux sends
+SUSPEND only for power management, after which it frees the IRQ. The level
+INTx then stayed asserted and the ring halted at LVI (image cf258810). VIA
+keeps SUSPEND, which is TERMINATE and gates no acknowledgement.
+
 Board tuning follows Linux v6.12 `ac97_codec.c`: native master/headphone binding,
 master remapping, AD microphone sharing, Realtek jack detection, EAPD inversion
 and EAPD mute LED binding. Every codec write is journalled before posting; saved

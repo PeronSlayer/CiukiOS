@@ -22,6 +22,18 @@ clang "${flags[@]}" "$root/tests/host/audio/audioroute_native_test.c" "${objects
  "$root/src/kernel/drivers/ac97_codec.c" -o "$out/native_test"
 "$out/native_test"
 for fault in {0..11}; do "$out/native_test" "$fault"; done
+# fx-irqstall: the production shared-IRQ chain (registry.c/work.c/irq_budget.c,
+# compiled into the chain side as in kernel_sync_test.c) with the native
+# AC'97 acknowledgement as a member of a level-triggered line.
+clang "${flags[@]}" -c "$root/tests/host/audio/audioroute_irqchain_device.c" -o "$out/irqchain_device.o"
+clang "${flags[@]}" -c "$root/src/kernel/drivers/ac97_codec.c" -o "$out/irqchain_ac97_codec.o"
+clang -std=gnu17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+ -I "$root/src/kernel/include" -c "$root/tests/host/audio/audioroute_irqchain_test.c" -o "$out/irqchain_chain.o"
+clang -std=gnu17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+ -I "$root/src/kernel/include" -c "$root/tests/host/entropy/unavailable_stub.c" -o "$out/irqchain_entropy.o"
+clang -fsanitize=address,undefined "$out/irqchain_chain.o" "$out/irqchain_device.o" "${objects[@]}" "$out/native.o" \
+ "$out/irqchain_ac97_codec.o" "$out/irqchain_entropy.o" -o "$out/irqchain_test"
+"$out/irqchain_test"
 
 # Compilation only: canonical CFLAGS, including the kernel frame bound.
 python3 - "$root" "$out" <<'PYTHON'

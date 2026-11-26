@@ -60,7 +60,11 @@ static void fixture_klog(const char *fmt, ...)
     if (getenv("MACH64_VERBOSE")) fprintf(stderr, "  klog: %s\n", lines[(line_count - 1) % 64]);
 }
 #define klog fixture_klog
+/* fx-kmod K1 gave registry.c a file-scope `recorded` too (KM10.7 rule 3): the
+ * driver's own record cache is renamed in this single translation unit. */
+#define recorded mach64_recorded
 #include "../../src/kernel/drivers/video/mach64/driver.c"
+#undef recorded
 #undef klog
 #undef inb
 #undef outb
@@ -238,7 +242,7 @@ static void setup_chip(uint16_t id, bool panel, unsigned bpp, uint8_t rev, unsig
     for (unsigned i = 0; i < NCLAIMS; i++) { claims[i] = -1; mapped[i] = 0; windows[i] = 0; }
     windows_reserved = 0;
     strikes = 0; mode_pci = 0; linear = 0; linear_mode = 0; published = restore_failed = false;
-    recorded = false; last_reason = 0;
+    mach64_recorded = false; last_reason = 0;
     /* fbdev: an initialised presenter about to try the native engine */
     initialized = true; changing = false; acceleration = 0; adapter = &mach64_driver;
     accel_initializing = true; accel_blocked = accel_inflight = false; drawing = console_rows = 0;

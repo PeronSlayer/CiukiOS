@@ -299,7 +299,13 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
         {"CLSID\\{30CA9421-2D40-4B8E-9123-4349554B494D}\\InprocServer32","mediaobj.dll"},
         {"CLSID\\{30CA9421-2D40-4B8E-9123-4349554B494D}\\Verb\\0","Play,0,2"},
         {"CLSID\\{E436EBB3-524F-11CE-9F53-0020AF0BA770}\\InprocServer32","quartz.dll"},
+        /* Windows DirectDraw COM classes (Wine ddraw_classes.idl). */
+        {"CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}","DirectDraw Object"},
+        {"CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}","DirectDraw 7 Object"},
+        {"CLSID\\{593817A0-7DB3-11CF-A2DE-00AA00B93356}","DirectDraw Clipper Object"},
         {"CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32","ddraw.dll"},
+        {"CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32","ddraw.dll"},
+        {"CLSID\\{593817A0-7DB3-11CF-A2DE-00AA00B93356}\\InprocServer32","ddraw.dll"},
         {"CLSID\\{47D4D946-62E8-11CF-93BC-444553540000}\\InprocServer32","dsound.dll"},
         {"CLSID\\{3901CC3F-84B5-4FA4-BA35-AA8172B8A09B}\\InprocServer32","dsound.dll"},
         {"CLSID\\{B0210780-89CD-11D0-AF08-00A0C925CD16}\\InprocServer32","dsound.dll"},
@@ -313,11 +319,14 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
     if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s)||!crypto_install(s))return 0;
-    static const char *const input_classes[]={
+    static const char *const both_classes[]={
+        "Software\\Classes\\CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32",
+        "Software\\Classes\\CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32",
+        "Software\\Classes\\CLSID\\{593817A0-7DB3-11CF-A2DE-00AA00B93356}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};
-    for(unsigned i=0;i<sizeof(input_classes)/sizeof(*input_classes);i++)
-        if(!string(s,ensure(s,0,input_classes[i]),"ThreadingModel","Both",0))return 0;
+    for(unsigned i=0;i<sizeof(both_classes)/sizeof(*both_classes);i++)
+        if(!string(s,ensure(s,0,both_classes[i]),"ThreadingModel","Both",0))return 0;
     if(!ensure(s,0,"Software\\Classes\\lnkfile")||!ensure(s,0,"Software\\CiukiOS\\Win32"))return 0;
     if(!string(s,ensure(s,0,"System\\CurrentControlSet\\Control\\MediaResources"),"Description","CiukiOS audio",0)||
        !string(s,ensure(s,0,"System\\CurrentControlSet\\Services\\Class\\Display"),"Description","CiukiOS display",0))return 0;
@@ -327,6 +336,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     static const char *const user[][3]={{"Desktop","Wallpaper",""},{"Desktop","ScreenSaveActive","0"},
         {"International","Locale","00000409"},{"International","sCountry","United States"},{"International","sLanguage","ENU"},
         {"International","sShortDate","M/d/yy"},{"International","sTimeFormat","h:mm:ss tt"},
+        {"Mouse","MouseThreshold1","6"},{"Mouse","MouseThreshold2","10"},{"Mouse","MouseSpeed","1"},
         {"Mouse","MouseSensitivity","10"},{"Mouse","DoubleClickSpeed","500"},{"Mouse","SwapMouseButtons","0"}};
     for(unsigned i=0;i<sizeof(user)/sizeof(*user);i++){
         char path[256];snprintf(path,sizeof(path),".DEFAULT\\Control Panel\\%s",user[i][0]);if(!string(s,ensure(s,1,path),user[i][1],user[i][2],0))return 0;

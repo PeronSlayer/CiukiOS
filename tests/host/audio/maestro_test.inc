@@ -127,6 +127,23 @@ static void maestro_publish_lead(void)
     for (unsigned i=0;i<8;i++) CHECK(!audio_backend_publish(data));
     CHECK(!audio_backend_start());
 }
+static void maestro_irq_not_ready(void)
+{
+    struct audio_dma_device *d=&audio_dma;
+    bool ready=d->state.ready;d->state.ready=false;
+    CHECK(d->irq_attached && !d->proving);
+    unsigned runs=maestro_hw.run_writes;
+    maestro_hw.ports[0x1a/2]=0x46;
+    CHECK(backend_irq(11,d->name) && maestro_hw.ports[0x1a/2]==0x42);
+    CHECK(!backend_irq(11,d->name) && maestro_hw.run_writes==runs);
+    d->irq_attached=false;
+    unsigned acks=maestro_hw.irq_acks;
+    maestro_hw.ports[0x1a/2]=4;
+    CHECK(!backend_irq(11,d->name) && maestro_hw.irq_acks==acks && maestro_hw.ports[0x1a/2]==4);
+    d->irq_attached=true;
+    CHECK(backend_irq(11,d->name) && !maestro_hw.ports[0x1a/2]);
+    d->state.ready=ready;
+}
 static void test_maestro(void)
 {
     unsigned baseline=pages_used;
@@ -171,6 +188,7 @@ static void test_maestro(void)
         uint16_t saved_gpio[3]={maestro_hw.ports[0x60/2],maestro_hw.ports[0x64/2],maestro_hw.ports[0x68/2]};
         CHECK(!backend_dma_init(d));
         CHECK(d->state.ready && !d->state.running && !d->state.quarantine);
+        maestro_irq_not_ready();
         CHECK(d->dma_pages==32 && pages_used==baseline+32 && audio.commitment_pages==32);
         CHECK(!(d->phys&(MAESTRO_ARENA_BYTES-1)) && d->phys+MAESTRO_ARENA_BYTES<=0x1000000);
         CHECK(audio.caps.backend==kind && audio.caps.output_rate==48000);
@@ -204,7 +222,10 @@ static void test_maestro(void)
         CHECK(maestro_capture_start(d,48000,4,&token)==-EINVAL && maestro_hw.writes==writes);
         CHECK(!maestro_capture_start(d,22050,4,&token) && token);
         uint32_t sleep_token=token;
-        CHECK(!audio_backend_suspend() && !audio_backend_resume());
+        CHECK(!audio_backend_suspend());
+        maestro_irq_not_ready();
+        CHECK(!audio_backend_resume());
+        maestro_irq_not_ready();
         CHECK(maestro.capture_running && maestro.capture_generation==sleep_token);
         CHECK(maestro_hw.apu[2][11]==4 && maestro_hw.apu[3][11]==5 && maestro_hw.apu[4][11]==0x14 && maestro_hw.apu[5][11]==0x15);
         CHECK(maestro_hw.apu[2][0]==0x40bf && maestro_hw.apu[4][0]==0x409f);

@@ -74,6 +74,13 @@ class HistoricalGPU(unittest.TestCase):
                             '-c', str(ROOT / 'sdk/mesa-historical/s3v_transport.c'),
                             '-o', str(out / 's3v-transport-i386.o')], check=True)
             print('Private ViRGE transport/extent guards i386 object compile PASS', flush=True)
+            for name in ('trident_render.c', 'trident_probe.c'):
+                subprocess.run(['clang', *RECIPE['flags'](mesa), '-m32',
+                                '-I', str(mesa / 'src/mesa/drivers/dri/trident'),
+                                '-c', str(ROOT / 'sdk/mesa-historical' / name),
+                                '-o', str(out / (name + '-i386.o'))], check=True)
+            print('CiukiOS Trident i1/XP additions and complete original triangle unit: '
+                  'i386 object compile PASS (no target execution)', flush=True)
             libraries = []
             drivers = {}
             all_symbols = set()
@@ -93,7 +100,11 @@ class HistoricalGPU(unittest.TestCase):
             flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                      '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                      '-fno-omit-frame-pointer', '-ffunction-sections', '-fdata-sections',
-                     '-fuse-ld=lld', '-Wl,--gc-sections', '-Wl,-z,start-stop-gc']
+                     '-fuse-ld=lld']
+            # Keep both entire cores in the primitive executable too. With
+            # ld -r + localized ASan string records, lld section GC can
+            # discard a live _mesa_error string. Whole-core links above
+            # already prove closure without discarded sections.
             # Compile the only new kernel unit with canonical target flags;
             # this is object compilation, never an image build or H1 run.
             kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
@@ -106,6 +117,7 @@ class HistoricalGPU(unittest.TestCase):
             platform = RECIPE['build_platform'](out, mesa)
             utilities = RECIPE['build_utilities'](out, mesa)
             whole_symbols = set()
+            whole_groups = set()
             modules = []
             for family in ('s3v', 'trident'):
                 module = RECIPE['whole_module'](out, family, drivers[family], core, platform, utilities)
@@ -116,9 +128,12 @@ class HistoricalGPU(unittest.TestCase):
                 self.assertFalse(whole_symbols & symbols,
                                  ('whole-core namespace collision', whole_symbols & symbols))
                 whole_symbols.update(symbols)
+                groups = RECIPE['comdat_symbols'](module)
+                self.assertFalse(whole_groups & groups, ('COMDAT collision', whole_groups & groups))
+                whole_groups.update(groups)
                 self.assertTrue(all(s.startswith('gpuhist_' + family + '_') for s in symbols))
                 self.check_module(out, mesa, family, module)
-            print('Both complete historical cores isolated; nm all-definition collision checks PASS', flush=True)
+            print('Both complete historical cores isolated; nm all-definition and COMDAT collision checks PASS', flush=True)
             # Primitive capture now uses the same bounded staging transport
             # and matching error service as the complete client. No empty
             # core/libdrm replacement is linked into the smaller probe.
@@ -197,6 +212,8 @@ class HistoricalGPU(unittest.TestCase):
         for suffix in ('-symbols.txt', '-whole-symbols.txt'):
             subprocess.run(['objcopy', '--redefine-syms=' + str(out / (family + suffix)),
                             str(fault_module)], check=True)
+        subprocess.run(['objcopy', '--redefine-syms=' + str(out / (family + '-comdat-symbols.txt')),
+                        str(fault_module)], check=True)
         wrap_map = out / (family + '-fault-symbols.txt')
         wrap_map.write_text(''.join(f'__wrap_{driver_names.get(n, n)} __wrap_{names[n]}\n'
                                     for n in wrappers))

@@ -31,15 +31,69 @@ const char *gl_module_dll(uint32_t family);
  * uses another module (one module per process: mesa_dispatch.inc caches
  * entry points). Families 0-10 select the classic module. */
 int gl_module_select(uint32_t family);
-/* Nonzero once a module serves the process. */
+/* Nonzero once a module serves the primary adapter in this process. */
 int gl_module_selected(void);
-/* The selected module's name ("classic" before any selection). */
+/* The primary adapter's module's name ("classic" before any selection). */
 const char *gl_module_name(void);
 /* Lead decision D4: softpipe joins the software GL provider, selectable.
  * The faster fixed-function provider stays the default; the environment
  * variable CIUKI_GL_SOFTWARE=softpipe selects softpipe for contexts that
  * have no hardware lease. Read once per process. */
 int gl_module_software_softpipe(void);
+
+/* fx-voodoo12 round 2: the 3dfx Voodoo Graphics (121a:0001) / Voodoo2
+ * (121a:0002) 3D add-in board, beside the primary adapter's family. Family
+ * 15 (the next number after the Gallium families; the kernel never reports
+ * it as the display's DRM family, so gl_module_dll(15) stays NULL and
+ * reselect() never picks it). The board's PCI device names the module:
+ * ciukigl-voodoo1.dll (Glide3x sst1), ciukigl-voodoo2.dll (Glide3x cvg). */
+#define GL_MODULE_FAMILY_VOODOO 15u
+const char *gl_module_voodoo_dll(uint32_t device);
+/* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D:
+ * the board as a secondary adapter"): one module per adapter. The board's
+ * module has its own slot beside the primary adapter's (gl_module_select),
+ * as the Windows OpenGL runtime keeps one ICD dispatch table per context
+ * (DrvSetContext returns the ICD's table for the context it makes current).
+ * gl_module_select_voodoo loads it into that slot: 1 loaded (or already),
+ * 0 refused (load/export, recorded once; or an unknown device). */
+int gl_module_select_voodoo(uint32_t device);
+/* A context of the board's module exists: the DLL stays loaded for the
+ * process (mesa_dispatch.inc caches its entry points per slot). */
+void gl_module_voodoo_created(void);
+/* Undoes gl_module_select_voodoo when no context of the board's module was
+ * ever created (none of its entry points was cached): platform_shutdown,
+ * FreeLibrary. No-op otherwise. */
+void gl_module_release_voodoo(void);
+/* The board's slot: loaded, its DLL name (NULL when not loaded). */
+int gl_module_voodoo_loaded(void);
+const char *gl_module_voodoo_name(void);
+/* The slot the boundary calls below go to: nonzero the board's (when
+ * loaded), zero the primary adapter's. mesa.c sets it for the context it
+ * serves; the generated dispatch keeps one entry cache per slot. */
+void gl_module_use_board(int on);
+int gl_module_board_active(void);
+/* The CiukiOS counterpart of the setting the 3dfx control panel and fxMesa
+ * offered: MESA_GLX_FX (Mesa 6.2.1 docs/README.3DFX:196-206, drivers/x11/
+ * xm_api.c, drivers/glide/fxwgl.c; round 3: 6.2.1 replaces 7.7.1), read
+ * from the environment, then from the registry keys the Voodoo2 control
+ * panel writes for Glide
+ * (HKLM\Software\3Dfx Interactive\Voodoo2\Glide, then ...\Voodoo2:
+ * Glide3x cvg/init/parse.c sst1InitGetenv). First character: 'd' disables
+ * the board; 'w'/'W' also takes windowed contexts (xm_glide's window copy);
+ * anything else, and the default (fxwgl.c: fxMesaCreateBestContext for
+ * every window that is not explicitly windowed), full screen only. Read
+ * once per process. */
+#define GL_MODULE_VOODOO_FULLSCREEN 'f'
+#define GL_MODULE_VOODOO_WINDOW 'w'
+#define GL_MODULE_VOODOO_DISABLE 'd'
+int gl_module_voodoo_mode(void);
+/* fx-voodoo12 round 4: the registry reader opengl32 hands to the board's
+ * module (cm_display.registry, sdk/mesa/ciuki_mesa.h): a value under
+ * HKEY_LOCAL_MACHINE\<path> as text (REG_SZ as it is, REG_DWORD in
+ * decimal), its length, 0 when absent or too long for value. The module's
+ * Glide reads the 3dfx control panel's keys through it (Glide3x cvg
+ * init/parse.c sst1InitGetenv), as Glide does on Windows 9x. */
+unsigned gl_module_registry(const char *path, const char *name, char *value, unsigned bytes);
 
 /* ---- the selected module's boundary (renames used by mesa.c) ---------- */
 void gl_module_platform_initialize(void);

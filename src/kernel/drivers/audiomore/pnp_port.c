@@ -154,3 +154,160 @@ int audiomore_pnp_scan(const struct ac97_io *io)
  }
  return pnp.error ? pnp.error : e;
 }
+
+/* Network clients share enumeration, configuration serialization and claims;
+ * they never rerun serial isolation over an audio owner's active inventory. */
+#include <ciuki/isapnp_inventory.h>
+static struct {
+    struct pnp_dev *device;
+    unsigned index;
+    u8 saved[22];
+    bool changed;
+} network_leases[2];
+static const unsigned network_registers[22]={0x30,0x60,0x61,0x62,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x6a,0x6b,0x6c,0x6d,0x6e,0x6f,0x70,0x71,0x72,0x74,0x75};
+int audiomore_pnp_inventory_scan(const struct ac97_io *io)
+{int e=audiomore_pnp_reserve();return e ? e : audiomore_pnp_scan(io);}
+static struct pnp_dev *inventory_device(unsigned index)
+{
+    unsigned at=0;
+    for(struct pnp_card *c=audiomore_pnp_cards;c;c=c->next)
+        for(struct pnp_dev *d=c->first;d;d=d->next)if(at++==index)return d;
+    return NULL;
+}
+static bool network_available(struct pnp_dev *selected,unsigned base,unsigned span,unsigned irq)
+{
+    for(unsigned i=0;i<registry_count();i++) {
+        const __typeof__(*registry_get(0)) *r=registry_get(i);if(!r)break;
+        if(r->state==RS_RELEASED || r->state==RS_DISCOVERED)continue;
+        if((r->type==RES_PORT && base<r->end && r->start<base+span) ||
+           (r->type==RES_IRQ && irq>=r->start && irq<r->end))return false;
+    }
+    for(struct pnp_card *c=audiomore_pnp_cards;c;c=c->next)for(struct pnp_dev *d=c->first;d;d=d->next) {
+        if(d==selected || !d->active)continue;
+        for(unsigned i=0;i<8;i++)if(!(d->io[i].flags&IORESOURCE_DISABLED)) {
+            unsigned b=d->io[i].start,length=1,n=0;
+            for(unsigned j=0;j<d->noptions;j++)if(d->options[j].type==IORESOURCE_IO && n++==i)length=max(length,d->options[j].size);
+            if(base<b+length && b<base+span)return false;
+        }
+        for(unsigned i=0;i<2;i++)if(!(d->irq[i].flags&IORESOURCE_DISABLED) && d->irq[i].start==irq)return false;
+    }
+    return true;
+}
+int audiomore_pnp_inventory_select(unsigned index,unsigned span,struct ciuki_isapnp_device *out)
+{
+    struct pnp_dev *d=inventory_device(index);
+    if(!d)return -ENODEV;
+    if(!out || !span || span>256 || d->id_count>5 || audiomore_pnp_failed())return -EINVAL;
+    memset(out,0,sizeof(*out));out->index=index;out->span=span;
+    out->active=d->active;out->id_count=d->id_count;memcpy(out->ids,d->ids,sizeof(out->ids));
+    for(unsigned i=0;i<ARRAY_SIZE(network_leases);i++)if(network_leases[i].device==d)return -EBUSY;
+    /* A disabled logical device has options, but no current resources.
+     * Select one complete dependent set. PIO clients require exactly one
+     * I/O range and one high-edge IRQ, with no memory resource. Corkscrew
+     * may additionally require one leased cascade DMA channel. */
+    unsigned sets=d->num_dependent_sets ? d->num_dependent_sets : 1;
+    for(unsigned set=0;set<sets;set++) {
+        const struct pnp_option *port=NULL,*irq=NULL,*dma=NULL;bool valid=true;
+        for(unsigned i=0;i<d->noptions;i++) {
+            const struct pnp_option *o=&d->options[i];
+            if((o->set&0x80000000u) && ((o->set>>12)&0xffff)!=set)continue;
+            if(o->type==IORESOURCE_IO) {if(port)valid=false;port=o;}
+            else if(o->type==IORESOURCE_IRQ) {if(irq)valid=false;irq=o;}
+            else if(o->type==IORESOURCE_DMA) {if(dma)valid=false;dma=o;}
+            else valid=false;
+        }
+        if(!valid || !port || !irq || port->size!=span || !(irq->flags&IORESOURCE_IRQ_HIGHEDGE))continue;
+        for(unsigned pass=0;pass<2;pass++)for(unsigned base=port->min;base<=port->max && base<=65536-span;) {
+            if(base>=0x100 && (!port->align || !((base-port->min)%port->align)))
+                for(unsigned line=3;line<16;line++)if(line!=4 && (irq->mask&(1u<<line))) {
+                    /* Prefer firmware's valid tuple. Never move a live device. */
+                    if(d->active && (base!=d->io[0].start || line!=d->irq[0].start))continue;
+                    if(!pass && !d->active)continue;
+                    if(network_available(d,base,span,line)) {
+                        unsigned channel=0;
+                        if(dma)for(unsigned ch=5;ch<=7;ch++)if(dma->mask&(1u<<ch)) {
+                            bool free=true;
+                            for(unsigned h=0;h<registry_count();h++) {
+                                const __typeof__(*registry_get(0)) *r=registry_get(h);
+                                if(r && r->type==RES_DMA && r->state!=RS_RELEASED && ch>=r->start && ch<r->end)free=false;
+                            }
+                            for(struct pnp_card *pc=audiomore_pnp_cards;pc;pc=pc->next)for(struct pnp_dev *pd=pc->first;pd;pd=pd->next)
+                                if(pd!=d && pd->active)for(unsigned j=0;j<2;j++)if(!(pd->dma[j].flags&IORESOURCE_DISABLED) && pd->dma[j].start==ch)free=false;
+                            if(d->active && ch!=d->dma[0].start)free=false;
+                            if(free) {channel=ch;break;}
+                        }
+                        if(dma && !channel)continue;
+                        out->base=base;out->irq=line;out->dma=channel;return 0;
+                    }
+                }
+            unsigned step=port->align ? port->align : 1;
+            if(base>UINT32_MAX-step)break;base+=step;
+        }
+    }
+    return -EBUSY;
+}
+int audiomore_pnp_inventory_activate(const struct ciuki_isapnp_device *a,int ph,gen_t pg,int ih,gen_t ig,int dh,gen_t dg)
+{
+    if(!a || !registry_valid(ph,pg) || !registry_valid(ih,ig))return -EBUSY;
+    const __typeof__(*registry_get(0)) *p=registry_get(ph),*r=registry_get(ih);
+    if(!p || !r || p->type!=RES_PORT || p->start!=a->base || p->end!=a->base+a->span || p->shareable ||
+       r->type!=RES_IRQ || r->start!=a->irq || r->end!=a->irq+1 || r->shareable)return -EBUSY;
+    struct pnp_dev *d=inventory_device(a->index);if(!d || a->id_count!=d->id_count || memcmp(a->ids,d->ids,sizeof(a->ids)))return -EINVAL;
+    if(a->dma) {
+        if(!registry_valid(dh,dg))return -EBUSY;
+        const __typeof__(*registry_get(0)) *dr=registry_get(dh);
+        if(!dr || dr->type!=RES_DMA || dr->start!=a->dma || dr->end!=a->dma+1 || dr->shareable)return -EBUSY;
+    }
+    /* Revalidate the complete selected option set against the leased tuple. */
+    bool allowed=false;
+    unsigned sets=d->num_dependent_sets ? d->num_dependent_sets : 1;
+    for(unsigned set=0;set<sets;set++) {
+        unsigned ports=0,irqs=0,dmas=0;bool good=true;
+        for(unsigned i=0;i<d->noptions;i++) {
+            const struct pnp_option *o=&d->options[i];
+            if((o->set&0x80000000u) && ((o->set>>12)&0xffff)!=set)continue;
+            if(o->type==IORESOURCE_IO) {ports++;good=good && o->size==a->span && a->base>=o->min && a->base<=o->max && (!o->align || !((a->base-o->min)%o->align));}
+            else if(o->type==IORESOURCE_IRQ) {irqs++;good=good && a->irq<16 && (o->mask&(1u<<a->irq)) && (o->flags&IORESOURCE_IRQ_HIGHEDGE);}
+            else if(o->type==IORESOURCE_DMA) {dmas++;good=good && a->dma>=5 && a->dma<=7 && (o->mask&(1u<<a->dma));}
+            else good=false;
+        }
+        if(good && ports==1 && irqs==1 && dmas==!!a->dma)allowed=true;
+    }
+    if(!allowed)return -EINVAL;
+    unsigned slot=ARRAY_SIZE(network_leases);
+    for(unsigned i=0;i<ARRAY_SIZE(network_leases);i++) {
+        if(network_leases[i].device==d)return -EBUSY;
+        if(!network_leases[i].device)slot=i;
+    }
+    if(slot==ARRAY_SIZE(network_leases))return -EBUSY;
+    int e=isapnp_cfg_begin(d->card->number,d->number);if(e)return e;
+    __typeof__(network_leases[0]) *lease=&network_leases[slot];lease->device=d;lease->index=a->index;
+    for(unsigned i=0;i<ARRAY_SIZE(network_registers);i++)lease->saved[i]=isapnp_read_byte(network_registers[i]);
+    lease->changed=true;isapnp_write_byte(0x30,0);
+    for(unsigned i=0x60;i<0x70;i++)isapnp_write_byte(i,0);
+    isapnp_write_byte(0x60,a->base>>8);isapnp_write_byte(0x61,a->base);
+    isapnp_write_byte(0x70,a->irq);isapnp_write_byte(0x71,2); /* high true, edge */
+    isapnp_write_byte(0x72,0);isapnp_write_byte(0x74,a->dma ? a->dma : 4);isapnp_write_byte(0x75,4);
+    isapnp_write_byte(0x30,1);
+    bool good=isapnp_read_byte(0x30)==1 && isapnp_read_byte(0x60)==(a->base>>8) &&
+        isapnp_read_byte(0x61)==(a->base&255) && isapnp_read_byte(0x70)==a->irq && isapnp_read_byte(0x71)==2 && isapnp_read_byte(0x74)==(a->dma ? a->dma : 4);
+    isapnp_cfg_end();
+    if(!good || audiomore_pnp_failed())return -EIO;
+    d->active=1;return 0;
+}
+int audiomore_pnp_inventory_restore(unsigned index)
+{
+    for(unsigned slot=0;slot<ARRAY_SIZE(network_leases);slot++) {
+        __typeof__(network_leases[0]) *lease=&network_leases[slot];
+        if(!lease->device || lease->index!=index)continue;
+        struct pnp_dev *d=lease->device;
+        int e=isapnp_cfg_begin(d->card->number,d->number);if(e)return e;
+        isapnp_write_byte(0x30,0);
+        for(unsigned i=1;i<ARRAY_SIZE(network_registers);i++)isapnp_write_byte(network_registers[i],lease->saved[i]);
+        isapnp_write_byte(0x30,lease->saved[0]);bool good=true;
+        for(unsigned i=0;i<ARRAY_SIZE(network_registers);i++)if(isapnp_read_byte(network_registers[i])!=lease->saved[i])good=false;
+        isapnp_cfg_end();if(!good || audiomore_pnp_failed())return -EIO;
+        d->active=lease->saved[0];memset(lease,0,sizeof(*lease));return 0;
+    }
+    return 0; /* no successful cfg_begin, no mutation to restore */
+}

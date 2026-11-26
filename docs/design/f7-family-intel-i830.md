@@ -1,5 +1,12 @@
 # Intel gen2 3D backend — Review round 1
 
+> **Superseded for 3D (fx-i915, 2026-11-25 01:45).** The backend this document
+> describes (`intel2d/intel3d*.c`) is retired; gen2/gen3 hardware 3D is the complete
+> Mesa 7.11.2 classic i915 / Mesa 21.3.9 Gallium i915 client over the Linux v6.1.100
+> i915 module port: [f7-family-intel-gen2-gen3.md](f7-family-intel-gen2-gen3.md).
+> The GTT, publication and ownership findings below remain the reference the port's
+> hand-over follows; the sections on the retired backend are history.
+
 Date checked with `date -Is`: 2026-10-26T22:18:11+01:00. Implements **Lead amendment 1** of
 [f7-22](../directives/f7-22-intel-i830.md), including D-F2/D-F3/D-F6/D-F7.
 This document supersedes the earlier partial source-availability assessment.

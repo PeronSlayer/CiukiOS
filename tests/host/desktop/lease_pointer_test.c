@@ -142,7 +142,8 @@ static int track(struct desktop *dd,const struct ciuki_pointer_track *t)
     assert(t->x>=0 && t->x<w && t->y>=0 && t->y<h);
     if (t->flags&CIUKI_POINTER_TRACK_CLIP) assert(t->clip_x>=0 && t->clip_y>=0 && t->clip_x+t->clip_w<=w && t->clip_y+t->clip_h<=h);
     struct ptrack_publish p={.armed=true,.clip=(t->flags&CIUKI_POINTER_TRACK_CLIP)!=0,.generation=t->generation,
-        .sequence=t->sequence,.num=t->speed,.x=t->x,.y=t->y,.rx=t->rx,.ry=t->ry,.hot_x=t->hot_x,.hot_y=t->hot_y,
+        .sequence=t->sequence,.num=t->speed,
+        .threshold1=t->threshold1,.threshold2=t->threshold2,.acceleration=t->acceleration,.x=t->x,.y=t->y,.rx=t->rx,.ry=t->ry,.hot_x=t->hot_x,.hot_y=t->hot_y,
         .width=w,.height=h,.clip_x=t->clip_x,.clip_y=t->clip_y,.clip_w=t->clip_w,.clip_h=t->clip_h,
         .map=map,.map_x=t->map_x,.map_y=t->map_y,.origin_x=t->origin_x,.origin_y=t->origin_y,
         .divisor=(int32_t)t->divisor,.scale=(int32_t)t->scale};
@@ -317,9 +318,10 @@ static void scaled_lease(void)
     /* a desktop stall: every motion moves the pointer, mapped (x2, +40) */
     for (int k=0;k<9;k++) motion(0,1);
     assert(hw.x==2*110-hx && hw.y==40+2*50-hy);
-    motion(1,7); assert(hw.y==40+2*57-hy);
+    /* Default acceleration doubles 7 counts to 14 before the lease map. */
+    motion(1,7); assert(hw.y==40+2*64-hy);
     read_queue(); turn();
-    assert(d.mouse_x==110 && d.mouse_y==57 && hw.x==220-hx && hw.y==154-hy);
+    assert(d.mouse_x==110 && d.mouse_y==64 && hw.x==220-hx && hw.y==168-hy);
     /* the leased surface's edge bounds it (desk_lease_pointer_confine) */
     for (int k=0;k<10;k++) motion(0,100);
     assert(kernel.x==319 && hw.x==2*319-hx);

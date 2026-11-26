@@ -60,6 +60,7 @@ struct snd_ac97 *audioroute_intel_codec(struct audioroute_context *);
 struct snd_ac97 *audioroute_via_codec(struct audioroute_context *);
 int audioroute_intel_position(struct audioroute_context *,unsigned,unsigned *);
 int audioroute_via_position(struct audioroute_context *,unsigned,unsigned *);
+int audioroute_intel_halt(struct audioroute_context *,unsigned); /* CR=0, no PM latch */
 int audioroute_intel_stopped(struct audioroute_context *,unsigned);
 int audioroute_via_stopped(struct audioroute_context *,unsigned);
 int audioroute_intel_quiesce(struct audioroute_context *);

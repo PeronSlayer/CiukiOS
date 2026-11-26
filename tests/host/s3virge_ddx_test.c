@@ -61,7 +61,7 @@ static void start(const struct xddx_option *options, unsigned count)
     chip.tracing = true;
     services = chip_services_template;
     services.ctx = &chip;
-    const struct xddx_pci pci = {0x5333, kind->device, 1, CHIP_BAR0, true, {0}, {0}};
+    const struct xddx_pci pci = {.vendor=0x5333, .device=kind->device, .revision=1, .bar0=CHIP_BAR0, .primary=true};
     port = NULL;
     CHECK_EQ(s3v_port_open(&pci, &services, options, count, &port), 0);
     CHECK(port != NULL);
@@ -731,16 +731,16 @@ static void test_identity(void)
     services.ctx = &chip;
     struct xddx *p = NULL;
     /* Trio64 and a foreign vendor are not in S3VPciChipsets. */
-    CHECK_EQ(s3v_port_open(&(struct xddx_pci){0x5333, 0x8811, 0, CHIP_BAR0, true, {0}, {0}}, &services, NULL, 0, &p), -19);
-    CHECK_EQ(s3v_port_open(&(struct xddx_pci){0x1002, kind->device, 0, CHIP_BAR0, true, {0}, {0}}, &services, NULL, 0, &p), -19);
+    CHECK_EQ(s3v_port_open(&(struct xddx_pci){.vendor=0x5333, .device=0x8811, .revision=0, .bar0=CHIP_BAR0, .primary=true}, &services, NULL, 0, &p), -19);
+    CHECK_EQ(s3v_port_open(&(struct xddx_pci){.vendor=0x1002, .device=kind->device, .revision=0, .bar0=CHIP_BAR0, .primary=true}, &services, NULL, 0, &p), -19);
     CHECK_EQ(s3v_port_open(NULL, &services, NULL, 0, &p), -22);
     CHECK(!p);
     CHECK_EQ(chip.live_allocs, 0);
     CHECK_EQ(chip.events, 0);
     /* One adapter at a time. */
     struct xddx *q = NULL;
-    CHECK_EQ(s3v_port_open(&(struct xddx_pci){0x5333, kind->device, 0, CHIP_BAR0, true, {0}, {0}}, &services, NULL, 0, &p), 0);
-    CHECK_EQ(s3v_port_open(&(struct xddx_pci){0x5333, kind->device, 0, CHIP_BAR0, true, {0}, {0}}, &services, NULL, 0, &q), -16);
+    CHECK_EQ(s3v_port_open(&(struct xddx_pci){.vendor=0x5333, .device=kind->device, .revision=0, .bar0=CHIP_BAR0, .primary=true}, &services, NULL, 0, &p), 0);
+    CHECK_EQ(s3v_port_open(&(struct xddx_pci){.vendor=0x5333, .device=kind->device, .revision=0, .bar0=CHIP_BAR0, .primary=true}, &services, NULL, 0, &q), -16);
     s3v_port_destroy(p);
     CHECK_EQ(chip.live_allocs, 0);
     chip_free_all(&chip);
