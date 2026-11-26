@@ -410,8 +410,17 @@ def proof_batch(cpu, image):
     launch: GWPROOF.EXE (wstub EXECs DOS4GW.EXE) then PMWPROOF.EXE, whose
     PMODE/W 1.33 installs its own INT 22h handler at PSP:0Ah (pmodewe.asm
     _termhandler). img27c ended at the prompt with the shell's EXEC record
-    pending, so "dosbox: program returned" never came."""
-    code, log = run(cpu, image, "dproof", ["shell:CD \\DPROOF", "-", "shell:G20RUN.BAT", "launch"])
+    pending, so "dosbox: program returned" never came.
+
+    fx-pmwvesa: the batch runs in the focused DOS Box window (GUEST_WINDOW=1)
+    and the runner reads, at every simulated millisecond of every monitor
+    wait, the two STATUS facts the DOS Box closes a "close on exit" window on
+    (PROGRAM_RETURNED and SHELL_READY, H61 GATE). acc-t23 run a6d9e315 closed
+    after GWPROOF.EXE: the DOS calls FreeCOM makes before the next line each
+    peek the console (FreeDOS Ctrl-C check), the peek count slept the VM and
+    that sleep was reported as the shell's input wait. The command is
+    finished once, at the prompt after PMWPROOF.EXE."""
+    code, log = run(cpu, image, "dproof", ["shell:CD \\DPROOF", "-", "shell:G20RUN.BAT", "launch"], GUEST_WINDOW="1")
     launch = re.search(r"^H61 LAUNCH G20RUN\.BAT (.*)$", log, re.M)
     print(f"DOSX DOS extender proof batch: exit={code} [{launch.group(1) if launch else 'no launch record'}]", flush=True)
     check(code == 0 and "guest runner: PASS" in log, f"proof batch: runner verdict (exit {code})")
@@ -419,6 +428,22 @@ def proof_batch(cpu, image):
     check(launch is not None and launch.group(1) ==
           "exec=1 returned=1 failed=0 exec_pending=0 shell_idle=1 dpmi=0 clients=0",
           "proof batch: the armed launch returned with no EXEC record or DPMI client left")
+    gates = [(m.start(), m.group(0)) for m in re.finditer(r"^H61 GATE n=\d+ .*$", log, re.M)]
+    second = log.find("guest: PMWPROOF BEGIN")
+    done = log.find("guest: PMWPROOF PASS")
+    early = [text for at, text in gates if done < 0 or at < done]
+    totals = re.search(r"^H61 GATES G20RUN\.BAT records=(\d+) idle28=(\d+) idle16=(\d+)$", log, re.M)
+    print(f"DOSX DOS extender proof batch close gate: {len(gates)} record(s), {len(early)} before PMWPROOF passed "
+          f"[{totals.group(0)[10:] if totals else 'no totals'}]", flush=True)
+    for text in early:
+        print("DOSX   " + text, flush=True)
+    check(second > 0 and done > second, "proof batch: PMWPROOF.EXE started and passed after GWPROOF.EXE")
+    check(not early, "proof batch: the DOS Box's close condition (PROGRAM_RETURNED and SHELL_READY) is not met "
+          f"before the batch's last program passed ({len(early)} early record(s))")
+    check(len(gates) == 1 and totals is not None and totals.group(1) == "1",
+          f"proof batch: the close condition is met once, at the prompt after the batch ({len(gates)} record(s))")
+    check(totals is not None and int(totals.group(3)) > 0,
+          "proof batch: the window's keyboard-peek sleeps occurred (the condition of run a6d9e315)")
 
 
 def main():
