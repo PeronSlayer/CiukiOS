@@ -3438,7 +3438,7 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "pre-upstream gen2 backend, texturing in software; the mandated Mesa 7.11.2 i915 + Linux i915 stack is absent (lane fx-intel-i915-complete)"
+     "basis": "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3475,7 +3475,7 @@
   {
    "id": "display.intel.i915g",
    "class": "display",
-   "name": "Intel i915G (gen3)",
+   "name": "Intel i915G / E7221 (gen3)",
    "bus": "pci",
    "owner": {
     "driver": "intel2d",
@@ -3491,12 +3491,12 @@
      "basis": "native intel2d 2D"
     },
     "opengl": {
-     "tier": "absent",
-     "basis": "gen3_family R3D_NOT_IMPLEMENTED; needs Mesa i915 + Linux i915 (lane fx-intel-i915-complete)"
+     "tier": "partial",
+     "basis": "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
-     "tier": "absent",
-     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
     }
    },
    "ids": [
@@ -3505,8 +3505,138 @@
      "vendor": "8086",
      "device": "2582",
      "label": "i915G"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "258a",
+     "label": "E7221"
     }
-   ]
+   ],
+   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
+  },
+  {
+   "id": "display.intel.i915gm",
+   "class": "display",
+   "name": "Intel i915GM (gen3)",
+   "bus": "pci",
+   "owner": {
+    "driver": "intel2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/intel2d/driver.c",
+     "symbol": "gen3_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native intel2d 2D"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2592",
+     "label": "i915GM"
+    }
+   ],
+   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
+  },
+  {
+   "id": "display.intel.i945g",
+   "class": "display",
+   "name": "Intel i945G (gen3)",
+   "bus": "pci",
+   "owner": {
+    "driver": "intel2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/intel2d/driver.c",
+     "symbol": "gen3_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native intel2d 2D"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2772",
+     "label": "i945G",
+     "scope": "beyond-baseline",
+     "scope_basis": "945G/945GM/945GME, after 2004; retained gen3 driver match (docs/design/f7-family-intel-gen2-gen3.md)"
+    }
+   ],
+   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
+  },
+  {
+   "id": "display.intel.i945gm",
+   "class": "display",
+   "name": "Intel i945GM / i945GME (gen3)",
+   "bus": "pci",
+   "owner": {
+    "driver": "intel2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/intel2d/driver.c",
+     "symbol": "gen3_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native intel2d 2D"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "27a2",
+     "label": "i945GM",
+     "scope": "beyond-baseline",
+     "scope_basis": "945G/945GM/945GME, after 2004; retained gen3 driver match (docs/design/f7-family-intel-gen2-gen3.md)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "27ae",
+     "label": "i945GME",
+     "scope": "beyond-baseline",
+     "scope_basis": "945G/945GM/945GME, after 2004; retained gen3 driver match (docs/design/f7-family-intel-gen2-gen3.md)"
+    }
+   ],
+   "upstream": "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
   },
   {
    "id": "display.sis.300",
@@ -3687,7 +3817,7 @@
   {
    "id": "display.cirrus.gd54xx",
    "class": "display",
-   "name": "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446",
+   "name": "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446 / GD5480 (Alpine)",
    "bus": "pci",
    "owner": {
     "driver": "cirrus",
@@ -3699,8 +3829,8 @@
    },
    "functions": {
     "2d": {
-     "tier": "partial",
-     "basis": "native blitter/cursor on an eligible VBE mode; whole Cirrus DDX absent"
+     "tier": "implemented",
+     "basis": "whole xf86-video-cirrus 1.5.3 Alpine DDX on shared xddx (docs/design/cirrus-ddx-port.md)"
     },
     "opengl": {
      "tier": "not-applicable",
@@ -3716,27 +3846,144 @@
      "bus": "pci",
      "vendor": "1013",
      "device": "00a0",
-     "label": "GD5430/5440"
+     "label": "CLGD5430"
     },
     {
      "bus": "pci",
      "vendor": "1013",
      "device": "00a4",
-     "label": "GD5434"
+     "label": "CLGD5434-4"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00a8",
+     "label": "CLGD5434-8"
     },
     {
      "bus": "pci",
      "vendor": "1013",
      "device": "00ac",
-     "label": "GD5436"
+     "label": "CLGD5436"
     },
     {
      "bus": "pci",
      "vendor": "1013",
      "device": "00b8",
-     "label": "GD5446"
+     "label": "CLGD5446"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00bc",
+     "label": "CLGD5480"
     }
-   ]
+   ],
+   "upstream": "xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"
+  },
+  {
+   "id": "display.cirrus.gd75xx",
+   "class": "display",
+   "name": "Cirrus Logic GD7548 / GD7555 / GD7556 (mobile Alpine)",
+   "bus": "pci",
+   "owner": {
+    "driver": "cirrus",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/cirrus/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole xf86-video-cirrus 1.5.3 Alpine DDX on shared xddx (docs/design/cirrus-ddx-port.md)"
+    },
+    "opengl": {
+     "tier": "not-applicable",
+     "basis": "no 3D engine"
+    },
+    "direct3d": {
+     "tier": "not-applicable",
+     "basis": "no 3D engine"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "0038",
+     "label": "CL-GD7548"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "0040",
+     "label": "CL-GD7555"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "004c",
+     "label": "CL-GD7556"
+    }
+   ],
+   "upstream": "xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"
+  },
+  {
+   "id": "display.cirrus.laguna",
+   "class": "display",
+   "name": "Cirrus Logic GD5462 / GD5464 / GD5464BD / GD5465 (Laguna)",
+   "bus": "pci",
+   "owner": {
+    "driver": "cirrus",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/cirrus/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole xf86-video-cirrus 1.5.3 Laguna DDX on shared xddx (docs/design/cirrus-ddx-port.md)"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "no merged Laguna hardware GL renderer"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00d0",
+     "label": "CL-GD5462"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00d4",
+     "label": "CL-GD5464"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00d5",
+     "label": "CL-GD5464BD"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00d6",
+     "label": "CL-GD5465"
+    }
+   ],
+   "upstream": "xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"
   },
   {
    "id": "display.trident.blade",
@@ -3753,12 +4000,12 @@
    },
    "functions": {
     "2d": {
-     "tier": "partial",
-     "basis": "native 2D; no complete Trident DDX"
+     "tier": "implemented",
+     "basis": "whole xf86-video-trident 1.4.0 DDX on shared xddx (docs/design/trident-ddx-port.md)"
     },
     "opengl": {
      "tier": "absent",
-     "basis": "R3D_NOT_IMPLEMENTED; Mesa 6.5.3 trident only historical; source-archaeology lane"
+     "basis": "R3D_NOT_IMPLEMENTED; recovered Mesa 6.5.3 CyberBladeXP client/DRM are private host probes, no runtime backend; other Blade chips unproved (docs/design/gpu-historical-ports.md)"
     },
     "direct3d": {
      "tier": "absent",
@@ -3775,6 +4022,12 @@
     {
      "bus": "pci",
      "vendor": "1023",
+     "device": "9540",
+     "label": "CyberBlade/e4"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
      "device": "8400",
      "label": "CyberBlade/i7"
     },
@@ -3782,7 +4035,7 @@
      "bus": "pci",
      "vendor": "1023",
      "device": "8420",
-     "label": "CyberBlade/DSTN/i7"
+     "label": "CyberBlade/i7D"
     },
     {
      "bus": "pci",
@@ -3794,7 +4047,7 @@
      "bus": "pci",
      "vendor": "1023",
      "device": "8520",
-     "label": "CyberBlade/i1"
+     "label": "CyberBlade/i1D"
     },
     {
      "bus": "pci",
@@ -3806,15 +4059,34 @@
      "bus": "pci",
      "vendor": "1023",
      "device": "8620",
-     "label": "CyberBlade/i1 (Ai1 DSTN)"
+     "label": "CyberBlade/Ai1D"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "9910",
+     "label": "BladeXP"
     },
     {
      "bus": "pci",
      "vendor": "1023",
      "device": "8820",
-     "label": "CyberBlade XPAi1"
+     "label": "CyberBladeXPAi1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "2100",
+     "label": "CyberBladeXP4"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "2200",
+     "label": "XP5"
     }
-   ]
+   ],
+   "upstream": "xf86-video-trident 1.4.0 src/trident_driver.c TRIDENTChipsets/TRIDENTPciChipsets"
   },
   {
    "id": "display.vmware.svga",

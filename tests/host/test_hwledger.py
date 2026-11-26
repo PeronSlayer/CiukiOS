@@ -214,14 +214,16 @@ class LedgerTests(unittest.TestCase):
         self.assertIn("audio.sis.7018: 1039:7018 is not matched", "\n".join(macro_errors))
         shutil.copy(ROOT / dependency, dst)
         cirrus = root / "src/kernel/drivers/video/cirrus/driver.c"
-        cirrus.write_text(cirrus.read_text().replace("{0x1013,0x00b8,3,255}", "{0x1013,0x00b8,3,255},{0x1013,0x00bc,3,255}"))
+        # GD5480 (00bc) is now covered by the merged DDX. Inject a still
+        # unlisted synthetic ID so this continues to test added-ID drift.
+        cirrus.write_text(cirrus.read_text().replace("{0x1013,0x00b8,3,255}", "{0x1013,0x00b8,3,255},{0x1013,0x00bd,3,255}"))
         ids = root / "src/kernel/drivers/video/s3savage/savage_ids.h"
         ids.write_text(ids.read_text().replace("SAVAGE_DEVICE(0x8a22, SAVAGE_4)\n", ""))
         xl = root / "src/kernel/drivers/net_3c90x.c"
         xl.write_text(xl.read_text().replace("p->device == 0x9055 || ", ""))
         families, errors = hw.build_families(root)
         text = "\n".join(errors)
-        self.assertIn("1013:00bc", text)                                  # a new driver ID in no family
+        self.assertIn("1013:00bd", text)                                  # a new driver ID in no family
         self.assertIn("net.3com.3c90x: 10b7:9055 is not matched", text)   # a hand-listed ID the driver dropped
         savage = next(f for f in families if f["id"] == "display.s3.savage")
         self.assertNotIn("8a22", json.dumps(savage))                      # selected IDs follow the driver
