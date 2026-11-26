@@ -2098,9 +2098,88 @@ void ciuki_chrome_help_print(void)
     if(active && surface && surface->ready && !ui.dialog.kind)
         ciuki_print_document(&printing,&ui,browser());
 }
+/* fx-dlcancel: the keyboard across a command.
+ *
+ * The kernel queues a key's character as TEXT right after every make (a
+ * typematic repeat too, whatever modifier is down: i8042.c key_emit) and the
+ * desktop routes both to the window with the focus; the toolkit takes its
+ * own text from KEY, the chrome's text fields and the page take it from
+ * TEXT. So the command a key runs comes between the key and its character.
+ * acc-t23 beta-download-cancel (image 97a4e40b): Ctrl+J opened the Library,
+ * the dialog's opening released the toolkit's key table (du_release in
+ * dialog.c begin/push) and with it the Ctrl the chord rule below looks at,
+ * and the "j" was typed into the Search field the Library opens with; the
+ * next progress refresh filtered the live row away, so Down and Delete had
+ * no row to cancel. Two rules, as in Windows:
+ *
+ * - The keys that are down stay down when a dialog opens. The key state
+ *   belongs to the thread's input, not to a window (GetKeyState; no key-up is
+ *   sent when a dialog opens): the modifier keys an event found down are
+ *   down after it, unless the event is their own release or a RESYNC. The
+ *   toolkit's pointer state is released as before.
+ * - A character belongs to what had the keyboard when its key went down.
+ *   TranslateMessage posts WM_CHAR for the window of the WM_KEYDOWN before
+ *   that message is dispatched, and a key that TranslateAccelerator or the
+ *   dialog manager took as a command is never translated. A key-derived
+ *   TEXT (source 2 is committed text without a key: numeric Alt, an inserted
+ *   character) is delivered only if the page, or the same text field of the
+ *   same dialog, has the keyboard now as it had at its make. This
+ *   covers what no modifier marks: Space or an access key on a button whose
+ *   command opens a dialog with a text field, a menu's access key, a dialog
+ *   that opens by itself between a key and its character, Space on a
+ *   dialog's Close button reaching the page. The record is the make's and
+ *   one character's: the TEXT is the event right after its make, so any
+ *   other key event, a pointer press or a RESYNC ends it, and a TEXT that
+ *   follows no make is taken where the keyboard is. */
+struct keyboard_owner { const struct du_widget *edit;unsigned serial;bool page,menu; };
+static struct keyboard_owner text_owner;
+static bool text_owner_known;
+static const unsigned short modifier_keys[]={DU_KEY_LCTRL,DU_KEY_RCTRL,DU_KEY_LSHIFT,DU_KEY_RSHIFT,DU_KEY_LALT,DU_KEY_RALT};
+enum { MODIFIER_KEYS=sizeof(modifier_keys)/sizeof(*modifier_keys) };
+static struct keyboard_owner keyboard_owner_now(void)
+{
+    struct keyboard_owner o={0};
+    if(ui.dialog.kind)o.serial=ui.dialog.serial;
+    if(ui.popup || ui.menu>=0)o.menu=true;                 /* an open menu takes the keys */
+    else if(ui.dialog.kind) {
+        if(ui.dialog.focus>=0 && (unsigned)ui.dialog.focus<ui.dialog.count &&
+           ui.dialog.items[ui.dialog.focus].kind==DU_EDIT)o.edit=&ui.dialog.items[ui.dialog.focus];
+    } else if(ciuki_browser_chromeless() || !toolbar_keys)o.page=true;
+    else if(du_focused(&ui)==URL)o.edit=du_get(&ui,URL);
+    return o;
+}
+static bool chrome_input(const struct ciuki_input_event *input);
 bool ciuki_chrome_input(const struct ciuki_input_event *input)
 {
     if(!active)return false;
+    bool key=input->type==CIUKI_INPUT_KEY && input->code>=0 && input->code<=0x200,modifier=false;
+    uint8_t down[MODIFIER_KEYS];
+    for(unsigned i=0;i<MODIFIER_KEYS;i++) {
+        down[i]=ui.keys[modifier_keys[i]];
+        if(key && input->code==modifier_keys[i])modifier=true;
+    }
+    if(key) {
+        text_owner_known=input->value && !modifier;
+        if(text_owner_known)text_owner=keyboard_owner_now();
+    } else if((input->type==CIUKI_INPUT_BUTTON && input->value) || input->type==CIUKI_INPUT_RESYNC)text_owner_known=false;
+    else if(input->type==CIUKI_INPUT_TEXT && input->source!=2 && text_owner_known) {
+        struct keyboard_owner now=keyboard_owner_now();
+        text_owner_known=false;
+        if(now.edit!=text_owner.edit || now.serial!=text_owner.serial || now.page!=text_owner.page || now.menu!=text_owner.menu)
+            return true;        /* the character of a key that was a command, or was another control's */
+    }
+    bool taken=chrome_input(input);
+    if(active && !modifier && input->type!=CIUKI_INPUT_RESYNC) {
+        bool restored=false;
+        for(unsigned i=0;i<MODIFIER_KEYS;i++)if(down[i] && !ui.keys[modifier_keys[i]]) { ui.keys[modifier_keys[i]]=1;restored=true; }
+        if(restored)ui.modifiers=(ui.keys[DU_KEY_LSHIFT] || ui.keys[DU_KEY_RSHIFT]?DU_SHIFT:0) |
+                                 (ui.keys[DU_KEY_LCTRL] || ui.keys[DU_KEY_RCTRL]?DU_CTRL:0) |
+                                 (ui.keys[DU_KEY_LALT] || ui.keys[DU_KEY_RALT]?DU_ALT:0);
+    }
+    return taken;
+}
+static bool chrome_input(const struct ciuki_input_event *input)
+{
     if((input->type==CIUKI_INPUT_KEY && input->value) || input->type==CIUKI_INPUT_TEXT ||
        (input->type==CIUKI_INPUT_BUTTON && input->value)) {
         ui.now=caret_now();du_caret_restart(&ui);content_caret_restart();
