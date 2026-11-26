@@ -9,8 +9,9 @@ qualifies; NV04+ remains the independent nouveau/NVIDIA lane.
 - `engine.c`: CiukiOS rectangles/cursors, bounded NORMAL-page allocations,
   checked platform callbacks and sticky quarantine. No independent chip
   programming sequence or local copy of upstream tables remains.
-- `build.py`: all eight upstream NV03 C units and shared server modules,
-  combined into a private `riva_port_*` namespace.
+- `build.py`: all eight upstream NV03 C units and the port wrapper. The
+  canonical linker joins them to the one shared X server; the port exports
+  only `riva_port_*` entry points.
 - `nv3.h`: private kernel/test records; no userspace ABI.
 - `third_party/xf86-video-nv-2.1.17/`: complete authenticated release-tag
   source, notices, compilation views and exhaustive patch record. The exact
@@ -27,8 +28,9 @@ Hardware 3D remains truthfully `R3D_NOT_IMPLEMENTED`.
 Design: [riva128-ddx-port.md](../../../../../docs/design/riva128-ddx-port.md).
 Run `nice -n 19 python3 -B tests/host/test_riva_ddx.py` and
 `nice -n 19 python3 -B tests/host/test_riva128.py`. The first compiles the
-whole driver, exercises the register/EEPROM/pixel model, and audits i686
-symbols/FPU instructions. The second runs production registry/marker/mode
+whole driver against the canonical server configuration, exercises the
+register/EEPROM/pixel model, measures driver and server object sizes, and
+audits i686 symbols/FPU instructions. The second runs production registry/marker/mode
 and failure handling over that same upstream driver. These are host models,
 not qualification of physical silicon. Normal test commands retain default
 LeakSanitizer; the sandbox override and external reruns belong in the report.

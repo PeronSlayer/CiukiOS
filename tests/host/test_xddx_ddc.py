@@ -1,10 +1,11 @@
 """Pinned native DDC/EDID readers, allocation faults and soft-float support.
 
-No emulator or kernel image. The i386 runtime method runs outside the Codex
-sandbox only; select the native method inside it. test_xddx.py audits the
+No emulator or kernel image. CIUKI_SKIP_H1=1 compiles and links the i386
+binary but skips execution in the Codex sandbox. test_xddx.py audits the
 same production SHARED composition under canonical target flags.
 """
 from pathlib import Path
+import os
 import runpy
 import subprocess
 import sys
@@ -45,7 +46,10 @@ class XddxDdcTests(unittest.TestCase):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='xddx-ddc-h1-', dir=folder) as temp:
-            subprocess.run([build_i386(Path(temp))], check=True, timeout=60)
+            binary = build_i386(Path(temp))
+            if os.environ.get('CIUKI_SKIP_H1') == '1':
+                self.skipTest('i386 H1 linked; execution excluded; lead reruns outside sandbox')
+            subprocess.run([binary], check=True, timeout=60)
 
     def test_readers_interpretation_and_faults(self):
         subprocess.run([sys.executable, '-B', XDDX / 'generate.py', '--check'], check=True)
