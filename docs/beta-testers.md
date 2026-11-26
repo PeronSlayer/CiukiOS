@@ -139,8 +139,10 @@ an administrator account.
 
 ## Send the logs
 
-Send **CIUKILOG.ZIP** to **[REPORT-DESTINATION: the CiukiOS team fills this in]**
-with a short description:
+Open [ciukios.com][report-destination]; the report page is linked from there.
+Upload **CIUKILOG.ZIP** by hand through the form, with a description of the
+problem. You can use another computer with Internet access. CiukiOS never
+sends the file automatically. Include:
 
 - which download you used (the file name) and how you installed it;
 - the computer: make and model or motherboard, processor, memory, video card,
@@ -157,3 +159,6 @@ the hardware list and `CIUKILOG.ZIP` is useful evidence too.
 CiukiOS is free software. Every download group includes the complete
 corresponding source (`-sources.zip`, also in `\SOURCES` on the Setup CD) and
 the licence notices (`-notices.zip`, also in `\LICENSES` on the Setup CD).
+
+<!-- Generated from apps/hwreport/report_destination.h; scripts/report_destination.py --update -->
+[report-destination]: https://ciukios.com/

@@ -318,6 +318,11 @@ class TesterReadmeTests(unittest.TestCase):
     def readme(self):
         return (ROOT / release.TESTER_README).read_text(encoding="utf-8")
 
+    def test_report_destination_links(self):
+        self.assertEqual(release.report_destination.check_links(), [])
+        for name in release.report_destination.DOCUMENTS:
+            self.assertFalse(release.REPORT_PLACEHOLDER.search((ROOT / name).read_text()))
+
     def test_repository_readme_passes(self):
         self.assertEqual(release.check_tester_readme(self.readme(), self.INFO), [])
         for suffix in release.media_suffixes(self.INFO):
@@ -326,9 +331,11 @@ class TesterReadmeTests(unittest.TestCase):
     def test_refusals(self):
         text = self.readme()
         cases = {
-            "placeholder": (text.replace("[REPORT-DESTINATION: the CiukiOS team fills this in]", "the team"),
-                            "[REPORT-DESTINATION] placeholder"),
-            "e-mail": (text.replace("[REPORT-DESTINATION: the CiukiOS team fills this in]", "tester@example.org"),
+            "placeholder": (text + "\n[REPORT-DESTINATION: pending]", "unresolved report destination placeholder"),
+            "destination": (text.replace(release.report_destination.report_url(), "https://invalid.test/"), "manual report destination"),
+            "manual": (text.replace("by hand", ""), "manual report destination"),
+            "form": (text.replace("through the form", ""), "manual report destination"),
+            "e-mail": (text + "\ntester@example.org",
                        "e-mail address"),
             "pc model": (text + "\nTested on a ThinkPad.\n", "specific PC model"),
             "section": (text.replace("## Collect logs", "## Logs"), "section 'Collect logs'"),
