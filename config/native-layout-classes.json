@@ -1991,10 +1991,6 @@
          ["6b45f5541fd4925d8dab72ee0c528fe66b1b160f2f3a16720da073f4f369aa3e", [502]],
          ["3d5d5ff2278be5f59e4d03dfc6c449d9cc48c688ec60cebe0ec65be379e1a1c8", [506]],
          ["df382b9dee734c77d5aefcd175d8b2db4cc5f4524114cb896f1f68a837174177", [687]]
-       ]},
-      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
-       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
-         ["08532942cc6ed896c655397cee968c831807b7492cf35754a4456facbf3d0f3d", [337]]
        ]}
     ],
     "apps/control/datetime.inc": [
@@ -2320,14 +2316,13 @@
          ["fbb6797108ce5faf07b457388a0504c7b7b11af77fc48721195f7febfe2e2b5f", [167]]
        ]},
       {"action": "reference", "folders": ["COMPAT_WINDOWS"],
-       "reason": "fx-voodoo12 round 5: documentation of 3dfx's Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT (3DFXPS.DLL, Voodoo Graphics kit 3.01.00) and of the Windows directory it lives in; not a path the code opens.", "hits": [
-         ["1a02d8036fc4e7b4d55ff9f03a7a8bc4a74b127a018e8149af8b59fafbbedb52", [1340]],
-         ["d0b7be0c6f04034df674cf66a503d96ed51db295e6afe73545442b3653f69cc4", [1341]],
-         ["561167691dbc85c6b13137a7a7eda628a58bbd6ebddc2568dae1fcf31d688379", [1342]]
+       "reason": "fx-voodoo12 round 5, fx-integfix6: documentation of the Windows directory (/WINDOWS of the system drive, kernel32's C:\\WINDOWS) where a board page's settings file lives (the Voodoo Graphics page's GLIDEENV.BAT, as 3dfx's 3DFXPS.DLL kept it); not a path the code opens.", "hits": [
+         ["e7fed029a3ea806e6fbc9852d645b1fbb46a10bbb45a4f51ddaf46d8b095566c", [1342]],
+         ["2859467fc0b4bfda40b1590fab92ea89c726fa3a992d8e4820093c50549f490b", [1343]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
-       "reason": "fx-voodoo12 round 5: the Voodoo Graphics settings file %WINDIR%\\GLIDEENV.BAT, where 3dfx's 3DFXPS.DLL kept it and where the board's Win32 clients read it (windir, else GetWindowsDirectoryA's C:\\WINDOWS); the native Control Panel writes it through the Windows compatibility spelling, which the kernel's view serves on both layouts.", "hits": [
-         ["56d857514aab209f6ee19e6fcf0d3fd91902d12199391b51fa981c092053edd8", [1344]]
+       "reason": "fx-voodoo12 round 5, fx-integfix6 (control.h windows_file): the Windows directory of a board page's settings file (the Voodoo Graphics page's %WINDIR%\\GLIDEENV.BAT, where 3dfx's 3DFXPS.DLL kept it and where the board's Win32 clients read it: windir, else GetWindowsDirectoryA's C:\\WINDOWS); the native Control Panel writes it through the Windows compatibility spelling, which the kernel's view serves on both layouts.", "hits": [
+         ["d19037b54f3e1e8ed92e96a67a217d26c82eeb727a7af61b3362df1d1c5c977f", [1347]]
        ]}
     ],
     "apps/control/midisf.h": [
@@ -25156,17 +25151,19 @@
          ["773f71e22d5080e39aef51c45c22ce88f1af0eb6890cb0abc5c777f30f93f05f", [59]]
        ]}
     ],
-    "sdk/win32/opengl32/mesa.c": [
+    "sdk/win32/opengl32/voodoo_board.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["af80afc35790dde701a4a157d79aea6a189b365820c2471de93827078cda67cf", [235]],
-         ["e477ddc07c9b279cb342390173a9df527aabaec694d6291ebb1a6b99939d365a", [342]],
-         ["837a8038fee2cf380b45eab7d7ddea5d3cdcf8dca5d20ac4b44dfe82700b97ed", [383]]
+         ["9ce5a531d267d4ab02918ee59ada39f9e4b2db4a1fd3c3a33a9acad7e78e156d", [7]],
+         ["837a8038fee2cf380b45eab7d7ddea5d3cdcf8dca5d20ac4b44dfe82700b97ed", [30]],
+         ["c44fe3f653659f30e78bb9b215bcb6dfe5c02b794c1a4f94caa7d9d11fb9473d", [65]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
-         ["8c4f270e2b276a9ef90355356e391e885f74e59a1296c0bc162c91f93065e452", [346]]
-       ]},
+         ["9088973e91354173afb5a87d43575bf14ed9705a4d869f2600eb7ca5758b1cb5", [11]]
+       ]}
+    ],
+    "sdk/win32/opengl32/mesa.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["3dffc41d88b5f7519508290ce6e8b67a1a08598ffaac4e2d8f3f3bc7d85b4155", [156]]
@@ -27490,10 +27487,16 @@
          ["6264c80cf0418066238bbf474cb3cbd71c892519e6c08d063d90aaa8b9511974", [350]]
        ]}
     ],
+    "src/kernel/include/ciuki/display_addin.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c76a170a5158fed793be368d578e253f44a3bf814b1a250489f8ffd6fe06f339", [2]]
+       ]}
+    ],
     "src/kernel/core/display_present.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["6c2ab260389c4417e66c8ce21e8840b58726905f25c39d352d7e338b41a864f9", [1013]]
+         ["8fd70d19d3c20c911efc7c736fd83e447109fbda96caaae933afdf4d2186d211", [1014]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [

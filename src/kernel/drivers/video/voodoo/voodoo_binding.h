@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-voodoo12 round 2: the kernel binding's entry points (driver.c). The
- * callers name them weakly: core/init.c (voodoo_boot), core/
- * render3d_transport.c (voodoo_render3d_call for CIUKI_DRM_VOODOO_TOKEN),
- * proc/process.c (voodoo_process_exit) and core/display_present.c
- * (voodoo_display_event on a lease grant, a lease revoke and the secure
- * attention sequence). Round 4: core/power_quiesce.c (voodoo_power_down
- * in the terminal shutdown sequences; round 5: not at standby). */
+ * fx-voodoo12 round 2: the kernel binding's entry points (driver.c).
+ * fx-integfix6 (display-driver-model.md DM12): generic code reaches them
+ * only through the binding's descriptor voodoo_addin (ciuki/display_addin.h,
+ * listed in drivers/video/addin.c): boot (core/init.c), call for
+ * CIUKI_DRM_VOODOO_TOKEN (core/render3d_transport.c), process_exit
+ * (proc/process.c), display_event on a lease grant, a lease revoke, the
+ * secure attention sequence (core/display_present.c) and DOS full screen
+ * (core/display.c); round 4: power_down in the terminal shutdown sequences
+ * (core/power_quiesce.c; round 5: not at standby). The functions stay
+ * external for the binding's host fixture (voodoo_binding_test.c). */
 #ifndef CIUKI_VOODOO_BINDING_H
 #define CIUKI_VOODOO_BINDING_H
 #include <stdbool.h>

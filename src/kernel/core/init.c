@@ -52,7 +52,8 @@ extern void native_migrate_boot(void) __attribute__((weak));
 #pragma weak nlc_native_firmware_bind
 #include "../drivers/floppy.h"
 #pragma weak floppy_init
-extern void voodoo_boot(void) __attribute__((weak)); /* fx-voodoo12: identity of a 3D add-in board */
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_boot   /* fx-integfix6 (DM12): 3D add-in boards, drivers/video/addin.c */
 extern void apm_start(void) __attribute__((weak));
 extern int power_platform_start(void) __attribute__((weak));
 #pragma weak entropy_start
@@ -184,9 +185,9 @@ static void platform_devices_start(bool safe)
     if (gameport_init && ports) gameport_init();
     if (ports) class_end(BOOTSTAT_PORTS);
     if (firmware_inventory_start) firmware_inventory_start();
-    /* fx-voodoo12 round 2 point 8: Voodoo Graphics/Voodoo2 identity and
-     * BAR claim only; the board is brought up at its first 3D session. */
-    if (voodoo_boot && !safe) voodoo_boot();
+    /* fx-voodoo12 round 2 point 8, fx-integfix6: 3D add-in boards' identity
+     * and resource claim only; a board is brought up at its first session. */
+    if (display_addin_boot && !safe) display_addin_boot();
     if (ports) class_begin(BOOTSTAT_PORTS);
     if (floppy_init && ports) floppy_init();
     if (ports) class_end(BOOTSTAT_PORTS);

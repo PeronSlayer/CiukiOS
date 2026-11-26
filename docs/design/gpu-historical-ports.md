@@ -621,3 +621,12 @@ owned texture before the second guard runs: no CPU lock or texel write occurs,
 dirty images remain set, and the original texture destructor releases the
 block and list entry. The host test proves allocation balance through that
 cleanup; it does not claim automatic rollback of every field on refusal.
+
+## fx-integfix6: the held verifier in the nomination test (2026-11-26)
+
+`tests/host/test_display_driver_model.py` (`test_integrated_nomination_tables`)
+lists `historical/s3v_verify.c` as an admission hold: it must stay out of every
+production object, be compiled by `tests/host/test_gpuhist.py`, and this
+document must keep stating that it is not linked or registered by the
+production build. The family's admission removes the entry when the complete
+D5 verifier and its owner are built.
