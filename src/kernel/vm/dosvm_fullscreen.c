@@ -1393,6 +1393,22 @@ static void fullscreen_changed(struct dosvm *v,bool set_mode)
 void dosvm_fullscreen_mode_changed(struct dosvm *v) { fullscreen_changed(v,true); }
 /* Same owner pin and PTE revocation, without another firmware mode set. */
 void dosvm_fullscreen_view_changed(struct dosvm *v) { fullscreen_changed(v,false); }
+/* fx-accfail: the admission half of dosvm_fullscreen_enter below, without
+ * its transaction. Windows 98 runs a program full screen when it uses a
+ * graphics mode (Resource Kit ch. 25, "Running Games"), not when it asks the
+ * VESA BIOS what the adapter offers: a VBE information call (4F00h/4F01h)
+ * from a window is answered with the inventory this entry would give and the
+ * display changes only at the mode set (dosvm_vga_vbe.c). A VM whose entry
+ * was refused before keeps the window and its VGA-only inventory. */
+bool dosvm_fullscreen_admissible(struct dosvm_key key)
+{
+    struct dosvm *v=dosvm_lookup(key);
+    if (!v || !dosvm_valid(key) || fullscreen_power) return false;
+    if (dosvm_fullscreen_active(key)) return true;
+    if (fullscreen_busy || fullscreen_owner) return false;
+    if (!v->owner_pid || !v->window_input || !same_key(key,dosvm_focused_key())) return false;
+    return dos_identity_live(&v->identity) && !v->fullscreen_refusals;
+}
 int dosvm_fullscreen_enter(struct dosvm_key key)
 {
     struct dosvm *v=dosvm_lookup(key);
