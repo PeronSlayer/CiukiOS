@@ -118,6 +118,28 @@ static void test_addin_modes(bool promise)
                 if(wire!=3 && expected>2) expected=2;
                 if(f.channel.chipset.family==ATA_CHIP_PDC_NEW && unit && expected>5) expected=5;
                 CHECK(mode==expected);
+                if(!promise) {
+                    /* Linux hpt372_filter/hpt372n_filter and
+                     * ata_id_is_sata/ata_drive_40wire: word 93 must be
+                     * zero, word 80 is compared as signed; word 76 is
+                     * immaterial. The host cable limit is still enforced. */
+                    bool filter=chips[chip].id==5 || chips[chip].id==8 || chips[chip].id==9 ||
+                        (chips[chip].id==4 && chips[chip].rev>=5);
+                    static const unsigned versions[]={0,0x1f,0x20,0x7fff,0x8000,0xffff};
+                    for(unsigned v=0;v<ARRAY_SIZE(versions);v++) {
+                        fs_wr16(id+160,(uint16_t)versions[v]);fs_wr16(id+186,0);
+                        bool sata=versions[v]>=0x20 && versions[v]<=0x7fff;
+                        int bridge=(int)drive;if(bridge>(int)chips[chip].ceiling)bridge=(int)chips[chip].ceiling;
+                        if((!(wire&1) || !sata) && bridge>2)bridge=2;
+                        if(sata && filter && bridge>=1 && bridge<=3)bridge=0;
+                        for(unsigned cap=0;cap<2;cap++) {
+                            fs_wr16(id+152,cap ? 0xffff : 2);
+                            CHECK(ata_chipset_plan(&f.channel.chipset,unit,id,&plan)==bridge);
+                        }
+                    }
+                    fs_wr16(id+152,0);fs_wr16(id+160,0);fs_wr16(id+186,wire&2 ? 0x6000 : 0x4000);
+                    CHECK(ata_chipset_plan(&f.channel.chipset,unit,id,&plan)==expected);
+                }
                 uint8_t before[256];memcpy(before,chip_model.regs[0],256);
                 kmutex_lock(&f.channel.mutex);CHECK(!ata_chipset_program(&f.channel,&plan));kmutex_unlock(&f.channel.mutex);
                 if(f.channel.chipset.family==ATA_CHIP_PDC_OLD) {

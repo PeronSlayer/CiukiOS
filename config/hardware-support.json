@@ -6356,6 +6356,210 @@
    ]
   },
   {
+   "id": "storage.sata.libata",
+   "class": "storage",
+   "name": "SATA controllers (2002-2004): SiI, VIA, NVIDIA, SiS, ULi, K2, Promise and Intel IDE/AHCI",
+   "bus": "pci",
+   "owner": {
+    "driver": "sata-libata",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/sata_controller.c",
+     "symbol": "sata_ids"
+    }
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "implemented",
+     "basis": "Linux v6.12 controller register/packet adaptations; native ATA disk PIO/DMA, shared block queue/cache and RAID screening (fx-sata)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1095",
+     "device": "3112"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1095",
+     "device": "3512"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1095",
+     "device": "3114"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3149"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3249"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "008e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00e3"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00ee"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0054"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0055"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0036"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "003e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "0180"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "0181"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b9",
+     "device": "5287"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b9",
+     "device": "5289"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1166",
+     "device": "0240"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3371"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3373"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3375"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3376"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3570"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3571"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3574"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3577"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3d73"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "3d75"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "24d1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "24df"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "25a3"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "25b0"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2651"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2652"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2653"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "27c1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "27c5"
+    }
+   ],
+   "upstream": "Linux v6.12 drivers/ata, SHA-256 pins in third_party/linux-sata/UPSTREAM.json",
+   "notes": "PCI class/personality gates in sata_match. ATA fixed disks, 512-byte logical sectors, no NCQ/PMP/ATAPI or suspend replay. Combined ICH/SiS and optional VIA/Promise PATA channels use donor timings/cable limits. Host register models do not establish hardware qualification."
+  },
+  {
    "id": "storage.intel.piix",
    "class": "storage",
    "name": "Intel PIIX / PIIX3 / PIIX4 / ICH0-ICH6 IDE",
@@ -6795,7 +6999,7 @@
    "functions": {
     "ata_modes": {
      "tier": "implemented",
-     "basis": "HPT36x/37x timings and PLL rules by revision (ata_addin.c, ata_highpoint.c)"
+     "basis": "HPT36x/37x timings/PLL rules and Linux SATA bridge mode/cable filters (ata_addin.c, ata_highpoint.c)"
     }
    },
    "ids": [
@@ -6811,14 +7015,14 @@
      "vendor": "1103",
      "device": "0004",
      "revision": "03-04",
-     "label": "HPT370"
+     "label": "HPT370/370A"
     },
     {
      "bus": "pci",
      "vendor": "1103",
      "device": "0004",
      "revision": "05-05",
-     "label": "HPT370A"
+     "label": "HPT372"
     },
     {
      "bus": "pci",
@@ -6846,7 +7050,7 @@
      "label": "HPT372N"
     }
    ],
-   "notes": "0004 above revision 6 is refused (-EOPNOTSUPP, ata_addin.c:61); revisions per ata_addin.c:111-113."
+   "notes": "0004 above revision 6 is refused. HPT372/374/372N apply the Linux v6.12 Marvell bridge filter; HPT370/370A retain their own drive filters."
   },
   {
    "id": "storage.ata.generic",
