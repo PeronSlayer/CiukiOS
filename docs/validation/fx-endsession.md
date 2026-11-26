@@ -220,3 +220,179 @@ Read, unchanged, consistent with the model:
    kind=not-responding`, name each case's cause.
 3. `acc-t23` shutdown items and `sec-users` (SU-14 and the log off cases):
    regression of the attended session.
+
+## Round 2 (2026-11-26): the cases close what they leave open, AutoEndTasks
+
+Lead decisions (`docs/directives/fx-endsession.md`, "Round 2"): the cases
+close the program the installer launched before Shut Down; the wizard sends
+keys only to the installer's own windows; AutoEndTasks, HungAppTimeout and
+WaitToKillAppTimeout are read from the registry; unreachable windows keep
+the End Task dialog. No QEMU run was made; the runs are listed at the end.
+
+### Which key reached the Welcome window (correction of round 1)
+
+Round 1 wrote that the acceptance wizard pressed Enter on the CiukiOS Welcome
+window. The capture does not show that. `result.json` of the run:
+
+| Step | Time | Stimulus | Serial |
+| --- | --- | --- | --- |
+| `installer-exit` (wizard) | 158.2 s to 252.3 s | eight Enter, every one with `focus pid=13` (the setup process) | lines 1485, 1857, 2575 `keys pid=13 ... key=enter` |
+| `installer-exit` | until 262.8 s | none: `wizard_wait` `last_focus` is `focus pid=10 ... app=welcome`, blocked 100 polls by "screen not still" | line 2717 `focus pid=10 window=1 ... app=welcome` |
+| `sd-shutdown` | 267.84 s | `esc` | line 2975 `keys pid=10 window=1 internal=0 key=esc app=welcome` |
+| | | | line 2985 Compil32's main window is shown; line 2994 `foreground refused pid=15 window=20 why=activate foreground=10 input=10` |
+
+So the key that went to another process after Compil32 was started, and ended
+its launch grant, was the first `esc` of the Shut Down script, sent 5 s after
+the installer's exit while Compil32 was still loading (its first window came
+7 s after its start record). The wizard did not press on Welcome in that run
+only because the screen never stayed still for 4 s: its `press_when` matched
+any application window, Welcome included. Both are fixed below: the wizard by
+process identity, the race by closing what the installer started before the
+Shut Down keys are sent.
+
+### Runner (`scripts/test/acceptance.py`)
+
+- **Process identity.** `Programs` follows the Win32 processes of the boot
+  from the kernel's `[win32] start pid= exe=` and `[win32] exit pid=` records
+  (`src/kernel/proc/win32/diagnostics.c`), their windows from the desktop's
+  `window pid= window= owner= modal= state= title=` record and the last
+  `focus pid=` record (`apps/desktop/input.c`). The serial log has no parent
+  record, so the installer's processes are those started at or after the
+  step that started it: the stub and everything started after it.
+- **Wizard `programs`** (an earlier step's name): a key is pressed only while
+  the focused window belongs to such a process, still running. A focus on
+  another program is counted as `focus on another program` in `wizard_wait`;
+  each logged press carries `pid` and `exe`. Files windows opened over the
+  last page are still closed by `close_when`.
+- **Step `close_programs`**: the same processes (`since`), while one has a
+  shown or minimized window: wait for a still screen (`idle`, 3 s), bring a
+  window of theirs forward when another program has the focus (Alt held, Tab
+  once, then twice, and so on, at most `front_max` attempts: the desktop's
+  switcher lists windows most recently active first, `apps/desktop/shell.c`
+  `switcher_start`, so attempt n reaches a window not tried yet), press
+  `keys` (Alt+F4) on it, again for each dialog, until the process exits (at
+  most `max` presses a process). It passes when nothing of theirs is open:
+  `quiet` (3 s) without a new process, or `grace` (20 s) for processes that
+  never show a window, listed in `left_running` and left to the end of
+  session. It fails naming the image, its windows and the focus record.
+
+### Cases
+
+- `scripts/test/installer_cases.py`: `wizard()` carries `programs:
+  installer-start`; `shutdown_steps()` begins with `installer-leftovers`
+  (`close_programs`, `since: installer-start`). `tests/suites/acc-installers.json`
+  regenerated: 48 cases, 38 wizard steps.
+- Edited by hand, the same step before the shutdown step, all Win32 programs
+  of the boot: `acc-t23` (`acc-installshield5` `is5-leftovers`,
+  `acc-uninstall-win32` `sd-leftovers`), `acc-starcraft`
+  (`acc-starcraft-install` `sc-leftovers`, and its wizard carries `programs:
+  setup-start`), `acc-hl` (three cases, `w-leftovers`), `acc-worms` (two
+  cases, `w-leftovers`).
+- The shutdown steps are unchanged in every case (`sd-power` and its twins
+  keep their three records and two failure patterns, required). The new step
+  is recorded and not required: a program that could not be closed is judged
+  by what Shut Down then does.
+
+### AutoEndTasks, HungAppTimeout, WaitToKillAppTimeout
+
+Sources:
+
+- Windows 2000 Registry Reference, `HKCU\Control Panel\Desktop`:
+  AutoEndTasks, REG_SZ, 0 or 1, default 0: 0 "Processes do not end
+  automatically. The system waits until the process ends, and, if the
+  process takes more time than the value of the HungAppTimeout entry, the
+  End Task dialog box appears"; 1 "Processes end automatically."
+  (<https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978604(v=technet.10)>);
+  HungAppTimeout, REG_SZ, milliseconds in decimal, default 5000
+  (<https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978614(v=technet.10)>);
+  WaitToKillAppTimeout, REG_SZ, milliseconds in decimal, default 20000:
+  "When the time specified in this entry expires, the End Task dialog box
+  appears, stating that the process did not respond. If the value of
+  AutoEndTasks is 1, the system ends the process automatically."
+  (<https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978624(v=technet.10)>).
+- Microsoft KB Q123058, "Closing Timed-Out Applications Without Choosing End
+  Task" (Windows NT 3.5; mirror
+  <https://jeffpar.github.io/kbarchive/kb/123/Q123058>): the same three
+  names under `HKEY_CURRENT_USER\Control Panel\Desktop`; AutoEndTasks: "Any
+  non-zero value causes End Task to automatically be selected; the dialog
+  box is not displayed."
+- ReactOS `win32ss/user/winsrv/init.c`
+  (<https://doxygen.reactos.org/d8/daf/win32ss_2user_2winsrv_2init_8c_source.html>):
+  `GetTimeouts` sets AutoEndTasks FALSE, HungAppTimeout 5000,
+  WaitToKillAppTimeout 20000, then reads the three values of the current
+  user's `Control Panel\Desktop`; `GetRegIntFromID` takes REG_SZ as decimal
+  text and REG_DWORD as is, anything else leaves the default.
+  `usersrv/shutdown.c`
+  (<https://doxygen.reactos.org/db/dfa/win32ss_2user_2winsrv_2usersrv_2shutdown_8c_source.html>):
+  `NotifyTopLevelWindow` gives the window's message HungAppTimeout, plus
+  WaitToKillAppTimeout when AutoEndTasks is 0, and waits HungAppTimeout
+  before its timeout branch; `SendClientShutdown` maps the answer
+  `MCSR_DONOTSHUTDOWN` to `QUERY_RESULT_ABORT` with no test of AutoEndTasks.
+  Only lines 1 to 331 of that file were read: what its timeout branch does
+  with AutoEndTasks is taken from the Microsoft texts above, not from it.
+- Windows 98: no Microsoft text was found. The Resource Kit book and media
+  (`build/rskt`, `third_party/mswin98rskt`) do not contain any of the three
+  names, and two web searches returned no Windows 95/98 Microsoft document.
+  The names, types and defaults used are those of the Windows NT line above.
+  Whether Windows 98's USER reads them is not established here.
+
+Implementation (`apps/desktop/endtask_values.h`, `endtask_settings.h`,
+`endtask_registry.inc`, `client.c`, `desktop.c`; rules in
+`docs/design/desktop-shell.md`):
+
+- The values are read on a worker at logon and before every end of session
+  the shell begins (the request waits for one fresh read, at most 2 s); a
+  session a program begins gets its own read, applied when it arrives.
+- HungAppTimeout and WaitToKillAppTimeout replace the two constants in the
+  end of session, End Task and a window's close.
+- AutoEndTasks = 1: End Task without the dialog at HungAppTimeout for a
+  program that is not responding; a program still holding its query at
+  WaitToKillAppTimeout is ended, its own prompt included; Win32 programs not
+  finished WaitToKillAppTimeout after WM_ENDSESSION(TRUE) are ended once
+  without the "Some programs are still running" dialog. A FALSE still
+  cancels; the DOS warning still waits for a user who is there; a dialog the
+  user asked for stays.
+- Default AutoEndTasks = 0: an unreachable or unanswering window gets the End
+  Task dialog as in round 1.
+
+Not done: w32srv's 5 s bound for a window that does not take
+WM_ENDSESSION(FALSE) does not follow HungAppTimeout. A HungAppTimeout below
+5 s shortens the wait only for a window that has not fetched its message or
+cannot be reached; a program that fetched it is marked unresponsive by the
+fixed 5 s PING rule first.
+
+### Host tests (round 2)
+
+| Test | Before | After |
+| --- | --- | --- |
+| `tests/host/test_endsession_cases.py` (16 tests: wizard identity, `close_programs` on the lines of the failing run, generated and hand-edited suites, validation) | on a `git archive HEAD` export with this file added: 16 of 16 fail (58 failures, 50 errors with subtests); the old wizard sends 25 and 40 Enter to Welcome in the two behaviour tests | 16 pass |
+| `tests/host/desktop/endtask_registry_test.c` (`tests/host/test_endtask_registry.py`): reader and worker | does not compile on HEAD (`endtask_settings.h` does not exist) | 2 PASS |
+| `tests/host/desktop/fx_endsession_test.h` cases 7 to 11 (`launch-test --end-session`): AutoEndTasks, its questions, HungAppTimeout with AutoEndTasks 0, a refusal with AutoEndTasks 1, the power stage | does not compile on HEAD (`no member named 'endtask' in 'struct desktop'`) | 45 PASS (34 + 6 of round 1 + 5) |
+
+### Evidence still needed (QEMU, run by the lead)
+
+1. `scripts/test/acceptance.sh --suite acc-installers --case
+   acc-installer-inno5` on an image built from this branch. Expected:
+   `installer-leftovers` passes with `closed` naming
+   `C:\Program_Files\Inno_Setup_5\Compil32.exe` (two Alt+F4: the Welcome
+   dialog, the main window); `[win32] exit pid=<compil32>`; then
+   `[console] [desktop] end-session settings AutoEndTasks=0
+   HungAppTimeout=5000 WaitToKillAppTimeout=20000 registry=0` before
+   `end-session begin`; no `end-session win32 refused`; `sd-power` passes.
+   If Alt+F4 does not close the VCL dialog or form, the step's reason names
+   the window in front.
+2. The same suite, cases `acc-installer-nsis3`, `-is5`, `-winzipse-ut`,
+   `-setupfactory-5`: each `close_programs` record (`closed`,
+   `left_running`, or the failure text) and the round 1 records name what
+   was open.
+3. The whole `acc-installers` suite: regression of the wizard's `programs`
+   rule. A case whose page stays behind another program now waits instead of
+   pressing there; `wizard_wait.blocked` counts `focus on another program`.
+4. `acc-t23`: `acc-installshield5`, `acc-uninstall-win32`, the shutdown and
+   restart items and `sec-users` (log off): every end of session now waits
+   for one registry read first (the `end-session settings` record).
+   `acc-starcraft`, `acc-hl`, `acc-worms` where their media are present.
+5. AutoEndTasks on the image has no acceptance case: with
+   `HKCU\Control Panel\Desktop` `AutoEndTasks` = `1` and a program that does
+   not answer, Shut Down must record `end-session AutoEndTasks: pid= not
+   responding, ended` and no `end task dialog`.

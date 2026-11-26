@@ -4633,7 +4633,7 @@ void desk_close_timeouts(struct desktop *d)
     for (int i=0; i<DESK_CLIENTS; i++) {
         struct desk_client *c=&d->clients[i];
         if (!c->window || c->internal || !c->closing || !c->close_sent_ns || c->version==DESK_VERSION || !c->pid ||
-            !c->unresponsive || d->now_ns<c->close_sent_ns+DESK_HUNG_NS || d->now_ns<c->hang_retry_ns) continue;
+            !c->unresponsive || d->now_ns<c->close_sent_ns+desk_hung_ns(d) || d->now_ns<c->hang_retry_ns) continue;
         if (!close_prompt_foreground(d,c)) continue;
         c->close_sent_ns=0; /* one dialog per close request */
         desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,c->pid,c->window_id,c->title);
@@ -4897,7 +4897,7 @@ int desk_task_end(struct desktop *d, uint32_t window_id, uint32_t pid)
         /* T23 c42f556e (HungAppTimeout): the program's windows still open
          * DESK_HUNG_NS from now get "This program is not responding". */
         if (!c->internal && c->pid && c->pid!=d->self_pid && d->terminate) {
-            uint64_t due=(d->now_ns ? d->now_ns : 1)+DESK_HUNG_NS;
+            uint64_t due=(d->now_ns ? d->now_ns : 1)+desk_hung_ns(d);
             for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && !d->clients[k].internal && d->clients[k].pid==c->pid)
                 d->clients[k].end_task_ns=due;
         }
@@ -5491,7 +5491,16 @@ void desk_power_tick(struct desktop *d)
         }
         if (pending && d->now_ns<p->close_deadline) return;
         if (w32_waiting) {
-            if (p->w32_asked && d->now_ns<p->w32_commit_ns+DESK_WAIT_TO_KILL_NS) return;   /* WaitToKillAppTimeout */
+            if (p->w32_asked && d->now_ns<p->w32_commit_ns+desk_wait_to_kill_ns(d)) return;   /* WaitToKillAppTimeout */
+            if (p->w32_asked && desk_auto_end(d) && !p->auto_ended) {
+                /* fx-endsession round 2, AutoEndTasks = 1: "When the time
+                 * specified in this entry expires ... the system ends the
+                 * process automatically" (Windows 2000 Registry Reference,
+                 * WaitToKillAppTimeout): the user's Force, once, unasked. */
+                p->auto_ended=1;
+                fprintf(stderr,"[desktop] power win32 end-session not finished after %u ms: AutoEndTasks, programs ended\n",(unsigned)(desk_wait_to_kill_ns(d)/1000000ull));
+                power_busy(d); desk_power_force(d); return;
+            }
             fprintf(stderr,"[desktop] power win32 %s: asking the user\n",p->w32_asked ? "end-session not finished" : "programs not asked");
             power_busy(d); return;
         }
@@ -5731,8 +5740,25 @@ static void session_agree(struct desktop *d, struct desk_session_part *p, int st
     d->session.at++;
     session_step(d);
 }
-/* The program in turn is hung: unresponsive (no PONG for DESK_HUNG_NS, the
- * HungAppTimeout) since at least DESK_HUNG_NS after its query; a Win32 USER
+/* fx-endsession round 2: End Task is chosen without the dialog, and a
+ * program still holding its query at WaitToKillAppTimeout is ended, prompt
+ * or not, in an unattended session (nobody is there) and when the user set
+ * AutoEndTasks = 1 (HKCU\Control Panel\Desktop; Microsoft KB Q123058: "Any
+ * non-zero value causes End Task to automatically be selected; the dialog
+ * box is not displayed"; Windows 2000 Registry Reference, WaitToKillAppTimeout:
+ * "If the value of AutoEndTasks is 1, the system ends the process
+ * automatically"). The DOS warning ("Windows cannot shut down this program
+ * automatically") is not the End Task dialog: with a user at the machine it
+ * waits for the answer whatever AutoEndTasks says (dos: the part in turn
+ * may be showing it). */
+static int session_automatic(const struct desktop *d, int dos)
+{
+    if (d->session.unattended) return 1;
+    if (!desk_auto_end(d)) return 0;
+    return !(dos && d->end_task.kind==DESK_HANG_DOS && d->end_task.session);
+}
+/* The program in turn is hung: unresponsive (no PONG for 5 s) since at
+ * least the HungAppTimeout (desk_hung_ns) after its query; a Win32 USER
  * thread that has not even fetched its WM_QUERYENDSESSION is hung too. */
 static int session_hung(struct desktop *d, struct desk_session_part *p, const char **name, uint32_t *pid, uint32_t *target)
 {
@@ -5743,11 +5769,11 @@ static int session_hung(struct desktop *d, struct desk_session_part *p, const ch
         /* fx-endsession: nobody answers a program's question in an
          * unattended session; it is bounded like every other program
          * (WaitToKillAppTimeout), the DOS warning included. */
-        int late=s->unattended && (p->state==DESK_PART_QUERIED || p->state==DESK_PART_ASKING) && d->now_ns>=p->sent_ns+DESK_WAIT_TO_KILL_NS;
-        if (!late && (!d->clients[i].unresponsive || d->now_ns<p->sent_ns+DESK_HUNG_NS)) return 0;
+        int late=session_automatic(d,1) && (p->state==DESK_PART_QUERIED || p->state==DESK_PART_ASKING) && d->now_ns>=p->sent_ns+desk_wait_to_kill_ns(d);
+        if (!late && (!d->clients[i].unresponsive || d->now_ns<p->sent_ns+desk_hung_ns(d))) return 0;
         *name=d->clients[i].title; *pid=d->clients[i].pid; *target=d->clients[i].window_id; return 1;
     }
-    if (p->kind!=DESK_PART_WIN32 || !s->w32_pid || d->now_ns<s->w32_since+DESK_HUNG_NS) return 0;
+    if (p->kind!=DESK_PART_WIN32 || !s->w32_pid || d->now_ns<s->w32_since+desk_hung_ns(d)) return 0;
     if (s->w32_pid==s->w32_killed_pid && d->now_ns<s->w32_killed_ns+DESK_KILL_WAIT_NS) return 0;   /* End Task done: its exit is awaited */
     int hung=!s->w32_delivered, shown=-1, prompt=0;
     for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].pid==s->w32_pid && d->clients[i].version==DESK_V3_VERSION) {
@@ -5764,7 +5790,7 @@ static int session_hung(struct desktop *d, struct desk_session_part *p, const ch
      * messages (PONGs) without showing a prompt holds the session at most
      * WaitToKillAppTimeout; then the user decides (End Task / Cancel). A
      * prompt opened after the query is waited for without a deadline. */
-    if (!hung && s->w32_delivered && (!prompt || s->unattended) && d->now_ns>=s->w32_since+DESK_WAIT_TO_KILL_NS) hung=1;
+    if (!hung && s->w32_delivered && (!prompt || session_automatic(d,0)) && d->now_ns>=s->w32_since+desk_wait_to_kill_ns(d)) hung=1;
     /* T23 c42f556e: a process with no window on the desktop (its connection
      * ended, as the first Quake III installer's did, or it only ever had
      * hidden windows elsewhere) cannot be showing a prompt and cannot be
@@ -5895,7 +5921,7 @@ static void session_step(struct desktop *d)
             s->w32_since=d->now_ns; s->w32_mark=before;
         }
         if (unreachable && !s->w32_unreachable && st.pid)
-            fprintf(stderr,"[desktop] end-session win32 unreachable pid=%u hwnd=%08x: not responding after %u ms\n",st.pid,st.hwnd,(unsigned)(DESK_HUNG_NS/1000000ull));
+            fprintf(stderr,"[desktop] end-session win32 unreachable pid=%u hwnd=%08x: not responding after %u ms\n",st.pid,st.hwnd,(unsigned)(desk_hung_ns(d)/1000000ull));
         s->w32_unreachable=unreachable;
         s->w32_delivered=fetched;
         return;
@@ -6070,13 +6096,21 @@ void desk_session_tick(struct desktop *d)
             fprintf(stderr,"[desktop] end-session unattended: pid=%u answered for the user kind=%s\n",d->end_task.pid,d->end_task.kind==DESK_HANG_DOS ? "dos" : "not-responding");
             desk_end_task_choice(d,1);
         }
+        /* fx-endsession round 2: AutoEndTasks = 1 read while the dialog was
+         * already open (a session a program began before the values came):
+         * End Task is selected for the user. Never the DOS warning, never a
+         * dialog the user asked for. */
+        else if (hung && desk_auto_end(d) && d->end_task.kind==DESK_HANG_NOT_RESPONDING && !d->session.escalated) {
+            fprintf(stderr,"[desktop] end-session AutoEndTasks: pid=%u not responding, End Task selected\n",d->end_task.pid);
+            desk_end_task_choice(d,1);
+        }
         return;
     }
-    if (hung && d->session.unattended) {
+    if (hung && session_automatic(d,0)) {
         /* "Forces hung applications to close and does not display the dialog
          * box" (Microsoft, ExitWindowsEx EWX_FORCEIFHUNG; AutoEndTasks = 1):
          * no dialog, so none can fail to open and cancel the session. */
-        fprintf(stderr,"[desktop] end-session unattended: pid=%u not responding, ended\n",pid);
+        fprintf(stderr,"[desktop] end-session %s: pid=%u not responding, ended\n",d->session.unattended ? "unattended" : "AutoEndTasks",pid);
         if (d->end_task.kind) desk_end_task_choice(d,-1);   /* a dialog of a single window's close: the session's decision replaces it */
         d->end_task=(struct desk_end_task){.kind=DESK_HANG_NOT_RESPONDING,.session=1,.pid=pid,.target=target,.window=-1};
         snprintf(d->end_task.name,sizeof(d->end_task.name),"%s",name && name[0] ? name : _("Program"));
@@ -6097,13 +6131,13 @@ uint64_t desk_session_deadline(const struct desktop *d)
     if (s->state==DESK_SESSION_QUERY && s->at<s->count) {
         const struct desk_session_part *p=&s->parts[s->at];
         if (p->kind==DESK_PART_WIN32) next=s->w32_next ? s->w32_next : d->now_ns;
-        else if (p->kind==DESK_PART_WINDOW && p->state==DESK_PART_QUERIED) next=p->sent_ns+DESK_HUNG_NS;
+        else if (p->kind==DESK_PART_WINDOW && p->state==DESK_PART_QUERIED) next=p->sent_ns+desk_hung_ns(d);
     }
     if (!s->state && !d->end_task.kind && !d->power.state) for (int i=0; i<DESK_CLIENTS; i++) {
         const struct desk_client *c=&d->clients[i];
         if (c->window && c->closing && c->close_sent_ns && c->unresponsive && c->version!=DESK_VERSION &&
             close_prompt_foreground(d,c)) {
-            uint64_t t=c->close_sent_ns+DESK_HUNG_NS;
+            uint64_t t=c->close_sent_ns+desk_hung_ns(d);
             if (t<c->hang_retry_ns) t=c->hang_retry_ns;
             if (!next || t<next) next=t;
         }
@@ -6225,7 +6259,7 @@ void desk_end_task_choice(struct desktop *d, int end)
             for (int i=0;i<DESK_CLIENTS;i++) {
                 struct desk_client *c=&d->clients[i];
                 if (c->window && !c->internal && c->pid==e.pid) {
-                    c->hang_retry_ns=d->now_ns+DESK_HUNG_NS;
+                    c->hang_retry_ns=d->now_ns+desk_hung_ns(d);
                     if (c->end_task_ns) c->end_task_ns=c->hang_retry_ns;
                 }
             }

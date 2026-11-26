@@ -213,4 +213,146 @@ static void test_fx_endsession(void)
     assert(!d->session.state && d->clients[dos].window);
     shutdown_cleanup();
     puts("PASS fx-endsession attended: the DOS warning still waits for the user (60 s), No cancels");
+
+    /* Round 2: HKCU\Control Panel\Desktop AutoEndTasks, HungAppTimeout and
+     * WaitToKillAppTimeout (struct desk_endtask, read by desktop.c
+     * endtask_registry.inc; tests/host/desktop/endtask_registry_test.c has
+     * the reader and the job). Here the user's values are in place: 2000 ms
+     * and 8000 ms in place of the 5000 and 20000 defaults. */
+    const struct desk_endtask automatic={.set=1,.auto_end=1,.hung_ns=2000000000ull,.wait_to_kill_ns=8000000000ull};
+    const struct desk_endtask asked={.set=1,.auto_end=0,.hung_ns=2000000000ull,.wait_to_kill_ns=8000000000ull};
+
+    /* 7. AutoEndTasks = 1, the user's own Shut Down: "End Task [is]
+     * automatically selected; the dialog box is not displayed" (KB Q123058).
+     * A window not fetched at the HungAppTimeout (2 s here, not 5) is ended
+     * and the shutdown goes on. */
+    es_setup(); d->w32_session=es_w32; d->terminate=hc_terminate; hc_terms=0; d->endtask=automatic;
+    stuck=es_v3_window(30,"Setup"); d->clients[stuck].v3_win32_hwnd=0xb0;
+    es_w32_next=(struct desk_w32_status){DESK_W32_PENDING,30,0xb0,0};
+    fxe_capture();
+    desk_session_begin(d,2);
+    assert(d->session.state && !d->session.unattended);
+    for (uint64_t t=1020000000ull; t<=2900000000ull; t+=20000000ull) { es_v3_pong(stuck); shutdown_at(t); }
+    assert(d->session.state && !d->end_task.kind && !hc_terms);
+    es_v3_pong(stuck); shutdown_at(3020000000ull);
+    assert(!d->end_task.kind && hc_terms==1 && hc_killed(30,SIGKILL)==1 && d->session.state);
+    es_w32_next=(struct desk_w32_status){DESK_W32_HELD,0,0,0}; shutdown_at(3040000000ull);
+    log=fxe_captured();
+    assert(!d->session.state && es_w32_calls[DESK_W32_SESSION_COMMIT]==1 && !es_w32_calls[DESK_W32_SESSION_CANCEL] && d->power.state);
+    assert(strstr(log,"[desktop] end-session AutoEndTasks: pid=30 not responding, ended\n") && !strstr(log,"end task dialog kind=") && !strstr(log,"unattended"));
+    desk_power_cancel(d);
+    desk_drop_client(d,(int)d->clients[stuck].v3_peer-1);
+    d->endtask=(struct desk_endtask){0};
+    shutdown_cleanup();
+    puts("PASS fx-endsession AutoEndTasks: with AutoEndTasks=1 a window not responding is ended at the user's HungAppTimeout (2 s) without the End Task dialog and the shutdown goes on");
+
+    /* 8. AutoEndTasks = 1 and a program's own question: "If the value of
+     * AutoEndTasks is 1, the system ends the process automatically" when
+     * WaitToKillAppTimeout expires (8 s here): a Win32 prompt and a native
+     * ASKING are ended then. The DOS warning is not the End Task dialog:
+     * with a user at the machine it still waits for the answer. */
+    es_setup(); d->w32_session=es_w32; d->terminate=hc_terminate; hc_terms=0; d->endtask=automatic;
+    asking=es_v3_window(31,"Editor"); d->clients[asking].v3_win32_hwnd=0xc0;
+    es_w32_next=(struct desk_w32_status){DESK_W32_PENDING,31,0xc0,DESK_W32_FETCHED};
+    desk_session_begin(d,3);
+    save=es_v3_owned(asking,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,"Save changes?"); assert(save>=0);
+    for (uint64_t t=1250000000ull; t<=8900000000ull; t+=250000000ull) { es_v3_pong(asking); es_v3_pong(save); shutdown_at(t); }
+    assert(d->session.state && !hc_terms && !d->end_task.kind);
+    es_v3_pong(asking); es_v3_pong(save); shutdown_at(9100000000ull);
+    assert(hc_terms==1 && hc_killed(31,SIGKILL)==1 && !d->end_task.kind && d->session.state);
+    desk_session_cancel(d);
+    desk_drop_client(d,(int)d->clients[asking].v3_peer-1);
+    shutdown_cleanup();
+    es_setup(); d->terminate=hc_terminate; hc_terms=0; d->endtask=automatic;
+    note=shutdown_client(33,"CiukNote",1,2); es_register(note,33);
+    desk_session_begin(d,3);
+    es_answer(note,33,DESK_SESSION_ASKING);
+    { int s2[]={note}; uint32_t p2[]={33,0}; es_run(1250000000ull,8750000000ull,s2,p2); }
+    assert(d->session.state && !hc_terms);
+    es_pong(note,33); shutdown_at(9000000000ull);
+    assert(hc_terms==1 && hc_killed(33,SIGKILL)==1 && !d->end_task.kind);
+    shutdown_cleanup();
+    es_setup(); d->terminate=hc_terminate; hc_terms=0; d->endtask=automatic;
+    dos=shutdown_client(32,"DOOM",1,2); es_register(dos,32);
+    desk_session_begin(d,3);
+    es_answer(dos,32,DESK_SESSION_DOS_ACTIVE);
+    { int s2[]={dos}; uint32_t p2[]={32,0}; es_run(1250000000ull,61000000000ull,s2,p2); }
+    assert(d->session.state && d->end_task.kind==DESK_HANG_DOS && !hc_terms && !d->power.state);
+    desk_end_task_choice(d,0);
+    assert(!d->session.state && d->clients[dos].window);
+    d->endtask=(struct desk_endtask){0};
+    shutdown_cleanup();
+    puts("PASS fx-endsession AutoEndTasks questions: a Win32 prompt and a native ASKING are ended at the user's WaitToKillAppTimeout (8 s); the DOS warning still waits for the user (60 s)");
+
+    /* 9. AutoEndTasks = 0 (the default) with the user's HungAppTimeout: the
+     * End Task dialog opens at 2 s, not 5, and waits for the user; Cancel
+     * keeps everything running. */
+    es_setup(); d->w32_session=es_w32; d->terminate=hc_terminate; hc_terms=0; d->endtask=asked;
+    stuck=es_v3_window(34,"Setup"); d->clients[stuck].v3_win32_hwnd=0xd0;
+    fxe_capture();
+    desk_session_begin(d,2);
+    es_w32_next=(struct desk_w32_status){DESK_W32_PENDING,34,0xd1,DESK_W32_UNREACHABLE};
+    for (uint64_t t=1020000000ull; t<=2900000000ull; t+=20000000ull) { es_v3_pong(stuck); shutdown_at(t); }
+    assert(d->session.state && !d->end_task.kind && !hc_terms);
+    es_v3_pong(stuck); shutdown_at(3020000000ull);
+    assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.session && d->end_task.pid==34);
+    for (uint64_t t=3250000000ull; t<=30000000000ull; t+=250000000ull) { es_v3_pong(stuck); shutdown_at(t); }
+    log=fxe_captured();
+    assert(d->session.state && d->end_task.kind==DESK_HANG_NOT_RESPONDING && !hc_terms && !es_w32_calls[DESK_W32_SESSION_CANCEL]);
+    assert(fxe_lines(log,"[desktop] end-session win32 unreachable pid=34 hwnd=000000d1: not responding after 2000 ms\n")==1);
+    assert(!strstr(log,"AutoEndTasks"));
+    desk_end_task_choice(d,0);
+    assert(!d->session.state && !hc_terms && !d->power.state && d->clients[stuck].window);
+    desk_drop_client(d,(int)d->clients[stuck].v3_peer-1);
+    d->endtask=(struct desk_endtask){0};
+    shutdown_cleanup();
+    puts("PASS fx-endsession HungAppTimeout: with AutoEndTasks=0 the End Task dialog opens at the user's HungAppTimeout (2 s) and waits for the user; Cancel ends nothing");
+
+    /* 10. AutoEndTasks = 1 never overrides an answer: a window that returns
+     * FALSE cancels the session and nothing is ended (ReactOS shutdown.c
+     * maps MCSR_DONOTSHUTDOWN to the abort without looking at AutoEndTasks). */
+    es_setup(); d->w32_session=es_w32; d->terminate=hc_terminate; hc_terms=0; d->endtask=automatic;
+    compil=es_v3_window(35,"Untitled - Inno Setup Compiler 5.2.3"); d->clients[compil].v3_win32_hwnd=0x49;
+    fxe_capture();
+    desk_session_begin(d,2);
+    es_w32_next=(struct desk_w32_status){DESK_W32_PENDING,35,0x49,DESK_W32_FETCHED};
+    es_v3_pong(compil); shutdown_at(1020000000ull);
+    assert(d->session.state);
+    es_w32_next=(struct desk_w32_status){DESK_W32_REFUSING,35,0x49,0};
+    es_v3_pong(compil); shutdown_at(1040000000ull);
+    log=fxe_captured();
+    assert(!d->session.state && !d->power.state && !hc_terms && !d->end_task.kind && d->clients[compil].window);
+    assert(strstr(log,"[desktop] end-session win32 refused pid=35 hwnd=00000049 ") && strstr(log,"[desktop] end-session cancelled action=2 "));
+    desk_drop_client(d,(int)d->clients[compil].v3_peer-1);
+    d->endtask=(struct desk_endtask){0};
+    shutdown_cleanup();
+    puts("PASS fx-endsession AutoEndTasks refusal: a FALSE still cancels the session with AutoEndTasks=1; nothing is ended");
+
+    /* 11. AutoEndTasks = 1 after WM_ENDSESSION(TRUE): a Win32 program that
+     * has not finished at WaitToKillAppTimeout (8 s after the COMMIT) is
+     * ended without "Some programs are still running" waiting for Force;
+     * only once: what survives that is the user's decision again. With
+     * AutoEndTasks = 0 the dialog asks (hang_close_test.h case 6). */
+    es_setup(); d->w32_session=es_w32; d->terminate=hc_terminate; hc_terms=0; d->power_force_request=hc_force_request; hc_forces=0;
+    hc_w32[0]=36; hc_w32_count=1; d->power_w32_pids=hc_w32_pids; d->endtask=automatic;
+    es_w32_next=(struct desk_w32_status){DESK_W32_HELD,0,0,0};
+    desk_session_begin(d,1);
+    assert(d->power.state==DESK_POWER_CLOSING && d->power.w32_asked);
+    es_w32_next=(struct desk_w32_status){DESK_W32_PENDING,36,0x2200,1};
+    for (uint64_t t=1250000000ull; t<=8750000000ull; t+=250000000ull) shutdown_at(t);
+    assert(!hc_terms && d->power.state==DESK_POWER_CLOSING && !d->power.auto_ended);
+    shutdown_busy_left=-1;
+    fxe_capture();
+    shutdown_at(9000000000ull);                     /* WaitToKillAppTimeout from the COMMIT at 1 s */
+    log=fxe_captured();
+    assert(hc_killed(36,SIGKILL)==1 && d->power.state==DESK_POWER_FORCE && !d->power.force_power && d->power.auto_ended && !hc_forces);
+    assert(strstr(log,"[desktop] power win32 end-session not finished after 8000 ms: AutoEndTasks, programs ended\n"));
+    shutdown_at(9250000000ull);
+    assert(shutdown_calls==1 && d->power.state==DESK_POWER_BUSY && strstr(d->power.text,"Force again") && !hc_forces);
+    for (uint64_t t=9500000000ull; t<=30000000000ull; t+=250000000ull) shutdown_at(t);
+    assert(d->power.state==DESK_POWER_BUSY && !d->power.force_power && !hc_forces);   /* the forced power action stays the user's */
+    desk_power_cancel(d);
+    d->endtask=(struct desk_endtask){0};
+    shutdown_cleanup();
+    puts("PASS fx-endsession AutoEndTasks power stage: a Win32 program still in WM_ENDSESSION at the user's WaitToKillAppTimeout (8 s) is ended without asking, once; the forced power action stays the user's");
 }
