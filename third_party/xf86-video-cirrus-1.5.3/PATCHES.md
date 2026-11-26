@@ -1,14 +1,13 @@
 # xf86-video-cirrus 1.5.3 on CiukiOS
 
-**No upstream file is modified.** `upstream/` initially contains every
-non-dot file of the upstream release tag, verified against its Git blob
-ids. `UPSTREAM.json` deliberately records `archive_verified: false` until
-the exact official archive is available. `ciuki/generate.py --import-archive
-PATH` checks its SHA-256, compares every driver C/header file with the tag,
-stores the original archive, imports the complete distribution and updates
-the manifest. `--check` verifies all imported file hashes and compilation
-views without writing. The source/provenance admission is incomplete while
-the archive flag is false; a successful source compilation does not close it.
+**No upstream file is modified.** `upstream/` contains the complete official
+release distribution. `ciuki/generate.py --import-archive PATH` verified its
+pinned SHA-256, compared every driver C/header file with the initial
+release-tag inventory, stored the original archive, imported the complete
+distribution and updated the manifest (`archive_verified: true`).
+`--check` verifies the original archive, all imported file hashes and
+compilation views without writing. The host archive gate also compares the
+complete imported file set and bytes directly with the archive.
 
 `src/kernel/drivers/video/cirrus/build.py` compiles every C file in
 `src/Makefile.am`: common (`cir_driver`, `cir_dga`, `CirrusClk`,
@@ -46,10 +45,14 @@ All X server compatibility work is in the shared xddx tree and the common
 `third_party/xorg-server-headers/PATCHES.md`: native DDC/EDID mode services,
 discrete pitches, 32-pixel/noninterleaved cursors, indexed waits, write
 suppression after a fault, loader registration, PCI memory checks and
-options. No private copy of a server shim is included here. Kernel linking
-localizes every defined symbol except `cirrus_port_*`; the nm and actual
-relocatable-link gate covers all six DDX libraries, including C sources
-included by the native monitor module.
+options. No private copy of a server shim is included here. Cirrus links
+against the one shared server through `xddx/build.py:link_ports`; driver
+hooks are registered in `struct xddx_hooks`. Its module port exports only
+`cirrus_port_*`. The shared nm/relocatable-link gate checks all twelve DDX
+libraries, including compilation views that include C sources, and the
+unified kernel bundle separately. The Cirrus model and production-owner
+tests compile server and driver units with their respective configurations;
+the target gate uses the production source split and reports object sizes.
 
 GD5446 is 2D-only. There is no hardware-3D capability or fabricated
 handback to an absent 3D stack. Hardware/QEMU qualification remains separate
