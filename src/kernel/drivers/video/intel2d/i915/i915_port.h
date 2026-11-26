@@ -99,7 +99,10 @@ struct i915_port_io {
      * GTT and the object's fence register, as the CPU reads a client's GTT
      * mapping), valid until aperture_unmap with the same bytes; NULL when
      * refused (outside the window, or no mapping). NULL hooks: the present
-     * answers -EOPNOTSUPP. */
+     * answers -EOPNOTSUPP. Round 10: also the CPU path to the module's
+     * stolen objects (the ring: i915_vma_pin_iomap's io_mapping_map_wc of
+     * the vma's GGTT range), read and written, kept until the vma's
+     * io_mapping_unmap; thread context. */
     const void *(*aperture_map)(void *ctx, uint32_t offset, uint32_t bytes);
     void (*aperture_unmap)(void *ctx, const void *view, uint32_t bytes);
 };
@@ -132,8 +135,12 @@ struct i915_port_config {
      * The firmware's graphics stolen memory the owner lends, from the base
      * it decoded (arch/x86/kernel/early-quirks.c's rule, intel2d/driver.c
      * stolen_valid): gem/i915_gem_stolen.c's region
-     * (intel_graphics_stolen_res); this round the pages its scanout
-     * occupies (contract 20.2); 0 bytes: no stolen region. */
+     * (intel_graphics_stolen_res). Round 10 (contract 21.1): the whole
+     * decoded range, as Linux uses it (i915_adjust_stolen trims the GTT
+     * when it lies inside; the rings and the scratch take stolen pages:
+     * gt/intel_ring.c create_ring_vma, gt/intel_gt.c
+     * intel_gt_init_scratch; the CPU reaches them through the aperture,
+     * io.aperture_map); 0 bytes: no stolen region. */
     uint32_t stolen_bus, stolen_bytes;
     /* The plane the firmware scans out, as display/i9xx_plane.c
      * i9xx_get_initial_plane_config reads it (DSPCNTR enable, format, pipe
@@ -142,7 +149,14 @@ struct i915_port_config {
      * takes the memory behind it over as the initial plane object
      * (display/intel_plane_initial.c initial_plane_vma: a stolen object at
      * the plane's base) when scan_bytes is nonzero, linear and in stolen;
-     * PRESENT then copies into it with the blitter (i915_port_present_blt). */
+     * PRESENT then copies into it with the blitter (i915_port_present_blt).
+     * Round 10 (contract 21.2): the plane's GTT entries [scan_gtt / 4096,
+     * (scan_gtt + scan_pitch * scan_height + 4095) / 4096) are leased to the
+     * module with their values: the object is pinned there, at its fixed
+     * GGTT address, as initial_plane_vma pins it (PIN_OFFSET_FIXED); the
+     * module may write an entry of the lease only with its leased value
+     * (the bind of the stolen pages 1:1), and a clear of the lease puts the
+     * leased values back (the plane keeps scanning them out). */
     uint32_t scan_gtt, scan_pitch, scan_width, scan_height, scan_cpp, scan_pipe;
 };
 struct i915_port_stats {
@@ -173,6 +187,15 @@ struct i915_port_stats {
      * and the stolen region's size */
     uint32_t front_offset, front_pages, blt_presents, scanline_waits, stolen_pages;
     bool front;
+    /* round 10 (appended): the initial plane object's GGTT offset (its
+     * fixed address: the plane's) and whether it is pinned there; the ring
+     * and the scratch in stolen memory; owner views of the aperture made
+     * for stolen pages (io_mapping) and live now; lease entries written by
+     * the module (binds) and put back at clears; the stolen region's usable
+     * size after i915_adjust_stolen, in pages */
+    uint32_t front_gtt;
+    bool front_fixed, ring_stolen, scratch_stolen;
+    uint32_t stolen_views, stolen_views_live, lease_writes, lease_restores, stolen_usable_pages;
 };
 struct i915_port;
 

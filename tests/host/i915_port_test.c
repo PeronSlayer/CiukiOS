@@ -1567,19 +1567,30 @@ static void userptr_run(uint16_t device, uint16_t bridge, bool gen3, const char 
  * client's rows; the rest of the plane keeps its bytes; a client batch
  * with the scan-line commands stays refused; without stolen memory the
  * present answers -ENODEV (the platform then reads through the GTT). */
-static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_t pipe, const char *what)
+/* Round 10 (contract 21): the owner lends the whole stolen range (the
+ * model's 2 MiB behind GGTT 0..0x1ff) and leases the scanout's entries:
+ * the initial plane object is pinned at its own GGTT address (0), the bind
+ * writes the leased values there, the ring and the scratch are stolen
+ * objects whose CPU path is the owner's view of the aperture, and the
+ * unbind puts the lease back. `gtt_in_stolen`: the GTT occupies the top
+ * 128 KiB of stolen memory (PGTBL_CTL), which i915_adjust_stolen keeps out
+ * of the usable range. */
+static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_t pipe, const char *what,
+                            bool gtt_in_stolen)
 {
     model_reset(device, bridge, gen3);
     if (gen3) M.ifpaddr = IFP_BUS | 1u;
+    if (gtt_in_stolen) M.regs[R_PGETBL / 4] = (SCAN_BUS + SCAN_BYTES - ENTRIES * 4u) | 1u;
     struct i915_port_config cfg = config(device, bridge, gen3);
     if (gen3) cfg.ifp_bus = 0;
     cfg.gtt_count = ENTRIES - WINDOW_FIRST;                /* room for power-of-two fence regions */
     cfg.ram_pages = RAM_PAGES - 1024;
     M.win_pages = cfg.gtt_count;
     const uint32_t W = 256, H = 64, PITCH = 1024, CPP = 4;
-    cfg.stolen_bus = SCAN_BUS; cfg.stolen_bytes = PITCH * H;
+    cfg.stolen_bus = SCAN_BUS; cfg.stolen_bytes = SCAN_BYTES;
     cfg.scan_gtt = 0; cfg.scan_pitch = PITCH; cfg.scan_width = W; cfg.scan_height = H; cfg.scan_cpp = CPP;
     cfg.scan_pipe = pipe;
+    M.lease_pages = PITCH * H / 4096u;
     memset(M.scan, 0x5a, SCAN_BYTES);                      /* the firmware's picture */
     struct i915_port *p = NULL;
     int e = i915_port_create(&IO, &cfg, &p);
@@ -1587,7 +1598,22 @@ static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_
     CHECK(!e);
     struct i915_port_stats st;
     i915_port_stats(p, &st);
-    CHECK(st.front && st.front_offset == 0 && st.front_pages == PITCH * H / 4096u && st.stolen_pages == PITCH * H / 4096u);
+    uint32_t usable = gtt_in_stolen ? (SCAN_BYTES - ENTRIES * 4u) / 4096u : SCAN_BYTES / 4096u;
+    if (!st.front_fixed || !st.ring_stolen || !st.scratch_stolen || st.stolen_usable_pages != usable)
+        fprintf(stderr, "takeover %04x: front %d fixed %d gtt %x ring %d scratch %d usable %u views %u/%u lease %u %s\n",
+                device, st.front, st.front_fixed, st.front_gtt, st.ring_stolen, st.scratch_stolen, st.stolen_usable_pages,
+                st.stolen_views, st.stolen_views_live, st.lease_writes, M.lastlog);
+    /* i915_gem_init_stolen leaves the region at the adjusted range. */
+    CHECK(st.front && st.front_offset == 0 && st.front_pages == PITCH * H / 4096u && st.stolen_pages == usable);
+    /* Round 10: at its fixed GGTT address, bound there with the leased
+     * values (no other write reached the lease: the model counts a
+     * different value as a write outside the leases); the ring and the
+     * scratch in stolen memory, the ring's CPU path the owner's view. */
+    CHECK(st.front_fixed && st.front_gtt == 0 && st.stolen_usable_pages == usable);
+    CHECK(st.lease_writes == PITCH * H / 4096u && M.lease_writes == PITCH * H / 4096u && !M.gtt_outside);
+    CHECK(st.ring_stolen && st.scratch_stolen);
+    CHECK(st.stolen_views >= 1 && st.stolen_views_live == 1 && M.alias_live == 1);
+    for (unsigned i = 0; i < 0x200; i++) CHECK(M.gtt[i] == SCAN_BUS + i * 4096u + 1u);
     struct linuxdrm_file *f = NULL;
     CHECK(!file_open(p, 31, &f));
     /* The client's colour buffer: X-tiled (Mesa's window buffers), written
@@ -1649,13 +1675,19 @@ static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_
     bo_close(f, batch); bo_close(f, lh); bo_close(f, xh);
     CHECK(!M.error);
     CHECK(!linuxdrm_close(f));
+    i915_port_stats(p, &st);
+    unsigned writes = st.lease_writes;
     e = i915_port_destroy(p);
     if (e) fprintf(stderr, "destroy %04x: %d %s %s\n", device, e, M.error ? M.error : "", M.lastlog);
     CHECK(!e);
     for (unsigned i = 0; i < 0x200; i++) CHECK(M.gtt[i] == SCAN_BUS + i * 4096u + 1u);   /* the firmware's entries */
+    /* The unbind's clear of the lease wrote the leased values back (counted
+     * as lease writes of the same values by the model), never scratch. */
+    CHECK(M.lease_writes >= writes + PITCH * H / 4096u && !M.gtt_outside);
     M.win_pages = WINDOW_PAGES;
     check_handback();
-    /* Without stolen memory (the round-8 lease): no initial plane object. */
+    /* Without stolen memory (the round-8 lease): no initial plane object;
+     * the lease stays ballooned, nothing writes it. */
     model_reset(device, bridge, gen3);
     if (gen3) M.ifpaddr = IFP_BUS | 1u;
     cfg = config(device, bridge, gen3);
@@ -1663,7 +1695,7 @@ static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_
     cfg.scan_pitch = PITCH; cfg.scan_width = W; cfg.scan_height = H; cfg.scan_cpp = CPP;
     CHECK(!i915_port_create(&IO, &cfg, &p));
     i915_port_stats(p, &st);
-    CHECK(!st.front);
+    CHECK(!st.front && !st.front_fixed && !st.ring_stolen && !st.scratch_stolen && !st.lease_writes && !M.lease_writes);
     CHECK(!file_open(p, 32, &f));
     lh = bo_create(f, 4096);
     CHECK(i915_port_present_blt(f, lh, 0, PITCH, 1, 1, CPP) == -ENODEV);
@@ -1671,18 +1703,22 @@ static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_
     CHECK(!linuxdrm_close(f));
     CHECK(!i915_port_destroy(p));
     check_handback();
-    printf("PASS i915 present by the blitter %04x (%s, pipe %c): the firmware scanout taken over as the initial plane "
-           "object (stolen +0, %u pages); the X server's copy (scan-line wait of the pipe, XY_SRC_COPY_BLT through the "
-           "verifier) from an X-tiled buffer through its fence (200 x 50 from (16, 2)) and a linear one (full height, "
-           "the wait two lines early), clipped to the plane; the rest of the plane kept; a client's scan-line commands "
-           "refused; no stolen memory: -ENODEV; hand-back with the firmware's entries\n",
-           device, what, pipe ? 'B' : 'A', PITCH * H / 4096u);
+    printf("PASS i915 present by the blitter %04x (%s, pipe %c%s): the whole stolen range lent (%u usable pages), the "
+           "firmware scanout taken over as the initial plane object (stolen +0, %u pages) pinned at its fixed GGTT "
+           "address 0 on the leased entries (bound with the leased values), ring and scratch in stolen memory (the ring "
+           "through the owner's aperture view); the X server's copy (scan-line wait of the pipe, XY_SRC_COPY_BLT "
+           "through the verifier) from an X-tiled buffer through its fence (200 x 50 from (16, 2)) and a linear one "
+           "(full height, the wait two lines early), clipped to the plane; the rest of the plane kept; a client's "
+           "scan-line commands refused; no stolen memory: -ENODEV; hand-back with the lease put back and the "
+           "firmware's entries\n",
+           device, what, pipe ? 'B' : 'A', gtt_in_stolen ? ", GTT inside stolen" : "", usable, PITCH * H / 4096u);
 }
 static void scenario_present_blt(void)
 {
-    present_blt_run(0x3582, 0x3580, false, 0, "855GM");
-    present_blt_run(0x2582, 0x2580, true, 1, "915G");
-    present_blt_run(0x2772, 0x2770, true, 0, "945G");
+    present_blt_run(0x3582, 0x3580, false, 0, "855GM", false);
+    present_blt_run(0x2582, 0x2580, true, 1, "915G", false);
+    present_blt_run(0x2772, 0x2770, true, 0, "945G", false);
+    present_blt_run(0x3577, 0x3575, false, 0, "830M", true);
 }
 static void scenario_userptr(void)
 {

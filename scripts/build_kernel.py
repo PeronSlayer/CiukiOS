@@ -536,7 +536,10 @@ I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i91
                        # fx-i915 round 8: the present's view of the window
                        # (driver.c) and the client mappings' hooks
                        # (linuxdrm/kernel.c linuxdrm_kernel_owner_hooks).
-                       "intel2d_i915_aperture_map", "intel2d_i915_aperture_unmap"}
+                       "intel2d_i915_aperture_map", "intel2d_i915_aperture_unmap",
+                       # fx-i915 round 10: the scanout lease's bound (the
+                       # GTT's entry count, driver.c).
+                       "intel2d_i915_pte_count"}
 # The names it defines for the kernel: the module's seam and the backend.
 I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats"}
 

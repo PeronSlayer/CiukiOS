@@ -252,6 +252,23 @@ void ciuki_i915_mmio_write(volatile void __iomem *a, u32 v, unsigned bytes)
     }
     if (m->kind == CIUKI_MAP_GTT) {
         u32 index = off / 4;
+        /* Round 10 (contract 21.2): an entry of the scanout lease takes
+         * only its leased value, which is what binding the initial plane
+         * object writes there (its stolen pages 1:1, I810_PTE_VALID:
+         * intel-gtt.c i830_write_entry for I915_CACHE_NONE): the plane never
+         * scans out anything else. */
+        if (!(off & 3) && bytes == 4 && ciuki_i915_in_lease(p, index)) {
+            if (v != p->saved_lease[index - p->lease_first]) {
+                p->stats.refused_writes++;
+                ciuki_i915_log("[i915] GTT write %08x to lease entry %u refused (leased %08x)\n", v, index,
+                               p->saved_lease[index - p->lease_first]);
+                ciuki_i915_fault("gtt_lease_value");
+                return;
+            }
+            p->stats.lease_writes++;
+            p->io.pte_write(p->io.ctx, index, v);
+            return;
+        }
         if ((off & 3) || bytes != 4 || index < p->cfg.gtt_first || index - p->cfg.gtt_first >= p->cfg.gtt_count) {
             p->stats.refused_writes++;
             ciuki_i915_log("[i915] GTT write to entry %u outside the window refused\n", index);
@@ -284,13 +301,20 @@ void ciuki_i915_mmio_write(volatile void __iomem *a, u32 v, unsigned bytes)
 }
 
 /* ---- the aperture's io_mapping ---------------------------------------------
- * i915_ggtt's mappable io_mapping (the GMADR BAR) is never a CPU mapping:
- * a range of it resolves, through the GTT entries of the window, to the
- * module's own pages (the entry of each page is read back and must map a
- * page the module holds; a range must map consecutive pages). Only the
- * GTT-path fallbacks of pread/pwrite and relocation could ask; they are
- * not taken for these objects (I915_BO_FLAG_STRUCT_PAGE). */
+ * i915_ggtt's mappable io_mapping (the GMADR BAR). A range of it resolves,
+ * through the GTT entries, either to the module's own pages (each entry
+ * read back must map a page the module holds, a range consecutive pages:
+ * the direct map serves it), or (round 10, contract 21.1) to stolen pages
+ * of the module's stolen region: the CPU reaches those only through the
+ * aperture (Linux gives stolen objects no struct page; intel_ring_pin maps
+ * a stolen ring with i915_vma_pin_iomap), so the range is the owner's
+ * write-combined view of that part of the aperture (io.aperture_map, the
+ * platform's vmm_ioremap), recorded until io_mapping_unmap (the vma's
+ * unbind: __i915_vma_iounmap). A range that mixes both, or maps anything
+ * else, is refused. */
 static u8 aperture_sink[PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
+#define OWNER_VIEWS 16u
+static struct owner_view { char *view; u32 bytes; } owner_views[OWNER_VIEWS];
 struct io_mapping *ciuki_i915_io_mapping_init_wc(struct io_mapping *m, resource_size_t base, unsigned long size)
 {
     m->base = base;
@@ -305,22 +329,75 @@ void __iomem *ciuki_i915_io_mapping_map_wc(struct io_mapping *m, unsigned long o
     (void)m;
     return ciuki_i915_aperture_map(m, offset, size ? size : PAGE_SIZE, true);
 }
-void ciuki_i915_io_mapping_unmap(void __iomem *v) { (void)v; }
+static void owner_view_release(struct i915_port *p, struct owner_view *w)
+{
+    if (p && p->io.aperture_unmap) p->io.aperture_unmap(p->io.ctx, w->view, w->bytes);
+    *w = (struct owner_view){ NULL, 0 };
+    if (p && p->stats.stolen_views_live) p->stats.stolen_views_live--;
+}
+void ciuki_i915_io_mapping_unmap(void __iomem *v)
+{
+    const char *a = (const char *)(__force const void *)v;
+    for (unsigned i = 0; i < OWNER_VIEWS; i++)
+        if (owner_views[i].view && a >= owner_views[i].view && a < owner_views[i].view + owner_views[i].bytes) {
+            owner_view_release(ciuki_i915_current, &owner_views[i]);
+            return;
+        }
+    /* The direct map of the module's pages and the sink need no unmap. */
+}
+void ciuki_i915_aperture_release_all(struct i915_port *p)
+{
+    for (unsigned i = 0; i < OWNER_VIEWS; i++)
+        if (owner_views[i].view) {
+            ciuki_i915_log("[i915] aperture view of stolen pages still mapped at teardown: released\n");
+            owner_view_release(p, &owner_views[i]);
+        }
+}
+/* A frame of the module's stolen region (gem/i915_gem_stolen.c: the
+ * adjusted range i915->dsm, once its allocator is up). */
+static bool stolen_frame(const struct i915_port *p, u32 pte)
+{
+    const struct drm_i915_private *i915 = p->i915;
+    if (!i915 || !drm_mm_initialized(&i915->mm.stolen)) return false;
+    u64 a = pte & ~0xfffu;
+    return a >= i915->dsm.start && a + PAGE_SIZE - 1 <= i915->dsm.end;
+}
+static void __iomem *stolen_view(struct i915_port *p, unsigned long offset, unsigned long size)
+{
+    unsigned long at = offset & PAGE_MASK, bytes = PAGE_ALIGN(offset + size) - at;
+    if (!p->io.aperture_map || !p->io.aperture_unmap || bytes > U32_MAX) return NULL;
+    struct owner_view *w = NULL;
+    for (unsigned i = 0; i < OWNER_VIEWS && !w; i++) if (!owner_views[i].view) w = &owner_views[i];
+    if (!w) return NULL;
+    char *v = (char *)p->io.aperture_map(p->io.ctx, (u32)at, (u32)bytes);
+    if (!v) return NULL;
+    *w = (struct owner_view){ v, (u32)bytes };
+    p->stats.stolen_views++;
+    p->stats.stolen_views_live++;
+    return (void __iomem *)(v + offset_in_page(offset));
+}
 void __iomem *ciuki_i915_aperture_map(struct io_mapping *m, unsigned long offset, unsigned long size, bool atomic)
 {
     struct i915_port *p = ciuki_i915_current;
     (void)m;
     if (!p || p->abandoned || !size || offset + size > p->cfg.aperture_bytes) goto refuse;
     char *first = NULL;
-    for (unsigned long at = offset & PAGE_MASK; at < offset + size; at += PAGE_SIZE) {
+    unsigned long pages = 0, stolen = 0;
+    for (unsigned long at = offset & PAGE_MASK; at < offset + size; at += PAGE_SIZE, pages++) {
         u32 pte = p->io.pte_read(p->io.ctx, (unsigned)(at >> PAGE_SHIFT));
-        struct page *pg = (pte & 1u) ? ciuki_i915_pfn_lookup(pte >> PAGE_SHIFT) : NULL;
+        if (!(pte & 1u)) goto refuse;
+        if (stolen_frame(p, pte)) { stolen++; continue; }
+        struct page *pg = ciuki_i915_pfn_lookup(pte >> PAGE_SHIFT);
         if (!pg) goto refuse;
         char *v = (char *)page_address(pg);
         if (!first) first = v;
         else if (v != first + (at - (offset & PAGE_MASK))) goto refuse;
     }
-    return (void __iomem *)(first + offset_in_page(offset));
+    if (!stolen) return (void __iomem *)(first + offset_in_page(offset));
+    if (stolen == pages) {
+        void __iomem *v = stolen_view(p, offset, size);
+        if (v) return v;
+    }
 refuse:
     if (!atomic) return NULL;
     /* The atomic forms are not checked upstream: the write goes nowhere and

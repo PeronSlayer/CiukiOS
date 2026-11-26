@@ -8,29 +8,35 @@
  *    range arch/x86/kernel/early-quirks.c publishes as
  *    intel_graphics_stolen_res; here what the display owner lends from the
  *    base it decoded with the same rule (cfg.stolen_bus/stolen_bytes, set
- *    before the probe: ciuki_i915_stolen_resource): this round the pages
- *    the scanout occupies, so the region holds the initial plane object
- *    only and the rings and the scratch keep their internal pages (Linux
- *    places them in stolen when it has room: intel_ring.c create_ring_vma,
- *    gt/intel_gt.c intel_gt_init_scratch; the port's CPU path to a stolen
- *    page, the aperture io_mapping, is a later step: contract 20.2). During the probe, after the memory
- *    regions and before GEM init (Linux v6.1.100 i915_driver_probe:
- *    intel_modeset_init_nogem, whose intel_crtc_initial_plane_config ->
- *    intel_find_initial_plane_obj runs before i915_gem_init), the scanout
- *    the firmware programmed (cfg.scan_*: what
- *    display/i9xx_plane.c i9xx_get_initial_plane_config reads) becomes the
- *    initial plane object as display/intel_plane_initial.c initial_plane_vma
- *    makes it (59-130): base rounded down to I915_GTT_MIN_ALIGNMENT, on a
- *    non-DGFX device the stolen offset is the GGTT base (phys_base = base,
- *    the firmware maps stolen 1:1 from GGTT 0, which the port checks entry
- *    by entry: otherwise no takeover), size rounded up to the region's page
- *    size, i915_gem_object_create_region_at, cache coherency
- *    I915_CACHE_NONE (no WT on these chips), linear (the owner admits only
- *    a linear plane). Not done here: the fixed GGTT pin at the plane's base
- *    (PIN_OFFSET_FIXED | base): the GGTT outside the window stays the
- *    owner's in this lease (ballooned, probe.c), so the object binds inside
- *    the window, its entries naming the same stolen pages the plane scans;
- *    the fbcon size rule (CONFIG_FRAMEBUFFER_CONSOLE: no fbcon here).
+ *    before the probe: ciuki_i915_stolen_resource). Round 10 (contract
+ *    21.1): the whole decoded range, as Linux uses it: i915_adjust_stolen
+ *    trims the GTT when it lies inside, the initial plane object is taken
+ *    first, and the rings and the scratch take stolen pages
+ *    (gt/intel_ring.c create_ring_vma, gt/intel_gt.c
+ *    intel_gt_init_scratch); the CPU reaches a stolen ring through the
+ *    owner's view of the aperture (glue.c ciuki_i915_aperture_map).
+ *    During the probe, after the memory regions and before GEM init (Linux
+ *    v6.1.100 i915_driver_probe: intel_modeset_init_nogem, whose
+ *    intel_crtc_initial_plane_config -> intel_find_initial_plane_obj runs
+ *    before i915_gem_init), the scanout the firmware programmed (cfg.scan_*:
+ *    what display/i9xx_plane.c i9xx_get_initial_plane_config reads) becomes
+ *    the initial plane object as display/intel_plane_initial.c
+ *    initial_plane_vma makes it (47-150): base rounded down to
+ *    I915_GTT_MIN_ALIGNMENT, on a non-DGFX device the stolen offset is the
+ *    GGTT base (phys_base = base: the firmware maps stolen 1:1 from GGTT 0,
+ *    which the port checks entry by entry against the adjusted stolen base
+ *    i915->dsm.start the object's pages will name: otherwise no takeover),
+ *    size rounded up to the region's page size,
+ *    i915_gem_object_create_region_at, cache coherency I915_CACHE_NONE (no
+ *    WT on these chips), linear (the owner admits only a linear plane), and
+ *    (round 10, contract 21.2) the vma pinned at the plane's own GGTT
+ *    address: PIN_GLOBAL | PIN_OFFSET_FIXED | base | PIN_MAPPABLE (HAS_GMCH),
+ *    on the scanout's entries the owner leases (probe.c lease_record; the
+ *    bind writes the same stolen pages there, the GTT gate admits only the
+ *    leased values). The pin is the one the plane state holds
+ *    (intel_find_initial_plane_obj's __i915_vma_pin: plane_state->ggtt_vma),
+ *    released at teardown. Not done: the fbcon size rule
+ *    (CONFIG_FRAMEBUFFER_CONSOLE: no fbcon here).
  * 2. The present client. A DRM file of the module (linuxdrm_open, as the X
  *    server opens the device) holds the front object's handle and a batch
  *    object. Each present opens the client's colour object in it
@@ -57,6 +63,7 @@
 #include "gem/i915_gem_region.h"
 #include "gem/i915_gem_stolen.h"
 #include "gem/i915_gem_object.h"
+#include "i915_vma.h"
 #include "intel_memory_region.h"
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
@@ -124,11 +131,23 @@ void ciuki_i915_takeover(struct i915_port *p)
     }
     u32 base = round_down(c->scan_gtt, I915_GTT_MIN_ALIGNMENT);
     u32 size = round_up(c->scan_gtt + scan_bytes(c), mem->min_page_size) - base;
+    /* Round 10: the object is pinned on the entries the owner leases (the
+     * same page-rounded range, probe.c lease_record). */
+    if (!p->lease_count || p->lease_first != base >> PAGE_SHIFT || p->lease_count != size >> PAGE_SHIFT) {
+        ciuki_i915_log("[i915] initial plane: the scanout's entries are not leased, no takeover\n");
+        return;
+    }
     /* phys_base = base (intel_plane_initial.c 91-93): stolen offset ==
-     * GGTT offset, the firmware's 1:1 mapping, checked here. */
+     * GGTT offset, the firmware's 1:1 mapping, checked here against the
+     * pages the object will name (i915_pages_create_for_stolen: dsm.start +
+     * offset, after i915_adjust_stolen). */
+    if ((u64)base + size > i915->stolen_usable_size) {
+        ciuki_i915_log("[i915] initial plane: beyond the usable stolen memory, no takeover\n");
+        return;
+    }
     for (u32 i = 0; i < size >> PAGE_SHIFT; i++) {
         u32 pte = p->io.pte_read(p->io.ctx, (base >> PAGE_SHIFT) + i);
-        if (!(pte & 1u) || (pte & ~0xfffu) != c->stolen_bus + base + (i << PAGE_SHIFT)) {
+        if (!(pte & 1u) || (u64)(pte & ~0xfffu) != i915->dsm.start + base + ((u64)i << PAGE_SHIFT)) {
             ciuki_i915_log("[i915] initial plane: GGTT entry %u is not stolen + offset, no takeover\n",
                            (base >> PAGE_SHIFT) + i);
             return;
@@ -140,17 +159,39 @@ void ciuki_i915_takeover(struct i915_port *p)
         return;
     }
     i915_gem_object_set_cache_coherency(obj, HAS_WT(i915) ? I915_CACHE_WT : I915_CACHE_NONE);
+    /* initial_plane_vma 139-149: the vma at the plane's base. */
+    struct i915_vma *vma = i915_vma_instance(obj, &to_gt(i915)->ggtt->vm, NULL);
+    if (IS_ERR(vma)) {
+        ciuki_i915_log("[i915] initial plane: vma %d, no takeover\n", (int)PTR_ERR(vma));
+        i915_gem_object_put(obj);
+        return;
+    }
+    u64 pinctl = PIN_GLOBAL | PIN_OFFSET_FIXED | base;
+    if (HAS_GMCH(i915)) pinctl |= PIN_MAPPABLE;
+    int err = i915_vma_pin(vma, 0, 0, pinctl);
+    if (err) {
+        ciuki_i915_log("[i915] initial plane: fixed pin at 0x%x: %d, no takeover\n", base, err);
+        i915_gem_object_put(obj);
+        return;
+    }
     p->front = obj;
+    p->front_vma = vma;
     p->stats.front = true;
     p->stats.front_offset = base;
     p->stats.front_pages = size >> PAGE_SHIFT;
-    ciuki_i915_log("[i915] initial plane: stolen +0x%x, %u pages, %ux%u pitch %u pipe %c\n", base, size >> PAGE_SHIFT,
-                   c->scan_width, c->scan_height, c->scan_pitch, c->scan_pipe ? 'B' : 'A');
+    p->stats.front_gtt = (u32)vma->node.start;
+    p->stats.front_fixed = vma->node.start == base;
+    ciuki_i915_log("[i915] initial plane: stolen +0x%x, %u pages at GGTT 0x%llx, %ux%u pitch %u pipe %c\n", base,
+                   size >> PAGE_SHIFT, (unsigned long long)vma->node.start, c->scan_width, c->scan_height,
+                   c->scan_pitch, c->scan_pipe ? 'B' : 'A');
 }
 /* probe.c teardown, before the GEM and region teardown (Linux releases the
- * plane's framebuffer at intel_modeset_driver_remove). */
+ * plane's framebuffer at intel_modeset_driver_remove): the plane state's
+ * pin (intel_unpin_fb_vma: i915_vma_unpin) and the object. Its unbind
+ * clears the lease, which puts the leased values back (probe.c). */
 void ciuki_i915_takeover_release(struct i915_port *p)
 {
+    if (p->front_vma) { i915_vma_unpin(p->front_vma); p->front_vma = NULL; }
     if (p->front) { i915_gem_object_put(p->front); p->front = NULL; }
 }
 

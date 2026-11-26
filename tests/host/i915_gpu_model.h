@@ -143,6 +143,13 @@ struct model {
      * display is always inside its window, so the wait ends at once */
     unsigned scanline_loads, scanline_waits;
     uint32_t scanline_window, scanline_pipe, wait_event;
+    /* round 10: the scanout entries the owner leases to the module (GTT 0
+     * .. lease_pages - 1, their firmware values): writes there with the
+     * same value (the initial plane object's bind) are counted apart from
+     * writes outside the window; the owner's aperture views that aliased
+     * the memory (linear, unfenced: the CPU path to a stolen ring) */
+    uint32_t lease_pages;
+    unsigned lease_writes, alias_views, alias_live;
     char lastlog[256];
     unsigned logs, leftover_logs, warns;
     const char *error;
@@ -1091,7 +1098,8 @@ static uint32_t pte_read(void *ctx, unsigned index) { return index < ENTRIES ? M
 static void pte_write(void *ctx, unsigned index, uint32_t pte)
 {
     if (index >= ENTRIES) { M.error = "pte beyond the table"; return; }
-    if (index < M.win_first || index >= M.win_first + M.win_pages) M.gtt_outside++;
+    if (index < M.lease_pages && pte == SCAN_BUS + index * 4096u + 1u) M.lease_writes++;
+    else if (index < M.win_first || index >= M.win_first + M.win_pages) M.gtt_outside++;
     M.gtt[index] = pte; M.pte_writes++;
 }
 static void wbinvd(void *ctx) { M.wbinvd++; }
@@ -1234,17 +1242,46 @@ static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t valu
  * (i915_port_io aperture_map): what the CPU reads through the GTT and the
  * fences at the time of the call, copied (the model has no aperture to map). */
 static unsigned aperture_views;
+/* Round 10: a range whose entries map consecutive pages and that no fence
+ * covers is, through the aperture, just those pages: the view aliases them
+ * (the CPU's write-combined path to a stolen ring, read and written while
+ * the GPU runs it). Otherwise (a fenced or scattered range: the present's
+ * read) a copy, as before. */
+static uint8_t *aperture_alias(uint32_t offset, uint32_t bytes)
+{
+    struct model_fence_reg f;
+    uint32_t first = offset >> 12, last = (offset + bytes - 1) >> 12;
+    for (uint32_t i = first; i <= last; i++) {
+        if (i >= ENTRIES || !(M.gtt[i] & 1u)) return NULL;
+        if (i > first && (M.gtt[i] & ~4095u) != (M.gtt[first] & ~4095u) + (i - first) * 4096u) return NULL;
+        if (model_fence_at(i << 12, &f)) return NULL;
+    }
+    return bus_ptr((M.gtt[first] & ~4095u) + (offset & 4095u), bytes);
+}
+static bool model_aliased(const void *view)
+{
+    const uint8_t *v = view;
+    return (v >= M.scan && v < M.scan + SCAN_BYTES) ||
+        (v >= M.window && v < M.window + (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
+}
 static const void *model_aperture_map(void *ctx, uint32_t offset, uint32_t bytes)
 {
     (void)ctx;
     if (!bytes || (uint64_t)offset + bytes > APERTURE) { M.error = "aperture view outside the aperture"; return NULL; }
+    uint8_t *a = aperture_alias(offset, bytes);
+    if (a) { aperture_views++; M.alias_views++; M.alias_live++; return a; }
     uint8_t *v = malloc(bytes);
     if (!v) return NULL;
     if (aperture_rw(offset, v, bytes, false)) { free(v); M.error = "aperture view of an unmapped page"; return NULL; }
     aperture_views++;
     return v;
 }
-static void model_aperture_unmap(void *ctx, const void *view, uint32_t bytes) { (void)ctx; (void)bytes; free((void *)view); }
+static void model_aperture_unmap(void *ctx, const void *view, uint32_t bytes)
+{
+    (void)ctx; (void)bytes;
+    if (model_aliased(view)) { if (M.alias_live) M.alias_live--; else M.error = "alias view unmapped twice"; return; }
+    free((void *)view);
+}
 static const struct i915_port_io IO = {
     .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
     .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
@@ -1388,6 +1425,7 @@ static void check_handback(void)
     CHECK(M.regs[R_HWS_PGA / 4] == OWNER_HWS);
     CHECK((M.regs[R_HWSTAM / 4] & 0xffff) == OWNER_HWSTAM);
     CHECK(!M.gtt_outside);
+    CHECK(!M.alias_live);                               /* round 10: every owner view given back */
     if (M.outside_lease) fprintf(stderr, "register accesses outside the lease: %u, last %08x\n", M.outside_lease, M.outside_last);
     CHECK(!M.outside_lease);                            /* round 5: the production register lease sufficed */
     CHECK(!M.runs_live && !M.run_pages);                /* every run given back */

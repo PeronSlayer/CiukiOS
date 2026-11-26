@@ -52,9 +52,10 @@ struct i915_port {
     u32 *saved_pte;
     struct drm_i915_private *i915;
     const struct pci_device_id *id;
-    /* probe.c: the GGTT clear of the vm and the ballooned ranges. */
+    /* probe.c: the GGTT clear of the vm and the ballooned ranges (round
+     * 10: up to three, the window and the scanout lease kept apart). */
     void (*clear_range)(struct i915_address_space *, u64, u64);
-    struct drm_mm_node balloon[2];
+    struct drm_mm_node balloon[3];
     u16 saved_imr;
     /* Gen3: the chipset flush page upstream found (the firmware's I915_IFPADDR)
      * or was given (pci_bus_alloc_resource: cfg.ifp_bus); 0 until then. */
@@ -74,6 +75,15 @@ struct i915_port {
     struct linuxdrm_file *present_file;
     struct drm_file *present_drm_file;
     u32 front_handle, batch_handle;
+    /* Round 10 (contract 21.2): the scanout's GGTT entries the owner
+     * leases with the stolen range ([lease_first, lease_first +
+     * lease_count), the plane's page-rounded rows from scan_gtt; 0 entries:
+     * no lease), their leased values (written back at every clear of them
+     * and at the GGTT cleanup) and the initial plane object's vma, pinned
+     * at its fixed GGTT address (initial_plane_vma's PIN_OFFSET_FIXED). */
+    u32 lease_first, lease_count;
+    u32 *saved_lease;
+    struct i915_vma *front_vma;
 };
 /* The one port (one display owner and one bound layer device per boot). */
 extern struct i915_port *ciuki_i915_current;
@@ -87,8 +97,16 @@ u32 ciuki_i915_module_ifp_page(void);
 u32 ciuki_i915_pages_held(void);
 u32 ciuki_i915_runs_held(void);
 /* The aperture's io_mapping (glue.c): GTT entries of the window back to
- * the module's pages. */
+ * the module's pages, or (round 10) a range of stolen pages through the
+ * owner's write-combined view of the aperture, kept until io_mapping_unmap
+ * (the views still live at teardown are released there). */
 void __iomem *ciuki_i915_aperture_map(struct io_mapping *, unsigned long offset, unsigned long size, bool atomic);
+void ciuki_i915_aperture_release_all(struct i915_port *);
+/* Round 10: whether a GTT entry index lies in the scanout lease. */
+static inline bool ciuki_i915_in_lease(const struct i915_port *p, u32 index)
+{
+    return p->lease_count && index >= p->lease_first && index - p->lease_first < p->lease_count;
+}
 /* probe.c: the upstream probe sequence (i915_driver_probe's GEM/GT subset)
  * and its teardown, run by the module's probe/remove glue (device.c). */
 int ciuki_i915_probe(struct i915_port *, struct device *parent);

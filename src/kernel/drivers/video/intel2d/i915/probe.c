@@ -34,7 +34,13 @@
  *    guest, i915_vgpu.c), and the vm's clear_range is clamped to the window
  *    (a guest's clears of ballooned entries are not its own: GVT-g drops
  *    them; init_ggtt's guard-page clear is one). Every other GTT write
- *    outside the window is refused by the MMIO gate (glue.c).
+ *    outside the window is refused by the MMIO gate (glue.c). Round 10
+ *    (f7-family-intel-gen2-gen3.md 21.2): the scanout's entries are leased
+ *    too; the initial plane object is pinned there at its fixed address
+ *    before the balloon (Linux pins it in intel_modeset_init_nogem, before
+ *    init_ggtt), the balloon leaves the lease and a colour guard page on
+ *    each side free, the gate admits only the leased values there, and a
+ *    clear of the lease writes those values back.
  *  - i915_ggtt_enable_hw and intel_setup_mchbar are not called: PCI
  *    configuration writes are refused except the two gen3 writes the lead
  *    admitted (glue.c); the firmware's enabled GTT stays.
@@ -76,6 +82,7 @@
 #include "i915_vma_resource.h"
 #include "gem/i915_gem_region.h"
 #include "gem/i915_gem_internal.h"
+#include "gem/i915_gem_stolen.h"
 #include "intel_memory_region.h"
 #include "i915_drm_client.h"
 #include "i915_gem.h"
@@ -112,42 +119,103 @@ irqreturn_t ciuki_i915_irq_handler(int irq, void *arg)
 }
 
 /* ---- the balloon: the GGTT outside the window ----------------------------- */
+/* Round 10 (contract 21.2): a clear of the scanout lease puts the leased
+ * values back. Linux clears an unbound plane object's entries only after
+ * the display stopped scanning them (intel_modeset_driver_remove disables
+ * the planes before the framebuffers go); here the owner's plane keeps
+ * scanning them out, so they return to the values it leased (the same
+ * stolen pages the bind wrote). */
+static void lease_restore(struct i915_port *p, u32 first, u32 count)
+{
+    for (u32 i = 0; i < count; i++) {
+        p->io.pte_write(p->io.ctx, first + i, p->saved_lease[first + i - p->lease_first]);
+        p->stats.lease_restores++;
+    }
+}
 static void window_clear_range(struct i915_address_space *vm, u64 start, u64 length)
 {
     struct i915_port *p = ciuki_i915_current;
     u64 first = (u64)p->cfg.gtt_first << PAGE_SHIFT, end = first + ((u64)p->cfg.gtt_count << PAGE_SHIFT);
     u64 s = max(start, first), e = min(start + length, end);
     if (s < e) p->clear_range(vm, s, e - s);
-    if (s >= e || s != start || e != start + length) p->stats.dropped_clears++;
+    u64 lf = (u64)p->lease_first << PAGE_SHIFT, le = lf + ((u64)p->lease_count << PAGE_SHIFT);
+    u64 ls = max(start, lf), lend = min(start + length, le);
+    if (p->lease_count && ls < lend && !p->abandoned)
+        lease_restore(p, (u32)(ls >> PAGE_SHIFT), (u32)((lend - ls) >> PAGE_SHIFT));
+    /* A clear reaching beyond the window and the lease: the rest is the
+     * owner's (dropped, as a GVT-g guest's clears of ballooned entries). */
+    u64 kept = (s < e ? e - s : 0) + (p->lease_count && ls < lend ? lend - ls : 0);
+    if (kept != length) p->stats.dropped_clears++;
 }
 /* As i915_vgpu.c vgt_balloon_space/vgt_deballoon_space (Linux v6.1.100
  * 186-206 and 148-163): a ballooned range counts in ggtt->vm.reserved, so
  * DRM_IOCTL_I915_GEM_GET_APERTURE (i915_gem.c 92-112) reports the window as
  * the available aperture, the figure libdrm_intel and xf86-video-intel
- * size their working set from (round 3, lead decision 2). */
+ * size their working set from (round 3, lead decision 2). It runs where
+ * intel_vgt_balloon runs, in init_ggtt's place (round 10: after the
+ * initial plane object was pinned, as Linux pins it in
+ * intel_modeset_init_nogem before i915_gem_init). Round 10 (contract 21.2):
+ * the GGTT outside the window and, when the initial plane object is pinned
+ * at its fixed address, outside the scanout lease with one guard page on
+ * each side: i915_ggtt_color_adjust (gt/intel_ggtt.c 36-53) keeps a page
+ * between nodes of different colours, so a balloon (I915_COLOR_UNEVICTABLE)
+ * cannot touch the plane object (I915_CACHE_NONE); the guard pages stay
+ * holes no node fits in, their entries the owner's (their clears dropped). */
+static int balloon_range(struct i915_port *p, struct i915_ggtt *ggtt, unsigned *slot, u64 start, u64 end)
+{
+    if (start >= end) return 0;
+    if (*slot >= ARRAY_SIZE(p->balloon)) return -EINVAL;
+    struct drm_mm_node *n = &p->balloon[(*slot)++];
+    *n = (struct drm_mm_node){ .start = start, .size = end - start, .color = I915_COLOR_UNEVICTABLE };
+    int err = drm_mm_reserve_node(&ggtt->vm.mm, n);
+    if (!err) ggtt->vm.reserved += n->size;
+    return err;
+}
 static int balloon(struct i915_port *p, struct i915_ggtt *ggtt)
 {
-    u64 first = (u64)p->cfg.gtt_first << PAGE_SHIFT, end = first + ((u64)p->cfg.gtt_count << PAGE_SHIFT);
+    u64 total = ggtt->vm.total;
+    struct keep_range { u64 s, e; } keep[2];
+    unsigned n = 0, slot = 0;
+    keep[n].s = (u64)p->cfg.gtt_first << PAGE_SHIFT;
+    keep[n].e = keep[n].s + ((u64)p->cfg.gtt_count << PAGE_SHIFT);
+    n++;
+    if (p->front_vma) {
+        u64 fs = p->front_vma->node.start, fe = fs + p->front_vma->node.size;
+        keep[n].s = fs >= PAGE_SIZE ? fs - PAGE_SIZE : 0;
+        keep[n].e = min(fe + PAGE_SIZE, total);
+        n++;
+    }
+    if (n == 2 && keep[1].s < keep[0].s) { struct keep_range t = keep[0]; keep[0] = keep[1]; keep[1] = t; }
+    if (n == 2 && keep[1].s <= keep[0].e) { keep[0].e = max(keep[0].e, keep[1].e); n = 1; }
+    u64 at = 0;
     int err = 0;
-    if (first) {
-        p->balloon[0] = (struct drm_mm_node){ .start = 0, .size = first, .color = I915_COLOR_UNEVICTABLE };
-        err = drm_mm_reserve_node(&ggtt->vm.mm, &p->balloon[0]);
-        if (!err) ggtt->vm.reserved += p->balloon[0].size;
+    for (unsigned i = 0; i < n && !err; i++) {
+        err = balloon_range(p, ggtt, &slot, at, keep[i].s);
+        at = keep[i].e;
     }
-    if (!err && end < ggtt->vm.total) {
-        p->balloon[1] = (struct drm_mm_node){ .start = end, .size = ggtt->vm.total - end, .color = I915_COLOR_UNEVICTABLE };
-        err = drm_mm_reserve_node(&ggtt->vm.mm, &p->balloon[1]);
-        if (!err) ggtt->vm.reserved += p->balloon[1].size;
-    }
+    if (!err) err = balloon_range(p, ggtt, &slot, at, total);
     return err;
 }
 static void deballoon(struct i915_port *p)
 {
     struct i915_ggtt *ggtt = p->i915 ? to_gt(p->i915)->ggtt : NULL;
-    for (unsigned i = 0; i < 2; i++) if (drm_mm_node_allocated(&p->balloon[i])) {
+    for (unsigned i = 0; i < ARRAY_SIZE(p->balloon); i++) if (drm_mm_node_allocated(&p->balloon[i])) {
         if (ggtt) ggtt->vm.reserved -= p->balloon[i].size;
         drm_mm_remove_node(&p->balloon[i]);
     }
+}
+/* Round 10: the lease's entries as the owner leased them, written and read
+ * back (the GGTT cleanup and the teardown's last resort). */
+static void lease_put_back(struct i915_port *p)
+{
+    if (!p->saved_lease || !p->lease_count || p->abandoned) return;
+    for (u32 i = 0; i < p->lease_count; i++)
+        if (p->io.pte_read(p->io.ctx, p->lease_first + i) != p->saved_lease[i]) {
+            p->io.pte_write(p->io.ctx, p->lease_first + i, p->saved_lease[i]);
+            p->stats.lease_restores++;
+        }
+    for (u32 i = 0; i < p->lease_count; i++)
+        if (p->io.pte_read(p->io.ctx, p->lease_first + i) != p->saved_lease[i]) ciuki_i915_fault("lease_restore");
 }
 /* The GGTT's cleanup (gmch_ggtt_remove): first every window entry goes
  * back to the value the owner leased it with, read back and published
@@ -162,6 +230,7 @@ static void window_cleanup(struct i915_address_space *vm)
         for (u32 i = 0; i < p->cfg.gtt_count; i++) p->io.pte_write(p->io.ctx, p->cfg.gtt_first + i, p->saved_pte[i]);
         for (u32 i = 0; i < p->cfg.gtt_count; i++)
             if (p->io.pte_read(p->io.ctx, p->cfg.gtt_first + i) != p->saved_pte[i]) ciuki_i915_fault("window_restore");
+        lease_put_back(p);
         intel_gmch_gtt_flush();
         p->window_touched = false;
     }
@@ -304,16 +373,18 @@ static int probe(struct i915_port *p)
     err = i915_ggtt_init_hw(i915);
     if (err) return err;
     p->ggtt_init = true;
-    err = balloon(p, ggtt);
-    if (err) return err;
     err = intel_memory_regions_hw_probe(i915);
     if (err) return err;
     p->regions = true;
+    p->stats.stolen_usable_pages = drm_mm_initialized(&i915->mm.stolen) ? (u32)(i915->stolen_usable_size >> PAGE_SHIFT) : 0;
     /* Round 9 (P4): intel_modeset_init_nogem's initial plane takeover runs
      * before i915_gem_init (i915_driver.c i915_driver_probe), so the
      * firmware scanout is reserved in stolen before the rings and the
-     * scratch take stolen pages (present.c). */
+     * scratch take stolen pages (present.c); round 10: pinned at its fixed
+     * GGTT address, before the balloon (init_ggtt's intel_vgt_balloon). */
     ciuki_i915_takeover(p);
+    err = balloon(p, ggtt);
+    if (err) return err;
     p->stats.platform = intel_platform_name(INTEL_INFO(i915)->platform);
     p->stats.graphics_ver = GRAPHICS_VER(i915);
     p->stats.hws_physical = HWS_NEEDS_PHYSICAL(i915);
@@ -347,6 +418,9 @@ static int probe(struct i915_port *p)
     p->stats.engine = true;
     p->stats.i830_cs_workaround = engine->emit_bb_start == i830_emit_bb_start;
     p->stats.ring_bytes = engine->legacy.ring ? engine->legacy.ring->size : 0;
+    /* Round 10: where create_ring_vma and intel_gt_init_scratch put them. */
+    p->stats.ring_stolen = engine->legacy.ring && i915_gem_object_is_stolen(engine->legacy.ring->vma->obj);
+    p->stats.scratch_stolen = gt->scratch && i915_gem_object_is_stolen(gt->scratch->obj);
     return ciuki_i915_verifier_install(engine);
 }
 
@@ -417,9 +491,15 @@ void ciuki_i915_teardown(struct i915_port *p)
     teardown(p);
     if (p->window_touched && p->saved_pte && !p->abandoned) {
         for (u32 i = 0; i < p->cfg.gtt_count; i++) p->io.pte_write(p->io.ctx, p->cfg.gtt_first + i, p->saved_pte[i]);
+        lease_put_back(p);
         p->io.wbinvd(p->io.ctx);
         p->window_touched = false;
     }
+    lease_put_back(p);                        /* round 10: a no-op when the cleanup put them back */
+    ciuki_i915_aperture_release_all(p);       /* round 10: owner views the vmas did not unmap */
+    kfree(p->saved_lease);
+    p->saved_lease = NULL;
+    p->lease_count = 0;
     if (p->devres) { ldrm_devres_release_all(&p->gpu.dev); p->devres = false; }
     pci_set_drvdata(&p->gpu, NULL);
     p->i915 = NULL;
@@ -432,6 +512,29 @@ void ciuki_i915_teardown(struct i915_port *p)
  * rule; they go back at the GGTT cleanup), the function set up below the
  * layer's device, then the upstream probe. On an error the caller runs
  * ciuki_i915_teardown. */
+/* Round 10 (contract 21.2): the scanout lease, the plane's page-rounded
+ * rows from its GGTT offset (i915_port.h scan_*), with the values the owner
+ * leased; none when the plane is not described, does not fit the GGTT,
+ * meets the window, or an entry is not valid. */
+static int lease_record(struct i915_port *p)
+{
+    const struct i915_port_config *c = &p->cfg;
+    u64 bytes = (u64)c->scan_pitch * c->scan_height;
+    u64 first = c->scan_gtt >> PAGE_SHIFT, end = ((u64)c->scan_gtt + bytes + PAGE_SIZE - 1) >> PAGE_SHIFT;
+    u64 entries = (u64)c->aperture_bytes >> PAGE_SHIFT;
+    p->lease_first = p->lease_count = 0;
+    if (!bytes || end > entries || (first < (u64)c->gtt_first + c->gtt_count && end > c->gtt_first)) return 0;
+    u32 *saved = kcalloc((size_t)(end - first), sizeof(u32), GFP_KERNEL);
+    if (!saved) return -ENOMEM;
+    for (u64 i = first; i < end; i++) {
+        saved[i - first] = p->io.pte_read(p->io.ctx, (unsigned)i);
+        if (!(saved[i - first] & 1u)) { kfree(saved); return 0; }
+    }
+    p->saved_lease = saved;
+    p->lease_first = (u32)first;
+    p->lease_count = (u32)(end - first);
+    return 0;
+}
 int ciuki_i915_probe(struct i915_port *p, struct device *parent)
 {
     p->saved_pte = kcalloc(p->cfg.gtt_count, sizeof(u32), GFP_KERNEL);
@@ -440,6 +543,8 @@ int ciuki_i915_probe(struct i915_port *p, struct device *parent)
         p->saved_pte[i] = p->io.pte_read(p->io.ctx, p->cfg.gtt_first + i);
         if (p->saved_pte[i] & 1u) return -EBUSY;
     }
+    int lerr = lease_record(p);
+    if (lerr) return lerr;
     setup_pci(p, parent);
     p->devres = true;
     /* A flush page intel-gtt configured for an earlier port stays the

@@ -187,5 +187,30 @@ Platform code around the module (contract section 20):
   notifier forwarded under the DRM reservation, `pat_enabled` from
   `core/mtrr.c`.
 
+## Round 10 (2026-11-25): the whole stolen range and the fixed plane address, no new patch
+
+No upstream file changed; no new upstream file. Platform glue only
+(`f7-family-intel-gen2-gen3.md` section 21):
+
+- `glue.c`: the aperture io_mapping resolves a range of stolen frames (the
+  module's `i915->dsm`) to the owner's write-combined aperture view
+  (`io.aperture_map`), kept until `io_mapping_unmap` (a stolen ring:
+  `intel_ring_pin` -> `i915_vma_pin_iomap`); the GTT gate admits the scanout
+  lease's entries with their leased values only.
+- `probe.c`: the scanout lease recorded with its values; the initial plane
+  object pinned before the balloon (as Linux pins it before `init_ggtt`); the
+  balloon leaves the window and the lease (with one colour guard page on each
+  side) free, up to three nodes; a clear of the lease writes the leased
+  values back; the GGTT cleanup and the teardown put the lease back and check
+  it; leftover aperture views released at teardown.
+- `present.c`: the takeover checks the 1:1 mapping against `i915->dsm.start`
+  and pins the object with `initial_plane_vma`'s flags (`PIN_GLOBAL |
+  PIN_OFFSET_FIXED | base | PIN_MAPPABLE`); the release unpins it first.
+- `intel2d/i915_platform.c`: the whole decoded stolen range lent; the
+  scanout's entries leased (valid, contiguous), the owner's PTE bound admits
+  their leased values, the take-back requires them intact.
+- `scripts/build_kernel.py`: `intel2d_i915_pte_count` among the platform's
+  kernel imports.
+
 When a later round must change an upstream file, the hunk is listed here with
 its reason, as a patch file under `src/kernel/drivers/video/intel2d/i915/patches/`.
