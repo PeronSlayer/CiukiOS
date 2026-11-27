@@ -3992,6 +3992,10 @@ void desk_shell_enable(struct desktop *d)
     d->sh.autoplay.workspace=ap_workspace_create();
     /* desktop.c loads desktop.cfg first; otherwise the built-in defaults. */
     if (!d->sh.cfg.theme[0]) desk_shell_reset(d);
+    /* The automated crash-isolation gate scripts specify pixel distances at neutral
+     * speed. Use an explicit linear pointer profile in that runtime session,
+     * shared by the guest and host replay. Normal sessions keep acceleration. */
+    if (d->sh.gate) d->sh.cfg.mouse_acceleration=0;
     desk_shell_prepare_icons(d);
     d->sh.icon_selected = d->sh.click_icon = -1;
     d->sh.web_press_icon = d->sh.web_point_icon = -1;   /* fx-explorer */

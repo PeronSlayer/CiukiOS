@@ -108,7 +108,14 @@ int main(int argc, char **argv)
     unsigned before = polls; cancels = 0;
     for (unsigned i = 0; i < 500; i++) du_tick(&u, u.now + 1000000ull);
     assert(polls == before && du_next_deadline(&u) == UINT64_MAX);
-    for (int tab = 1; tab < CP_DISPLAY_TABS; tab++) {
+    /* fx-voodoo12/fx-integfix6: a board page exists only with a board.
+     * Its enum value is not another universal Display/desktop applet. */
+    assert(du_get(&u,CP_DISPLAY_TABS_ID)->count==4);
+    u.event(&u,&(struct du_event){.type=DU_EV_SELECT,.id=CP_DISPLAY_TABS_ID,.index=CP_BOARD_TAB_INDEX},u.user);
+    assert(a.display_tab==CP_BACKGROUND && !cancels && a.decode_wait);
+    static const int tabs[]={CP_APPEARANCE,CP_SCREEN_SETTINGS,CP_SCREEN_SAVER,CP_EFFECTS,CP_THEMES,CP_WEB};
+    for (unsigned i=0;i<sizeof(tabs)/sizeof(*tabs);i++) {
+        int tab=tabs[i];
         struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
         if(tab>=4) cp_open(&a,tab==CP_EFFECTS ? CP_VISUAL_EFFECTS : tab==CP_THEMES ? CP_DESKTOP_THEMES : CP_DESKTOP_WEB);
         else u.event(&u, &(struct du_event){.type=DU_EV_SELECT,.id=CP_DISPLAY_TABS_ID,.index=tab}, u.user);

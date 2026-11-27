@@ -5335,7 +5335,8 @@ static void shell_setup(struct desktop *d, int gate)
 #endif
     }
     scan_programs(d);
-    /* Runtime gate scenarios keep the built-in defaults and never touch desktop.cfg. */
+    /* Runtime gate scenarios use built-in settings, with the linear pointer
+     * profile set by desk_shell_enable, and never touch desktop.cfg. */
     d->sh.gate=gate;
     if (d->logon_session) desk_logon_profile(d);   /* sec-user-03: the session's committed profile */
     else users_profile(&d->sh.profile,"",0,0);
