@@ -36,3 +36,4 @@ nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefi
     "${sources[@]}" "${extra[@]}" "$root/tests/host/fs/removable_r2_test.c" -o "$out/removable_r2_test"
 "$out/removable_r2_test" "$out/removable"
 rm -rf "$out/removable"
+rm "$out/test_removable_media" "$out/removable_r2_test"

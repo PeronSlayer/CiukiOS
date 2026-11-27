@@ -28,6 +28,9 @@ extern void task_first_entry(void);
 extern void kthread_trampoline(void);
 
 struct task *g_current;
+#if !__STDC_HOSTED__
+struct task *task_current(void) { return g_current; }   /* fx-kmod K2 accessor (task.h) */
+#endif
 uint32_t g_quantum_ticks = 10;
 uint32_t g_task_count;
 uint64_t g_task_switches;

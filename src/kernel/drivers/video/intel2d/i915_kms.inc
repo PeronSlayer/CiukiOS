@@ -292,6 +292,19 @@ static int kms_firmware_end_locked(void *arg)
 }
 static int kms_poll_locked(void *arg)
 { (void)arg; return !platform.firmware && !platform.lost && platform.port ? i915_port_poll(platform.port) : 0; }
+/* The persistent owner already has the device; do not load or unload it
+ * for admission. Share the DRM reservation with DOS, DDX and mode changes. */
+static int kms_probe_locked(void *arg)
+{
+    (void)arg;
+    if (!platform.port || platform.lost) return -ENODEV;
+    if (platform.firmware) return -EBUSY;
+    struct i915_port_console c;
+    int e = kms_result(i915_port_console(platform.port, &c));
+    if (e) return e;
+    if (c.suspended || c.master) return -EBUSY;
+    return kms_result(i915_port_selftest(platform.port, 0, 0x00c0ffeeu));
+}
 static int kms_query(struct ciuki_display_info *out) { return w32_render3d_locked(kms_query_locked,out); }
 static int kms_refresh(struct ciuki_display_refresh *out) { return w32_render3d_locked(kms_refresh_locked,out); }
 static int kms_set(uint16_t id,uint32_t rate)
@@ -338,7 +351,9 @@ int intel_i915_bind(struct vfs *vfs,const struct pci_func *pci)
     platform.bind_attempted=true;
     bool previous=false;
     int e=display_attempt_session(vfs,"kms-i915",pci,false,&previous);
-    if (e || previous) return e ? e : -EOPNOTSUPP;
+    klog("[display] i915 attempt history=%u storage=%d", previous, e);
+    /* Attempt history and its storage are diagnostic (fx-gpugates). */
+    if (e == -EINTR) return e;
     e=biosvm_video_prepare();
     if (e) return e;
     platform.pci=pci;

@@ -168,6 +168,21 @@ int main(int argc,char **argv)
             assert(bgqual_markers==1 && bgqual_clears==1 && memory_claims==1 && !bgqual_pages);
             assert(device->qualified==(!bgqual_jumped || !bgqual_test) && !device->lost && !test_engine.native.quarantined);
         }
+        if (!fault || strcmp(fault,"charged")) {
+            /* fx-kmod K2 (KM10.5): INTEL.CKM's real exit release (i8103d_module_release) after the
+             * background qualification ended. The state record moves to a kpages run, as the
+             * production qualification takes it; the fixture's aperture is its own allocation. */
+            assert(!bg.control.active);
+            struct i8103d_device *held=kpages_alloc(sizeof(*held)); assert(held);
+            *held=*device; device=held;
+            borrowed=true; i8103d_module_release(); assert(device==held && engine);   /* a borrowed ring keeps it */
+            borrowed=false; device->locked=true; i8103d_module_release(); assert(device==held);
+            device->locked=false;
+            void *own=(void *)aperture;
+            i8103d_module_release(); assert(!device && !engine && !aperture);           /* given back once */
+            i8103d_module_release(); assert(!device);                                  /* nothing left */
+            aperture=own;
+        }
         dispose(); puts("PASS i810 background owner, page-backed scratch, bounded restored refusal and stale mode"); return 0;
     }
     static const uint32_t flush[]={0x02000001,0x03800000};

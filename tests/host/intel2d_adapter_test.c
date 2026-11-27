@@ -38,6 +38,8 @@ static uint32_t dma_memory[4096*4096/4];
 #define V2P(p) ((uint32_t)0x01000000)
 #include "../../src/kernel/fs/vfs.h"
 #include "../../src/kernel/drivers/video/intel2d/driver.c"
+#include "../../src/kernel/drivers/video/intel2d/module.c"   /* fx-kmod K2: INTEL.CKM's records */
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 void *(kmalloc)(size_t n) { return n<=KHEAP_MAX_REQUEST ? malloc(n) : 0; }
@@ -188,6 +190,15 @@ void vmm_revoke_mmio(void *p, uint32_t bytes)
         (p==mmio+0x70000/4 && bytes==0x2000u) || (p==flush_page && bytes==4096));
     revokes++;
 }
+/* fx-kmod K2 (KM10.5): release_all gives each mapped lease's kernel MMIO window back with the lease. */
+static unsigned window_releases;
+void vmm_release_mmio(void *p, uint32_t bytes)
+{
+    CHECK((p==mmio && (bytes==MMIO_BYTES || bytes==0x10000u)) ||
+        (p==table && (bytes==GTT_BYTES || bytes==0x10000u || bytes==0x20000u)) ||
+        (p==mmio+0x70000/4 && bytes==0x2000u) || (p==flush_page && bytes==4096));
+    window_releases++;
+}
 /* fx-i915 round 8: the i915 present's write-combined view of the aperture
  * (driver.c intel2d_i915_aperture_map: vmm_ioremap). */
 static unsigned ioremaps, iounmaps;
@@ -275,7 +286,7 @@ static void reset(void)
     for (unsigned i=0;i<2;i++) display_gaps[i]=(struct lease){.handle=-1};
     for (unsigned i=0;i<3;i++) vga_leases[i]=(struct lease){.handle=-1};
     CHECK(!pte_allocation && !pte_allocation_bytes);
-    pte_alloc_fail=false;
+    pte_alloc_fail=false; window_releases=0;
     memset(&engine,0,sizeof(engine)); engine.cpu_safe=true;
     memset(&g_boot,0,sizeof(g_boot));
     g_boot.e820_count=1; g_boot.e820[0]=(struct ciuki_e820){0x100000,0x07f00000,CBI_E820_RAM,0};
@@ -398,7 +409,7 @@ static void gen3_round5(void)
     bar_bytes[2][0]=1u<<20;
     CHECK(!attempt_begin(&filesystem));
     CHECK(!start(&fb,0) && probe_calls==1 && cfg_writes==2 && !host_ifp && ifp_page==0x08900000u && !ifp_owned);
-    CHECK(releases==4 && revokes==3);
+    CHECK(releases==4 && revokes==3 && window_releases==3);   /* K2: every mapped lease's window went back */
     marker_written=true; reason="pending"; cfg_writes=0;
     claims=releases=allocations=frees=pins=unpins=maps=revokes=owner_pages=probe_calls=0;
     CHECK(!start(&fb,0) && probe_calls==1 && cfg_writes==2 && ifp_page==0x08900000u && !host_ifp);
@@ -487,9 +498,33 @@ static void kms_authority_tests(void)
     reset();
     puts("intel2d KMS authority: MMIO/PTE leases survive console geometry/handle/generation withdrawal; device/VGA lease loss refuses access; containment never reuses the 2D idle proof PASS");
 }
+/* fx-kmod K2: INTEL.CKM's exit gives back the i740 and i810 records (intel_legacy_video_test.c's
+ * module case); the gen2/gen3 provider keeps nothing across stop, so the exit never touches it. */
+static unsigned legacy_releases;
+void i740_module_release(void) { legacy_releases++; }
+void i810_module_release(void) { legacy_releases++; }
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int i8103d_probe_join(void) { joins3d++; return 0; }
+static const struct kfam_meta metas[]={KFAM_META(i740_driver),KFAM_META(i810_driver),
+    KFAM_META(intel2d_gen2_driver),KFAM_META(intel2d_gen3_driver)};
+static void module_records(void)
+{
+    /* the gen2 and gen3 providers (one id, two BARs) equal their records, in INTEL.CKM's order */
+    kfam_declarations(&ckm_module,2,&metas[2]); kfam_declarations(&ckm_module,3,&metas[3]);
+    CHECK(ckm_module.provider_count==4 && ckm_module.providers[2].ops==&intel2d_gen2_driver &&
+          ckm_module.providers[3].ops==&intel2d_gen3_driver && ckm_module.exit && !ckm_module.init);
+    reset(); CHECK(!attempt_begin(&filesystem));
+    /* the fixture refuses the activation probe: release_all, the stop path, keeps nothing */
+    CHECK(!start(&fb,0) && probe_calls==1 && releases==4 && window_releases==3 && !dma_phys);
+    unsigned released=window_releases;
+    ckm_module.exit(); CHECK(joins3d==1 && legacy_releases==2 && window_releases==released && !dma_phys && leases[0].handle<0);
+    puts("intel2d: INTEL.CKM gen2/gen3 records equal the drivers; the exit leaves the gen2/gen3 owner alone PASS");
+}
 int main(void)
 {
     kms_authority_tests();
+    module_records();
     reset(); reject_activation=true;
     CHECK(acquire(0,0xf0000000,MMIO_BYTES)==-EIO && !maps);
     CHECK(!release_all() && releases==1 && leases[0].handle<0);

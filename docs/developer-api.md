@@ -2547,11 +2547,18 @@ or CANCELLED / EXPIRED for the QUERY and CANCEL actions; -EINPROGRESS;
 -EBUSY (a conflicting request on the same target; request_id is the
 running one); -EAGAIN (all eight request slots busy, nothing persisted);
 -EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
-found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+found), -EACCES (a listed device that stays with a boot-critical built-in
+driver: system and disk-class records, the firmware display, keyboard and
+mouse), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
 on every return that carries a request. UNBIND_DEVICE persists
 `disabled=1` for device_id before it queues, BIND_DEVICE persists
 `disabled=0` and, when name holds a provider ID ("-" for none), the driver
-override (KM10.2, "persist first").
+override (KM10.2, "persist first"). fx-kmod K2: device_id is any device
+the Device Manager query lists, on any bus. A device a module holds is
+unbound (and, for BIND, selected again) at once; CIUKI_DEVICE_ACCELERATOR_ID
+stands for every display binding; a device with a built-in driver
+completes DONE with result -ENODEV and reason "not_bound": the setting
+applies at the next start (Device Manager asks for a restart).
 
 ```c
 #define CIUKI_DRIVER_CONTROL_VERSION 1u
@@ -17465,6 +17472,9 @@ const uint32_t *const *previews;
 
 Lists and trees: type-ahead (Win98: a typed letter jumps to the next item starting with it, a quick
 run of letters to the item starting with the run). own_find leaves the keys to the application.
+fx-uninst32: the search goes on from the active item only when the list shows it selected
+(selection_active, or items[active].selected set by the owner); a list without a selection searches
+from its first item, which can itself match.
 
 ```c
 int own_find;

@@ -90,8 +90,8 @@ static uint8_t port_in(uint16_t p){return inb(p);}
 static void port_out(uint16_t p,uint8_t v){outb(p,v);}
 static uint64_t clock_us(void)
 {
-    if(!g_cpu_tsc || !g_tsc_per_ms)return g_ticks*1000;
-    uint64_t c=ktime_cycles();return c/g_tsc_per_ms*1000+c%g_tsc_per_ms*1000/g_tsc_per_ms;
+    if(!cpu_tsc_available() || !ktime_tsc_per_ms())return ktime_ticks()*1000;
+    uint64_t c=ktime_cycles();return c/ktime_tsc_per_ms()*1000+c%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms();
 }
 static void delay_us(unsigned us){(void)hw_delay_us(us,HW_DELAY_STEP_US,0);}
 #endif

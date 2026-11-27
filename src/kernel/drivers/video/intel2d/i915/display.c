@@ -134,7 +134,8 @@ bool ciuki_i915_rom_read(const volatile void __iomem *address, unsigned bytes, u
  * 373-440) without sysfs, the notifier chain and the fb notifier: the
  * device with its ops, properties and driver data, kept on the port's list
  * for the brightness seam (plan P4c). */
-static void backlight_release(struct device *dev) { (void)dev; }
+static void backlight_release(struct device *dev)
+{ kfree(container_of(dev, struct backlight_device, dev)); }
 struct backlight_device *ciuki_i915_backlight_register(const char *name, struct device *parent, void *devdata,
                                                        const struct backlight_ops *ops,
                                                        const struct backlight_properties *props)
@@ -174,7 +175,7 @@ void ciuki_i915_backlight_unregister(struct backlight_device *bd)
     bd->ops = NULL;
     mutex_unlock(&bd->ops_lock);
     if (p && p->stats.backlights) p->stats.backlights--;
-    kfree(bd);
+    put_device(&bd->dev); /* initialization reference; release frees the container */
 }
 
 /* ---- interrupts (header 2) --------------------------------------------------- */

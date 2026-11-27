@@ -331,6 +331,8 @@ class BrowserDownloads(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual((Path(folder) / 'result.txt').read_bytes(), b'Ciuki')
                 self.assertIn('PASS real file-dialog default name, proxy username/cancel and Open payload after dialog close', result.stdout)
+                # fx-dlcancel: the keyboard's stream (each make followed by its TEXT) through every key that opens a dialog.
+                self.assertIn('PASS a key that opens or closes a dialog keeps its character out of the dialog\'s text field', result.stdout)
                 self.assertIn('PASS drive-spelled Save with content readback', result.stdout)
                 self.assertIn('PASS process teardown reaps cancelled copy', result.stdout)
                 print(result.stdout, end='')

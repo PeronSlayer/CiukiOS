@@ -3,7 +3,7 @@
 #ifndef CIUKI_BIOSVM_H
 #define CIUKI_BIOSVM_H
 #include <ciuki/v86.h>
-#include <ciuki/ckm_export.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 struct task;
 struct kwait;
 

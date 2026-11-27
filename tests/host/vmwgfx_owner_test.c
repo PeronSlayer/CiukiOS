@@ -35,16 +35,21 @@ static struct { int dummy; } layer_device;
 static struct { int dummy; } layer_files[4];
 static unsigned opens, closes, ioctls, kernel_inits;
 static int kernel_init_error;
+static unsigned layer_retained;
+unsigned linuxdrm_layer_references(uint32_t lo, uint32_t hi)
+{ CHECK(lo < hi); return layer_retained; }
 int linuxdrm_kernel_init(void) { kernel_inits++; return kernel_init_error; }
 int linuxdrm_open(struct linuxdrm_device *d, uint32_t pid, int render, struct linuxdrm_file **out)
 {
     (void)pid;
-    CHECK(d == (struct linuxdrm_device *)&layer_device && !render);
+    CHECK(d == (struct linuxdrm_device *)&layer_device && render == 1);
     *out = (struct linuxdrm_file *)&layer_files[opens % 4];
     opens++;
     return 0;
 }
 int linuxdrm_close(struct linuxdrm_file *f) { CHECK(f); closes++; return 0; }
+int linuxdrm_device_held(const struct linuxdrm_device *d)
+{ CHECK(d == (const struct linuxdrm_device *)&layer_device); return 0; }
 int linuxdrm_ioctl(struct linuxdrm_file *f, uint32_t cmd, void *argument, uint32_t bytes, linuxdrm_u64 address,
                    const struct linuxdrm_user *user)
 {
@@ -406,6 +411,9 @@ static void lost_at_present(void)
 
 int main(int argc, char **argv)
 {
+    layer_retained = 3;
+    CHECK(linuxdrm_references(0x1000, 0x1001) == 3);
+    layer_retained = 0;
     if (argc > 1 && !strcmp(argv[1], "lost-destroy")) { lost_at_destroy(); printf("vmwgfx owner: lost at destroy PASS\n"); return 0; }
     if (argc > 1 && !strcmp(argv[1], "lost-present")) { lost_at_present(); printf("vmwgfx owner: lost at present PASS\n"); return 0; }
     stock_qemu();

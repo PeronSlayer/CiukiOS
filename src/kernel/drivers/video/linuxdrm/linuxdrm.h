@@ -639,4 +639,7 @@ struct linuxdrm_vsync {
     int (*engines_idle)(void *ctx);
 };
 int linuxdrm_vsync(const struct linuxdrm_vsync *, uint32_t range, uint32_t word, unsigned timeout_ms);
+/* Module unload's shared-layer retained-reference scan (KM10.7). */
+unsigned linuxdrm_layer_references(uint32_t lo, uint32_t hi);
+
 #endif

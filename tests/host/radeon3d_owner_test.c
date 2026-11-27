@@ -137,7 +137,11 @@ int registry_quarantine(int h,gen_t generation)
     assert(h>=0 && (unsigned)h<claimed3 && generation==claims3[h].generation);
     claims3[h].state=RS_QUARANTINED; quarantined3++; offered3[h]=0; return 0;
 }
-void *vmm_reserve_mmio(uint32_t bytes) { reserves3++; return backing_alloc3(bytes); }
+static void *window3; static uint32_t window_bytes3; static unsigned window_releases3;
+void *vmm_reserve_mmio(uint32_t bytes) { reserves3++; window_bytes3=bytes; return window3=backing_alloc3(bytes); }
+/* fx-kmod K2 (KM10.5): RADEON.CKM's exit gives the owner's heap window back (radeon3d_module_release). */
+void radeon3d_module_release(void);
+void vmm_release_mmio(void *p,uint32_t bytes) { assert(!locked3 && p==window3 && bytes==window_bytes3); window_releases3++; }
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
     assert(!locked3 && capacity>=bytes && phys==fb3.phys+render3d_scanout_bytes(&fb3));
@@ -254,6 +258,13 @@ int main(int argc,char **argv)
         assert(!retained && !size_of(THREE_KEY) && size_of(other)==14);
     }
     if (!engine3.quarantined) assert(!page_bytes3);
+    /* fx-kmod K2 (KM10.5): the real exit release. A quarantined claim (variant 7) keeps the window
+     * (the module stays loaded, KM10.4); a settled qualification left no claim or alias, so the
+     * window this load reserved goes back once, then nothing. */
+    radeon3d_module_release();
+    assert(window_releases3==(variant3==7 ? 0u : reserves3) && reserves3<=1);
+    radeon3d_module_release();
+    assert(window_releases3==(variant3==7 ? 0u : reserves3));
     /* Destroy the emulated device/boot, then free all retained allocations.
      * This is fixture teardown, not a production quarantine-release path. */
     for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);

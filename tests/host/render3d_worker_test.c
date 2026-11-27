@@ -25,6 +25,13 @@ static void irq_restore(uint32_t f) {
 #else
 #include "../../src/kernel/core/render3d_transport.c"
 #endif
+/* fx-kmod K2: w32_render3d_unbind (core/render3d_transport.c) logs a retained
+ * service through klog, a strong reference even where the linker drops the
+ * call; render3d.c's own klog is weak. A harness that captures the line
+ * (kmod_unbind_render3d_test.c) defines RENDER3D_WORKER_OWN_KLOG and its own. */
+#ifndef RENDER3D_WORKER_OWN_KLOG
+void klog(const char *fmt, ...) { (void)fmt; }
+#endif
 volatile uint64_t g_ticks;
 static unsigned allocations, allocation_calls, dispatches, sleep_count;
 static uint32_t physical_bytes, physical_peak;

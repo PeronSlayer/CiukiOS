@@ -23,7 +23,7 @@
  * module (intel2d/i915), and on gen3 the Mesa 21.3.9 Gallium i915 driver
  * over the same module. Both families register the module's DRM-only
  * backend (i915_platform.c), which admits nothing until this boot's
- * hardware probe passed (self-test check, qualify_3d below). Round 5: the
+ * functional bring-up passed (desktop/first OPEN or self-test). Round 5: the
  * gen3 family too (the hand-over of the 915/945 ring, the GTTADR lease,
  * the chipset flush page); without the module linked (scripts/
  * build_kernel.py I915_LINK) the weak backend is absent and both families
@@ -62,7 +62,7 @@ static uint32_t original_drb, original_tseg;
 static unsigned gtt_bytes;
 static unsigned cache_line;
 static bool marker_written, blocked;
-struct lease { int handle; gen_t generation; void *mapping; uint32_t bytes; };
+struct lease { int handle; gen_t generation; void *mapping, *window; uint32_t bytes; };
 static struct lease leases[4]={{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1}};
 static bool display_lent, display_revoked, ports_released;
 static void *display_mmio;
@@ -130,9 +130,9 @@ static bool nonram(uint32_t start, uint32_t bytes)
 {
     uint64_t end=(uint64_t)start+bytes;
     if (start<0x100000u || end>UINT32_MAX || !bytes) return false;
-    if (start<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (start<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->base>UINT64_MAX-e->length) return false;
         if (e->type==CBI_E820_RAM && start<e->base+e->length && end>e->base) return false;
     }
@@ -169,12 +169,12 @@ static uint64_t bus_page_conflict(uint64_t page)
 #define HOLDS(b,e) do { uint64_t b_=(b), e_=(e); if (page<e_ && b_<end && e_>next) next=e_; } while (0)
     if (page<0x100000u) return 0x100000u;
     if (end>0xfec00000u) return 0x100000000ull;
-    unsigned n=g_boot.e820_count<ARRAY_SIZE(g_boot.e820) ? g_boot.e820_count : ARRAY_SIZE(g_boot.e820);
+    unsigned n=bootinfo_get()->e820_count<ARRAY_SIZE(bootinfo_get()->e820) ? bootinfo_get()->e820_count : ARRAY_SIZE(bootinfo_get()->e820);
     for (unsigned i=0;i<n;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->length && e->base<=UINT64_MAX-e->length) HOLDS(e->base,e->base+e->length);
     }
-    HOLDS(g_boot.kernel_start,g_boot.kernel_end);
+    HOLDS(bootinfo_get()->kernel_start,bootinfo_get()->kernel_end);
     /* The graphics stolen memory this owner decoded (stolen_valid; Linux
      * relies on the firmware's e820 reservation of it, e820.c 676). */
     if (stolen_end>stolen_start) HOLDS(stolen_start,stolen_end);
@@ -216,17 +216,17 @@ static uint32_t ifp_bus_page(void)
 {
     if (ifp_page) return ifp_page;
     /* e820_search_gap over the table sorted by address, from the top. */
-    unsigned n=g_boot.e820_count<ARRAY_SIZE(g_boot.e820) ? g_boot.e820_count : ARRAY_SIZE(g_boot.e820);
-    uint8_t order[ARRAY_SIZE(g_boot.e820)];
+    unsigned n=bootinfo_get()->e820_count<ARRAY_SIZE(bootinfo_get()->e820) ? bootinfo_get()->e820_count : ARRAY_SIZE(bootinfo_get()->e820);
+    uint8_t order[ARRAY_SIZE(bootinfo_get()->e820)];
     for (unsigned i=0;i<n;i++) {
         unsigned j=i;
-        while (j && g_boot.e820[order[j-1]].base>g_boot.e820[i].base) { order[j]=order[j-1]; j--; }
+        while (j && bootinfo_get()->e820[order[j-1]].base>bootinfo_get()->e820[i].base) { order[j]=order[j-1]; j--; }
         order[j]=(uint8_t)i;
     }
     uint64_t last=0x100000000ull, gap_start=0, gap_size=0x400000u;
     bool found=false;
     for (unsigned k=n;k--;) {
-        const struct ciuki_e820 *e=&g_boot.e820[order[k]];
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[order[k]];
         uint64_t start=e->base, end=e->length<=UINT64_MAX-e->base ? e->base+e->length : UINT64_MAX;
         if (last>end && last-end>=gap_size) { gap_size=last-end; gap_start=end; found=true; }
         if (start<last) last=start;
@@ -330,9 +330,9 @@ static uint32_t status(void *ctx, volatile uint32_t *p)
 static uint64_t now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
     uint64_t cycles=ktime_cycles();
-    return cycles/g_tsc_per_ms*1000 + cycles%g_tsc_per_ms*1000/g_tsc_per_ms;
+    return cycles/ktime_tsc_per_ms()*1000 + cycles%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms();
 }
 static void relax(void *ctx) { (void)ctx; __asm__ volatile("pause" ::: "memory"); }
 static bool live(void *ctx)
@@ -392,7 +392,12 @@ static int release_all(void)
             registry_quiesce(leases[i].handle,leases[i].generation,release_proof);
         if (!e) e=registry_release(leases[i].handle,leases[i].generation);
         if (e) error=e;
-        else leases[i].handle=-1;
+        else {
+            /* fx-kmod K2 (KM10.5): the mapping's kernel MMIO window goes back with its lease, so a
+             * start per mode and an unload and reload do not grow the MMIO region. */
+            if (leases[i].window) vmm_release_mmio(leases[i].window,leases[i].bytes);
+            leases[i].window=0; leases[i].handle=-1;
+        }
     }
     if (error) { blocked=true; reason="release_failed"; return error; }
     if (dma_pin.ticket && mm_unpin && mm_unpin(&dma_pin,dma_pin.generation)) {
@@ -427,7 +432,7 @@ static int acquire(unsigned i, uint32_t phys, unsigned bytes)
     int e=registry_activate(l->handle,l->generation);
     if (e) return e;
     /* No CPU access is needed to the private aperture; GTT is the GPU alias. */
-    if (i!=3) l->mapping=vmm_map_mmio(phys,bytes,true);
+    if (i!=3) l->window=l->mapping=vmm_map_mmio(phys,bytes,true);   /* page aligned: the window start */
     return i!=3 && !l->mapping ? -ENOMEM : 0;
 }
 static bool stolen_valid(void)
@@ -881,9 +886,8 @@ uint8_t intel2d_i915_port_read(uint16_t port)
 { return display_lent && !ports_released && ciuki_vga_port(port) ? inb(port) : 0xff; }
 void intel2d_i915_port_write(uint16_t port,uint8_t value)
 { if (display_lent && !ports_released && ciuki_vga_port(port)) outb(port,value); }
-/* The 3D qualification of a gen2 or (round 5) gen3 board is the hardware
- * probe of the i915 module (the only path that admits the DRM driver for
- * this boot). */
+/* The hardware-check page uses the same functional probe as ordinary
+ * desktop/first-OPEN bring-up; it is not an admission prerequisite. */
 static int qualify_3d(const struct pci_func *p, const struct fb_device *fb)
 {
     if (!intel_i915_probe || !chip || !p || p!=gpu || !fb) return -ENOSYS;
@@ -905,6 +909,6 @@ static const struct display_match gen3_matches[]={
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \
     .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot, \
-    .qualify_3d=qualify_3d
+    .qualify_3d=qualify_3d,.desktop_presented=intel_i915_desktop_presented
 const struct display_driver intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)};
 const struct display_driver intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)};

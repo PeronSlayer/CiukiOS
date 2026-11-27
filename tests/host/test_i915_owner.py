@@ -11,7 +11,8 @@ spec.loader.exec_module(port)
 out = ROOT / 'build/host/i915-owner'
 module, library, common, link = port.kernel_side('address,undefined', out)
 objects = []
-for rel in ('tests/host/i915_owner_test.c', 'src/kernel/drivers/video/intel2d/engine.c',
+for rel in ('tests/host/i915_owner_test.c', 'tests/host/i915_admission_stubs.c',
+            'src/kernel/drivers/video/intel2d/engine.c',
             'src/kernel/drivers/video/intel2d/i915_platform.c', 'src/kernel/drivers/video/linuxdrm/adapter.c',
             'tests/host/display_driver_stubs.c'):
     obj = out / (Path(rel).stem + '.o')
@@ -22,7 +23,7 @@ for rel in ('tests/host/i915_owner_test.c', 'src/kernel/drivers/video/intel2d/en
 binary = out / 'i915_owner_test'
 subprocess.run(['clang', *link, *map(str, objects), str(module), str(library), '-pthread',
                 '-Wl,--wrap=i915_port_console_retire', '-o', str(binary)], check=True)
-scenarios = ('main', 'late-failure', 'hold-cached-frame', 'hold-cached-fault', 'hold-no-revoke',
+scenarios = ('main', 'attempt-history', 'attempt-storage', 'late-failure', 'hold-cached-frame', 'hold-cached-fault', 'hold-no-revoke',
              'bind-publish-failure', 'mode-publish-failure', 'mode-retire-failure', 'firmware-withdraw-failure',
              'firmware-publish-failure', 'firmware-retire-failure')
 for scenario in scenarios:

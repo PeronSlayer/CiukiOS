@@ -5,10 +5,10 @@
 #include "xf86i2c.h"
 #include <string.h>
 
-/* Like the module-presence hook, a port opts in through its descriptor's
- * hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5). Existing ports
- * have not qualified the probes a successful registration enables (e.g.
- * Mach64 TV add-ons). New ports explicitly enable it. */
+/* A descriptor supplies this capability only with owned pin resources and
+ * bounded callbacks for the probes registration enables (for example TV
+ * add-ons). Missing per-port pin/resource plumbing is an incomplete path,
+ * not a requirement for board/tester evidence (fx-gpugates). */
 __attribute__((weak)) bool xddx_driver_i2c(void)
 { bool (*h)(void) = XDDX_HOOK(driver_i2c); return h ? h() : false; }
 

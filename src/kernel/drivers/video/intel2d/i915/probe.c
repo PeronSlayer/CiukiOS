@@ -638,7 +638,14 @@ void ciuki_i915_teardown(struct i915_port *p)
     kfree(p->saved_lease);
     p->saved_lease = NULL;
     p->lease_count = 0;
-    if (p->devres) { ldrm_devres_release_all(&p->gpu.dev); p->devres = false; }
+    if (p->devres) {
+        ldrm_devres_release_all(&p->gpu.dev);
+        /* setup_pci's initialization references outlive DRM's managed
+         * actions. Drop them before this static port can be reused. */
+        put_device(&p->gpu.dev);
+        put_device(&p->bridge.dev);
+        p->devres = false;
+    }
     pci_set_drvdata(&p->gpu, NULL);
     p->i915 = NULL;
     kfree(p->saved_pte);

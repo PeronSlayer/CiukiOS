@@ -129,9 +129,9 @@ static int check2d(void *ctx)
 static bool safe(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;
-    if (first<g_boot.kernel_end && (uint64_t)first+bytes>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *m=&g_boot.e820[i];
+    if (first<bootinfo_get()->kernel_end && (uint64_t)first+bytes>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *m=&bootinfo_get()->e820[i];
         if (m->type==CBI_E820_RAM && first<m->base+m->length && (uint64_t)first+bytes>m->base) return false;
     }
     return true;
@@ -165,7 +165,19 @@ static int release(void)
     }
     return error;
 }
+static int tdfx3d_owner_stop_run(struct tdfx_engine *e);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
+ * stop that settled (0) asks the queued qualification worker to leave
+ * (render3d_probe_worker.h bg_exit_request: a store and a wake, no wait;
+ * this runs under the presenter). A refusal keeps the worker queued. The
+ * task is joined outside the presenter (bg_join, the display class's stop). */
 int tdfx3d_owner_stop(struct tdfx_engine *e)
+{
+    int error=tdfx3d_owner_stop_run(e);
+    if (!error) (void)bg_exit_request();
+    return error;
+}
+static int tdfx3d_owner_stop_run(struct tdfx_engine *e)
 {
     if (bg.control.active) return -EBUSY;
     if (e!=engine) return 0;
@@ -270,12 +282,12 @@ static void *alloc(void *ctx,size_t n) { (void)ctx; return bg_alloc(n,tdfx3d_bac
 static void free_mem(void *ctx,void *p) { (void)ctx; bg_free(p); }
 static bool token(void)
 {
-    for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i=0;i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned begin=i;
-        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
-            g_boot.options[i]!='\n' && g_boot.options[i]!='\r' && g_boot.options[i]!='\t') i++;
-        if (i-begin==8 && !memcmp(g_boot.options+begin,"3d=probe",8)) return true;
-        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] && bootinfo_get()->options[i]!=' ' &&
+            bootinfo_get()->options[i]!='\n' && bootinfo_get()->options[i]!='\r' && bootinfo_get()->options[i]!='\t') i++;
+        if (i-begin==8 && !memcmp(bootinfo_get()->options+begin,"3d=probe",8)) return true;
+        if (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     return false;
 }
@@ -324,7 +336,7 @@ static void qualification(void *arg)
     uint32_t scanout=render3d_scanout_bytes(&e->fb);
     if (scanout>UINT32_MAX-16383u) { refused(pci,"extent_overflow",-EINVAL); return; }
     uint32_t first=(scanout+16383u)&~8191u;
-    uint32_t end=e->cursor_offset ? e->cursor_offset : g_boot.display.vram_bytes;
+    uint32_t end=e->cursor_offset ? e->cursor_offset : bootinfo_get()->display.vram_bytes;
     if (end>0x1000000) end=0x1000000; /* common proven texture address range */
     end&=~8191u;
     if (first>=end || end-first<65536) { refused(pci,"mode_heap",-ENOMEM); return; }
@@ -396,7 +408,7 @@ static void qualification(void *arg)
     }
     if (!error) {
         klog("[3d] probe driver=tdfx phase=armed pci=%04x:%04x revision=%u dies=%u generation=%u bpp=%u vram=%u scanout=%u cursor=%u heap_first=%u heap_bytes=%u texture_first=%u texture_bytes=%u tmus=%u mmio_extra=%u marker=durable",
-            pci->vendor,pci->device,pci->revision,e->dies,device.generation,e->fb.bpp,g_boot.display.vram_bytes,
+            pci->vendor,pci->device,pci->revision,e->dies,device.generation,e->fb.bpp,bootinfo_get()->display.vram_bytes,
             e->fb.size,e->cursor_offset,device.heap.first,device.heap.bytes,device.texture_first,device.texture_bytes,
             units,units==2 ? 4096u : 0u);
         const struct render3d_host host={0,alloc,free_mem,now,yield_cpu};
@@ -462,3 +474,18 @@ void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
     pending_engine=e; pending_vfs=vfs;
     reported=bg_queue("tdfx",e->fb.generation,qualification,0,e->io.now,e->io.ctx);
 }
+/* fx-kmod K2 (KM10.5): TDFX.CKM's exit returns the 3D owner's heap windows once its claims are released. */
+void tdfx3d_module_release(void)
+{
+    if (linear || extra || claims[0]>=0 || claims[1]>=0) return;
+    if (linear_window) vmm_release_mmio(linear_window,capacity);
+    if (extra_window) vmm_release_mmio(extra_window,4096);
+    linear_window=extra_window=0; capacity=0;
+}
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.5 step 9):
+ * the join of the qualification worker for the family module's exit, which
+ * may sleep (never under the presenter): the worker is asked to leave if it
+ * still waits, awaited and reaped (render3d_probe_worker.h bg_join). 0, or
+ * -ETIMEDOUT with the task kept, which the unload's task scan then finds. */
+int tdfx3d_probe_join(void);
+int tdfx3d_probe_join(void) { return bg_join(1000); }

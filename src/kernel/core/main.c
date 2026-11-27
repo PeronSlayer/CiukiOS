@@ -22,7 +22,9 @@
 
 struct ciuki_boot_info g_boot;
 /* The validated boot record, read-only (kernel.h; the module-facing accessor). */
+#if !__STDC_HOSTED__
 const struct ciuki_boot_info *bootinfo_get(void) { return &g_boot; }
+#endif
 
 #ifndef CIUKI_BUILD_ID
 #define CIUKI_BUILD_ID "unknown"
@@ -96,7 +98,6 @@ void kmain(uint32_t magic, uint32_t bi_phys)
         {at_buffers_reserve, "audiotrident"},
         {lwip_buffers_reserve, "lwip"},
         {fbdev_buffers_reserve, "fbdev_buffers"},
-        {addin3d_buffers_reserve, "addin3d_buffers"},
         {i8042_buffers_reserve, "i8042"},
         {process_snapshot_buffers_reserve, "process_snapshot_buffers"},
         {dos_image_buffers_reserve, "dos_image_buffers"},

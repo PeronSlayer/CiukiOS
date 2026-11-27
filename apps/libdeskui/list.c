@@ -1107,8 +1107,21 @@ static int find_match(const struct du_widget *w,unsigned i)
     const char *text=w->items[i].text[0];
     return text && ciuki_match_prefix(text,w->find,w->find_len);
 }
+/* fx-uninst32: the item a search goes on from, or -1. `active` is never "none" (a new list has 0), so a list
+ * without a selection would otherwise treat its first item as the current one and a typed letter would skip it.
+ * Windows keeps the two apart: a list box without a selection (LB_ERR) and a list view without a focused item
+ * (-1) search from the first item, which can itself match (Wine comctl32/tests/listbox.c test_keypresses: 'a'
+ * in a sorted list box without a selection selects item 0 on Windows; comctl32/listview.c
+ * LISTVIEW_ProcessLetterKeys: startidx = 0 unless nFocusedItem >= 0). The active item counts once the list
+ * shows it selected: by the toolkit (selection_active) or by its owner (items[active].selected). */
+static int find_origin(const struct du_widget *w)
+{
+    if (w->active >= w->count) return -1;
+    return w->selection_active || w->items[w->active].selected ? (int)w->active : -1;
+}
 /* Windows 98 list type-ahead: a quick run of characters selects the first item that starts with the run (from
- * the active item on); one repeated letter cycles through the items starting with it. Returns the item or -1. */
+ * the current item on); one repeated letter cycles through the items starting with it, from the item after the
+ * current one. A list without a current item searches from its first item. Returns the item or -1. */
 static int list_find(struct du_ui *u, struct du_widget *w, unsigned ch)
 {
     char encoded[5];unsigned bytes=ciuki_input_utf8(ch,encoded);
@@ -1119,7 +1132,8 @@ static int list_find(struct du_ui *u, struct du_widget *w, unsigned ch)
     unsigned saved=w->find_len;
     w->find_len=(unsigned)ciuki_match_repeated(w->find,w->find_len);
     int cycle=w->find_len==bytes;
-    unsigned start = w->active + (cycle ? 1 : 0);
+    int origin = find_origin(w);
+    unsigned start = origin < 0 ? 0 : (unsigned)origin + (cycle ? 1 : 0);
     int found = -1;
     for (unsigned n = 0; n < w->count && found < 0; n++) {
         unsigned i = (start + n) % w->count;

@@ -47,6 +47,7 @@
 #include "src/kernel/drivers/video/intel2d/i915_platform.h"
 #include "i915_aperture_host.h"   /* round 8: the client's GTT maps over the model's aperture */
 #include <stdarg.h>
+static uint32_t fixture_generation=42;
 
 /* The SDK's private copies of the adapter's PRESENT, MAP and UNMAP requests (wire.h). */
 _Static_assert(CM_I915_PRESENT == CIUKI_DRM_IOCTL_PRESENT, "wire.h CM_I915_PRESENT");
@@ -271,7 +272,7 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
      * self-check (no window at boot since round 3: decision 2). */
     M.regs[R_HWS_PGA / 4] = OWNER_HWS;
     own.fb = (struct fb_device){.width = 64, .height = 48, .pitch = scan_pitch, .size = scan_pitch * 48u, .phys = GMADR_BUS,
-        .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16,
+        .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = ++fixture_generation, .red_size = 8, .red_pos = 16,
         .green_size = 8, .green_pos = 8, .blue_size = 8};
     /* Round 10: the scanout entries the platform leases to the module. */
     M.lease_pages = (own.fb.pitch * own.fb.height + 4095u) / 4096u;
@@ -284,10 +285,10 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     /* The self-test check's hardware probe qualifies the backend for this
      * display generation (i915_platform.c intel_i915_probe): hand-over,
      * bind, two verified COLOR_BLT batches read back, unbind, take-back. */
-    int e = intel_i915_probe(own.fb.generation);
+    const struct render3d_backend *backend = render3d_intel_i915_backend();
+    int e = backend->prepare(own.fb.generation);
     if (e) { fprintf(stderr, "%s: probe %d %s / %s\n", name, e, own.lastklog, M.lastlog); exit(1); }
     CHECK(own.engine.active && !own.engine.handed && own.takebacks == 1);
-    const struct render3d_backend *backend = render3d_intel_i915_backend();
     CHECK(backend->drm == &linuxdrm_ciuki_driver && backend->qualified(NULL, own.fb.generation));
     struct render3d_service *svc = calloc(1, sizeof(*svc));
     CHECK(svc);

@@ -23,6 +23,7 @@ static unsigned publication_failures;
 static struct linuxdrm_ciuki_map *client_map;
 static uint32_t installed_frame;
 static unsigned client_revokes;
+static bool attempt_history, attempt_storage;
 const struct fb_device *fbdev_get(void) { return &owner_fb; }
 int fbdev_accel_exclusive(const struct fb_device *fb,int (*fn)(void *),void *ctx)
 { CHECK(fb==&owner_fb); return fn(ctx); }
@@ -56,7 +57,8 @@ void display_kms_changed(void) { changes_seen++; }
 int w32_render3d_locked(int (*fn)(void *),void *arg) { CHECK(!service_busy);return fn(arg); }
 int w32_render3d_try_locked(int (*fn)(void *),void *arg) { return service_busy ? -EBUSY : fn(arg); }
 int display_attempt_session(struct vfs *v,const char *key,const struct pci_func *p,bool clear,bool *previous)
-{ (void)v;(void)p; CHECK(!strcmp(key,"kms-i915")); if(previous)*previous=false; markers+=clear ? 10u : 1u;return 0; }
+{ (void)v;(void)p; CHECK(!strcmp(key,"kms-i915")); if(previous)*previous=attempt_history;
+  markers+=clear ? 10u : 1u;return attempt_storage ? -EIO : 0; }
 int biosvm_video_prepare(void) { return 0; }
 const void *biosvm_video_rom(uint32_t *bytes) { return dm_rom(NULL,bytes); }
 int biosvm_video_switch(uint16_t id,uint8_t info[256])
@@ -141,6 +143,8 @@ int main(int argc,char **argv)
 {
     bool failed=argc>1 && !strcmp(argv[1],"late-failure");
     const char *scenario=argc>1 ? argv[1] : "main";
+    attempt_history=!strcmp(scenario,"attempt-history");
+    attempt_storage=!strcmp(scenario,"attempt-storage");
     no_revoke=!strcmp(scenario,"hold-no-revoke");
     bind_publish_failure=!strcmp(scenario,"bind-publish-failure");
     fail_publish=bind_publish_failure;
@@ -166,6 +170,7 @@ int main(int argc,char **argv)
     }
     CHECK(!bind_error);
     CHECK(provider && lent && can_draw && markers==11 && !takebacks && publishes && changes_seen);
+    CHECK(!intel_i915_probe(owner_fb.generation) && linuxdrm_bound() && !takebacks);
     struct linuxdrm_device *dev=linuxdrm_bound();CHECK(dev);
     struct ciuki_display_info info={0};CHECK(!provider->query(&info) && info.mode_count);
     uint16_t grow=0,small=0;

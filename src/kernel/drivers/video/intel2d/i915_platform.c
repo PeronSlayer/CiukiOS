@@ -45,14 +45,14 @@
  *   write-combined; a fence steal or an eviction revokes them and the next
  *   access faults again (gem/i915_gem_mman.c, i915_vma_revoke_mmap).
  *   Round 7's private GTT_COPY request is gone (no new ABI).
- * - Admission: a DRM-only render3d backend (no native features), qualified
- *   only after this boot's hardware probe passed: the self-test check (3d,
- *   display_driver.qualify_3d) hands the engine over, binds the module,
- *   runs i915_port_selftest (two COLOR_BLT batches through the verifier,
- *   read back), unbinds and takes the engine back. Without that proof every
- *   OpenGL client keeps the software provider (Windows 98 model: the DIB
- *   engine draws what the adapter does not accelerate, RSKT wrkc24_3.htm
- *   208, 214).
+ * - Admission (fx-gpugates): the ordinary desktop queues an idle worker;
+ *   the first OPEN can run bring-up if it arrives first. The generation
+ *   pin protects hand-over, two GEM batches, their fence/readback and
+ *   take-back. QUERY never starts work. Colour comparisons are diagnostic;
+ *   command, guard, wait and restoration failures still refuse the path.
+ *   The hardware-check page observes the same admission, without being
+ *   a prerequisite. The DIB fallback follows actual unsupported operations
+ *   and faults (RSKT wrkc24_3.htm 208, 214).
  * Kernel log records: "[3d] i915 begin|end|probe|declined|load|unload". */
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
@@ -62,6 +62,7 @@
 #include <ciuki/display_kms.h>
 #include <ciuki/biosvm.h>
 #include "../attempt_session.h"
+#include <ciuki/task.h>
 #include "intel2d.h"
 #include "i915_platform.h"
 #include "i915/i915_port.h"
@@ -85,7 +86,9 @@ static struct {
     struct render3d_service *service;
     struct linuxdrm_ciuki_owner owner;
     struct i915_port *port;
-    uint32_t generation, qualified_generation;
+    uint32_t generation, qualified_generation, attempted_generation;
+    int probe_error;
+    bool probing;
     bool loaded, lost, probed, qualified, registered;
     bool persistent, stopping, firmware, bind_attempted;
     int console_error;
@@ -101,6 +104,10 @@ static struct {
      * (driver.c scanout_valid's contiguous stolen scanout). */
     uint32_t lease_pages, lease_pte0;
 } platform;
+
+static struct task *probe_task;
+static uint32_t queued_generation;
+static bool probe_finished;
 
 static bool valid(void *ctx)
 {
@@ -447,11 +454,22 @@ static void leave(void *dev) { (void)dev; }
 static int no_execute(void *dev, const struct render3d_request *q, struct render3d_resource *const r[R3D_REFS])
 { (void)dev; (void)q; (void)r; return -EOPNOTSUPP; }
 static void caps(void *dev, struct ciuki_r3d_caps *out) { (void)dev; *out = (struct ciuki_r3d_caps){0}; }
+/* OPEN may run before the desktop's idle worker. QUERY never starts work. */
+static int prepare(uint32_t generation)
+{
+    if (qualified(NULL, generation)) return 0;
+    return intel_i915_probe(generation);
+}
+static bool admission_pending(uint32_t generation)
+{
+    return generation && !platform.lost && !qualified(NULL, generation) &&
+        platform.attempted_generation != generation && !fbdev_render3d_mode_refused(generation);
+}
 static int attach(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
 {
     if (!platform.qualified || platform.lost || platform.qualified_generation != generation) {
         klog("[3d] i915 declined reason=%s", platform.lost ? "lost" : platform.probed ? "probe_failed" :
-             "hardware_probe_required");
+             "functional_bringup_pending");
         return -ENODEV;
     }
     if (platform.service) return -EBUSY;
@@ -502,7 +520,7 @@ static const struct render3d_backend backend = {
     .drm = &linuxdrm_ciuki_driver, .features = 0, .qualified = qualified, .layout = no_layout,
     .validate = no_validate, .enter = unavailable, .leave = leave, .execute = no_execute, .idle = unavailable,
     .quarantine = quarantine, .attach = attach, .detach = detach, .query_caps = caps,
-    .reserve = reserve, .unreserve = unreserve,
+    .prepare = prepare, .admission_pending = admission_pending, .reserve = reserve, .unreserve = unreserve,
 };
 const struct render3d_backend *render3d_intel_i915_backend(void) { return &backend; }
 
@@ -513,18 +531,41 @@ int intel_i915_stats(struct i915_port_stats *out)
     return 0;
 }
 
-/* ---- hardware probe (self-test check 3d) ----------------------------------- */
+#include "i915_kms.inc"
+
+/* ---- functional bring-up (desktop, first OPEN and self-test) ----------------------------------- */
 int intel_i915_probe(uint32_t generation)
 {
-    if (platform.persistent && platform.port) {
-        int e=i915_port_selftest(platform.port,0,0x00c0ffeeu);
-        platform.probed=true; platform.qualified=!e && !platform.lost;
-        platform.qualified_generation=generation;
-        return e;
+    if (!generation || platform.lost) return -ENODEV;
+    if (qualified(NULL, generation)) return 0;
+    if (platform.attempted_generation == generation)
+        return platform.probe_error ? platform.probe_error : -ENODEV;
+    if (__atomic_exchange_n(&platform.probing, true, __ATOMIC_ACQ_REL)) return -EBUSY;
+    /* Another caller may have settled admission before we took the claim. */
+    if (platform.lost || qualified(NULL, generation) || platform.attempted_generation == generation) {
+        int settled = platform.lost ? -ENODEV : qualified(NULL, generation) ? 0 :
+            platform.probe_error ? platform.probe_error : -ENODEV;
+        __atomic_store_n(&platform.probing, false, __ATOMIC_RELEASE);
+        return settled;
     }
-    if (platform.port || platform.service) return -EBUSY;   /* a client holds the module */
+    int e;
+    bool prepared = false;
+    if (platform.persistent && platform.port) {
+        e = w32_render3d_locked(kms_probe_locked, NULL);
+        goto settled;
+    }
+    if (platform.port || platform.service) {
+        __atomic_store_n(&platform.probing, false, __ATOMIC_RELEASE);
+        return -EBUSY;   /* a client holds the module */
+    }
+    e = fbdev_render3d_prepare(generation);
+    if (e) {
+        __atomic_store_n(&platform.probing, false, __ATOMIC_RELEASE);
+        return e; /* a busy or stale presenter touched nothing; retry later */
+    }
+    prepared = true;
     platform.generation = generation;
-    int e = module_load();
+    e = module_load();
     if (!e) {
         e = i915_port_selftest(platform.port, 0, 0x00c0ffeeu);
         struct i915_port_stats st;
@@ -534,12 +575,45 @@ int intel_i915_probe(uint32_t generation)
              st.pages_peak, st.verified_batches, st.refused_batches, st.layer_bugs, e);
         int d = module_unload();
         if (!e) e = d;
+        if (d && platform.port) lose("probe_stop_unproved");
     }
+settled:
     platform.probed = true;
     platform.qualified = !e && !platform.lost;
     platform.qualified_generation = generation;
-    klog("[3d] i915 probe result=%d qualified=%d", e, platform.qualified);
+    /* Transient ownership contention is not a failed functional attempt. */
+    if (e != -EBUSY && e != -EINTR && e != -EACCES) {
+        platform.attempted_generation = generation;
+        platform.probe_error = e;
+    }
+    klog("[3d] i915 probe generation=%u result=%d qualified=%d lost=%d", generation, e,
+         platform.qualified, platform.lost);
+    if (prepared) fbdev_render3d_prepared();
+    __atomic_store_n(&platform.probing, false, __ATOMIC_RELEASE);
     return e;
 }
 
-#include "i915_kms.inc"
+static void probe_worker(void *arg)
+{
+    uint32_t generation = (uint32_t)(uintptr_t)arg;
+    (void)intel_i915_probe(generation);
+    __atomic_store_n(&probe_finished, true, __ATOMIC_RELEASE);
+}
+/* Called after a frame, outside the presenter. Never programs hardware here. */
+void intel_i915_desktop_presented(uint32_t generation)
+{
+    if (probe_task && __atomic_load_n(&probe_finished, __ATOMIC_ACQUIRE) && probe_task->state == T_ZOMBIE) {
+        task_reap(probe_task);
+        probe_task = NULL;
+    }
+    if (probe_task || !admission_pending(generation)) return;
+    queued_generation = generation;
+    probe_finished = false;
+    probe_task = task_create_kernel("i915-probe", probe_worker, (void *)(uintptr_t)generation, P_IDLE);
+    if (!probe_task) {
+        klog("[3d] i915 probe deferred generation=%u reason=worker_memory", generation);
+        return; /* the first OPEN can still run the functional bring-up */
+    }
+    klog("[3d] i915 probe queued generation=%u after=desktop_frame", queued_generation);
+    task_start(probe_task);
+}

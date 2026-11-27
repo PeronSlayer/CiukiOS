@@ -147,6 +147,74 @@ int display_attempt_prepare(struct vfs *vfs,const struct display_driver *d,const
     CHECK(!locks && !vfs && (d==&s3savage_driver || display_driver_is_stub(d)) && p==&gpu && retained);
     attempt_prepares++; *retained=attempt_retained_fixture; return attempt_status_fixture;
 }
+/* The fake loader below is part of this file's own build and of includers that
+ * ask for it (display_commands_test.c); kmod_display_test.c brings its own. */
+#if !defined(DISPLAY_DRIVER_NO_MAIN) && !defined(DISPLAY_DRIVER_FAKE_LOADER)
+#define DISPLAY_DRIVER_FAKE_LOADER 1
+#endif
+#ifdef DISPLAY_DRIVER_FAKE_LOADER
+/* fx-kmod K2 (docs/design/kernel-modules.md KM8, KM9): every family is a manifest
+ * stub, so the recording adapter is reached as fbdev's marker worker reaches a
+ * module: one manifest provider "fake" with the adapter's own declaration, a
+ * fake loader whose kmod_bind returns the adapter, and the built-in keyed DM8
+ * marker the worker BEGINs before the load. kmod_display_test.c, which includes
+ * this file with DISPLAY_DRIVER_NO_MAIN, brings its own loader fakes. Each
+ * scenario starts with no module bound (display_driver_unbind in setup), so
+ * every activation below runs the stub's load. */
+#include <ciuki/kmod.h>
+static struct {
+    struct kmod_manifest_header header;
+    struct kmod_manifest_module module;
+    struct kmod_manifest_provider provider;
+    struct kmod_manifest_device device;
+} fake_mf;
+static struct kmod_manifest fake_view;
+static unsigned module_binds, module_commits, keyed_begins, keyed_clears;
+const struct kmod_manifest *kmod_manifest(void)
+{
+    if (!fake_view.header) {
+        fake_mf.header=(struct kmod_manifest_header){.magic=KMOD_MANIFEST_MAGIC,.version=KMOD_MANIFEST_VERSION,
+            .module_count=1,.provider_count=1,.device_count=1};
+        memcpy(fake_mf.module.name,"FAKE.CKM",8); fake_mf.module.class_id=CKM_DISPLAY;
+        fake_mf.module.provider_count=1; fake_mf.module.device_count=1;
+        snprintf(fake_mf.provider.id,sizeof(fake_mf.provider.id),"%s",s3savage_driver.id);
+        snprintf(fake_mf.provider.name,sizeof(fake_mf.provider.name),"%s",s3savage_driver.name);
+        fake_mf.provider.class_id=CKM_DISPLAY; fake_mf.provider.framebuffer_bar=s3savage_driver.framebuffer_bar;
+        fake_mf.device=(struct kmod_manifest_device){.kind=CKM_META_PCI,.vendor=fake_matches[0].vendor,
+            .device=fake_matches[0].device,.subvendor=CKM_ANY16,.subdevice=CKM_ANY16,
+            .class_code=fake_matches[0].class_code,.class_mask=fake_matches[0].class_mask};
+        fake_view=(struct kmod_manifest){.header=&fake_mf.header,.modules=&fake_mf.module,
+            .providers=&fake_mf.provider,.devices=&fake_mf.device};
+    }
+    return &fake_view;
+}
+int kmod_bind(uint32_t provider,const struct kmod_device *dev,uint32_t context,struct kmod_binding *out,
+    const void **ops,struct kmod_error *err)
+{
+    (void)err;
+    CHECK(!provider && dev && dev->kind==KMOD_DEVICE_PCI && dev->vendor==gpu.vendor && dev->device==gpu.device);
+    CHECK(context==KMOD_CONTEXT_DISPLAY && !locks);   /* no presenter held while module code may run */
+    module_binds++; *out=(struct kmod_binding){2,11}; *ops=&s3savage_driver;
+    return 0;
+}
+void kmod_binding_commit(struct kmod_binding b) { CHECK(b.index==2 && b.generation==11); module_commits++; }
+void kmod_binding_reject(struct kmod_binding b,const char *reason) { CHECK(b.index==2 && b.generation==11 && reason); }
+bool kmod_enter(struct kmod_binding b) { return b.index==2 && b.generation==11; }
+void kmod_leave(struct kmod_binding b) { CHECK(b.index==2 && b.generation==11); }
+const char *kmod_reason_name(enum kmod_reason r) { return r ? "fixture_refused" : "none"; }
+bool kmod_worker_queue(void (*fn)(void *),void *arg) { (void)fn; (void)arg; return true; }
+int display_attempt_marker(struct vfs *vfs,const char *id,uint16_t vendor,uint16_t device,const char *legacy,
+    bool clear,bool *previous,const char *diagnostic)
+{
+    CHECK(!vfs && !legacy && !diagnostic && !strcmp(id,"fake") && vendor==gpu.vendor && device==gpu.device && !locks);
+    if (clear) { keyed_clears++; return 0; }
+    CHECK(previous); *previous=false; keyed_begins++;
+    return 0;
+}
+#define LOADER_RESET() display_driver_unbind()
+#else
+#define LOADER_RESET() ((void)0)
+#endif
 void grants_display_yield(void)
 {
     CHECK(!locks && drawing==PRESENT_BUSY && accel_inflight); yields++;
@@ -172,6 +240,7 @@ static struct system_perf graphics_policy;
 const struct system_perf *system_performance(void) { return &graphics_policy; }
 static void setup(void)
 {
+    LOADER_RESET();
     graphics_policy=system_perf_default();
     memset(&g_boot,0,sizeof(g_boot)); g_boot.display.vram_bytes=8*1024*1024;
     device=(struct fb_device){.width=32,.height=32,.pitch=128,.size=sizeof(pixels),.phys=0xe0000000,
@@ -208,10 +277,23 @@ static void activate(void)
     if (accel_marker_request!=ACCEL_MARKER_IDLE) accel_marker_run();
     CHECK(!locks && !accel_queued);
 }
+/* The registry nominates the manifest stub from declarative data alone (no
+ * adapter code runs); the loader's commit then makes the adapter the bound
+ * provider, as fbdev's marker worker does after kmod_bind. */
+static const struct display_driver *bind_adapter(void)
+{
+    const struct display_driver *d=display_driver_bind(&device);
+    if (d && display_driver_is_stub(d)) {
+        CHECK(!strcmp(d->id,"fake") && !d->probe && !d->start && !probes && d->match_count==1);
+        CHECK(!display_driver_commit(d,&s3savage_driver,(struct display_binding_ref){2,11}));
+        d=display_driver_bind(&device);
+    }
+    return d;
+}
 static void selection(void)
 {
     setup(); const struct pci_func *found=NULL;
-    CHECK(display_driver_bind(&device)==&s3savage_driver && owner==&gpu && probes==1);
+    CHECK(bind_adapter()==&s3savage_driver && owner==&gpu && probes==1);
     struct display_driver first=s3savage_driver, second=s3savage_driver;
     first.probe=NULL; second.id="second";
     const struct display_driver *table[]={&first,&second};
@@ -235,6 +317,13 @@ static void selection(void)
     setup(); strcpy(g_boot.options,"fooaccel=0 accel=00"); CHECK(!display_accel_disabled(NULL));
     strcpy(g_boot.options,"quiet accel=0\r\n");
     fbdev_accel_schedule(NULL); CHECK(!eligible_calls && !begins && !starts);
+    /* fx-kmod K2 (KM8): with accel=0 the load-only attempt runs in the marker worker (a module
+     * load reads files, never in fbdev_accel_schedule's caller); the module is bound for its
+     * modes and never activated. */
+    accel_marker_run();
+#ifdef DISPLAY_DRIVER_FAKE_LOADER
+    CHECK(module_binds==1 && !eligible_calls && !begins && !starts && !accel_queued);
+#endif
     CHECK(display_driver_modes(&device)==&fake_modes); /* independent of accel=0 */
     g_boot.flags=CBI_F_SAFE_MODE; fbdev_accel_schedule(NULL); CHECK(!begins && !starts);
     (void)found;
@@ -386,6 +475,10 @@ int main(void)
 {
     selection(); lifecycle(); registry_status(); punting(); native_comparison(); graphics_restrictions();
     offscreen_cpu_writes();
+#ifdef DISPLAY_DRIVER_FAKE_LOADER
+    /* every activation above loaded the stub through the worker: one keyed BEGIN per load, commit per bind */
+    CHECK(module_binds>0 && module_binds==module_commits && keyed_begins==module_binds && keyed_clears<=keyed_begins);
+#endif
     printf("display driver integration: %u failures (registry, policy, marker, retained-attempt status, unsafe guard, sliced waits, mode race, offscreen revocation, punts, native-only comparison)\n",failures);
     return failures ? 1 : 0;
 }

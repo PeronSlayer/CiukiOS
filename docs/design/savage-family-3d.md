@@ -219,3 +219,14 @@ waits whenever the status map exists, with a per-class status mask. Online
 confirms that dispatch; the exact stable tree and X.Org archive links in section
 1 were attempted but unavailable to the web tool. The official Mesa archive
 index in section 1 was reachable. Local pinned originals remain byte authority.
+
+## fx-gpugates: evidence is diagnostic
+
+Historical board/profile/precision waits in this record do not gate implemented
+features. The existing Savage owner already admits by live command completion,
+ownership, idle/restoration and guard checks, with bounded hangs quarantined.
+Precision comparisons remain diagnostic in production; strict flags are host
+fixture controls. The wider DRM family admission remains distinct from the
+SuperSavage native encoder's implementation limits. No port is extended here.
+See [the audit and primary sources](../validation/fx-gpugates.md); the ledger
+now states the same functional-admission rule independently of field status.

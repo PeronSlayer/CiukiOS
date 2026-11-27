@@ -174,6 +174,9 @@ int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof) {
 }
 int registry_release(int h,gen_t gen) { assert(h==1 && gen==11);assert(resource_model.state==RS_QUIESCING || resource_model.state==RS_CLAIMED);resource_model.state=RS_RELEASED;return 0; }
 void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes==32u*1024u*1024u);return vram; }
+/* fx-kmod K2 (KM10.5): the family module's exit gives the platform window back (*_mesa_module_release). */
+static unsigned window_releases;
+void vmm_release_mmio(void *window,uint32_t bytes) { assert(window==vram && bytes==32u*1024u*1024u);window_releases++; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes) { assert(window==vram && capacity==32u*1024u*1024u && phys==0xe0100000 && bytes==0xf00000);return window; }
 void vmm_revoke_mmio(void *mapping,uint32_t bytes) { assert(mapping==vram && bytes==0xf00000 && !held_pins);revoked++; }
 int vfs_table_init(struct vfs *v,struct vfs_table *table,unsigned drive) { assert(v==&vfs_model && table && drive==2);return 0; }
@@ -483,6 +486,14 @@ int main(void) {
              "when refused PASS");
     }
     assert(!allocations);
+    /* fx-kmod K2 (KM10.5): RAGE128.CKM's exit gives the aperture window back once, never while the
+     * heap is mapped or claimed. */
+    platform.claim=3; rage128_mesa_module_release(); assert(!window_releases);   /* a heap claim still held */
+    platform.claim=-1; platform.linear=NULL;
+    void *window=platform.window; rage128_mesa_module_release();
+    assert(window_releases==(window ? 1u : 0u) && !platform.window && !platform.capacity);
+    rage128_mesa_module_release(); assert(window_releases==(window ? 1u : 0u));
+    puts("RAGE128.CKM exit: the Mesa platform's aperture window given back once, kept while the heap is held PASS");
     puts("r128 production platform: existing PCI owner, firmware, real PFN/pin bindings, heap guards, state restore, "
          "power pass keeping the client (fx-legacydrm round 3), quarantine and deferred release PASS");
     puts("r128 asynchronous CCE (fx-legacydrm round 4): retained claim parked between requests with the CCE running, "

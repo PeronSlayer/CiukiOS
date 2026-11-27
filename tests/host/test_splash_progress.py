@@ -134,8 +134,10 @@ class SplashProgressTests(unittest.TestCase):
         self.assertIn('console_worker_init();', task.split('void sched_init(void)', 1)[1].split('\n}\n', 1)[0])
         init = (ROOT / 'src/kernel/core/init.c').read_text()
         drivers = init.split('void drivers_init(void)', 1)[1]
+        # fx-kmod K1: the call is guarded (weak, not on hardware-check or self-test boots) and
+        # passes the system volume only once storage is bound; the order is what this checks.
         self.assertLess(drivers.index('splash_report(SPLASH_PHASE_DEVICES);'),
-                        drivers.index('fbdev_accel_schedule(&storage_get()->vfs);'))
+                        drivers.index('fbdev_accel_schedule((storage_get() ? &storage_get()->vfs : 0));'))
         probes = (ROOT / 'src/kernel/probes/probes.c').read_text()
         self.assertIn('struct task *t = task_create_kernel("probes", probes_main, 0, P_INTERACTIVE);', main)
         normal = probes.split('if (!(g_boot.flags & CBI_F_TEST_REQUEST)) {', 1)[1]
@@ -184,7 +186,13 @@ class SplashProgressTests(unittest.TestCase):
         self.assertIn('splash_accel_update(true);', service)
         fbdev = (ROOT / 'src/kernel/drivers/fbdev.c').read_text()
         # Part A moved disabled-mode policy/summary into the generic registry.
-        self.assertIn('if (display_accel_disabled(&reason)) { display_driver_software(reason); return; }', fbdev)
+        # fx-kmod K2 (KM8 load-only attempt, KM11): the disabled policy still reports the
+        # registry's reason first; a module stub is then loaded load-only, except in Safe
+        # Mode or a skipped class, which return before any load.
+        disabled = fbdev.split('if (display_accel_disabled(&reason)) {', 1)[1].split('\n    }\n', 1)[0]
+        self.assertTrue(disabled.lstrip().startswith('display_driver_software(reason);'))
+        self.assertIn('(g_boot.flags & (CBI_F_SAFE_MODE | (1u << CBI_F_SKIP_SHIFT)))) return;', disabled)
+        self.assertIn('load_only = true;', disabled)
         registry = (ROOT / 'src/kernel/drivers/video/registry.c').read_text()
         self.assertIn('if (g_boot.flags & CBI_F_SAFE_MODE) { if (reason) *reason = "safe_mode"; return true; }', registry)
         desktop = (ROOT / 'apps/desktop/desktop.c').read_text()

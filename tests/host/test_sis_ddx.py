@@ -1,6 +1,7 @@
 """Whole SiS DDX: provenance, real upstream sequences, target and symbol gates."""
 from pathlib import Path
 import hashlib
+import os
 import re
 import runpy
 import subprocess
@@ -64,7 +65,11 @@ class SisDdx(unittest.TestCase):
         for n,s in enumerate(RECIPE['sources']()):
             obj=out/f'{n}.o'
             own=not ({'gen','upstream','xorg-server-headers'} & set(Path(s).parts)) and s.name!='math.c'
-            flags=['-std=gnu99','-O1','-g','-U__linux__','-Ulinux',*RECIPE['includes'](False),'-DHAVE_CONFIG_H','-DHAVE_XORG_CONFIG_H']
+            # Native DRI helpers use the private DRM command definitions even
+            # on a Linux host. Fall back for missing sys/ioccom.h while keeping
+            # the host's standard C headers ahead of the freestanding subset.
+            flags=['-std=gnu99','-O1','-g','-U__linux__','-Ulinux',*RECIPE['includes'](False),
+                   '-idirafter',VIDEO/'xddx/include/libc','-DHAVE_CONFIG_H','-DHAVE_XORG_CONFIG_H']
             flags += ['-Wall','-Wextra','-Werror','-Wno-unused-parameter',*SAN] if own else ['-w','-fsanitize=address']
             if bits==32:
                 flags=['-m32','-march=pentiumpro','-ffreestanding','-fno-builtin','-mno-80387',
@@ -77,7 +82,8 @@ class SisDdx(unittest.TestCase):
             extra=[VIDEO/'sis'/n for n in ('engine.c','cursor.c','ddx.c')]
             extra += [VIDEO/'swdib.c',ROOT/'src/kernel/lib/fmt.c',ROOT/'tests/host/display_driver_stubs.c']
         run(['clang','-std=c17','-D_DEFAULT_SOURCE','-O1','-g',*(SAN if bits==64 else ['-m32']),'-Wall','-Wextra','-Werror',
-             *RECIPE['includes'](False),'-I',DDX/'ciuki','-I',ROOT/'src/kernel/include',ROOT/'tests/host'/fixture,*extra,*objects,'-o',binary])
+             *RECIPE['includes'](False),'-idirafter',VIDEO/'xddx/include/libc',
+             '-I',DDX/'ciuki','-I',ROOT/'src/kernel/include',ROOT/'tests/host'/fixture,*extra,*objects,'-o',binary])
         return binary
 
     def check_model(self,bits):
@@ -95,6 +101,7 @@ class SisDdx(unittest.TestCase):
     def test_model(self):
         self.check_model(64)
 
+    @unittest.skipIf(os.environ.get('CIUKI_SKIP_I386') == '1', 'i386 adapter: lead reruns outside sandbox')
     def test_soft_model(self):
         self.check_model(32)
 

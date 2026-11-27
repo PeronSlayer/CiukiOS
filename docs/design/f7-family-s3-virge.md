@@ -235,3 +235,22 @@ restoration and lease checks retain their existing refusal paths. This is
 the same policy used by `native.c:video_probe_pixels`; no upstream register
 sequence changes. The production probe is exercised by
 `tests/host/s3virge_admission_test.c` through the display-model host gate.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+The existing 2D DDX probe already treats raster differences diagnostically and contains command/idle/cursor failures. The historical Mesa s3v port is incomplete; its R3D_NOT_IMPLEMENTED boundary remains. No new 3D path is enabled here.

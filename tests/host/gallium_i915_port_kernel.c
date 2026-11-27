@@ -36,6 +36,7 @@
  * gen3_id); the E7221 kernel is bound, and the client refuses it (not in
  * the Gallium i915 driver's table), which closes the kernel unused. */
 #include "i915_gpu_model.h"
+static uint32_t fixture_generation=42;
 #include "gallium_i915_kernel.h"
 #include <drm/i915_drm.h>
 #include "src/kernel/drivers/video/drm/drm.h"
@@ -472,8 +473,8 @@ static uint16_t bridge_of(uint32_t pci)
 }
 
 /* Round 5: the production gen3 path, as at boot then at the first OPEN:
- * the 2D owner reserves and starts its ring and self-checks; the self-test
- * check's hardware probe qualifies the backend (intel_i915_probe: hand-over,
+ * the 2D owner reserves and starts its ring and self-checks; first-OPEN
+ * functional bring-up admits the backend (intel_i915_probe: hand-over,
  * bind, two verified COLOR_BLT batches read back, unbind, take-back); the
  * backend attaches (the adapter's owner registration) and lays out the
  * client (family 14); drm.c's reserve hands the engine over and binds the
@@ -485,7 +486,7 @@ static int platform_open(struct shim *s, struct gallium_i915_kernel *k)
     own.device = (uint16_t)s->pci; own.bridge = bridge_of(s->pci);
     M.ifpaddr = IFP_BUS | 1u;                                   /* driver.c start(): the owner enabled its page */
     own.fb = (struct fb_device){.width = 256, .height = 128, .pitch = 1024, .size = 1024u * 128u, .phys = GMADR_BUS,
-        .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16,
+        .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = ++fixture_generation, .red_size = 8, .red_pos = 16,
         .green_size = 8, .green_pos = 8, .blue_size = 8};
     /* Round 10: the scanout entries the platform leases to the module. */
     M.lease_pages = (own.fb.pitch * own.fb.height + 4095u) / 4096u;
@@ -494,10 +495,10 @@ static int platform_open(struct shim *s, struct gallium_i915_kernel *k)
                          WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, own.device));
     CHECK(!intel_engine_start(&own.engine));
     CHECK(!intel_engine_selfcheck(&own.engine, o_now(0) + INTEL_WAIT_US));
-    int e = intel_i915_probe(own.fb.generation);
+    const struct render3d_backend *backend = render3d_intel_i915_backend();
+    int e = backend->prepare(own.fb.generation);
     if (e) { fprintf(stderr, "gallium e2e platform %04x: probe %d %s / %s\n", s->pci, e, own.lastklog, M.lastlog); exit(1); }
     CHECK(own.engine.active && !own.engine.handed && own.takebacks == 1);
-    const struct render3d_backend *backend = render3d_intel_i915_backend();
     CHECK(backend->drm == &linuxdrm_ciuki_driver && backend->qualified(NULL, own.fb.generation));
     own.svc = calloc(1, sizeof(*own.svc));
     CHECK(own.svc);

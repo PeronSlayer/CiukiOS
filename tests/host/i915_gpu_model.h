@@ -1481,6 +1481,9 @@ static bool o_valid(void *c) { return !M.lost; }
 
 static void check_handback(void)
 {
+    /* K2's unload scanner must not retain the port's initialized devices,
+     * backlights or deferred callbacks after a clean removal. */
+    CHECK(!linuxdrm_layer_references(0, UINT32_MAX));
     for (unsigned i = 0; i < WINDOW_PAGES; i++) CHECK(M.gtt[WINDOW_FIRST + i] == 0);
     for (unsigned i = 0; i < 0x200; i++) CHECK(M.gtt[i] == SCAN_BUS + i * 4096u + 1u);
     CHECK(!(M.regs[R_CTL / 4] & 1u));

@@ -53,14 +53,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "kernel"
 
-CLASS_VALUES = {"CKM_DISPLAY": 1, "CKM_AUDIO": 2, "CKM_NET": 3}
+CLASS_VALUES = {"CKM_DISPLAY": 1, "CKM_AUDIO": 2, "CKM_NET": 3, "CKM_ADDIN": 4}
 CKM_CLASSES = 4
 CKM_SCHEMA_DEPTH = 4
 FIELD_CODE, FIELD_STRING, FIELD_DATA, FIELD_ARRAY, FIELD_U32 = 1, 2, 3, 4, 5
 SCHEMA_NONE = 0xFFFF
 # Mutable data exports, allowed only by this reviewed name list (KM4). Anything
 # else that is marked and not `const` is refused.
-REVIEWED_DATA = {"g_ticks", "g_cpu_tsc", "g_tsc_per_ms", "__stack_chk_guard"}
+REVIEWED_DATA = {"__stack_chk_guard"}
+# fx-kmod K2: g_ticks, g_tsc_per_ms and g_cpu_tsc are no longer exported; modules
+# read them through the accessors ktime_ticks, ktime_tsc_per_ms and
+# cpu_tsc_available (kernel.h, timing.h: a 64-bit word read as two loads tears).
 # fx-xddxinteg round 5: g_boot is no longer exported; CIRRUS.CKM reads the boot
 # record through the read-only accessor bootinfo_get (kernel.h).
 # Compiler helpers and libc names that no kernel header declares. They get a
@@ -831,7 +834,7 @@ def render_schemas_c(res: dict) -> str:
         lines.append(f"    {{ {c_string(e['name'])}, {e['size']}u, {e['align']}u, {len(e['fields'])}u, {fields} }},")
     lines += ["};", f"const uint32_t kmod_schema_count = {len(res['schemas'])}u;",
               "const uint16_t kmod_class_schema[CKM_CLASSES] = {"]
-    for c in range(4):
+    for c in range(max(CLASS_VALUES.values()) + 1):
         v = res["classes"].get(c)
         lines.append(f"    {'CKM_SCHEMA_NONE' if v is None else str(v) + 'u'},")
     lines += ["};", ""]
@@ -874,13 +877,137 @@ def parse_tsv(text: str) -> dict:
     return out
 
 
+# ------------------------------------------------------- library exports (K2)
+#
+# fx-kmod K2 (directive "Implementation K2": "the shared X server and the
+# linuxdrm layer exported to modules once (extend the export contract instead
+# of a copy per module)"; docs/design/kernel-modules.md section 13). The X
+# server's names are declared in the pristine xorg-server headers and the
+# layer's in the pristine Linux headers, neither of which can carry
+# CKM_EXPORT. A library export is therefore any name a module imports that
+# the library object defines and the kernel's marked headers do not export.
+# Its version is computed over the library's INTERFACE CONTENT: the library's
+# name, its compile flags and the bytes of every header under its include
+# directories (the files its importers are compiled against), plus the name
+# and kind. Any change of a library header or flag changes the version of
+# every name of that library, so a module built against other headers is
+# refused (reason=import_version), which is never weaker than the per-symbol
+# type graph of KM4. The per-symbol type graph was measured and not used: the
+# clang JSON AST of ONE Linux DRM layer unit (drm_gem.c) is 53 MB, and a scan
+# unit over every header the four whole modules include would exceed the
+# canonical build's 3 GiB memory cap when parsed (section 13).
+
+# Mutable data a library exports by upstream design, reviewed name by name
+# (KM4 "mutable data exports are allowed only by name and must be reviewed").
+# A read-only (nm R/r) object needs no review. Anything else fails the build.
+LIBRARY_REVIEWED_DATA = {
+    # xorg-server 1.7.7: the per-process server globals a DDX driver reads and
+    # writes directly (hw/xfree86/common/xf86Globals.c xf86Screens,
+    # dix/globals.c screenInfo/serverGeneration, mi/miregion.c miEmptyBox/
+    # miEmptyData, Xext/panoramiX.c noPanoramiXExtension, modes/xf86Crtc.c
+    # xf86CrtcConfigPrivateIndex, xf86ScreenKey, ConfiguredMonitor, the input
+    # device list inputInfo of include/inputstr.h) and the
+    # CiukiOS server's current run (xddx_current, xserver.c: one run at a time).
+    "xserver": {"ConfiguredMonitor", "inputInfo", "miEmptyBox", "miEmptyData", "noPanoramiXExtension", "screenInfo",
+                "serverGeneration", "xddx_current", "xf86CrtcConfigPrivateIndex", "xf86ScreenKey", "xf86Screens"},
+    # Linux v6.1.100 EXPORT_SYMBOL data the whole modules use: the system
+    # workqueues (kernel/workqueue.c), __drm_debug (drm_print.c),
+    # reservation_ww_class (dma-resv.c), ttm_glob (ttm_device.c) and the agp
+    # bridge lookup hook (drivers/char/agp/backend.c agp_find_bridge).
+    "linuxdrm": {"linuxdrm__agp_find_bridge", "linuxdrm____drm_debug", "linuxdrm__reservation_ww_class",
+                 "linuxdrm__system_highpri_wq", "linuxdrm__system_unbound_wq", "linuxdrm__system_wq",
+                 "linuxdrm__ttm_glob"},
+}
+# Library registration entry points that keep a module's pointer (KM10.7):
+# name -> (table, release), with the scanner `<table>_references` defined by
+# the kernel (lane unbind's audit of the server and the layer).
+LIBRARY_RETAINS: dict[str, tuple[str, str]] = {
+    # fx-kmod K2 (lane unbind): a port's xddx_open makes the server keep its
+    # driver descriptor, hooks, screen procedures and privates until
+    # xddx_destroy (xddx/include/xddx_port.h); scanner xddx_references.
+    "xddx_open": ("xddx", "xddx_destroy"),
+}
+
+
+def interface_basis(spec: dict) -> str:
+    """SHA-256 over the library's name, flags and every header under its
+    include directories (relative path and bytes, sorted)."""
+    h = hashlib.sha256()
+    h.update(spec["name"].encode() + b"\0")
+    for f in spec.get("flags", ()):
+        h.update(str(f).encode() + b"\0")
+    for d in spec["interface"]:
+        d = Path(d)
+        h.update(b"dir\0")
+        if not d.is_dir():
+            continue
+        for f in sorted(x for x in d.rglob("*.h") if x.is_file()):
+            h.update(f.relative_to(d).as_posix().encode() + b"\0")
+            h.update(hashlib.sha256(f.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def library_exports(specs: list[dict], needed: set[str]) -> list[dict]:
+    """-> [{name, basis, exports: {sym: {version, kind, target, retains}}}] in
+    precedence order; a name goes to the first library that defines it."""
+    taken: set[str] = set()
+    out = []
+    for spec in specs:
+        defined: dict[str, str] = {}
+        for o in spec["objects"]:
+            r = subprocess.run(["llvm-nm", "-g", "--defined-only", str(o)], capture_output=True, text=True, check=True)
+            for line in r.stdout.splitlines():
+                f = line.split()
+                if len(f) == 3:
+                    defined.setdefault(f[2], f[1])
+        basis = interface_basis(spec)
+        reviewed = LIBRARY_REVIEWED_DATA.get(spec["name"], set())
+        exports, unreviewed = {}, []
+        for name in sorted((needed & set(defined)) - taken):
+            typ = defined[name]
+            if typ in "TtWw":
+                kind, mut = "code", ""
+            elif typ in "Rr":
+                kind, mut = "data", "const"
+            else:
+                kind, mut = "data", "mutable"
+                if name not in reviewed:
+                    unreviewed.append(f"{name} (nm {typ})")
+            version = sha32(f"library {spec['name']}\nbasis {basis}\n{kind} {mut} {name}\n")
+            exports[name] = {"version": version, "kind": kind, "target": name,
+                             "retains": LIBRARY_RETAINS.get(name)}
+        if unreviewed:
+            raise ExportError(f"library {spec['name']}: mutable data exports not on LIBRARY_REVIEWED_DATA: "
+                              + ", ".join(unreviewed))
+        taken |= set(exports)
+        out.append({"name": spec["name"], "basis": basis, "exports": exports})
+    return out
+
+
 def generate(outdir: Path, tsv: Path, cflags: list[str], includes: list[str], libc: set[str],
              headers: list[Path] | None = None, work: Path | None = None, unit_text: str | None = None,
-             write: bool = True) -> dict:
+             write: bool = True, libraries: list[dict] | None = None) -> dict:
     check_marker_header(SRC / "include/ciuki/ckm_export.h")
     if unit_text is None:
         unit_text = scan_unit(headers if headers is not None else discover_headers())
     res = analyse(unit_text, ROOT, cflags, includes, work or (outdir / "work"), libc)
+    # fx-kmod K2: the libraries' names after the kernel's own (the kernel's
+    # marked export wins; libc names such as strcmp stay the kernel's).
+    res["libraries"] = []
+    for lib in libraries or ():
+        keep = {n: e for n, e in lib["exports"].items() if n not in res["exports"]}
+        for n, e in keep.items():
+            if e["retains"]:
+                table, release = e["retains"]
+                if f"{table}_references" not in res["scanners"]:
+                    raise ExportError(f"RETAINS library export {n}: table {table!r} has no scanner {table}_references")
+                if release != "none" and release not in res["exports"] and release not in keep:
+                    raise ExportError(f"RETAINS library export {n}: release {release!r} is not an export")
+        res["exports"].update(keep)
+        res["libraries"].append({**lib, "exports": keep})
+    if libraries:
+        table = res["exports"]
+        res["exports_version"] = sha32("".join(f"{n} {table[n]['version']:08x}\n" for n in sorted(table)))
     if write:
         outdir.mkdir(parents=True, exist_ok=True)
         tsv.parent.mkdir(parents=True, exist_ok=True)

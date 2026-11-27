@@ -489,3 +489,10 @@ int nv2d_mesa_probe(uint32_t generation)
     klog("[3d] nouveau-mesa probe result=%d qualified=%d", e, platform.qualified);
     return e;
 }
+/* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit returns the never-mapped ioremap cookie range once no heap is held. */
+void nv2d_mesa_module_release(void)
+{
+    if (platform.heap) return;
+    if (platform.cookie) vmm_release_mmio(platform.cookie, NV_MESA_COOKIE_BYTES);
+    platform.cookie = 0;
+}

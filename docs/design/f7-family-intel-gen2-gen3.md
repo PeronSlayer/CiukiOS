@@ -3210,3 +3210,63 @@ stopping/unregistering the module. The recovery ladder consumes that firmware
 ID even when the last published console has a device-local `0x8000+` ID.
 Host regressions must demonstrate each review finding before its fix and
 pass afterward; board/DDX qualification and the existing P4e work remain open.
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+An ordinary desktop frame now queues an idle i915 bring-up worker; the first OPEN can run the same probe if it arrives first. QUERY is read-only and reports pending admission. Generation pins protect the module hand-over and take-back. A functional refusal is cached for that generation; an unproved stop loses the path for the boot. GEM submission/wait/readback failures and guard corruption still fail; colour values are logged diagnostics. Both Intel families retain the upstream device tables, with no board confirmation requirement.
+
+## 25. Round 14: K2 integration
+
+The module boundary follows `kernel-modules.md` KM14 and section 13.1:
+`stage_i915` remains an input of `INTEL.CKM`, never a second built-in copy.
+The integration's `I915_LINK=True` is retained. Kernel services reached by
+the persistent KMS owner use `CKM_EXPORT`; module-local intel2d lease
+functions are resolved within the family. The export/import audit must
+reject undefined services and duplicate external definitions.
+
+The fx-gpugates amendment applies to both transient and persistent owners.
+Pixel/self-test comparisons remain diagnostic; submission, waits, guards,
+lease validity and restoration failures decide admission. An unfinished
+attempt record is diagnostic history, not a reason to refuse bring-up.
+Persistent admission keeps the already bound module and serializes any
+needed functional check with the DRM owner; it must never take the
+transient load/unload path while DOS or a DDX owns scanout.
+
+Round 13's synchronous client-PTE revocation and cached-frame fault gates,
+publication/retirement error propagation, provider polling worker, and
+saved firmware-mode recovery remain required. The native owner, display,
+layer and admission regressions verify these alongside the K2 suites.
+Primary-source semantics remain Linux 6.1
+[kernel clients](https://www.kernel.org/doc/html/v6.1/gpu/drm-client.html)
+and [KMS helpers](https://docs.kernel.org/6.1/gpu/drm-kms-helpers.html);
+the pinned Linux 6.1.100 `drm_client.c:35-47` and
+`gem/i915_gem_mman.c:497-550`, and Intel DDX 2.21.15
+`upstream/src/uxa/intel_display.c:1514-1605` were checked locally.
+No upstream source changes or new userspace ABI are needed for this merge.
+
+K2 tracks initialized Linux devices for its unload scanner. The backlight
+adapter must therefore pair `device_initialize` with `put_device`, freeing
+the containing backlight only in its release callback. Direct `kfree` at
+unregister leaves a freed device in that registry. The Linux 6.1
+[device lifetime contract](https://docs.kernel.org/6.1/driver-api/infrastructure.html)
+requires releasing the initialization reference even for an unregistered
+device. The existing repeated gen2/gen3 display scenarios cover teardown
+under ASan; no vendored Linux unit needs modification. The same audit found
+the two embedded PCI devices also retained their initialization references.
+Their final puts follow devres teardown, before the static port can be
+reinitialized. Every clean model hand-back now requires zero references in
+the shared layer's K2 scanner, covering devices and deferred callbacks.

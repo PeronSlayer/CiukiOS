@@ -65,6 +65,16 @@ static struct i740_engine *engine_bind(void)
     }
     return engine;
 }
+/* fx-kmod K2 (docs/design/kernel-modules.md KM3, KM10.5): INTEL.CKM's exit gives back the engine
+ * record engine_bind took for this load (kept while the driver is bound; a reload starts with a
+ * fresh .bss and would take another). The settled stop released every access (native.c
+ * video_release, the windows with them); an access still held keeps the record. */
+void i740_module_release(void)
+{
+    if (!engine || engine->native.access_count || engine->native.touched) return;
+    kpages_free(engine,sizeof(*engine));
+    engine=0;
+}
 static uint8_t xr(struct video_native *s, uint8_t index)
 { return s->io.indexed_read(s->io.ctx,XRX_PORT,index); }
 static void xw(struct video_native *s, uint8_t index, uint8_t value)
@@ -269,7 +279,7 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
         fb!=fbdev_get() || display_driver_select(fb,table,1,&proved)!=&i740_driver || p!=proved) return 0;
     s->fb=*fb; s->cpu_safe=true; s->reason="transport_refused"; s->pending_record=true;
     uint32_t base=p->bar[1]&~15u;
-    if ((base&0x7ffff) || !video_disjoint(base,0x80000,fb->phys,g_boot.display.vram_bytes)) return 0;
+    if ((base&0x7ffff) || !video_disjoint(base,0x80000,fb->phys,bootinfo_get()->display.vram_bytes)) return 0;
     void *mmio=video_map(s,RES_MMIO,base,0x80000);
     if (!mmio || !video_claim_vga_ports(s)) goto fail;
     video_hardware_io(s,mmio);
@@ -285,7 +295,7 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
         (uint32_t)(xr(s,CURSOR_BASEADDR_HI)&0x3f)<<16;
     e->cursor=0;
     if (e->cursor_offset>=fb->size && e->cursor_offset<=0x3ff000 &&
-        (uint64_t)e->cursor_offset+4096<=g_boot.display.vram_bytes)
+        (uint64_t)e->cursor_offset+4096<=bootinfo_get()->display.vram_bytes)
         e->cursor=video_map(s,RES_MMIO,fb->phys+e->cursor_offset,4096);
     if (i740_engine_prepare(e)) goto fail;
     if (fbdev_accel_probe(fb,video_probe_pixels,s)) goto fail;
