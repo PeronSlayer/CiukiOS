@@ -230,10 +230,11 @@ LONG W32API GetBitmapBits(HBITMAP h, LONG cap, void *out) {
   }
   return (LONG)copied;
 }
-/* Windows 98 has no right-to-left DC layout. */
+/* Arabic/Hebrew Windows 98 supports mirrored DC layout. */
 DWORD W32API GetLayout(HDC h) {
   GDI_GUARD;
-  return gdi_dc(h) ? 0 : GDI_ERROR;
+  struct dc *d = gdi_dc(h);
+  return d ? d->s.layout : GDI_ERROR;
 }
 /* The halftone palette: the 20 static colours, the 6x6x6 colour cube and
  * 20 more grey levels, as 0x00RRGGBB. GetDIBits uses the same table as the

@@ -175,6 +175,8 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('PASS',p.stdout)
         return p.stdout
 
+    def test_rtl_layout(self): self.execute("rtl-layout")
+
     def test_rle_skips(self): self.execute("rle-skips")
     def test_rle_bands(self): self.execute("rle-bands")
 

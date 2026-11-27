@@ -77,11 +77,11 @@ BOOL W32API GetGUIThreadInfo(DWORD id, U32GUITHREADINFO *info) {
   info->rcCaret = (RECT){0, 0, 0, 0};
   if (!t)
     return 1;
-  struct u32_window *a = u32_window(t->active), *f = u32_window(t->focus);
-  info->hwndActive = a ? t->active : 0;
-  info->hwndFocus = f ? t->focus : 0;
-  struct u32_window *c = u32_window(GetCapture());
-  if (c && c->tid == id)
+  struct u32_window *a = u32_window(t->input->active), *f = u32_window(t->input->focus);
+  info->hwndActive = a ? t->input->active : 0;
+  info->hwndFocus = f ? t->input->focus : 0;
+  struct u32_window *c = u32_window(u32_capture);
+  if (c && u32_input_attached(c->tid, id))
     info->hwndCapture = c->handle;
   struct u32_window *menu = u32_window(u32_menu_owner_tracking());
   if (menu && menu->tid == id) {
@@ -298,13 +298,16 @@ static BOOL callback_send(HWND h, UINT m, WPARAM wp, LPARAM lp, U32SENDASYNCPROC
  * dropped from the calling thread's message loop as a SendMessageCallback
  * without a callback is. */
 BOOL u32_send_detached(HWND h, const COPYDATASTRUCT *c) {
+  return u32_send_detached_from(h,c,0);
+}
+BOOL u32_send_detached_from(HWND h, const COPYDATASTRUCT *c, HWND sender) {
   DWORD tid = GetWindowThreadProcessId(h, 0);
   if (!tid)
     return u32_fail(1400);
   if (!c || c->cbData > 65528 || (c->cbData && !c->lpData))
     return u32_fail(87);
   if (tid == u32_tid()) {
-    u32_invoke(h, WM_COPYDATA, 0, (LPARAM)c);
+    u32_invoke(h, WM_COPYDATA, (WPARAM)sender, (LPARAM)c);
     return 1;
   }
   UINT slot = U32_CALLBACKS;
@@ -326,7 +329,7 @@ BOOL u32_send_detached(HWND h, const COPYDATASTRUCT *c) {
       .tid = tid,
       .buffer = U32_PTR(buffer),
       .bytes = bytes,
-      .message = {U32_PTR(h), WM_COPYDATA, 0, U32_PTR(c), u32_ticks(), u32_pointer.x, u32_pointer.y}};
+      .message = {U32_PTR(h), WM_COPYDATA, U32_PTR(sender), U32_PTR(c), u32_ticks(), u32_pointer.x, u32_pointer.y}};
   BOOL ok = u32_message(&a);
   u32_free(buffer);
   if (!ok)
