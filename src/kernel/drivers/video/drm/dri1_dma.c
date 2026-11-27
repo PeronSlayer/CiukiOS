@@ -20,6 +20,8 @@ int dri1_dma_live(drm_device_t *d)
     if (d->closing) return -EACCES;
     if (d->resource_guard) return -EACCES;
     int e = d->platform->live(d->platform->ctx, d->generation);
+    if (!e && d->submitting && d->server)
+        e = d->context_locked ? d->context_locked(d->server, d->owner, d->submission_context) : -EACCES;
     return e ? dri1_dma_fault(d, e) : 0;
 }
 
@@ -113,6 +115,7 @@ int dri1_dma_revoke(drm_device_t *d, unsigned owner)
 int dri1_dma_quiesce(drm_device_t *d)
 {
     if (!d || !d->platform) return -EINVAL;
+    if (d->submitting) return -EBUSY;
     if (d->server) return -EBUSY;
     d->closing = true;
     if (d->drained) return 0;
@@ -138,6 +141,7 @@ int dri1_dma_close(drm_device_t *d)
 int dri1_dma_begin(drm_device_t *d, unsigned owner)
 {
     if (!owner) return -EINVAL;
+    if (d && d->submitting) return -EBUSY;
     int e = dri1_dma_live(d);
     if (e) return e;
     if (d->server) {
@@ -151,6 +155,35 @@ int dri1_dma_begin(drm_device_t *d, unsigned owner)
     return 0;
 }
 
+int dri1_dma_submission_begin(drm_device_t *d, unsigned owner, int context)
+{
+    if (!d || !d->platform || !d->platform->context || context < 0) return -EINVAL;
+    int e = dri1_dma_begin(d, owner);
+    if (e) return e;
+    /* A missing lock before admission is an ordinary refusal. Do not
+     * poison a healthy device because an input names a foreign context. */
+    if (d->server) {
+        e = d->context_locked ? d->context_locked(d->server, owner, context) : -EACCES;
+        if (e) return e < 0 ? e : -EACCES;
+    }
+    d->submitting = true;
+    d->submission_context = context;
+    e = d->platform->context(d->platform->ctx, owner, context);
+    if (e > 0) e = -EACCES;
+    if (!e) e = dri1_dma_live(d);
+    if (e) { d->submitting = false; d->submission_context = 0; }
+    return e;
+}
+
+int dri1_dma_submission_end(drm_device_t *d, int result)
+{
+    if (!d || !d->platform || !d->submitting) return -EINVAL;
+    int e = dri1_dma_live(d); /* also observe loss in the final callback */
+    d->submitting = false;
+    d->submission_context = 0;
+    return result ? result : e;
+}
+
 static int owner_live(drm_device_t *d)
 {
     return !d->server ? 0 : !d->owner_live ? -EACCES : d->owner_live(d->server, d->owner);
@@ -159,6 +192,7 @@ static int owner_live(drm_device_t *d)
 int dri1_dma_reclaim(drm_device_t *d, unsigned owner)
 {
     if (!d || !d->platform || !owner) return -EINVAL;
+    if (d->submitting) return -EBUSY;
     int e = d->platform->idle(d->platform->ctx);
     if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
     e = dri1_dma_revoke(d, owner);
@@ -263,6 +297,9 @@ int dri1_dma_prepare_sarea(drm_device_t *d, unsigned index, unsigned bytes,
 
 void dri1_dma_complete(drm_device_t *d)
 {
+    /* An original deferred routine must not turn a read/callback failure
+     * into completion. Cleanup after scope end still uses full idle/revoke. */
+    if (d->submitting && dri1_dma_live(d)) return;
     if (d->dma->this_buffer) d->dma->this_buffer->pending = 0;
     d->dma->this_buffer = NULL;
     d->dma->next_buffer = NULL;
@@ -277,6 +314,7 @@ void dri1_dma_delay(drm_device_t *d, unsigned us)
     if (++d->polls > DRI1_DMA_MAX_POLLS || now < d->start_us ||
         now - d->start_us >= DRI1_DMA_WAIT_US) { dri1_dma_fault(d, -EBUSY); return; }
     e = d->platform->delay_us(d->platform->ctx, us);
+    if (!e) e = dri1_dma_live(d);
     if (e) dri1_dma_fault(d, e);
 }
 
@@ -297,6 +335,7 @@ uint32_t dri1_dma_read(drm_device_t *d, uintptr_t token)
     uint32_t value = 0;
     if (offset(d, token, &off)) return 0;
     int e = d->platform->read32(d->platform->ctx, off, &value);
+    if (!e) e = dri1_dma_live(d);
     if (e) dri1_dma_fault(d, e);
     return value;
 }
@@ -307,6 +346,7 @@ void dri1_dma_write(drm_device_t *d, uintptr_t token, uint32_t value)
     if (offset(d, token, &off)) return;
     d->touched = true; /* a failed write may have reached the device */
     int e = d->platform->write32(d->platform->ctx, off, value);
+    if (!e) e = dri1_dma_live(d);
     if (e) dri1_dma_fault(d, e);
 }
 

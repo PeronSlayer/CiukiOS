@@ -79,6 +79,18 @@ static int verify(void *ctx, unsigned owner, unsigned gen, const uint32_t *copy,
     assert(words * 4 == m.pairs * sizeof(*m.packet));
     assert(copy != device.buffers[0].staging && copy != device.buffers[0].address);
     ++m.verifies;
+    if (m.reenter) {
+        uint32_t token=0, magic=0;
+        assert(device.submitting && !transport.copying);
+        assert(gpuhist_dri_transport_leave(&transport) == -EBUSY);
+        assert(gpuhist_dri_file_close(&transport, &identities[0], 101) == -EBUSY);
+        assert(gpuhist_dri_file_open(&transport, &identities[2], 103, &token) == -EBUSY && !token);
+        assert(gpuhist_dri_file_magic(&transport, &identities[0], 101, &magic) == -EBUSY && !magic);
+        assert(gpuhist_dri_transport_auth(&transport, m.magic[0]) == -EBUSY);
+        assert(gpuhist_dri_transport_upload(&transport, (int)m.contexts[0], 0, 0, USER_BASE, 4) == -EBUSY);
+        assert(gpuhist_dri_transport_caller(&transport) == owner);
+        assert(!transport.files[0].closing && transport.files[0].authenticated);
+    }
     return gpuhist_trident_verify(&m.binding, (const void *)copy, m.pairs);
 }
 static int publish(void *ctx, const void *copy, uint32_t bus, unsigned bytes)
@@ -306,8 +318,10 @@ static void pipeline(unsigned chip)
     assert(!memcmp(device.buffers[0].staging, m.packet, bytes) && m.reads == 1 && !m.writes);
     const struct gpuhist_trident_submission request = {.context=(int)m.contexts[0], .index=0, .pairs=m.pairs};
     memcpy(user_bytes+4096, &request, sizeof(request));
+    assert(!dri1_server_lock(&server, m.contexts[0], 0));
     assert(!gpuhist_trident_dma_submit(&device, gpuhist_dri_transport_caller(&transport), &m.binding,
         (const void *)(uintptr_t)(USER_BASE+4096)));
+    assert(!device.submitting && !device.submission_context);
     /* Only the client request uses user_copy. Kernel staging and SAREA
      * snapshots never enter the strict 32-bit user address service. */
     assert(m.reads == 2 && m.verifies == 1 && m.writes == m.pairs && !m.outputs);

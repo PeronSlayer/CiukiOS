@@ -533,6 +533,7 @@ class HistoricalGPU(unittest.TestCase):
         subprocess.run(['clang', *flags, '-I', str(ROOT / 'src/kernel/include'),
                         str(ROOT / 'tests/host/gpuhist_dma_test.c'), *map(str, objects),
                         str(ROOT / 'src/kernel/drivers/video/drm/dri1_irq.c'),
+                        str(ROOT / 'src/kernel/drivers/video/drm/dri1_server.c'),
                         str(ROOT / 'src/kernel/drivers/video/historical/s3v_verify.c'),
                         str(modules[0]), '-lm', '-lexpat', '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)

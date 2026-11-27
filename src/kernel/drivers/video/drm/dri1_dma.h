@@ -102,12 +102,16 @@ typedef struct drm_device {
     const struct dri1_dma_platform *platform;
     void *server; /* shared native DRI server binding; pins this device */
     int (*owner_live)(void *server, unsigned owner); /* file-close admission */
+    /* Pure retained-state check, no callback into dri1_dma_live. */
+    int (*context_locked)(void *server, unsigned owner, int hardware_context);
     struct dri1_device *irq; /* existing core; NULL for no-IRQ modules */
     unsigned generation, owner, buffer_count, buffer_bytes;
     unsigned sarea_offset, sarea_bytes, polls;
     int error;
     bool quarantined, touched, closing, drained;
     bool resource_guard; /* native DIX deletion owns a scoped idle proof */
+    bool submitting; /* one copied submission; no provider lifetime reentry */
+    int submission_context;
     uint64_t start_us;
     drm_device_dma_t dma_store;
     drm_buf_t buffers[DRI1_DMA_MAX_BUFFERS + 1];
@@ -134,6 +138,12 @@ int dri1_dma_quiesce(drm_device_t *);
 int dri1_dma_revoke(drm_device_t *, unsigned owner);
 int dri1_dma_reclaim(drm_device_t *, unsigned owner);
 int dri1_dma_begin(drm_device_t *, unsigned owner);
+/* Family wrappers pair these on EVERY exit after successful begin. The
+ * shared server's lock is required while copying/verifying/executing, not
+ * for buffer grants/uploads. Without a server, the platform context check
+ * remains mandatory (host/family owner). No scope survives the call. */
+int dri1_dma_submission_begin(drm_device_t *, unsigned owner, int hardware_context);
+int dri1_dma_submission_end(drm_device_t *, int result);
 int dri1_dma_fault(drm_device_t *, int);
 int dri1_dma_live(drm_device_t *);
 void *dri1_dma_sarea(drm_device_t *);

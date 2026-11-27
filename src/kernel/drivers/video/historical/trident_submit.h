@@ -18,6 +18,8 @@ struct gpuhist_trident_submission {
  * full family/resource gate; the local decoder adds the colour grammar.
  * idle must prove all engines/command/write buffers drained; write32 must
  * implement bounded ordered exact-chip flow control. No success defaults.
+ * A bound shared server requires its kernel-tracked context lock and the
+ * matching SHM word throughout the scope; grants/uploads need no such lock.
  * Success has no fallible client output. Failure after the first attempted
  * write retains this_buffer/pending for shared reclaim or close. */
 int gpuhist_trident_dma_submit(drm_device_t *, unsigned owner,

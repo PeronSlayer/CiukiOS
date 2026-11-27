@@ -162,6 +162,10 @@ static int dma_command(drm_device_t *d, struct file *f, void *client)
         r.context < 0 ||
         (r.send_count && r.request_count) ||
         (r.request_count && r.request_size != S3V_DMA_BUF_SZ)) return -EINVAL;
+    /* The original-layout path remains for the historical module fixture.
+     * A bound native server maps the INCOMPATIBLE client/DDX SAREA: only
+     * the copied/converting submissions may send on that binding. */
+    if (r.send_count && d->server) return -EACCES;
     e = p->context(p->ctx, d->owner, r.context);
     if (e) return e;
     drm_dma_t original = r;
@@ -200,20 +204,11 @@ static int dma_command(drm_device_t *d, struct file *f, void *client)
     return e;
 }
 
-int gpuhist_s3v_dma_submit(drm_device_t *d, unsigned owner,
-                          const struct gpuhist_s3v_submission *client)
+static int submit_copy(drm_device_t *d, const struct gpuhist_s3v_submission *copy)
 {
-    if (!d || d != gpuhist_s3v_active_dma || !d->dev_private) return -EINVAL;
-    int e = dri1_dma_begin(d, owner);
-    if (e) return e;
-    struct gpuhist_s3v_submission r;
-    const struct dri1_dma_platform *p = d->platform;
-    e = p->copy_from(p->ctx, &r, client, sizeof(r));
-    if (e) return e < 0 ? e : -EFAULT;
+    const struct gpuhist_s3v_submission r = *copy;
     if (r.context < 0 || r.index >= d->buffer_count || !r.bytes ||
         (r.bytes & 3u) || r.bytes > d->buffer_bytes) return -EINVAL;
-    e = p->context(p->ctx, owner, r.context);
-    if (e) return e < 0 ? e : -EACCES;
 
     /* All common fields, with zero module/region padding. ctxOwner, LRU,
      * clips and client dirty/primitive stay UNTRUSTED. They authenticate
@@ -235,7 +230,7 @@ int gpuhist_s3v_dma_submit(drm_device_t *d, unsigned owner,
     s.last_dispatch = r.sarea.last_dispatch;
     s.last_quiescent = r.sarea.last_quiescent;
     s.ctxOwner = r.sarea.ctxOwner;
-    e = dri1_dma_prepare_sarea(d, r.index, r.bytes, &s, sizeof(s));
+    int e = dri1_dma_prepare_sarea(d, r.index, r.bytes, &s, sizeof(s));
     if (e) return e;
 
     /* Only copied scalar values and the verified kernel DMA allocation
@@ -248,6 +243,42 @@ int gpuhist_s3v_dma_submit(drm_device_t *d, unsigned owner,
     struct file f = {.private_data = &priv};
     e = s3v_dma(NULL, &f, 0, (unsigned long)&request);
     return d->error ? d->error : e;
+}
+
+int gpuhist_s3v_dma_submit(drm_device_t *d, unsigned owner,
+                          const struct gpuhist_s3v_submission *client)
+{
+    if (!d || d != gpuhist_s3v_active_dma || !d->dev_private) return -EINVAL;
+    int e = dri1_dma_begin(d, owner);
+    if (e) return e;
+    struct gpuhist_s3v_submission r;
+    e = d->platform->copy_from(d->platform->ctx, &r, client, sizeof(r));
+    if (e) return e < 0 ? e : -EFAULT;
+    e = dri1_dma_submission_begin(d, owner, r.context);
+    if (e) return e;
+    return dri1_dma_submission_end(d, submit_copy(d, &r));
+}
+
+int gpuhist_s3v_dma_submit_shared(drm_device_t *d, unsigned owner,
+                                 const struct gpuhist_s3v_shared_submission *client)
+{
+    if (!d || d != gpuhist_s3v_active_dma || !d->dev_private || !d->server ||
+        d->sarea_bytes != sizeof(drm_s3v_sarea_t)) return -EINVAL;
+    int e = dri1_dma_begin(d, owner);
+    if (e) return e;
+    struct gpuhist_s3v_shared_submission r;
+    e = d->platform->copy_from(d->platform->ctx, &r, client, sizeof(r));
+    if (e) return e < 0 ? e : -EFAULT;
+    e = dri1_dma_submission_begin(d, owner, r.context);
+    if (e) return e;
+    struct gpuhist_s3v_submission copy = {.context=r.context, .index=r.index,
+        .bytes=r.bytes, .dirty=r.dirty, .vertex_prim=r.vertex_prim};
+    /* Native DRI maps this retained kernel SHM in its ORIGINAL 608-byte
+     * layout. A hostile writer can still change it while holding/forging
+     * a user lock: only this copy, never a live alias, reaches verification.
+     * The core rechecks the kernel lock after all fallible callbacks. */
+    memcpy(&copy.sarea, (unsigned char *)d->maps[0].handle + d->sarea_offset, sizeof(copy.sarea));
+    return dri1_dma_submission_end(d, submit_copy(d, &copy));
 }
 
 int gpuhist_s3v_dma_command(drm_device_t *d, unsigned owner, unsigned op, void *client)

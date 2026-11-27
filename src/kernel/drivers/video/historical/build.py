@@ -10,7 +10,7 @@ ROOT = HERE.parents[4]
 VENDOR = ROOT / 'third_party/historical-dri1-drm/s3v'
 EXPORTS = {'gpuhist_s3v_dma_open', 'gpuhist_s3v_dma_command',
            'gpuhist_s3v_dma_close', 'gpuhist_s3v_dma_reclaim', 'gpuhist_s3v_dma_server_command',
-           'gpuhist_s3v_dma_submit'}
+           'gpuhist_s3v_dma_submit', 'gpuhist_s3v_dma_submit_shared'}
 
 
 def sources():
@@ -114,6 +114,7 @@ def build(out, cflags, *, target=False, include_core=True):
                 # Explicit core entry names, not arbitrary prefix imports.
                 allowed |= {'dri1_dma_live', 'dri1_dma_fault', 'dri1_dma_open',
                             'dri1_dma_begin', 'dri1_dma_close', 'dri1_dma_quiesce',
+                            'dri1_dma_submission_begin', 'dri1_dma_submission_end',
                             'dri1_dma_grant', 'dri1_dma_prepare', 'dri1_dma_prepare_sarea',
                             'dri1_dma_complete', 'dri1_dma_fifo', 'dri1_dma_delay',
                             'dri1_dma_read', 'dri1_dma_write', 'dri1_dma_sleep',

@@ -26,6 +26,10 @@ static int active(struct gpuhist_dri_transport *t)
     int e = live(t);
     return e ? e : t->server->open && t->server->bus_set ? 0 : -EACCES;
 }
+static bool busy(const struct gpuhist_dri_transport *t)
+{
+    return t->copying || t->server->device->submitting;
+}
 static struct gpuhist_dri_file *file(struct gpuhist_dri_transport *t,
                                    const void *identity, uint32_t process)
 {
@@ -73,7 +77,7 @@ int gpuhist_dri_transport_unbind(struct gpuhist_dri_transport *t)
 {
     int e = retained(t);
     if (e) return e;
-    if (t->current || t->copying) return -EBUSY;
+    if (t->current || busy(t)) return -EBUSY;
     for (unsigned i = 0; i < t->used; ++i) if (!t->files[i].closed) return -EBUSY;
     t->server->file_transport = NULL;
     memset(t, 0, sizeof(*t));
@@ -85,7 +89,7 @@ int gpuhist_dri_file_open(struct gpuhist_dri_transport *t, const void *identity,
     int e = active(t);
     if (e) return e;
     if (!identity || !process || !owner) return -EINVAL;
-    if (t->current || t->copying) return -EBUSY;
+    if (t->current || busy(t)) return -EBUSY;
     for (unsigned i = 0; i < t->used; ++i)
         if (t->files[i].identity == identity) return -EACCES;
     if (t->used == DRI1_SERVER_CONTEXTS) return -ENOMEM;
@@ -102,7 +106,7 @@ int gpuhist_dri_file_close(struct gpuhist_dri_transport *t, const void *identity
 {
     int e = retained(t); /* cleanup authority survives generation revocation */
     if (e) return e;
-    if (t->current || t->copying) return -EBUSY;
+    if (t->current || busy(t)) return -EBUSY;
     struct gpuhist_dri_file *f = file(t, identity, process);
     if (!f) return -EACCES;
     if (f->closed) return 0;
@@ -119,7 +123,7 @@ int gpuhist_dri_file_magic(struct gpuhist_dri_transport *t, const void *identity
     int e = active(t);
     if (e) return e;
     if (!magic) return -EINVAL;
-    if (t->copying) return -EBUSY;
+    if (busy(t)) return -EBUSY;
     struct gpuhist_dri_file *f = file(t, identity, process);
     e = file_live(t, f);
     if (e) return e;
@@ -137,7 +141,7 @@ int gpuhist_dri_transport_auth(void *ctx, uint32_t magic)
     struct gpuhist_dri_transport *t = ctx;
     int e = active(t);
     if (e) return e;
-    if (t->copying) return -EBUSY;
+    if (busy(t)) return -EBUSY;
     if (!magic || !t->current) return -EACCES;
     for (unsigned i = 0; i < t->used; ++i) {
         struct gpuhist_dri_file *f = &t->files[i];
@@ -155,7 +159,7 @@ int gpuhist_dri_transport_enter(struct gpuhist_dri_transport *t, const void *ide
 {
     int e = active(t);
     if (e) return e;
-    if (t->current || t->copying) return -EBUSY;
+    if (t->current || busy(t)) return -EBUSY;
     if (!u || !u->read || !u->write) return -EINVAL;
     struct gpuhist_dri_file *f = file(t, identity, process);
     e = file_live(t, f);
@@ -170,7 +174,7 @@ int gpuhist_dri_transport_enter_server(struct gpuhist_dri_transport *t)
      * still returns zero until that server has opened and set its busid. */
     int e = live(t);
     if (e) return e;
-    if (t->current || t->copying) return -EBUSY;
+    if (t->current || busy(t)) return -EBUSY;
     t->current = SERVER_SCOPE;
     return 0;
 }
@@ -178,7 +182,7 @@ int gpuhist_dri_transport_leave(struct gpuhist_dri_transport *t)
 {
     int e = retained(t);
     if (e) return e;
-    if (t->copying) return -EBUSY;
+    if (busy(t)) return -EBUSY;
     if (!t->current) return -EINVAL;
     t->current = 0;
     memset(&t->user, 0, sizeof(t->user));
@@ -248,7 +252,7 @@ int gpuhist_dri_transport_upload(struct gpuhist_dri_transport *t, int context,
     uint32_t owner;
     int e = client(t, &owner);
     if (e) return e;
-    if (t->copying) return -EBUSY;
+    if (busy(t)) return -EBUSY;
     void *staging;
     e = target(t, owner, context, index, offset, bytes, &staging);
     if (e) return e;

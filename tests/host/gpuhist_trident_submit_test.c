@@ -24,6 +24,8 @@ static struct model {
     unsigned copy_fault, alloc_fault, alloc_calls, write_fault, idle_fault, revoke_at_write;
     unsigned revoke_at_idle, copy_revoke, verify_revoke, publish_revoke;
     unsigned clock_at_write, clock_at_idle;
+    unsigned lose_lock_at_write, lose_lock_at_idle;
+    bool lose_lock_verify, lose_lock_publish, probe_scope;
     uint64_t clock;
     unsigned revokes, outputs;
     int publish_error, verify_error, context_error, revoke_error;
@@ -76,6 +78,8 @@ static int write32(void *ctx, unsigned off, uint32_t value)
     m.writes[m.nwrites++] = (struct gpuhist_trident_pair){off, value, 32};
     if (m.clock_at_write == m.nwrites) m.clock = DRI1_DMA_WAIT_US;
     if (m.revoke_at_write == m.nwrites) m.alive = false;
+    if (m.lose_lock_at_write == m.nwrites)
+        ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     return m.write_fault == m.nwrites ? -EIO : 0;
 }
 static int idle(void *ctx)
@@ -84,6 +88,8 @@ static int idle(void *ctx)
     ++m.idles;
     if (m.clock_at_idle == m.idles) m.clock = DRI1_DMA_WAIT_US;
     if (m.revoke_at_idle == m.idles) m.alive = false;
+    if (m.lose_lock_at_idle == m.idles)
+        ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     return m.idle_fault == m.idles ? -EBUSY : 0;
 }
 static int revoke(void *ctx, unsigned owner)
@@ -107,13 +113,28 @@ static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t
     assert(words != device.buffers[0].staging && words != device.buffers[0].address);
     assert(sarea != (unsigned char *)device.maps[0].handle + device.sarea_offset && bytes == 616);
     assert(count * 4 == m.pairs * sizeof(struct gpuhist_trident_pair));
+    if (m.probe_scope) {
+        assert(device.submitting && device.submission_context == (int)m.context);
+        assert(dri1_dma_begin(&device, 18) == -EBUSY && device.owner == 17);
+        assert(dri1_dma_submission_begin(&device, 17, (int)m.context) == -EBUSY);
+        assert(dri1_dma_reclaim(&device, 17) == -EBUSY);
+        assert(dri1_dma_close(&device) == -EBUSY);
+        assert(dri1_server_preclose(&server) == -EBUSY && !server.closing);
+        assert(dri1_server_client_close(&server, 17) == -EBUSY);
+        assert(dri1_server_context_destroy(&server, m.context) == -EBUSY);
+        assert(dri1_server_resource_begin(&server, m.context, 0) == -EBUSY);
+        assert(dri1_server_lock(&server, m.other_context, 0) == -EBUSY);
+        assert(dri1_server_unlock(&server, m.context) == -EBUSY);
+        assert(!dri1_server_context_locked(&server, 17, (int)m.context));
+    }
     int e = gpuhist_trident_verify(&m.target, (const void *)words, m.pairs);
     if (m.mutate) {
         memset(device.buffers[0].staging, 0xff, m.pairs * sizeof(struct gpuhist_trident_pair));
-        memset(device.maps[0].handle, 0xff, DRI1_DMA_MAX_SAREA);
+        memset((unsigned char *)device.maps[0].handle + device.sarea_offset, 0xff, device.sarea_bytes);
         memset(&m.target, 0xff, sizeof(m.target));
     }
     if (m.verify_revoke) m.alive = false;
+    if (m.lose_lock_verify) ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     return m.verify_error ? m.verify_error : e;
 }
 static int publish(void *ctx, const void *ptr, uint32_t bus, unsigned bytes)
@@ -124,6 +145,7 @@ static int publish(void *ctx, const void *ptr, uint32_t bus, unsigned bytes)
     assert(bytes == m.pairs * sizeof(struct gpuhist_trident_pair));
     assert(!memcmp(ptr, m.expected, bytes));
     if (m.publish_revoke) m.alive = false;
+    if (m.lose_lock_publish) ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     return m.publish_error;
 }
 static struct dri1_dma_platform platform = {
@@ -173,10 +195,15 @@ static void start(unsigned chip)
     memcpy(m.expected + m.pairs, m.expected, m.pairs * sizeof(*m.expected));
     memcpy(device.buffers[0].staging, m.expected, sizeof(m.expected));
     m.request = (struct gpuhist_trident_submission){.context=(int)m.context, .pairs=m.pairs};
+    assert(!dri1_server_lock(&server, m.context, 0));
     m.idles = m.copies = 0;
 }
 static int submit(void)
-{ return gpuhist_trident_dma_submit(&device, 17, &m.target, &m.request); }
+{
+    int e = gpuhist_trident_dma_submit(&device, 17, &m.target, &m.request);
+    assert(!device.submitting && !device.submission_context);
+    return e;
+}
 static void finish(void)
 {
     m.idle_fault = m.revoke_at_idle = 0; m.revoke_error = 0;
@@ -315,6 +342,52 @@ static void failures(unsigned chip)
         finish();
     }
 }
+static void lock_scope(unsigned chip)
+{
+    for (unsigned kind = 0; kind < 5; ++kind) {
+        start(chip);
+        uint32_t *word = &((dri1_hw_lock *)device.maps[0].handle)->lock;
+        switch (kind) {
+        case 0: assert(!dri1_server_unlock(&server, m.context)); break;
+        case 1: *word = 0x80000000u | m.other_context; break;
+        case 2: *word = m.context; break; /* context bits without HELD */
+        case 3: server.locked = 0; break; /* forged SHM is not authority */
+        case 4: server.current = m.other_context; break;
+        }
+        assert(submit() == -EACCES && !m.verifies && !m.publications && !m.nwrites);
+        assert(!device.error && !device.quarantined && !device.buffers[0].pending);
+        finish();
+    }
+    start(chip);
+    m.probe_scope = true;
+    ((dri1_hw_lock *)device.maps[0].handle)->lock |= 0x40000000u;
+    assert(!submit()); /* real DRM contention bit preserves lock ownership */
+    assert(!dri1_server_unlock(&server, m.context));
+    finish();
+    for (unsigned kind = 0; kind < 4; ++kind) {
+        start(chip);
+        if (kind == 0) m.lose_lock_verify = true;
+        else if (kind == 1) m.lose_lock_publish = true;
+        else m.lose_lock_at_idle = kind - 1;
+        assert(submit() == -EACCES);
+        assert(m.nwrites == (kind == 3 ? m.pairs : 0));
+        assert(!!device.buffers[0].pending == !!m.nwrites);
+        assert(!device.submitting && !device.submission_context);
+        finish();
+    }
+    for (unsigned at = 1; at <= (chip == 0x8500 ? 15u : 23u); ++at) {
+        start(chip);
+        m.lose_lock_at_write = at;
+        assert(submit() == -EACCES && m.nwrites == at && device.quarantined);
+        assert(device.buffers[0].pending && device.dma->this_buffer == &device.buffers[0]);
+        unsigned retained = m.allocations;
+        m.idle_fault = m.idles + 1;
+        assert(dri1_server_preclose(&server) == -EBUSY && m.allocations == retained);
+        assert(device.buffers[0].pending && device.dma->this_buffer == &device.buffers[0]);
+        finish();
+    }
+    puts("Trident lock scope: kernel/SHM/current agreement, contention, provider reentry and every post-write lock loss retained PASS");
+}
 static void client_files(unsigned chip)
 {
     for (unsigned fault=0; fault<2; ++fault) {
@@ -412,7 +485,7 @@ int main(void)
 {
     for (unsigned i = 0; i < 2; ++i) {
         unsigned chip = i ? 0x9910 : 0x8500;
-        success(chip); refusal(chip); failures(chip); client_files(chip);
+        success(chip); refusal(chip); failures(chip); lock_scope(chip); client_files(chip);
     }
     file_capacity();
     blocked_io();

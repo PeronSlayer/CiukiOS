@@ -876,6 +876,10 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
         assert(gpuhist_DRICreateContext(screen, &visuals[0], xid, &hw));
         assert(!backend_context(&server, caller_id, (int)hw));
         assert(backend_submit_probe(caller_id, (int)hw, caller_id) == -95);
+        S3VSAREAPtr native_sarea = gpuhist_DRIGetSAREAPrivate(screen);
+        assert(native_sarea == (void *)((char *)backend_sarea() + sizeof(XF86DRISAREARec)));
+        assert(native_sarea->nbox == 2 && native_sarea->last_dispatch == 0x12345678);
+        assert(native_sarea->texList[64].age == -64 && native_sarea->ctxOwner == -1);
         assert(backend_submit_probe(caller_id + 1, (int)hw, caller_id) == -13);
         assert(backend_submit_probe(client.index, (int)hw, caller_id) == -13);
         assert(backend_submit_probe(caller_id, 0, caller_id) == -13);

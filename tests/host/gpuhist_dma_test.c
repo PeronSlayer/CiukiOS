@@ -11,9 +11,11 @@
 #include <errno.h>
 #include "../../src/kernel/drivers/video/historical/s3v_dma.h"
 #include "../../src/kernel/drivers/video/historical/s3v_verify.h"
+#include "../../src/kernel/drivers/video/drm/dri1_server.h"
 #include "../../sdk/mesa-historical/probe.h"
 
 static drm_device_t device, other;
+static struct dri1_server server;
 static unsigned char register_token[65536];
 static uint32_t packet[31];
 struct allocation { void *ptr; size_t bytes; bool dma; };
@@ -35,6 +37,8 @@ struct model {
     drm_s3v_sarea_t expected_sarea;
     bool check_sarea, revoke_copy;
     int context_error;
+    bool lose_lock_verify, lose_lock_publish, probe_scope;
+    unsigned lose_lock_read, lose_lock_write;
 };
 static struct gpuhist_s3v_binding target(unsigned owner, unsigned generation)
 {
@@ -49,6 +53,8 @@ static int live(void *ctx, unsigned generation)
 static int context(void *ctx, unsigned owner, int hardware_context)
 {
     struct model *m = ctx;
+    if (device.server && !m->context_error)
+        return dri1_server_context_owned(device.server, owner, hardware_context);
     return m->context_error ? m->context_error :
         hardware_context >= 0 && (unsigned)hardware_context == owner + 100 ? 0 : -EACCES;
 }
@@ -112,6 +118,8 @@ static int read32(void *ctx, unsigned off, uint32_t *value)
 {
     struct model *m = ctx;
     ++m->reads;
+    if (m->lose_lock_read == m->reads)
+        ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     if (m->read_fault) return -EIO;
     switch (off) {
     case 0x8504: *value = m->no_fifo ? 0 : 31u << 8; break;
@@ -128,6 +136,8 @@ static int write32(void *ctx, unsigned off, uint32_t value)
     assert(m->publications); /* No register write before DMA visibility. */
     m->offsets[m->writes] = off;
     m->values[m->writes++] = value;
+    if (m->lose_lock_write == m->writes)
+        ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     if (m->write_fault) return -EIO;
     if (off == 0x8594) {
         m->wp = value & 0xfffcu;
@@ -150,7 +160,7 @@ static int revoke(void *ctx, unsigned owner)
     struct model *m = ctx;
     ++m->revokes;
     m->revoke_owner = owner;
-    if (!owner) assert(device.closing && !device.drained && m->idles);
+    if (!owner) assert((device.closing || (device.server && server.closing)) && !device.drained && m->idles);
     return m->revoke_error;
 }
 static int publish(void *ctx, const void *kernel, uint32_t bus, unsigned bytes)
@@ -160,6 +170,7 @@ static int publish(void *ctx, const void *kernel, uint32_t bus, unsigned bytes)
     assert(kernel == device.buffers[0].address && bus == device.buffers[0].bus_address);
     assert(!memcmp(kernel, packet, sizeof(packet))); /* Verified COPY, not staging. */
     ++m->publications;
+    if (m->lose_lock_publish) ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     if (m->revoke_publish) m->alive = false;
     return m->publish_error;
 }
@@ -182,6 +193,13 @@ static int verify(void *ctx, unsigned owner, unsigned generation,
     const drm_s3v_sarea_t *s = shared;
     assert(s != (void *)((unsigned char *)device.maps[0].handle + device.sarea_offset));
     if (m->check_sarea) assert(!memcmp(s, &m->expected_sarea, sizeof(*s)));
+    if (m->probe_scope) {
+        assert(device.submitting);
+        assert(!dri1_server_context_locked(&server, owner, device.submission_context));
+        assert(dri1_dma_begin(&device, owner) == -EBUSY);
+        assert(dri1_server_preclose(&server) == -EBUSY && !server.closing);
+        assert(dri1_server_unlock(&server, (unsigned)device.submission_context) == -EBUSY);
+    }
     if (s->dirty != m->expected_dirty || s->vertex_prim != m->expected_primitive) return -EINVAL;
     struct gpuhist_s3v_binding binding = target(owner, generation);
     int e = gpuhist_s3v_verify_stream(&binding, words, count);
@@ -194,6 +212,7 @@ static int verify(void *ctx, unsigned owner, unsigned generation,
         assert(!memcmp(words, packet, sizeof(packet)));
     }
     if (m->revoke_verify) m->alive = false;
+    if (m->lose_lock_verify) ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     return e;
 }
 static struct dri1_dma_platform platform(struct model *m)
@@ -420,6 +439,114 @@ static void copied_client_submission(void)
         finish(&m);
     }
     puts("ViRGE serialized client submission: exact 608-to-616 conversion, every field/sentinel/padding, single record read, immutable paired snapshots, hostile input/copy/OOM/generation/publication refusal and original dispatch PASS");
+}
+static int shared_auth(void *ctx, uint32_t magic) { (void)ctx; (void)magic; return -EACCES; }
+static int shared_revoke(void *ctx) { return revoke(ctx, 0); }
+static int shared_reclaim(void *ctx, unsigned owner) { (void)ctx; return gpuhist_s3v_dma_reclaim(&device, owner); }
+static struct gpuhist_s3v_shared_submission shared_start(struct model *m, struct dri1_dma_platform *p)
+{
+    start(m, p);
+    struct dri1_server_config c = {.generation=7, .owner=1, .framebuffer=0x1000000,
+        .framebuffer_bytes=4096, .driver="s3v", .busid="PCI:0:1:0", .ctx=m,
+        .auth=shared_auth, .revoke=shared_revoke, .reclaim=shared_reclaim};
+    assert(!dri1_server_bind(&server, &device, &c));
+    assert(dri1_server_open(&server, "s3v", NULL) > 0);
+    assert(!dri1_server_busid(&server, c.busid));
+    uint32_t context_id=0;
+    assert(!dri1_server_context_create(&server, 9, &context_id));
+    int index=-1, bytes=0;
+    drm_dma_t grant = {.request_count=1, .request_size=65536,
+        .request_indices=&index, .request_sizes=&bytes};
+    assert(!dri1_dma_begin(&device, 9) && !dri1_dma_grant(&device, &grant));
+    assert(grant.granted_count == 1 && index == 0);
+    assert(!dri1_server_lock(&server, context_id, 0));
+    memcpy(device.buffers[0].staging, packet, sizeof(packet));
+    struct gpuhist_s3v_submission r = client_record(m);
+    unsigned char *shared = (unsigned char *)device.maps[0].handle + device.sarea_offset;
+    memset(shared, 0xcd, device.sarea_bytes);
+    memcpy(shared, &r.sarea, sizeof(r.sarea)); /* the NATIVE original layout */
+    return (struct gpuhist_s3v_shared_submission){.context=(int)context_id,
+        .index=0, .bytes=sizeof(packet), .dirty=r.dirty, .vertex_prim=r.vertex_prim};
+}
+static void shared_finish(struct model *m, unsigned context_id)
+{
+    m->hold = false;
+    m->idle_fault_at = 0;
+    m->revoke_error = 0;
+    assert(!device.submitting && !device.submission_context);
+    assert(!dri1_server_preclose(&server));
+    assert(!dri1_server_context_destroy(&server, context_id));
+    assert(!dri1_server_close(&server));
+    assert(!dri1_server_unbind(&server) && !device.context_locked);
+    finish(m);
+}
+static void shared_sarea_submission(void)
+{
+    struct model m;
+    struct dri1_dma_platform p;
+    for (unsigned mutate=0; mutate<2; ++mutate) {
+        struct gpuhist_s3v_shared_submission r = shared_start(&m, &p);
+        unsigned char before[DRI1_DMA_MAX_SAREA];
+        memcpy(before, device.maps[0].handle, sizeof(before));
+        m.mutate = mutate;
+        m.probe_scope = true;
+        ((dri1_hw_lock *)device.maps[0].handle)->lock |= 0x40000000u;
+        uint32_t lock_word = ((dri1_hw_lock *)device.maps[0].handle)->lock;
+        memcpy(before, &lock_word, sizeof(lock_word));
+        assert(!gpuhist_s3v_dma_submit_shared(&device, 9, &r));
+        assert(!device.submitting && !device.submission_context);
+        assert(m.copies == 1 && m.verifies == 1 && m.publications == 1 && m.writes == 6);
+        assert(!memcmp(device.buffers[0].address, packet, sizeof(packet)));
+        if (!mutate) assert(!memcmp(before, device.maps[0].handle, sizeof(before)));
+        assert(!dri1_server_unlock(&server, (unsigned)r.context));
+        shared_finish(&m, (unsigned)r.context);
+    }
+    for (unsigned kind=0; kind<8; ++kind) {
+        struct gpuhist_s3v_shared_submission r = shared_start(&m, &p);
+        unsigned id=(unsigned)r.context;
+        uint32_t *word = &((dri1_hw_lock *)device.maps[0].handle)->lock;
+        switch (kind) {
+        case 0: assert(!dri1_server_unlock(&server, id)); break;
+        case 1: *word = id; break;
+        case 2: *word = 0x80000000u | (id+1); break;
+        case 3: server.locked=0; break;
+        case 4: server.current=0; break;
+        case 5: m.copy_fault=1; break;
+        case 6: m.fail_at=m.attempts+1; break;
+        case 7: r.index=device.buffer_count; break;
+        }
+        assert(gpuhist_s3v_dma_submit_shared(&device, 9, &r) < 0);
+        assert(!m.verifies && !m.publications && !m.writes && !device.buffers[0].pending);
+        assert(!device.submitting && !device.submission_context);
+        shared_finish(&m, id);
+    }
+    for (unsigned kind=0; kind<9; ++kind) {
+        struct gpuhist_s3v_shared_submission r = shared_start(&m, &p);
+        unsigned retained=m.live;
+        if (kind == 0) m.lose_lock_verify=true;
+        else if (kind == 1) m.lose_lock_publish=true;
+        else if (kind == 2) m.lose_lock_read=1;
+        else m.lose_lock_write=kind-2;
+        assert(gpuhist_s3v_dma_submit_shared(&device, 9, &r) == -EACCES);
+        assert(!device.submitting && !device.submission_context && m.live == retained);
+        assert(m.writes == (kind < 3 ? 0 : kind-2));
+        if (m.writes) {
+            assert(device.quarantined && device.buffers[0].pending);
+            assert(device.dma->this_buffer == &device.buffers[0]);
+            m.hold=true;
+            assert(dri1_server_preclose(&server) == -EBUSY && m.live == retained);
+            assert(device.buffers[0].pending && device.dma->this_buffer == &device.buffers[0]);
+        }
+        shared_finish(&m, (unsigned)r.context);
+    }
+    struct gpuhist_s3v_shared_submission r = shared_start(&m, &p);
+    int index=0, bytes=sizeof(packet);
+    drm_dma_t raw = {.context=r.context, .send_count=1, .send_indices=&index, .send_sizes=&bytes};
+    assert(gpuhist_s3v_dma_command(&device, 9, 0x10001, &raw) == -EACCES);
+    assert(!m.verifies && !m.publications && !m.writes);
+    shared_finish(&m, (unsigned)r.context);
+    assert(gpuhist_s3v_dma_submit_shared(NULL, 9, &r) == -EINVAL);
+    puts("ViRGE native shared SAREA: original 608-byte mapping retained, all fields converted to immutable 616-byte verifier copy, kernel lock/CONT/reentry/lock-loss and raw-layout bypass refusal PASS");
 }
 static void refusals(void)
 {
@@ -684,6 +811,7 @@ int main(void)
     state_verifier();
     dispatch();
     copied_client_submission();
+    shared_sarea_submission();
     refusals();
     faults();
     allocations();

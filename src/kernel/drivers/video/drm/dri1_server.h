@@ -85,6 +85,10 @@ int dri1_server_context_flags(struct dri1_server *, uint32_t, unsigned);
 int dri1_server_context_tag(struct dri1_server *, uint32_t, void *, bool remove);
 void *dri1_server_context_gettag(struct dri1_server *, uint32_t);
 int dri1_server_context_owned(struct dri1_server *, uint32_t owner, int hardware_context);
+/* Pure retained-state predicate for an active copied DMA submission. Both
+ * the kernel lock/current-context record and SHM word must agree. No
+ * dri1_dma_live recursion, no user field can grant ownership. */
+int dri1_server_context_locked(void *, unsigned owner, int hardware_context);
 /* Kernel file identity, never a native client index. Closed tokens cannot
  * reopen within this binding. Cleanup retains resources on failure and is
  * retryable independently of admission/liveness. */

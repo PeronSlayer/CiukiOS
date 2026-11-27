@@ -37,6 +37,15 @@ struct gpuhist_s3v_submission {
     int32_t vertex_prim;
     struct gpuhist_s3v_client_sarea sarea;
 };
+/* The copied native transport supplies only scalars. The SAREA snapshot
+ * comes from this SAME server's retained original client/DDX mapping. */
+struct gpuhist_s3v_shared_submission {
+    int32_t context;
+    uint32_t index;
+    uint32_t bytes;
+    uint32_t dirty;
+    int32_t vertex_prim;
+};
 int gpuhist_s3v_dma_open(drm_device_t *, const struct dri1_dma_platform *,
                          const struct dri1_dma_config *, const drm_s3v_init_t *);
 int gpuhist_s3v_dma_command(drm_device_t *, unsigned owner, unsigned op, void *client_record);
@@ -46,6 +55,10 @@ int gpuhist_s3v_dma_command(drm_device_t *, unsigned owner, unsigned op, void *c
  * opcode, PCI owner or runtime admission is installed by this entry point. */
 int gpuhist_s3v_dma_submit(drm_device_t *, unsigned owner,
                           const struct gpuhist_s3v_submission *client_record);
+/* Requires a bound shared server and its current, kernel-tracked DRM lock.
+ * No module layout is written to the native 608-byte SAREA. */
+int gpuhist_s3v_dma_submit_shared(drm_device_t *, unsigned owner,
+                                 const struct gpuhist_s3v_shared_submission *client_record);
 int gpuhist_s3v_dma_close(drm_device_t *);
 int gpuhist_s3v_dma_reclaim(drm_device_t *, unsigned owner);
 /* Native DDX INIT/CLEANUP handshake against this already initialized owner;

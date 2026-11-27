@@ -13,6 +13,7 @@ static bool busy, revoked, revoke_error;
 static bool family, master_error, command_error;
 static unsigned idle_calls, idle_budget;
 static bool limit_idle, probe_guard;
+static bool expect_shared_sarea;
 static unsigned char registers[131072];
 static int live(void *ctx, unsigned generation) { (void)ctx; return !revoked && generation == 7 ? 0 : -13; }
 static int context(void *ctx, unsigned owner, int hardware_context)
@@ -59,7 +60,18 @@ static int port_write(void *ctx, uint16_t port, uint8_t v)
 static void log_message(void *ctx, const char *format, va_list ap) { (void)ctx; (void)format; (void)ap; }
 static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t *words,
                   unsigned count, const void *sarea, unsigned bytes)
-{ (void)ctx; (void)owner; (void)generation; (void)words; (void)count; (void)sarea; (void)bytes; return -95; }
+{
+    (void)ctx; (void)owner; (void)generation; (void)words; (void)count;
+    if (expect_shared_sarea) {
+        const drm_s3v_sarea_t *s = sarea;
+        assert(bytes == sizeof(*s) && s->dirty == 4 && s->vertex_prim == 7);
+        assert(s->nbox == 2 && s->boxes[1].x1 == 3 && s->boxes[1].y2 == 31);
+        assert(s->texList[64].next == 0 && s->texList[64].prev == 63);
+        assert(s->texList[64].age == -64 && s->texAge == -123);
+        assert(s->last_dispatch == 0x12345678 && s->ctxOwner == -1);
+    }
+    return -95;
+}
 static int publish(void *ctx, const void *kernel, uint32_t bus, unsigned bytes)
 { (void)ctx; (void)kernel; (void)bus; (void)bytes; assert(!"DDX setup must not publish DMA"); return -5; }
 static int revoke_dma(void *ctx, unsigned owner)
@@ -157,7 +169,31 @@ int backend_submit_probe(unsigned owner, int context_id, unsigned buffer_owner)
     assert(!dri1_dma_grant(&device, &grant) && grant.granted_count == 1);
     struct gpuhist_s3v_submission r = {.context=context_id,
         .index=(unsigned)index, .bytes=124, .dirty=4, .vertex_prim=7};
+    struct dri1_server *s = device.server;
+    unsigned previous = s->locked;
+    if (previous) assert(!dri1_server_unlock(s, previous));
+    bool owned = !dri1_server_context_owned(s, owner, context_id);
+    if (owned) assert(!dri1_server_lock(s, (unsigned)context_id, 0));
     int e = gpuhist_s3v_dma_submit(&device, owner, &r);
+    assert(!device.submitting && !device.submission_context);
+    if (owned && buffer_owner == owner) {
+        assert(e == -95);
+        struct gpuhist_s3v_client_sarea native = {.nbox=2, .texAge=-123,
+            .last_dispatch=0x12345678, .ctxOwner=-1};
+        native.boxes[1] = (drm_clip_rect_t){3, 4, 30, 31};
+        native.texList[64].prev=63; native.texList[64].age=-64;
+        unsigned char *shared = (unsigned char *)device.maps[0].handle + device.sarea_offset;
+        memcpy(shared, &native, sizeof(native));
+        unsigned char before[616]; memcpy(before, shared, sizeof(before));
+        const struct gpuhist_s3v_shared_submission request = {.context=context_id,
+            .index=(unsigned)index, .bytes=124, .dirty=4, .vertex_prim=7};
+        expect_shared_sarea=true;
+        assert(gpuhist_s3v_dma_submit_shared(&device, owner, &request) == -95);
+        expect_shared_sarea=false;
+        assert(!memcmp(before, shared, sizeof(before)) && !device.submitting);
+    }
+    if (owned) assert(!dri1_server_unlock(s, (unsigned)context_id));
+    if (previous) assert(!dri1_server_lock(s, previous, 0));
     assert(e < 0 && !device.buffers[index].pending && allocations == retained);
     device.buffers[index].owner=0; /* No aliases/dispatch in this fixture. */
     return e;

@@ -1914,3 +1914,43 @@ kernel address still goes through the scoped user-copy service and receives
 EFAULT; no privileged memcpy fallback exists. GETMAGIC's kernel scalar goes
 to the outer copied metadata reply, not a general unauthenticated DMA copy.
 The real kernel file/process frontend and physical provider remain unbound.
+
+## Round 13 continuation: shared SAREA submission and lock scope
+
+Research clock: `date -Is` returned `2026-11-27T07:11:05+01:00`.
+Read Linux's original [drm_lock.c](https://github.com/torvalds/linux/blob/v2.6.12/drivers/char/drm/drm_lock.c)
+and [drm_fops.c](https://github.com/torvalds/linux/blob/v2.6.12/drivers/char/drm/drm_fops.c),
+the [DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+and [device-I/O ordering](https://docs.kernel.org/6.1/driver-api/device-io.html).
+Compared the retained complete ViRGE module, client/DDX SAREA headers,
+native-server mapping/lock services and both copied submission paths.
+The module retains a private SAREA pointer but never dereferences it; neither
+dispatch completion nor the native DDX supplies a new age-update protocol.
+The Resource Kit's `wrkc27_2.htm:136-150` describes driver identification,
+not a GPU lock, packet grammar or completion rule.
+
+Decision: the native mapping remains the original 608-byte client/DDX layout.
+Add a private ViRGE submission entry that copies only its scalar request from
+the authenticated user scope, then snapshots that SAME server's client SAREA
+under the kernel-tracked hardware-context lock. Convert to a separate,
+zero-padded 616-byte verifier record; never move fields in the shared native
+mapping or publish a module layout there. Preserve clips, LRU and ages as
+untrusted input. Do not invent age updates or allow those fields to nominate
+resources. The existing full owner verifier still checks both immutable
+copies before publication or execution.
+
+Bind a submission scope to its real file owner and hardware context for both
+ViRGE and Trident. A shared-server submission requires BOTH the kernel lock
+record and the current SHM held/context bits; SHM alone grants no authority.
+Accept the DRM contention bit. Recheck the scope across copy, verifier,
+publication, waits and register access. Refuse nested submissions and native
+teardown/lock changes from provider callbacks, and retain pending work after
+a post-write failure. End the scope on every return path. Grants and uploads
+remain ordinary context-owned storage operations and need no rendering lock.
+
+This is the copied private transport's lock rule. The original mapped-client
+fast-lock protocol and real process/file frontend are not yet admitted, so a
+client-only CAS cannot substitute for the shared server's lock service. This
+change supplies no new physical idle proof, D5 grammar, mapping, public ABI,
+runtime capability or image admission. The physical owner/2D integration and
+remaining renderers/source recovery still require the directive's work.
