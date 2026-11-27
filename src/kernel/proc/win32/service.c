@@ -45,6 +45,31 @@ struct service_link {
 };
 static struct service_link *links;
 static uint32_t service_pid[2];
+/* fx-w32wake (docs/design/win32-personality-contract.md, amendment
+ * fx-w32wake). A registered server's W32_SVC_WAIT sleeps on its own queue
+ * and becomes runnable only when service_work_ready holds for it: a request
+ * or a hang-up on one of its accepted links, a pending link, a client's
+ * cleanup. Before, it slept on w32_changed, which every channel send and
+ * close in the system and every Win32 object, message and timer change woke
+ * unconditionally: T23 boot 086 shows w32srv's 5 s wait with 0.5-2.5 s not
+ * blocked while a program and the desktop exchanged messages.
+ * The ends of a link are watched in the channel (channel_w32_watch): the
+ * server end by the server's service wait, the client end of a desktop link
+ * by that client's USER waits and queue status page (w32_service_ready,
+ * w32_status_desktop). The watch is set while the link retains both ends
+ * and cleared before they are released. */
+enum { LINK_WATCH_SERVER = 1, LINK_WATCH_CLIENT = 2 };
+static struct kwait service_waits;
+void w32_service_wake(void)
+{
+    kwait_wake_ready(&service_waits);
+}
+void w32_endpoint_changed(void *watch, unsigned kind)
+{
+    struct service_link *l = watch;
+    if (kind == LINK_WATCH_SERVER) w32_service_wake();
+    else if (kind == LINK_WATCH_CLIENT) w32_wait_endpoint(l->client);
+}
 static struct process *reconnect_desktop(struct process *client)
 {
     const struct ciuki_credential *c=security_credential(client);
@@ -181,6 +206,10 @@ static uint32_t connect_service(struct process *client, uint32_t service, uint32
     w32_accounts.endpoints++;
     client->w32->endpoint[service - 1] = (uint32_t)fds[0] + 1;
     *endpoint = (uint32_t)fds[0];
+    /* fx-w32wake: only a desktop link's client end is read by Win32 waits;
+     * a window-server client reads its end with blocking channel calls. */
+    channel_w32_watch(l->server_end, l, LINK_WATCH_SERVER);
+    if (service == W32_SERVICE_DESKTOP) channel_w32_watch(l->client_end, l, LINK_WATCH_CLIENT);
     channel_service_offered(); /* fx-acceptwake: W32 wait and poll (listening descriptor) */
     /* sec-k07: a session W32SRV learns of the pending link on its
      * child_service_fd instead of only by polling ACCEPT. */
@@ -229,6 +258,10 @@ void w32_services_cleanup(struct process *p)
         struct service_link *l = *at;
         if (l->client == p || l->server == p) {
             *at = l->next;
+            /* fx-w32wake: no channel event names this link from here on; the
+             * wake at the end of this function publishes its removal. */
+            channel_w32_watch(l->client_end, 0, 0);
+            channel_w32_watch(l->server_end, 0, 0);
             if (l->accepted && l->server!=p && l->server->w32)
                 l->server->w32->service_pending=true;
             /* A session-only console control wait must observe server death
@@ -402,7 +435,7 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
             if (a->endpoint) { a->error=87; return 0; }
             struct service_wait w={t,a->service};
             uint64_t deadline=a->pid==W32_INFINITE ? UINT64_MAX : w32_now()+a->pid;
-            a->result=kwait_wait_until(&w32_changed,service_work_ready,&w,deadline);
+            a->result=kwait_wait_until(&service_waits,service_work_ready,&w,deadline);
             p->w32->service_pending=false;
             if (p->state!=PROC_LIVE || !security_process_live(p) || t->stopped || proc_signal_caught(t)) a->error=995;
         } else {

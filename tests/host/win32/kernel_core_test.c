@@ -11,7 +11,13 @@
 #define fpu_task_release fixture_fpu_release
 /* This harness supplies its own px_chdir endpoint below. */
 #define PROC_TEST_REAL_POSIXPATH 1
+/* fx-w32wake: both queue wakes report to the test that models the sleepers
+ * (kernel_wake_test.inc); without a hook they do nothing, as before. */
+#define PROC_TEST_KWAIT_WAKES 1
 #include "../proc/proc_test.c"
+static void (*on_kwait_wake)(struct kwait *q, bool conditional);
+void kwait_wake_all(struct kwait *q) { if (on_kwait_wake) on_kwait_wake(q, false); }
+void kwait_wake_ready(struct kwait *q) { if (on_kwait_wake) on_kwait_wake(q, true); }
 #undef main
 #undef kmalloc
 #undef kzalloc
@@ -2449,6 +2455,7 @@ static void test_win32_handover(void)
 #endif
 #include "../security/win32_isolation_test.inc"
 #include "kernel_session_services_test.inc"
+#include "kernel_wake_test.inc"
 #ifdef CIUKI_H11_IDENTITY /* sec-user-05: H11 identity facade over these kernel tokens */
 #include "../security/identity_kernel_test.inc"
 #endif
@@ -2477,6 +2484,12 @@ int main(int argc, char **argv)
         if(!strcmp(argv[1],"--session-services"))test_session_services();else test_service_records();
         printf("fx-t26 resources: pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==(!strcmp(argv[1],"--session-services")?1u:0u));free(ram);return 0;
+    }
+    if(argc==2 && (!strcmp(argv[1],"--w32wake") || !strcmp(argv[1],"--w32wake-storm"))){
+        setvbuf(stdout,NULL,_IONBF,0);
+        if(!strcmp(argv[1],"--w32wake"))test_w32wake_classes();else test_w32wake_storm();
+        printf("fx-w32wake resources: pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
+        CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
     if(argc==2&&!strcmp(argv[1],"--security")){
         setvbuf(stdout,NULL,_IONBF,0);test_security_isolation();

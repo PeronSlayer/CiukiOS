@@ -32707,6 +32707,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["2003bcd062a4c99c56d2a5938809ff3bb02e801344c14f0ea80e59dcfdfe8537", [181]],
          ["94048213e30ebdc4da2b05dcc2792321153d405678a4f6c18c876cb69182b628", [246]],
          ["e6676ff6cc0124e04a8560212030a25b4e6e2a61200860eaaa3e5175d7cb4da8", [249]]
        ]}
@@ -33377,6 +33378,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["7923715c5446320648558046e2156b54f7518cccc9b27af3b94b8c74adc6599a", [193]],
          ["56a02c651c64cf515cc32b2f246a7937852a884d70dc8050f2a11e0c4b5f9973", [152]],
          ["18933d487b8e5ef89ccef828520fc7b75efffaf775a99db4aa3fa38805cdec06", [784]],
          ["8859562af7318dedb2d480da2d81746a853b0858fe3da9f128fd069669605d07", [544]],
@@ -34185,6 +34187,9 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["3f597f8a2863395cf14c0e72f7a6d2561601e159b8e9d5f909ca5a7127e4a216", [209]],
+         ["9c55a181980be4420241225e38d95b3d59bec13de59932d72dc80f313f9c5655", [57]],
+         ["929ba214640b690b4ea5b47eed0a8cd1a59d760f427be9633ea1bfac06610f8f", [55]],
          ["6de3757abfe25c621e2c653fbee84068ba791f52186d240ee2ef65ac5c36f177", [275]]
        ]}
     ],
@@ -34207,6 +34212,7 @@
     "src/kernel/proc/win32/wait.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ed94753a72a57d42f634b36a94710673fa537b551b65bb9cfdb2303d346c6602", [138]],
          ["d8daf85d9ff1fc1cfe7c97a2707345e34dfd9dea72a03c647eaf509ffb79c503", [212]],
          ["4e10d7583685ffbb92a6bd8e1b2fc4b33973fac957cd9f8a883eb472bb305293", [275]],
          ["3e6dbd0e50b530ec9c641672bbdd751a03e381d16125c589c8b60b981dd9bf56", [53]],
@@ -34215,6 +34221,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["31655235df3a0a267a41f321a266f312706fb2cf8ba1370e12a54d54169ad067", [127]],
+         ["ba731be0c3da5a90040b52505e3761dcad359b5708aee1b5b701022ea90e8fa5", [126]],
          ["611231c8f083d241992e438bf5b4a6f4de91c1ab2bd81645ed4c6a25fb1d55fb", [107]]
        ]}
     ],

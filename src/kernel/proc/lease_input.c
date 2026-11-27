@@ -143,7 +143,7 @@ static bool key_record_due;
  * dropped and counted, button transitions are kept. */
 #define LEASE_RING 1024u
 static struct {
-    bool armed, relative, swap, wake_queued, cover;
+    bool armed, relative, swap, cover;
     uint32_t holder, buttons, read_buttons, sequence, delivered, lost, arms, window;
     uint64_t tick;
     int32_t origin_x, origin_y;
@@ -279,17 +279,30 @@ static unsigned accel_bucket(int32_t raw, int32_t applied)
     return !a ? 0 : a < r ? 1 : a == r ? 2 : a < 2 * r ? 3 : a < 4 * r ? 4 : 5;
 }
 
+/* The Win32 publication of the route: the holder's enrolled waits
+ * (w32_service_ready reads lease_input_pending) and its queue status page
+ * (CIUKI_W32_QUEUE_LEASE, which USER's pump tests before it reads the ring;
+ * CIUKI_W32_QUEUE_LEASE_COVER, fx-scperf, the route's kind). It runs on the
+ * device worker because the records are queued with interrupts off.
+ * fx-w32wake round 2: through a latch (ciuki/work.h), not a ring entry. A
+ * full work ring dropped the entry (kwork_queue false, `[work] lost=`) and
+ * nothing asked again while the route's ring stayed non-empty: the program
+ * saw its input at the next unrelated Win32 change or at USER's 3 s full
+ * call. The latch's raised bit cannot be dropped, and the worker clears it
+ * before this callback, so a publication asked for from then on is a new
+ * turn; the callback reads the level (lease.count, lease.cover), not the
+ * event that raised it. */
 static void wake_work(void *arg)
 {
     (void)arg;
-    uint32_t f = irq_save(); lease.wake_queued = false; irq_restore(f);
     if (w32_changed_wake) w32_changed_wake();
 }
-/* fx-scperf: the queue status pages follow a change of the route's kind
- * (CIUKI_W32_QUEUE_LEASE_COVER), through the same device work. */
+static struct kwork_latch wake_latch = KWORK_LATCH(wake_work, 0);
+/* Called with interrupts off (the input queue's exclusion and the route's
+ * own); the raise is safe in an interrupt. */
 static void wake_locked(void)
 {
-    if (!lease.wake_queued && kwork_queue(wake_work, 0)) lease.wake_queued = true;
+    kwork_latch_raise(&wake_latch);
 }
 /* The ring is full: free one slot. The oldest record that is not a button
  * transition goes (the older records move up one place to close the gap);

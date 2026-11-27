@@ -23,6 +23,11 @@ static kwork_fn running_fn;
 static void *running_arg;
 static unsigned flush_waiters;
 static struct kwait flush_wait;
+/* fx-w32wake round 2: the raised latches, oldest first (work.h). ring_owed:
+ * a ring entry waited through the last turn, which ran a latch, so that
+ * entry goes before the next latch. */
+static struct kwork_latch *latch_head, **latch_tail = &latch_head;
+static bool ring_owed;
 
 unsigned kwork_notifications(void) { return notifications; }
 bool kwork_current(void) { return worker && g_current == worker; }
@@ -89,6 +94,27 @@ bool kwork_queue(kwork_fn fn, void *arg)
     return true;
 }
 
+/* fx-w32wake round 2 (work.h): the notification that cannot be dropped. The
+ * raised bit is the pending state and the latch its own list node, so there
+ * is nothing to run out of; the wake is the one kwork_queue makes, under the
+ * same interrupt exclusion. A raise before kwork_init stays on the list. */
+void kwork_latch_raise(struct kwork_latch *latch)
+{
+    if (!latch->fn) panic("work: latch without a callback");
+    uint32_t f = irq_save();
+    if (latch->raised) stats.latch_coalesced++;
+    else {
+        latch->raised = true;
+        latch->next = 0;
+        *latch_tail = latch;
+        latch_tail = &latch->next;
+        stats.latched++;
+        stats.latch_pending++;
+        if (worker) kwait_wake_all(&available);
+    }
+    irq_restore(f);
+}
+
 /* Linux cancel_work_sync analogue (kernel/workqueue.c v6.12 4355-4370):
  * removes the queued entries that match exactly and keeps the order of the
  * others. Callable from any context; returns how many were removed. */
@@ -144,6 +170,9 @@ unsigned kwork_references(uint32_t lo, uint32_t hi)
     uint32_t f = irq_save();
     for (unsigned k = 0, i = head; k < stats.pending; k++, i = (i + 1) % KWORK_CAPACITY)
         n += ksync_addr_in((uintptr_t)ring[i].fn, lo, hi) || ksync_addr_in((uintptr_t)ring[i].arg, lo, hi);
+    for (const struct kwork_latch *l = latch_head; l; l = l->next)
+        n += ksync_addr_in((uintptr_t)l, lo, hi) || ksync_addr_in((uintptr_t)l->fn, lo, hi) ||
+             ksync_addr_in((uintptr_t)l->arg, lo, hi);
     if (running && (ksync_addr_in((uintptr_t)running_fn, lo, hi) || ksync_addr_in((uintptr_t)running_arg, lo, hi)))
         n++;
     irq_restore(f);
@@ -166,18 +195,38 @@ bool kwork_run_one(void)
         panic("work: invalid consumer");
     slice_begin();
     uint32_t f = irq_save();
-    if (!stats.pending) {
+    if (!stats.pending && !latch_head) {
         irq_restore(f);
         report_loss();
         slice_begin();
         return false;
     }
-    kwork_fn fn = ring[head].fn;
-    void *arg = ring[head].arg;
-    notifications = ring[head].notifications;
+    kwork_fn fn;
+    void *arg;
+    /* fx-w32wake round 2: a raised latch is taken at this turn; only a ring
+     * entry that waited through a latch's turn goes first, so neither side
+     * keeps the other off the worker (a latch may raise itself again). */
+    bool latch = latch_head && !(ring_owed && stats.pending);
+    if (latch) {
+        struct kwork_latch *l = latch_head;
+        latch_head = l->next;
+        if (!latch_head) latch_tail = &latch_head;
+        l->next = 0;
+        l->raised = false;         /* before the callback: a raise from now on is a new turn */
+        stats.latch_pending--;
+        fn = l->fn;
+        arg = l->arg;
+        notifications = 1;
+        ring_owed = stats.pending != 0;
+    } else {
+        fn = ring[head].fn;
+        arg = ring[head].arg;
+        notifications = ring[head].notifications;
+        head = (head + 1) % KWORK_CAPACITY;
+        stats.pending--;
+        ring_owed = false;
+    }
     service_us = 0;
-    head = (head + 1) % KWORK_CAPACITY;
-    stats.pending--;
     irq_restore(f);
     running = true;
     running_fn = fn;
@@ -195,7 +244,8 @@ bool kwork_run_one(void)
     running_fn = 0;
     running_arg = 0;
     bool flush = flush_waiters != 0;
-    stats.completed++;
+    if (latch) stats.latch_completed++;
+    else stats.completed++;
     if (service_us > stats.max_service_us) stats.max_service_us = service_us;
     if (service_us > 2000) stats.service_violations++;
     unsigned pending = stats.pending, violations = stats.budget_violations;
@@ -219,7 +269,7 @@ bool kwork_run_one(void)
 static bool has_work(void *arg)
 {
     (void)arg;
-    return stats.pending != 0;
+    return stats.pending != 0 || latch_head != 0;
 }
 
 static void worker_main(void *arg)

@@ -175,6 +175,11 @@ void w32_thread_died(struct proc_thread *t);
 void w32_thread_terminated(struct proc_thread *t, uint32_t code); /* fx-exitq3b: signalled, still draining a kernel call */
 bool w32_thread_signalled(const struct proc_thread *t);
 uint32_t w32_changed_generation(void);      /* bumped by every w32_changed_wake */
+/* fx-w32wake: targeted wakes of watched service-link ends (channel.c
+ * channel_w32_changed -> w32_endpoint_changed, service.c). */
+void w32_service_wake(void);                /* registered servers' W32_SVC_WAIT, through their predicate */
+void w32_wait_endpoint(struct process *p);  /* p's desktop endpoint: its W32_WAIT_SERVICES waits and status page */
+void w32_endpoint_changed(void *watch, unsigned kind);
 void w32_unpark(struct proc_thread *t);     /* resume of a thread parked at user return */
 void w32_services_desktop_died(uint32_t desktop_pid); /* retire the dead desktop's window server */
 void w32_process_died(struct process *p);
