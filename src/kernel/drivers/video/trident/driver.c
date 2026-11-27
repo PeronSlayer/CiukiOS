@@ -19,6 +19,7 @@
 #include "../pixel_diagnostic.h"
 #include "../historical/dri_owner.h"
 #include "../historical/dri_io.h"
+#include "../historical/dri_idle.h"
 #include "dri.h"
 #include "../historical/trident_submit.h"
 
@@ -48,8 +49,8 @@ static struct trident {
 extern const struct display_driver trident_blade_driver;
 
 /* Private DRI entry under the existing display reservation. The frontend
- * supplies measured budget and full D5/alias/idle providers; the physical
- * driver binds clock, delay, MMIO and direct upstream 2D restoration. */
+ * supplies measured budget and full D5/alias providers (plus full idle on
+ * XP); the physical driver binds i1 completion, I/O and 2D restoration. */
 int trident_dri_live(void *ctx, unsigned generation)
 {
     (void)ctx;
@@ -120,7 +121,13 @@ static bool dri_register(unsigned offset, bool write)
     /* Exact colour packet registers from the independent D5 decoders;
      * status is read-only. Other 2D-supported IDs have no admitted grammar. */
     if (state.pci.device != 0x8500 && state.pci.device != 0x9910) return false;
-    if (!write) return offset == 0x2120;
+    if (!write) {
+        if (offset == 0x2120) return true;
+        /* VT8601A i1 only. Read-only completion/mode observations; none
+         * of these registers is exposed as a submission control. */
+        return state.pci.device == 0x8500 && (offset == 0x2300 || offset == 0x2368 ||
+            offset == 0x236c || offset == 0x2370 || offset == 0x23b0);
+    }
     if (state.pci.device == 0x8500) {
         if (offset >= 0x2140 && offset <= 0x2160 && !(offset & 3u)) return true;
         return offset == 0x21b8 || offset == 0x2130 || offset == 0x213c;
@@ -146,6 +153,30 @@ static int dri_write32(void *ctx, unsigned offset, uint32_t value)
     if (!dri_register(offset, true)) return -EINVAL;
     int e = dri_io_ready();
     return e ? e : gpuhist_dri_io_write32(state.mapped[C_REGISTERS], REGISTER_BYTES, offset, value);
+}
+static int dri_idle_sample(void *ctx, bool *complete)
+{
+    /* VT8601A pp.59,62-64,113. Direct CPU submission supports no command
+     * lists/AGP channel. Never disable/reset an enabled queue to fake idle.
+     * Include block-write busy (bit 26), absent from upstream BLADEBUSY. */
+    if (state.pci.device != 0x8500) return -EOPNOTSUPP;
+    uint32_t list, channels, channel2, pci, agp, engine;
+    int e = dri_read32(ctx, 0x23b0, &list);
+    if (!e) e = dri_read32(ctx, 0x2368, &channels);
+    if (!e) e = dri_read32(ctx, 0x236c, &channel2);
+    if (e) return e;
+    if ((list & 0xc0000000u) || (channels & 0x00090001u) || (channel2 & 0x18u))
+        return -EOPNOTSUPP;
+    e = dri_read32(ctx, 0x2300, &pci);
+    if (!e) e = dri_read32(ctx, 0x2370, &agp);
+    if (!e) e = dri_read32(ctx, 0x2120, &engine);
+    if (!e) e = dri_io_ready();
+    if (!e) *complete = !(pci & 6u) && !(agp & 0x00010101u) && !(engine & 0xfe800000u);
+    return e;
+}
+static int dri_idle(void *ctx)
+{
+    return gpuhist_dri_idle_wait(ctx, dri_idle_sample, sv_now, dri_delay);
 }
 static int dri_restore2d(void *ctx)
 {
@@ -192,12 +223,13 @@ int trident_dri_open(const struct gpuhist_dri_owner_config *input)
         c.native.attach != gpuhist_trident_native_attach || c.native.detach != gpuhist_trident_native_detach ||
         !gpuhist_trident_native_matches(c.native.ctx, state.ddx.port, p->device, p->bus, p->dev, p->fn))
         return -EINVAL;
-    /* Trusted resource/idle/revoke callbacks retain their original ctx;
+    /* Trusted resource/revoke (and XP idle) keep their original ctx;
      * physical I/O/time/logging always use this driver's retained services. */
     c.hardware.now_us = sv_now;
     c.hardware.delay_us = dri_delay;
     c.hardware.read32 = dri_read32;
     c.hardware.write32 = dri_write32;
+    if (p->device == 0x8500) c.hardware.idle = dri_idle;
     c.hardware.log = sv_log;
     c.hardware.port_read8 = NULL;
     c.hardware.port_write8 = NULL;

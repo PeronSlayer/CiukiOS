@@ -13,9 +13,9 @@ int gpuhist_s3v_native_detach(void *);
 /* Existing display reservation held. Use this live predicate in
  * config.hardware.live; storage must be NULL (shared kernel provider),
  * budget measured by the caller. Open binds clock/delay/ordered exact-chip
- * MMIO/VGA/logging, direct upstream 2D restoration and PCI mastering itself.
- * hardware.ctx remains the full idle/verify/revoke provider's context;
- * all three providers remain mandatory, with no defaults. Only 5631 admits.
+ * MMIO/VGA/logging, full idle, upstream 2D restoration and PCI mastering.
+ * hardware.ctx remains the full verify/revoke provider's context;
+ * both providers remain mandatory, with no defaults. Only 5631 admits.
  * Failed open can retain the SAME embedded owner. Always call close before
  * releasing native/provider/resources, including after an open error.
  * current() is borrowed within this reservation, never a process handle. */

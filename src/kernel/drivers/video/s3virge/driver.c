@@ -30,6 +30,7 @@
 #include "../pixel_diagnostic.h"
 #include "../historical/dri_owner.h"
 #include "../historical/dri_io.h"
+#include "../historical/dri_idle.h"
 #include "dri.h"
 #include "../historical/s3v_dma.h"
 
@@ -59,8 +60,8 @@ static struct virge {
 extern const struct display_driver s3virge_driver;
 
 /* Private DRI entry under the existing display reservation. The frontend
- * supplies measured budget and full D5/alias/idle providers; the physical
- * driver binds clock, delay, MMIO, VGA and direct upstream 2D restoration. */
+ * supplies measured budget and full D5/alias providers; the physical driver
+ * binds clock, delay, MMIO, full completion, VGA and upstream 2D restoration. */
 int s3virge_dri_live(void *ctx, unsigned generation)
 {
     (void)ctx;
@@ -132,6 +133,7 @@ static bool dri_register(unsigned offset, bool write)
      * Client triangle/state packets go through verified DMA, never this
      * CPU register entry. No GX2/MX/Trio3D grammar is implied. */
     if (state.pci.device != 0x5631) return false;
+    if (offset == 0x8588) return !write; /* video DMA completion, never a client control */
     switch (offset) {
     case 0x8504: case 0x850c: case 0x8590: case 0x8594: case 0x8598: case 0x859c:
         return true;
@@ -151,6 +153,26 @@ static int dri_write32(void *ctx, unsigned offset, uint32_t value)
     if (!dri_register(offset, true)) return -EINVAL;
     int e = dri_io_ready();
     return e ? e : gpuhist_dri_io_write32(state.mapped[C_REGISTERS], REGISTER_BYTES, offset, value);
+}
+static int dri_idle_sample(void *ctx, bool *complete)
+{
+    /* DB019-B 15.6.2, 22-1/5, 23-3/5: pointer equality alone only proves
+     * command fetch completion. Both FIFOs AND the engine must drain too.
+     * Device reads also complete preceding posted writes. No reset/ack. */
+    uint32_t video, wp, rp, command, engine;
+    int e = dri_read32(ctx, 0x8588, &video);
+    if (!e) e = dri_read32(ctx, 0x8594, &wp);
+    if (!e) e = dri_read32(ctx, 0x8598, &rp);
+    if (!e) e = dri_read32(ctx, 0x850c, &command);
+    if (!e) e = dri_read32(ctx, 0x8504, &engine);
+    if (!e) e = dri_io_ready();
+    if (!e) *complete = !(video & 1u) && (wp & 0xfffcu) == (rp & 0xfffcu) &&
+        (command & 0x3c0u) == 0x200u && (engine & 0x3f00u) == 0x3000u;
+    return e;
+}
+static int dri_idle(void *ctx)
+{
+    return gpuhist_dri_idle_wait(ctx, dri_idle_sample, sv_now, dri_delay);
 }
 static int dri_port_read8(void *ctx, uint16_t port, uint8_t *value)
 {
@@ -232,12 +254,13 @@ int s3virge_dri_open(const struct gpuhist_dri_owner_config *input)
         c.native.attach != gpuhist_s3v_native_attach || c.native.detach != gpuhist_s3v_native_detach ||
         !gpuhist_s3v_native_matches(c.native.ctx, state.ddx.port, p->device, p->bus, p->dev, p->fn))
         return -EINVAL;
-    /* Trusted resource/idle/revoke callbacks retain their original ctx;
+    /* Trusted resource/revoke callbacks retain their original ctx;
      * physical I/O/time/logging always use this driver's retained services. */
     c.hardware.now_us = sv_now;
     c.hardware.delay_us = dri_delay;
     c.hardware.read32 = dri_read32;
     c.hardware.write32 = dri_write32;
+    c.hardware.idle = dri_idle;
     c.hardware.log = sv_log;
     c.hardware.port_read8 = dri_port_read8;
     c.hardware.port_write8 = dri_port_write8;

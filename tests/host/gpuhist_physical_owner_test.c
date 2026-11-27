@@ -69,7 +69,30 @@ static unsigned restore_calls, idle_calls, idle_fail_at;
 static int restore_error, idle_error;
 static bool exercise_restore_io;
 static unsigned restore_io_failure;
+static unsigned complete_after;
+static bool advance_clock, rewind_clock, lose_map, restore_busy;
 static _Alignas(4096) uint8_t mmio[REGISTER_BYTES];
+static uint8_t mmio_snapshot[REGISTER_BYTES];
+static void hardware_complete(void)
+{
+#ifdef GPUHIST_PHYSICAL_S3V
+    *(uint32_t *)(mmio + 0x8504) = 0x3000;
+    *(uint32_t *)(mmio + 0x850c) = 0x200;
+    *(uint32_t *)(mmio + 0x8588) = 0;
+    *(uint32_t *)(mmio + 0x8594) = *(uint32_t *)(mmio + 0x8598) = 0;
+#else
+    *(uint32_t *)(mmio + 0x2120) = 0;
+    *(uint32_t *)(mmio + 0x2300) = *(uint32_t *)(mmio + 0x2370) = 0;
+#endif
+}
+static void hardware_busy(void)
+{
+#ifdef GPUHIST_PHYSICAL_S3V
+    *(uint32_t *)(mmio + 0x8504) = 0x1000; /* FIFO empty but engine busy */
+#else
+    *(uint32_t *)(mmio + 0x2120) = 0x04000000; /* block-write busy */
+#endif
+}
 #if defined(GPUHIST_PHYSICAL_S3V) && !defined(GPUHIST_PHYSICAL_NO_MASTER)
 static unsigned masters;
 static int master_error;
@@ -110,6 +133,10 @@ void kpreempt_point(void)
 {
     ++safe_points;
     if (lose_generation) ++resources[C_REGISTERS].generation;
+    if (advance_clock) ++g_ticks;
+    if (rewind_clock) --g_ticks;
+    if (lose_map) state.mapped[C_REGISTERS] = NULL;
+    if (complete_after && safe_points == complete_after) hardware_complete();
 }
 void klog(const char *fmt, ...) { unexpected(); }
 int kvsnprintf(char *buf, size_t size, const char *fmt, va_list args) { unexpected(); }
@@ -207,6 +234,7 @@ int RESTORE2D(struct xddx *p)
            !state.dri.device.platform && !state.dri.server.device && !state.dri.native_pending &&
            state.dri_restoring);
     ++restore_calls;
+    if (restore_busy) hardware_busy();
     assert(CLOSE() == -EBUSY && release() == -EBUSY && stop(&state.native) == -EBUSY);
     if (exercise_restore_io) {
         /* These are the original trusted native service entries, including
@@ -282,6 +310,7 @@ static void reset(void)
         state.claims[i] = (int)i; state.generations[i] = resources[i].generation;
     }
     memset(mmio, 0, sizeof(mmio));
+    hardware_complete();
     state.mapped[C_REGISTERS] = mmio;
     state.windows[C_REGISTERS] = mmio;
     state.acquired = true; state.vram = 8u << 20;
@@ -302,6 +331,9 @@ static void reset(void)
     restore_close = restore_lost_map = false;
     restore_calls = idle_calls = idle_fail_at = 0; restore_error = idle_error = 0;
     exercise_restore_io = false; restore_io_failure = 0;
+    complete_after = 0;
+    advance_clock = rewind_clock = lose_map = restore_busy = false;
+    g_ticks = 0; g_cpu_tsc = false; g_tsc_per_ms = 0;
 }
 static struct gpuhist_dri_owner_config config(void)
 {
@@ -396,9 +428,9 @@ static void physical_io(void)
     const struct dri1_dma_platform *p = &captured.hardware;
     assert(p->now_us == sv_now && p->delay_us == dri_delay && p->read32 == dri_read32 &&
            p->write32 == dri_write32 && p->log == sv_log);
-    assert(!p->idle && !p->verify && !p->revoke && captured.native.restore2d == dri_restore2d);
+    assert(p->idle == dri_idle && !p->verify && !p->revoke && captured.native.restore2d == dri_restore2d);
     /* The modeled transaction deliberately accepts an incomplete config;
-     * physical binding must not synthesize these missing proofs. */
+     * physical binding supplies completion but never resource/alias authority. */
     uint32_t value = 0xdeadbeefu;
 #ifdef GPUHIST_PHYSICAL_S3V
     const unsigned reg = 0x8594, status = 0x8504;
@@ -494,6 +526,9 @@ static void upstream_restore(void)
     c.hardware.ctx = &native_record;
     c.hardware.idle = full_idle;
     assert(!OPEN(&c) && captured.native.restore2d == dri_restore2d);
+    assert(captured.hardware.idle == dri_idle);
+    /* Separate injected restoration error paths from real polling below. */
+    state.dri.hardware.idle = full_idle;
     /* A client-visible/open transaction cannot acquire cleanup authority. */
     assert(dri_restore2d(NULL) == -EBUSY && !idle_calls && !restore_calls);
     state.dri.closing = state.dri.operating = state.dri.restore_pending = true;
@@ -536,6 +571,7 @@ static void upstream_restore(void)
     reset(); c = config();
     c.hardware.ctx = &native_record; c.hardware.idle = full_idle;
     assert(!OPEN(&c));
+    state.dri.hardware.idle = full_idle;
     ++resources[C_REGISTERS].generation;
     restore_close = exercise_restore_io = true;
     for (unsigned failure = 1; failure <= 6; ++failure) {
@@ -556,6 +592,97 @@ static void upstream_restore(void)
     assert(gpuhist_dri_io_native_write(mmio, REGISTER_BYTES, UINT32_MAX, 8, 0) == -EINVAL);
     assert(gpuhist_dri_io_native_write(mmio + 1, REGISTER_BYTES - 1, 0, 16, 0) == -EINVAL);
     assert(gpuhist_dri_io_native_write(NULL, REGISTER_BYTES, 0, 32, 0) == -EINVAL);
+}
+static void physical_completion(void)
+{
+    reset();
+    struct gpuhist_dri_owner_config c = config();
+    c.hardware.ctx = &native_record;
+    c.hardware.idle = full_idle; /* cannot replace physical completion */
+    assert(!OPEN(&c) && captured.hardware.idle == dri_idle);
+    assert(!dri_idle(&native_record) && !delays);
+    /* Independent expected conditions from the manuals, including high
+     * DMA pointer bits and block-write busy omitted by old convenience macros. */
+    static const struct { unsigned offset; uint32_t value; } pending[] = {
+#ifdef GPUHIST_PHYSICAL_S3V
+        {0x8588, 1}, {0x8594, 4}, {0x8598, 0x100}, {0x850c, 0x1c0},
+        {0x8504, 0x2000}, {0x8504, 0x1000}, {0x8504, 0x3100},
+#else
+        {0x2120, 0x80000000}, {0x2120, 0x40000000}, {0x2120, 0x20000000},
+        {0x2120, 0x10000000}, {0x2120, 0x08000000}, {0x2120, 0x04000000},
+        {0x2120, 0x02000000}, {0x2120, 0x00800000},
+        {0x2300, 2}, {0x2300, 4}, {0x2370, 1}, {0x2370, 0x100}, {0x2370, 0x10000},
+#endif
+    };
+    for (unsigned i = 0; i < sizeof(pending) / sizeof(pending[0]); ++i) {
+        hardware_complete();
+        *(uint32_t *)(mmio + pending[i].offset) = pending[i].value;
+        memcpy(mmio_snapshot, mmio, sizeof(mmio));
+        advance_clock = true; g_ticks = delays = safe_points = delay_total = 0;
+        assert(dri_idle(&native_record) == -ETIMEDOUT && g_ticks == 500 && delays == 500);
+        assert(!memcmp(mmio_snapshot, mmio, sizeof(mmio)) && state.dri.generation &&
+               !cpu_ready(&state.native) && !revokes && !releases);
+        /* The SAME retained mapping can later drain; no cached timeout or
+         * successful idle observation may be substituted for fresh reads. */
+        advance_clock = false; complete_after = 3; delays = safe_points = delay_total = 0;
+        assert(!dri_idle(&native_record) && safe_points == 3 && delay_total == 30);
+        complete_after = 0;
+    }
+#ifdef GPUHIST_PHYSICAL_S3V
+    *(uint32_t *)(mmio + 0x8594) = 0x10400; /* WPU is not pointer state */
+    *(uint32_t *)(mmio + 0x8598) = 0x400;
+    assert(!dri_idle(NULL));
+    assert(dri_write32(NULL, 0x8588, 0) == -EINVAL);
+#else
+    static const struct { unsigned offset; uint32_t value; } unsupported[] = {
+        {0x23b0, 0x40000000}, {0x23b0, 0x80000000}, {0x23b0, 0xc0000000},
+        {0x2368, 1}, {0x2368, 0x10000}, {0x2368, 0x80000},
+        {0x236c, 8}, {0x236c, 0x10}, {0x236c, 0x18},
+    };
+    for (unsigned i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); ++i) {
+        *(uint32_t *)(mmio + unsupported[i].offset) = unsupported[i].value;
+        unsigned before = delays;
+        assert(dri_idle(NULL) == -EOPNOTSUPP && delays == before);
+        assert(*(uint32_t *)(mmio + unsupported[i].offset) == unsupported[i].value);
+        assert(dri_write32(NULL, unsupported[i].offset, 0) == -EINVAL);
+        *(uint32_t *)(mmio + unsupported[i].offset) = 0;
+    }
+    *(uint32_t *)(mmio + 0x2120) = 0x00400001; /* Z result and scan line are not busy */
+    assert(!dri_idle(NULL));
+#endif
+    hardware_busy(); g_ticks = delays = safe_points = delay_total = 0;
+    /* Frozen clock: cumulative delay/poll bound still terminates. */
+    assert(dri_idle(NULL) == -ETIMEDOUT && delay_total == DRI1_DMA_WAIT_US &&
+           safe_points == DRI1_DMA_WAIT_US / 10 && !g_ticks);
+    rewind_clock = true; g_ticks = 100;
+    assert(dri_idle(NULL) == -ETIMEDOUT && g_ticks == 99);
+    rewind_clock = false; delay_error = 1;
+    assert(dri_idle(NULL) == -EIO);
+    delay_error = -EIO; assert(dri_idle(NULL) == -EIO); delay_error = 0;
+    lose_generation = true;
+    assert(dri_idle(NULL) == -EACCES);
+    lose_generation = false;
+    state.dri.closing = true; hardware_complete();
+    assert(!dri_idle(NULL)); /* admission lost, physical cleanup retained */
+    state.dri.device.platform = NULL; state.dri.server.device = NULL;
+    hardware_busy(); complete_after = safe_points + 2;
+    assert(!dri_idle(NULL)); /* independent of family private/device lifetime */
+    complete_after = 0; hardware_busy(); lose_map = true;
+    assert(dri_idle(NULL) == -EACCES);
+    lose_map = false; state.mapped[C_REGISTERS] = mmio; hardware_complete();
+    restore_close = true; restore_busy = true; advance_clock = true;
+    assert(CLOSE() == -ETIMEDOUT && state.dri.generation && state.acquired &&
+           state.ddx.screen && !cpu_ready(&state.native)); /* post-restore proof */
+    restore_busy = false; hardware_complete();
+    assert(!CLOSE() && cpu_ready(&state.native));
+    assert(dri_idle(NULL) == -EACCES); /* old callback has no map authority */
+#ifndef GPUHIST_PHYSICAL_S3V
+    reset(); gpu.device = state.pci.device = 0x9910;
+    c = config(); c.hardware.idle = full_idle;
+    assert(!OPEN(&c) && captured.hardware.idle == full_idle);
+    assert(dri_idle(NULL) == -EOPNOTSUPP); /* no i1 status encoding for XP */
+    assert(!CLOSE());
+#endif
 }
 static void retention(void)
 {
@@ -587,7 +714,7 @@ static void retention(void)
 }
 int main(void)
 {
-    admission(); physical_io(); upstream_restore(); retention();
+    admission(); physical_io(); upstream_restore(); physical_completion(); retention();
     puts("Historical physical owner: exact registry/screen admission, bounded ordered MMIO/time, retained cleanup, same-owner OOM/reentry/retirement, 2D/mode guards PASS");
     return 0;
 }

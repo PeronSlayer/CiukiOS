@@ -1,5 +1,43 @@
 # Historical GPU ports (fx-gpuhist)
 
+## Physical completion polling (Round 13 continuation)
+
+Research clock (`date -Is`): `2026-11-27T11:12:28+01:00`.
+The S3 [ViRGE DB019-B data book](https://www.bitsavers.org/components/s3/DB019-B_ViRGE_Integrated_3D_Accelerator_Aug1996.pdf),
+sections 15.6.2, 22 and 23, specifies command-DMA pointer equality,
+eight free command FIFO entries, sixteen free S3d FIFO entries and engine
+idle. Video DMA clears its enable bit on completion. The direct PDF fetch
+was denied; those sections were readable in the indexed original manual.
+Compare the retained original DRM `s3v_dma_is_ready` and DDX
+`WaitDMAEmpty`, `WaitCommandEmpty`, `WaitIdleEmpty`: none alone covers all
+these conditions. Bind physical 5631 idle to their conjunction, including
+video DMA, with read-only ordered device accesses. Mask the documented
+pointer bits (15:2), rather than the inaccurate `0x00fc` header constant.
+
+The VIA [VT8601A rev.1.82 manual](https://device.report/m/d3fa37cfc12b4eea6a4ad0b70eec9e76c7680b123496f8cabcf911099bc34730),
+pp.59, 62–64 and 113, documents i1 PCI/AGP completion and GE/buffer status.
+For exact 1023:8500, poll all busy engines, command-buffer-full and posted
+PCI writes, PCI transfer commands and all three AGP busy channels. The
+current CPU-register renderer requires command-list buffering and AGP
+channels disabled; refuse enabled modes without resetting or discarding
+work. This includes the block-write busy bit omitted by upstream's
+`BLADEBUSY` macro. No i1 status encoding is assigned to 9910 XP: its external
+full-idle provider remains mandatory until its exact completion grammar is
+recovered. Existing 2D support is unchanged.
+
+Both physical callbacks keep the existing resource provider context, use
+the retained mapping during close after admission/generation loss, and
+recheck authority after each sample and delay. Bound by the existing
+500-ms deadline, monotonicity, poll count and cumulative requested delays
+even if the clock stalls; give a safe point every 10-us polling delay.
+No reset, free, revoke, recursive close or cached idle result occurs here.
+The Linux [device-I/O guide](https://docs.kernel.org/6.1/driver-api/device-io.html)
+requires same-device reads to complete posted writes; the
+[DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html) requires
+allocations to outlive device access. Keep the existing shared transaction's
+failure retention and mandatory verifier/revoke providers. These changes
+provide completion glue, not runtime admission or full D5 authority.
+
 ## Retained upstream 2D restoration (Round 13 continuation)
 
 Research clock (`date -Is`): `2026-11-27T10:47:23+01:00`.
