@@ -95,7 +95,13 @@ struct radeon_kms_vram_ops {
 
 /* The module's live ioremaps (round 8: no window; the kernel's vmap region). */
 struct radeon_kms_io {
-    struct { uint32_t pages; void *address; uint32_t bytes; } maps[RADEON_KMS_IO_MAPS];
+    struct {
+        uint32_t pages;
+        void *address;
+        uint32_t bytes;
+        uint32_t physical;
+        int applied;
+    } maps[RADEON_KMS_IO_MAPS];
     uint32_t live, total, refusals, wc, uc, peak_pages, pages_live;
 };
 
@@ -125,4 +131,9 @@ void *radeon_kms_io_map(struct radeon_kms_vram_hold *, const struct radeon_kms_v
 /* Its iounmap: the same address and bytes io_map returned/took. */
 void radeon_kms_io_unmap(struct radeon_kms_vram_hold *, const struct radeon_kms_vram_ops *, void *address,
                          uint32_t bytes);
+/* Authoritative retained-map metadata, not an access grant. Caller holds
+ * the owner's exclusion. Outputs unchanged on refusal; no live hold/map,
+ * crossing or overflowing intervals accepted. Uses RADEON_KMS_IO_* types. */
+int radeon_kms_io_query(const struct radeon_kms_vram_hold *, const void *address,
+                        uint32_t bytes, unsigned long long *physical, int *applied);
 #endif

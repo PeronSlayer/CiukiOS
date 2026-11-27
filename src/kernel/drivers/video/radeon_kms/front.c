@@ -106,7 +106,17 @@ static int map(struct front_lease *f, void **pixels)
         memset(&f->map, 0, sizeof(f->map));
         return -EINVAL;
     }
-    *pixels = (char *)p + f->fb->offsets[0];
+    void *at = (char *)p + f->fb->offsets[0];
+    linuxdrm_u64 physical = 0;
+    int applied = -1;
+    e = linuxdrm_iomap_query(at, f->info.bytes, &physical, &applied);
+    if (!e && physical != f->info.physical) e = -EINVAL;
+    if (e) {
+        ttm_bo_kunmap(&f->map);
+        memset(&f->map, 0, sizeof(f->map));
+        return e;
+    }
+    *pixels = at;
     return 0;
 }
 struct front_request {

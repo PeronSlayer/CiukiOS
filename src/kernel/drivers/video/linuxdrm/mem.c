@@ -56,7 +56,15 @@ static struct {
     /* maker: who made it (LDRM_IOMAP_*): the owner's whole-BAR mapping, the
      * owner's io_map (fx-r300 round 7; io_unmap ends it) or the platform's
      * ioremap (fx-r300 round 8, D24; iounmap ends it). */
-    struct { const volatile void *addr; size_t bytes; uint8_t maker; } iomaps[LDRM_MAX_IOMAPS];
+    struct {
+        const volatile void *addr;
+        size_t bytes;
+        const struct linuxdrm_device *device;
+        linuxdrm_u64 physical;
+        int applied;
+        int requested;
+        uint8_t maker;
+    } iomaps[LDRM_MAX_IOMAPS];
     struct { void *addr; unsigned int count; } vmaps[LDRM_MAX_VMAPS];
     struct list_head shrinkers;
     struct ldrm_fault_sink *sink;
@@ -512,6 +520,7 @@ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
         for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) if (!mem.iomaps[i].addr) { slot = i; break; }
         if (slot == LDRM_MAX_IOMAPS) return NULL;
         void __iomem *v;
+        int applied = -1; /* unknown until the actual mapping owner attests it */
         if (maker == LDRM_IOMAP_BAR) {
             /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
             v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
@@ -522,7 +531,6 @@ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
                 return NULL;
             }
         } else {
-            int applied = LINUXDRM_CACHING_UC;
             v = caching == LINUXDRM_CACHING_CACHED ? NULL : (p->ioremap)(p->ctx, addr, (uint32_t)size, caching, &applied)   /* ioremap is a macro here */;
             if (!v) {
                 ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx (caching %d) refused by the platform",
@@ -530,6 +538,10 @@ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
                 return NULL;
             }
         }
+        mem.iomaps[slot].device = d;
+        mem.iomaps[slot].physical = addr;
+        mem.iomaps[slot].applied = applied;
+        mem.iomaps[slot].requested = caching;
         mem.iomaps[slot].addr = v;
         mem.iomaps[slot].bytes = size;
         mem.iomaps[slot].maker = (uint8_t)maker;
@@ -537,6 +549,37 @@ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
     }
     ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused: outside the owner's BARs", (unsigned long long)addr, size);
     return NULL;
+}
+
+int linuxdrm_iomap_query(const void *address, linuxdrm_u64 bytes,
+                         linuxdrm_u64 *physical, int *applied)
+{
+    uintptr_t at = (uintptr_t)address;
+    const struct linuxdrm_device *d = owner_device();
+    if (!address || !bytes || !physical || !applied || bytes > UINTPTR_MAX - at) return -EINVAL;
+    if (!ldrm.frame || !d) return -ENODEV;
+    if (d->quarantined || d->owner_lost) return -EIO;
+    for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) {
+        uintptr_t first = (uintptr_t)mem.iomaps[i].addr;
+        if (!first || mem.iomaps[i].device != d || at < first ||
+            at - first >= mem.iomaps[i].bytes || bytes > mem.iomaps[i].bytes - (at - first)) continue;
+        linuxdrm_u64 bus = mem.iomaps[i].physical + (at - first);
+        int type = mem.iomaps[i].applied;
+        if (mem.iomaps[i].maker != LDRM_IOMAP_PLATFORM) {
+            if (!d->owner.io_query || bytes > UINT32_MAX) return -EOPNOTSUPP;
+            linuxdrm_u64 actual = 0;
+            int e = d->owner.io_query(d->owner.io_ctx, address, (uint32_t)bytes, &actual, &type);
+            if (e) return e < 0 ? e : -EIO;
+            if (actual != bus) return -EIO;
+        }
+        if (d->quarantined || d->owner_lost) return -EIO;
+        if (type != LINUXDRM_CACHING_UC && type != LINUXDRM_CACHING_WC) return -EOPNOTSUPP;
+        if (mem.iomaps[i].requested == LINUXDRM_CACHING_UC && type != LINUXDRM_CACHING_UC) return -EIO;
+        *physical = bus;
+        *applied = type;
+        return 0;
+    }
+    return -ENOENT;
 }
 
 void ldrm_iounmap(const volatile void __iomem *v)
@@ -554,6 +597,9 @@ void ldrm_iounmap(const volatile void __iomem *v)
         }
         mem.iomaps[i].addr = NULL;
         mem.iomaps[i].bytes = 0;
+        mem.iomaps[i].device = NULL;
+        mem.iomaps[i].physical = 0;
+        mem.iomaps[i].applied = -1;
         mem.iomaps[i].maker = LDRM_IOMAP_BAR;
         return;
     }

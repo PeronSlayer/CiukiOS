@@ -21,6 +21,7 @@ static struct {
     struct radeon_kms_backend_host host;
     bool configured, selected, lost, loaded;
     bool vram_held;               /* round 6: radeon2d's VRAM grant is held */
+    struct radeon_kms_vram_grant vram;
     bool agp_armed;
     struct radeon_kms_params params;
     struct render3d_service *service;
@@ -207,6 +208,24 @@ static unsigned long long h_now_us(void *ctx)
     return e && e->io.now ? e->io.now(e->io.ctx) : 0;
 }
 
+static void *h_io_map(void *ctx, unsigned int offset, unsigned int bytes, int caching)
+{
+    (void)ctx;
+    return g.vram_held && g.vram.io_map ? g.vram.io_map(g.vram.io_ctx, offset, bytes, caching) : NULL;
+}
+static void h_io_unmap(void *ctx, void *address, unsigned int bytes)
+{
+    (void)ctx;
+    if (g.vram_held && g.vram.io_unmap) g.vram.io_unmap(g.vram.io_ctx, address, bytes);
+}
+static int h_io_query(void *ctx, const void *address, unsigned int bytes,
+                       unsigned long long *physical, int *applied)
+{
+    (void)ctx;
+    return g.vram_held && g.vram.io_query ?
+        g.vram.io_query(g.vram.io_ctx, address, bytes, physical, applied) : -EOPNOTSUPP;
+}
+
 static struct radeon_kms_owner_host owner_host(const struct radeon_kms_vram_grant *v)
 {
     const struct radeon_kms_backend_host *h = &g.host;
@@ -227,7 +246,8 @@ static struct radeon_kms_owner_host owner_host(const struct radeon_kms_vram_gran
         .firmware_restore = h->firmware_restore,
         .quarantine = h_quarantine, .present = h_present, .params = &g.params, .enter = h_enter, .leave = h_leave,
         /* round 7: the whole VRAM aperture, mapped on demand (kms_vram.c io window) */
-        .io_map = v ? v->io_map : NULL, .io_unmap = v ? v->io_unmap : NULL,
+        .io_map = v && v->io_map ? h_io_map : NULL, .io_unmap = v && v->io_unmap ? h_io_unmap : NULL,
+        .io_query = v && v->io_query ? h_io_query : NULL,
         /* round 7: the claim parked between requests (D19 replaced) */
         .park = h_park, .resume = h_resume, .change_pending = h_change_pending, .now_us = h_now_us,
         .scanout_width = scanout ? fb->width : 0, .scanout_height = scanout ? fb->height : 0,
@@ -245,6 +265,7 @@ static void vram_give(void)
     if (!g.vram_held) return;
     g.vram_held = false;
     if (g.host.vram_release) g.host.vram_release(g.host.ctx);
+    g.vram = (struct radeon_kms_vram_grant){0};
 }
 
 static bool agp_capable(void)
@@ -317,6 +338,7 @@ static int module_load(void)
             return e;
         }
         g.vram_held = true;
+        g.vram = grant;
         v = &grant;
     }
     struct radeon_kms_owner_host oh = owner_host(v);

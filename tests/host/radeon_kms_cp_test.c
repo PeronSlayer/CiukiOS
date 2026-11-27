@@ -922,12 +922,32 @@ static int p_present(void *ctx, void *client, const struct radeon_kms_image *ima
     return 0;
 }
 
+/* The host's retained whole-VRAM mapping and modeled effective cache type.
+ * Faults affect metadata only, never the TTM cache request. */
+static int iomap_fault;
+void rk_iomap_fault(int fault) { iomap_fault = fault; }
+static int p_io_query(void *ctx, const void *address, unsigned bytes,
+                       unsigned long long *physical, int *applied)
+{
+    (void)ctx;
+    uintptr_t at = (uintptr_t)address, first = (uintptr_t)m.vram;
+    if (!first || at < first || at - first >= VRAM_BYTES || bytes > VRAM_BYTES - (at - first)) return -2;
+    *physical = APER_BASE + (at - first);
+    *applied = iomap_fault == 1 ? LINUXDRM_CACHING_UC :
+               iomap_fault == 2 ? LINUXDRM_CACHING_CACHED :
+               iomap_fault == 5 ? 99 : LINUXDRM_CACHING_WC;
+    if (iomap_fault == 3) return -13;
+    if (iomap_fault == 4) (*physical)++;
+    if (iomap_fault == 6) return -95;
+    return 0;
+}
+
 static struct radeon_kms_platform platform = {
     .services = &services, .read = reg_read, .write = reg_write, .read8 = reg_read8, .write8 = reg_write8,
     .config = p_config, .copy_from_user = p_from_user, .copy_to_user = p_to_user, .fault = p_fault,
     .register_base = REG_BASE, .register_window = register_window, .register_bytes = REG_BYTES,
     .aperture_base = APER_BASE, .aperture_bytes = VRAM_BYTES, .rom = p_rom, .rom_release = p_rom_release,
-    .present = p_present,
+    .present = p_present, .io_query = p_io_query,
 };
 
 static int firmware_matches(const char *file)
@@ -2900,6 +2920,9 @@ static void test_backend_vram(void)
     /* the PCIE GART table: in the heap, written by the CPU through its
      * on-demand WC mapping (the GPU's page entries land in the model VRAM) */
     CHECK(s.gart_table_offset >= v.first && s.gart_table_offset < v.end && v.io_live >= 1 && vio.wc >= 1);
+    CHECK(rk_iomap_probe(APER_BASE + 8 * 1024 * 1024 + 17, 0) == LINUXDRM_CACHING_WC);
+    CHECK(rk_iomap_probe(APER_BASE + 8 * 1024 * 1024 + 17, 1) == LINUXDRM_CACHING_UC);
+    puts("backend aperture query: retained non-NULL grant context through real owner/module/layer, WC/UC and stale-map refusal PASS");
     unsigned io_after_load = v.io_live;
     uint32_t *table = (uint32_t *)(m.vram + s.gart_table_offset);
     unsigned entries = 0;

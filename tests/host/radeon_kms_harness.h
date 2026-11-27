@@ -37,6 +37,10 @@ int rk_ddx_libdrm(void);
 /* Front-BO fault/proof probes on the real object: pin count, tiling,
  * reservation, unsignaled read/write fence, visibility and CPU flags. */
 int rk_front_probe(unsigned int framebuffer, int operation);
+void rk_iomap_fault(int fault);
+int rk_iomap_probe(unsigned long long physical, int uncached);
+int rk_front_mapping_query(const void *address, unsigned long long bytes,
+                            unsigned long long *physical, int *applied);
 int rk_ddx_queue_event(unsigned int type);
 int rk_pid_probe_alloc(void);
 int rk_display_disable(struct radeon_kms_file *f);

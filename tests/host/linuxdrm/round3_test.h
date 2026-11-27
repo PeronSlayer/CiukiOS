@@ -61,6 +61,7 @@ int ciuki_r3_ttm_execbuf(void *);
 int ciuki_r3_ttm_vmap(void *);
 int ciuki_r3_ttm_fault(void *);
 int ciuki_r3_ttm_limits(void *);
+int ciuki_r3_iomap_queries(void *);
 int ciuki_r3_ttm_dma_alloc(void *);
 int ciuki_r3_ttm_kernel_bo(void *);
 int ciuki_r3_agp(void *);

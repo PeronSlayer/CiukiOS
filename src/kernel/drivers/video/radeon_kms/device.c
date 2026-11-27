@@ -98,6 +98,8 @@ int ciuki_radeon_kms_platform_present(void *client, const struct radeon_kms_imag
 int ciuki_radeon_kms_platform_engine(int begin);
 void *ciuki_radeon_kms_platform_io_map(unsigned int offset, unsigned int bytes, int caching);
 void ciuki_radeon_kms_platform_io_unmap(void *address, unsigned int bytes);
+int ciuki_radeon_kms_platform_io_query(const void *address, unsigned int bytes,
+                                      unsigned long long *physical, int *applied);
 int ciuki_radeon_kms_platform_has_io(void);
 void ciuki_radeon_kms_platform_scanout(unsigned int *width, unsigned int *height, unsigned int *pitch,
                                        unsigned int *cpp);
@@ -815,6 +817,13 @@ static void radeon_kms_io_unmap_bar(void *ctx, void *address, uint32_t bytes)
     ciuki_radeon_kms_platform_io_unmap(address, bytes);
 }
 
+static int radeon_kms_io_query_bar(void *ctx, const void *address, uint32_t bytes,
+                                   linuxdrm_u64 *physical, int *applied)
+{
+    (void)ctx;
+    return ciuki_radeon_kms_platform_io_query(address, bytes, physical, applied);
+}
+
 /* ---- load / unload ------------------------------------------------------------- */
 /* Round 8: the GART radeon_device_init left the board on (radeon_family.h
  * bus flags; radeon_agp_disable turns RADEON_IS_AGP into _PCI or _PCIE). */
@@ -924,6 +933,7 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
         o.io_unmap = radeon_kms_io_unmap_bar;
     }
     if (reg_window && reg_base == id->bar[2]) o.bar_map[2] = reg_window;
+    o.io_query = radeon_kms_io_query_bar;
     r = linuxdrm_bind(&dev.module, &o, &dev.ld);
     if (r) {
         /* The probe failed (radeon_device_init: memory, mapping or memory

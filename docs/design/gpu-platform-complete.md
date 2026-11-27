@@ -3714,3 +3714,17 @@ the reference survives handle close and blocks file/generation release.
 This does not change the shared `linuxdrm_bo_vmap` placement semantics or
 pin a buffer. See family contract section 21.5; persistent front/shadow and
 cursor mappings still need their native lifecycle before activation.
+
+The R300 continuation adds private `linuxdrm_iomap_query(address, bytes,
+physical, applied)` inside the serialized operation. It describes a contained
+interval of a retained current-device mapping, with outputs unchanged on
+failure, and rejects loss/quarantine, crossing/overflow, unknown addresses and
+unknown/WB caching. Platform maps retain the platform's actual `applied` result;
+owner and whole-BAR maps require the appended optional `linuxdrm_owner.io_query`.
+The layer validates that callback's physical result against its own interval.
+No callback means truthful refusal, with existing mapping behavior unchanged.
+This query creates no lifetime or access grant: the caller must hold the real
+mapping/module/BO and display/registry exclusion. See family contract 21.19
+and Linux [device I/O](https://docs.kernel.org/6.1/driver-api/device-io.html) /
+[PAT](https://docs.kernel.org/6.1/x86/pat.html). It never infers applied caching
+from TTM's request and changes no upstream source or public SDK ABI.

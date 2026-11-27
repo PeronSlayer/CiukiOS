@@ -1,5 +1,16 @@
 # Changes to Linux v6.1.100 for the shared DRM layer
 
+R300 Round 13 continuation 12, listed shared-layer addition: `mem.c` retains
+the physical interval, device and platform's applied cache result for every
+I/O map. Private `linuxdrm_iomap_query` describes contained live intervals
+inside a serialized operation, preserving outputs on error and rejecting
+device loss/quarantine, overflow, missing provenance, WB/unknown types or a
+weaker-than-requested type. Appended optional `linuxdrm_owner.io_query`
+attests owner/whole-BAR maps; missing callbacks truthfully refuse queries
+without changing old mapping behavior. Physical results are checked against
+the layer record. No upstream bytes/patches change; family contract 21.19
+and gpu-platform-complete.md document lifetimes and research.
+
 **No vendored byte is changed**: every file of this directory equals the
 member of the same path in `linux-6.1.100.tar.xz` (`UPSTREAM.json`; the host
 tier `tests/host/test_linuxdrm.py` checks `SHA256SUMS`). The adaptations

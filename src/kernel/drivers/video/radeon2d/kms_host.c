@@ -217,6 +217,13 @@ static void io_unmap(void *ctx, void *address, unsigned int bytes)
     radeon_kms_io_unmap(&k.hold, &vram_ops, address, bytes);
 }
 
+static int io_query(void *ctx, const void *address, unsigned int bytes,
+                     unsigned long long *physical, int *applied)
+{
+    (void)ctx;
+    return radeon_kms_io_query(&k.hold, address, bytes, physical, applied);
+}
+
 static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
 {
     (void)ctx;
@@ -235,7 +242,7 @@ static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
      * (the DDX's FbMapSize), mapped on demand. */
     *out = (struct radeon_kms_vram_grant){.aperture_window = NULL, .aperture_bytes = k.hold.vram,
                                           .heap_first = p->first, .heap_end = p->end, .io_ctx = NULL,
-                                          .io_map = io_map, .io_unmap = io_unmap};
+                                          .io_map = io_map, .io_unmap = io_unmap, .io_query = io_query};
     return 0;
 }
 

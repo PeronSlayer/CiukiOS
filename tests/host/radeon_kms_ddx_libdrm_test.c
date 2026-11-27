@@ -289,13 +289,17 @@ static int native_shadow(ScreenPtr screen, RADEONInfoPtr info)
 }
 /* This advances the real CRTC ioctls and ATI VT callbacks. It deliberately
  * does not represent a complete PreInit/ScreenInit or native fbdev takeover. */
-struct front_context { int fd, calls, fail; struct radeon_kms_front *held; };
+struct front_context { int fd, calls, fail, applied; struct radeon_kms_front *held; };
 static int front_pixels(void *argument, void *pixels, const struct radeon_kms_front *front)
 {
     struct front_context *q = argument;
     q->calls++;
     if (!pixels || front->width != 640 || front->height != 480 || front->pitch != 2560 ||
         !front->physical || front->bytes != 640u * 480 * 4 || front->ttm_caching != 1) return -999;
+    unsigned long long physical = 0;
+    int applied = -1;
+    if (rk_front_mapping_query(pixels, front->bytes, &physical, &applied) || physical != front->physical ||
+        applied != (q->applied ? q->applied : 1)) return -996;
     if (radeon_kms_ddx_front_release(q->fd, q->held) != -16 ||
         radeon_kms_ddx_front_access(q->fd, q->held, front_pixels, q) != -16 ||
         radeon_kms_ddx_front_acquire(q->fd, front->framebuffer, front->crtc, q->held) != -16 ||
@@ -329,6 +333,19 @@ static int native_front(int fd, unsigned fb, unsigned crtc, struct radeon_kms_fr
     FRONT_CHECK(!rk_front_probe(fb, 10));
     FRONT_CHECK(radeon_kms_ddx_front_acquire(fd, fb, crtc, &out) == -22 && out.token == 999);
     FRONT_CHECK(!rk_front_probe(fb, 11));
+    /* Acquisition must not pin or publish a front with unverifiable or
+     * mismatched mapping metadata. The caller's descriptor stays intact. */
+    const int cache_errors[] = {0, 0, -95, -13, -5, -95, -95};
+    for (int fault = 2; fault <= 6; fault++) {
+        rk_iomap_fault(fault);
+        FRONT_CHECK(radeon_kms_ddx_front_acquire(fd, fb, crtc, &out) == cache_errors[fault] && out.token == 999);
+        FRONT_CHECK(rk_front_probe(fb, 0) == pins);
+    }
+    rk_iomap_fault(1); /* actual UC from a WC request is a valid stronger mapping */
+    FRONT_CHECK(!radeon_kms_ddx_front_acquire(fd, fb, crtc, &out));
+    FRONT_CHECK(!radeon_kms_ddx_front_release(fd, &out));
+    out = unchanged;
+    rk_iomap_fault(0);
     struct radeon_kms_front leases[8];
     for (unsigned i = 0; i < 8; i++) FRONT_CHECK(!radeon_kms_ddx_front_acquire(fd, fb, crtc, &leases[i]));
     FRONT_CHECK(rk_front_probe(fb, 0) == pins + 8);
@@ -336,6 +353,14 @@ static int native_front(int fd, unsigned fb, unsigned crtc, struct radeon_kms_fr
     FRONT_CHECK(radeon_kms_ddx_close(fd) == -16);
     *held = leases[0];
     struct front_context q = {.fd = fd, .held = held};
+    for (int fault = 2; fault <= 6; fault++) {
+        rk_iomap_fault(fault);
+        FRONT_CHECK(radeon_kms_ddx_front_access(fd, held, front_pixels, &q) == cache_errors[fault] && !q.calls);
+    }
+    rk_iomap_fault(1); q.applied = 2;
+    FRONT_CHECK(!radeon_kms_ddx_front_access(fd, held, front_pixels, &q) && q.calls == 1);
+    q.calls = 0; q.applied = 0;
+    rk_iomap_fault(0);
     peer = drmOpen("radeon", "pci:0000:00:00.0"); FRONT_CHECK(peer > 0);
     FRONT_CHECK(radeon_kms_ddx_front_access(peer, held, front_pixels, &q) == -22 && !q.calls);
     FRONT_CHECK(radeon_kms_ddx_front_release(peer, held) == -22);

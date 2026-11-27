@@ -289,6 +289,15 @@ void ciuki_radeon_kms_platform_scanout(unsigned int *width, unsigned int *height
 int ciuki_radeon_kms_platform_has_io(void);
 int ciuki_radeon_kms_platform_has_io(void) { return bound && platform.io_map && platform.io_unmap; }
 
+int ciuki_radeon_kms_platform_io_query(const void *address, unsigned int bytes,
+                                      unsigned long long *physical, int *applied);
+int ciuki_radeon_kms_platform_io_query(const void *address, unsigned int bytes,
+                                      unsigned long long *physical, int *applied)
+{
+    return bound && platform.io_query ? platform.io_query(platform.ctx, address, bytes, physical, applied)
+                                     : -EOPNOTSUPP;
+}
+
 int ciuki_radeon_kms_platform_present(void *client, const struct radeon_kms_image *image);
 int ciuki_radeon_kms_platform_present(void *client, const struct radeon_kms_image *image)
 {

@@ -28,6 +28,27 @@
 #include <drm/drm_framebuffer.h>
 
 struct front_probe_fence { struct dma_fence base; spinlock_t lock; };
+int rk_front_mapping_query(const void *address, unsigned long long bytes,
+                            unsigned long long *physical, int *applied)
+{ return linuxdrm_iomap_query(address, bytes, physical, applied); }
+static int iomap_probe(void *argument)
+{
+    const unsigned long long *q = argument;
+    void *mapped = q[1] ? ioremap(q[0], 64) : ioremap_wc(q[0], 64);
+    if (!mapped) return -ENOMEM;
+    linuxdrm_u64 physical = 0;
+    int applied = -1;
+    int e = linuxdrm_iomap_query((char *)mapped + 1, 31, &physical, &applied);
+    if (!e && physical != q[0] + 1) e = -EINVAL;
+    iounmap(mapped);
+    if (!e && linuxdrm_iomap_query(mapped, 1, &physical, &applied) != -ENOENT) e = -EINVAL;
+    return e ? e : applied;
+}
+int rk_iomap_probe(unsigned long long physical, int uncached)
+{
+    unsigned long long q[] = {physical, (unsigned long long)uncached};
+    return linuxdrm_call(iomap_probe, q);
+}
 static struct dma_fence *front_fence;
 static u64 saved_visible;
 static const char *front_fence_name(struct dma_fence *f) { (void)f; return "front-probe"; }

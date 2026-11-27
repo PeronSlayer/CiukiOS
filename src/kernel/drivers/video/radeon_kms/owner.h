@@ -117,6 +117,9 @@ struct radeon_kms_owner_host {
      * of valid(), restore all eight BIOS scratch words and read them back.
      * Does not grant the module MMIO access. 0 or -errno. */
     int (*firmware_restore)(void *ctx, const unsigned int scratch[8]);
+    /* Applied cache/physical metadata from the retained aperture map. */
+    int (*io_query)(void *ctx, const void *address, unsigned int bytes,
+                     unsigned long long *physical, int *applied);
 };
 /* Round 7: a parked claim with no request for this long, or with a mode
  * change waiting, is released by radeon_kms_owner_poll (radeon2d's

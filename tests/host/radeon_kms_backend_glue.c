@@ -167,14 +167,20 @@ static const struct radeon_kms_vram_ops vops = {NULL, v_busy, v_claim, v_release
 /* Round 7: the module's ioremaps (kms_host.c io_map/io_unmap, the same calls). */
 static void *g_io_map(void *ctx, unsigned int offset, unsigned int bytes, int caching)
 {
-    (void)ctx;
+    if (ctx != &hold) abort();
     bool wc = false;
     return radeon_kms_io_map(&hold, &vops, offset, bytes, caching, &wc);
 }
 static void g_io_unmap(void *ctx, void *address, unsigned int bytes)
 {
-    (void)ctx;
+    if (ctx != &hold) abort();
     radeon_kms_io_unmap(&hold, &vops, address, bytes);
+}
+static int g_io_query(void *ctx, const void *address, unsigned int bytes,
+                       unsigned long long *physical, int *applied)
+{
+    if (ctx != &hold) abort();
+    return radeon_kms_io_query(&hold, address, bytes, physical, applied);
 }
 static int g_marker(void *ctx, bool clear, bool *previous)
 {
@@ -200,7 +206,8 @@ static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
     if (e) return e;
     *out = (struct radeon_kms_vram_grant){.aperture_window = NULL, .aperture_bytes = hold.vram,
                                           .heap_first = hold.plan.first, .heap_end = hold.plan.end,
-                                          .io_map = g_io_map, .io_unmap = g_io_unmap};
+                                          .io_ctx = &hold,
+                                          .io_map = g_io_map, .io_unmap = g_io_unmap, .io_query = g_io_query};
     return 0;
 }
 static void vram_release(void *ctx) { (void)ctx; (void)radeon_kms_vram_give(&hold, &vops); }

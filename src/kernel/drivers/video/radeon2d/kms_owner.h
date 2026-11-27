@@ -66,6 +66,8 @@ struct radeon_kms_vram_grant {
     void *io_ctx;
     void *(*io_map)(void *ctx, unsigned int offset, unsigned int bytes, int caching);
     void (*io_unmap)(void *ctx, void *address, unsigned int bytes);
+    int (*io_query)(void *ctx, const void *address, unsigned int bytes,
+                     unsigned long long *physical, int *applied);
 };
 struct radeon_kms_backend_host {
     int (*firmware_restore)(void *ctx, const unsigned int scratch[8]);

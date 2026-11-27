@@ -22,7 +22,9 @@ struct radeon_kms_front {
 };
 /* Callback is synchronous under the BO reservation. It must not retain the
  * pointer or enter other display/DRM services. I/O memory, with the cache
- * request above; the caller owns display and registry-view exclusion. */
+ * request above and an authoritative UC/WC mapping query checked before
+ * entry; the caller owns display and registry-view exclusion. The read-only
+ * linuxdrm_iomap_query may describe this mapping within the callback. */
 typedef int (*radeon_kms_front_access_fn)(void *ctx, void *pixels,
                                          const struct radeon_kms_front *front);
 int radeon_kms_front_acquire_file(struct linuxdrm_file *, unsigned int framebuffer,

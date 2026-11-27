@@ -268,7 +268,21 @@ struct linuxdrm_owner {
      * owner whose register BARs are larger than vram_first (nouveau: BAR0,
      * the NV40 RAMIN BAR) names its aperture only. */
     uint32_t client_bars;
+    /* Optional authoritative query of a retained owner mapping (including
+     * bar_map). 0 with actual physical/type outputs, else -errno. Never
+     * infer applied caching from io_map's request. Runs inside the layer;
+     * must not re-enter it. Missing: iomap_query refuses this mapping. */
+    int (*io_query)(void *ctx, const void *address, uint32_t bytes,
+                    linuxdrm_u64 *physical, int *applied);
 };
+
+/* Describe a live I/O mapping, inside a serialized linuxdrm_call/module
+ * operation only. Does not acquire a reference or authorize access. The
+ * caller retains mapping/device/display exclusion through use. Contained
+ * intervals accepted; no crossing, overflow, lost/quarantined device,
+ * unknown provenance or WB type. Outputs unchanged on failure. */
+int linuxdrm_iomap_query(const void *address, linuxdrm_u64 bytes,
+                         linuxdrm_u64 *physical, int *applied);
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2
  * provides GEM, files, ioctl dispatch, fences and the KUnit-tested core

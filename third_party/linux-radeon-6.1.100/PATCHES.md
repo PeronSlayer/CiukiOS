@@ -1,5 +1,15 @@
 # Linux stable v6.1.100 radeon (R300/R4xx KMS) in CiukiOS: changes to upstream
 
+Round 13 continuation 12, platform glue only: the aperture owner retains each
+mapping's physical interval and actual kernel WC/UC result. The private
+grant/owner/platform chain forwards an optional query and retains the grant's
+`io_ctx` through map/query/unmap, including load rollback. Native front acquire
+and access validate that actual mapping metadata before exposing pixels;
+unverifiable/WB/unknown or mismatched mappings fail with cleanup. The TTM cache
+request in the immutable front descriptor remains a request. Shared layer
+changes are listed in its PATCHES.md and family contract 21.19. No retained
+upstream bytes, patches, source manifests, firmware or algorithms change.
+
 Round 11 (2026-11-27), platform glue only: device.c no longer waits for
 scanout completion inside each CS ioctl. radeon_kms_scanout_clear tests the
 real scanout BO reservation with DMA_RESV_USAGE_READ before the native

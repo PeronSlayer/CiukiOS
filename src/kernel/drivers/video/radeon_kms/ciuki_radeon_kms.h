@@ -114,6 +114,9 @@ struct radeon_kms_platform {
      * GPU, as Mesa r300 presents into the DRI2 front buffer the X server
      * names. scanout_pitch 0: none (PRESENT stays the CPU fallback). */
     unsigned int scanout_width, scanout_height, scanout_pitch, scanout_cpp;
+    /* Authoritative retained-map metadata; optional for old owners. */
+    int (*io_query)(void *ctx, const void *address, unsigned int bytes,
+                     unsigned long long *physical, int *applied);
 };
 
 /* A client's linear colour buffer for the owner's present (valid during

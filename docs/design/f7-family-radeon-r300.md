@@ -2636,3 +2636,36 @@ compared with the exact retained v6.1.100 `drm_framebuffer_lookup`,
 `radeon_bo_pin/unpin`, `radeon_ttm_io_mem_reserve` and legacy/ATOM CRTC base
 updates. Use upstream TTM mapping and pinning; the lease/access protocol is
 CiukiOS platform glue. No register algorithm or upstream source changes.
+
+### 21.19 Continuation round 12: authoritative I/O mapping query
+
+Before publication, preserve the applied cache result from the existing
+kernel mapping service. Add private `linuxdrm_iomap_query(address, bytes,
+physical, applied)` for use within a serialized layer operation. It only
+describes a nonempty interval contained in a live layer mapping of the current
+device; it neither pins that mapping nor authorizes access. Reject overflow,
+unknown/unmapped addresses, device loss/quarantine, missing provenance, WB and
+unknown cache types. Outputs remain unchanged on failure. The caller retains
+the module, BO reservation, mapping and external display/registry exclusion
+through query and use. Pointer reuse is not an identity token.
+
+Record physical address and applied type for platform-created mappings.
+Append optional owner `io_query` for owner-created and whole-BAR mappings;
+it must describe its actual retained mapping, never infer a type from the
+request. Without it, old owners continue mapping but query fails truthfully.
+Validate its physical result against the layer's original mapping interval.
+Radeon's on-demand owner records the kernel's per-map WC/UC result and physical
+interval, forwards this query through the existing grant/owner/platform chain,
+and rejects queries after unmap or hold retirement. The owner adapter retains
+the grant and forwards its `io_ctx` to map, query and unmap for the entire
+module lifetime, including failed-load cleanup. Front acquire/access check
+the applied mapping query before exposing pixels. Whole-BAR mappings lacking
+an authoritative owner query remain undescribed. No public SDK ABI changes.
+
+Research: [Linux 6.1 device I/O](https://docs.kernel.org/6.1/driver-api/device-io.html)
+requires explicit mapping lifetimes; [x86 PAT](https://docs.kernel.org/6.1/x86/pat.html)
+tracks memory types to avoid conflicting aliases. The retained v6.1.100
+`ttm_bo_util.c:283-310` chooses an ioremap from `bus.caching`, while
+`radeon_ttm.c:268-295` supplies that request. Neither proves the platform's
+applied type. Preserve the platform result, without changing those upstream
+bytes. This prerequisite does not enable native activation or publication.
