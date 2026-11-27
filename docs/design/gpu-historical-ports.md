@@ -543,7 +543,7 @@ definitions, not the SiS300 grammar.
 | --- | --- | --- |
 | ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; serialized copied 608-to-616 client-state submission with original client/DDX/kernel host and i386 layout oracles; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9; authenticated native client/file cleanup before DIX destruction, per-file alias/grant reclaim through the original ViRGE semaphore path, retained failure/revocation and foreign-file isolation; scoped ordinary context/drawable/fullscreen cleanup with one idle proof and retained preflight refusal | Production client/server SAREA lifetime and transport admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
-| NV03 Riva 128 | Round 14: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer built as one module; capture transport, D5 verifier/executor in RIVA128.CKM, chip model to a rendered triangle (see "Round 14") | Native/PE build of the client module (X11 client headers), runtime owner/transport/mode integration, exact-chip evidence |
+| NV03 Riva 128 | Rounds 14-15: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer as one module built for the host, the native SDK and PE (pinned X11 client headers, committed generated decoder); capture transport, D5 verifier/executor and the retained 3D session (depth 15, copied streams, durable marker, VRAM claim, revoke, idle proof, 2D hand-back through the upstream `RivaResetGraphics`) in RIVA128.CKM on the production owner; chip model to a rendered triangle on the owner's own VRAM partition (see "Round 15") | Client frontend (user mapping of the lease, scoped copy, authentication), the embedding server's XFree86 3.3 record layouts, exact-chip evidence |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs; scoped ordinary cleanup and drawable/fullscreen refusal propagation | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories; cached Intel 290617-003 API/performance manual inspected | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
@@ -2851,3 +2851,116 @@ binding/lease/transport wiring into `driver.c`, and the 15/16 bpp mode
 (Utah accepts `bpp` 15 or 16 and assumes 565 textures, while the kernel's mode
 check admits 16 bpp only as 5-5-5); exact-chip evidence; no hardware readiness
 is claimed.
+
+## Round 15: pinned headers, target builds and the RIVA128 3D owner (2026-11-27)
+
+Directive decisions (lead): pin the X11 client headers; accept the three XFree86
+4.1.0 members; depth 15 as the XFree86 nv driver runs NV03; generated decoder
+committed and regenerated by a test; the grammar assumptions are exact-chip
+items.
+
+### Decision 1: pinned X11 client headers
+
+`third_party/xorg-client-headers/` keeps twelve headers byte for byte:
+`X.h Xfuncproto.h Xfuncs.h Xmd.h Xosdefs.h Xproto.h Xprotostr.h keysym.h
+keysymdef.h` from [xorgproto 2024.1](https://www.x.org/releases/individual/proto/xorgproto-2024.1.tar.xz)
+(SHA-256 `372225fd...ccb59`) and `Xlib.h Xutil.h Xresource.h` from
+[libX11 1.8.12](https://www.x.org/releases/individual/lib/libX11-1.8.12.tar.xz)
+(SHA-256 `fa026f9b...a9a`), with the archives' hashes, every member hash (compared
+with the extracted archive at acquisition), the licence files (`COPYING-x11proto`,
+libX11 `COPYING`) and PATCHES.md ("none"). The archives are not vendored. The
+OpenPGP signatures (keys DSA `67DC86F2...4540`, RSA `2F7DBCAD...2A7`) are recorded but
+NOT verified: the build host does not hold the keys and none was fetched.
+`sdk/utah-historical/build.py` puts these directories before every host path;
+a test runs `clang -M` over five representative units and refuses any `X11/`
+header outside the pin. No hand-written compat header exists.
+
+### Decision 4: the generated decoder
+
+`gendecode.tcl` of the pinned archive writes `glxdecode*.c/h`. The four outputs
+are committed in `sdk/utah-historical/generated/` with `GENERATED.json` (input and
+output hashes, Tcl 8.6.16 patch level; also noted in `config/toolchain.json`
+under `generators`). The build copies them after checking the hashes against
+the archive's own generator inputs; `test_generated_decoder_matches_gendecode_tcl`
+regenerates with `tclsh` and compares byte for byte (skipped without tclsh);
+`test_build_without_tclsh_uses_committed_files` proves the build never runs it.
+
+### Native and PE targets
+
+`sdk/utah-historical/target.py` compiles the same 87 units (88 with the PE
+runtime) offline for the CiukiOS SDK (`i686-unknown-none-elf`, SDK sysroot,
+`-nostdinc`, no SIMD) and for `i686-pc-windows-msvc` with the Windows 98
+msvcrt-level headers of the Mesa 6 target (`_MSVCR_VER 120`, `_WIN32` dropped
+after `corecrt.h`). Every external definition except `GlxExtensionInit` and five
+`ciuki_riva_*` entry points is renamed into `gpuhist_riva128_`, so the 2001 Mesa
+3.2 cannot interpose the Mesa 6/21 libraries. Findings: (a) the 2001 `gl.h` gives
+every gl* entry `__stdcall` when `_WIN32` is defined, while `glx_varray.c` calls
+them without prototypes (cdecl): the PE build undefines `_WIN32` as the Mesa 6 target
+does; (b) the XFree86 3.3 `servermd.h` needs `i386`/`linux` to select the x86
+layout (no Linux API is used); (c) clang's MSVC target calls `_chkstk` for frames
+over 4 KiB and expects it to move `%esp`
+([X86FrameLowering.cpp](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Target/X86/X86FrameLowering.cpp),
+"MSVC x32's _chkstk ... adjust %esp themselves"): `pe_runtime.c` supplies it, plus
+`_fltused` and the `__iob_func` adapter; (d) `dlfcn.h` is a three-function shim
+(`riva_glue.c` defines the stubs). Evidence: the ELF module closes against the
+SDK's libc/libm (49 runtime names, none unresolved); the PE module imports 51
+msvcrt names, every one in `sdk/mesa/compat-pe/msvcrt-exports.json`, no `@N`
+decoration, none of the UCRT-only names. Not done: no packaging into a
+runtime library or image, no execution on the target.
+
+### Decision 3 and the VRAM partition
+
+NV03 runs depth 15 (5-5-5 in 16-bit words) in the pinned xf86-video-nv
+2.1.17 (`riva_port_mode_valid`: depths 8, 15, 24). The verifier, the glue and
+the owner admit only `bpp == 15`; 5-6-5 is refused (tests). Utah's texture
+formats stay as upstream. `nv3_3d_plan` computes the partition from the display
+owner's numbers alone (never the client's): front at VRAM 0 (anything else is
+refused), back, depth and texture after it, each 256-byte aligned, texture to
+`ram - 0x8000` (the PRAMIN words stay kernel-only), at least 64 KiB of texture
+heap (Utah's `RivaInitTextureHeap` keeps two 8 KiB blocks). The glue's
+`ram_kbytes` is the usable size, so the unmodified heap ends below the reserved
+words. 640x480x16 on 4 MiB: back 614400, depth 1228800, texture 1843200. The
+host harness now runs the unmodified Utah code on exactly this layout.
+
+### The retained 3D session
+
+`nv3_3d_owner.c` (RIVA128.CKM) is the Riva 128 counterpart of the Trident/ViRGE
+owners for a PIO-FIFO chip without a DMA queue. Records are immovable (it carries
+the 32 KiB staging copy). Rules, each with a test (`nv3_3d_owner_test.c`,
+`riva128_adapter_test.c`, mutation-checked):
+
+| Step | Rule |
+| --- | --- |
+| open | the layout is recomputed from the owner's numbers and compared; one client (kernel process token), generation = next number, never reused |
+| submit | client token (-EPERM) and generation (-ESTALE) must match; one scoped copy into kernel storage, the verified bytes are the executed bytes (a racing writer after the copy changes nothing); a refused stream leaves state and chip untouched; re-entry is refused; a stall mid-stream returns -EBUSY after exactly the writes already made and quarantines, an idle failure quarantines |
+| revoke | the client's CPU mapping first (`revoke_view`, mandatory), then the engine idle proof, then the generation ends; failure keeps the session and the claim |
+| hand-back | a session that wrote nothing needs none; otherwise the canned 2D stream (ROP copy, full clip, both 2D surfaces on the front buffer) goes through the same verifier and executor, then the upstream `RivaResetGraphics` (new entry `riva_port_reset_graphics`; the DDX caches `currentRop`, the clip and the pattern shape, which a 3D stream overwrites), then the idle proof |
+
+Wiring in `driver.c` (`gl3d.h`): `riva128_3d_attempt_begin/open/submit/close/
+attempt_end`. The 3D session uses the same durable marker file as the 2D owner (file I/O outside the display
+reservation: begin before open, end after hand-back; a stale marker blocks, a
+hung stream keeps the marker). Open requires the boot RGB555 scanout of an
+active, unquarantined, non-DOS-mode owner, claims the off-screen VRAM
+(`riva128-3d-vram`), and returns the physical range and the client view. Every
+2D engine entry (`fill/copy/pattern`, `sync`, `stop`, `cpu_ready`, DOS mode
+preparation) first ends the session (a failed end refuses the operation or
+quarantines the stop), so the two writers never overlap. The I/O is the
+owner's retained `transport`.
+
+### Decision 5: exact-chip items
+
+Recorded in the hardware-support ledger (`display.nvidia.riva128` notes,
+generated by `scripts/hwledger.py`): draw rule on index bits 11:4, no addresses
+in Control/Filter/FogColor/AlphaTest, texture-coordinate wrap/clamp inside the
+declared size, the widest initial clip, depth 15 with Utah's texture formats.
+They are hardware items, not gates.
+
+### Status
+
+Done: items 1-5 of the round, the native/PE client build, the owner wiring with
+host tests on the production driver. Open: the frontend (user mapping of the
+lease, scoped copy, process authentication: no `process/SDK ABI` exists
+for it); the embedding X server presents X.Org 1.7.7 records while the module
+needs the XFree86 3.3 layouts; exact-chip evidence; ViRGE/Trident runtime
+integration, Trident XP/layout reconciliation and the i740/SiS 315/330
+renderers (not started in this round).

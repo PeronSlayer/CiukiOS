@@ -39,7 +39,7 @@ struct nv3_3d_binding {
     unsigned owner;
     unsigned generation;
     unsigned width, height;
-    unsigned bpp; /* 15 or 16: the NV03 3D modes */
+    unsigned bpp; /* 15 only: RGB 5-5-5 words, the XFree86 nv driver's NV03 16-bit depth */
     unsigned ram_bytes;
     struct nv3_3d_surface front, back, depth;
     unsigned texture_offset, texture_bytes;

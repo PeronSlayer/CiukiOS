@@ -16,7 +16,7 @@
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
-static const struct nv3_3d_binding bind = {.owner = 1, .generation = 1, .width = W, .height = H, .bpp = 16,
+static const struct nv3_3d_binding bind = {.owner = 1, .generation = 1, .width = W, .height = H, .bpp = 15,
     .ram_bytes = RAM, .front = {0, W * 2}, .back = {0x100000, W * 2}, .depth = {0x200000, W * 2},
     .texture_offset = 0x300000, .texture_bytes = RAM - 0x300000};
 
@@ -175,6 +175,8 @@ int main(void)
         CHECK(nv3_3d_verify(&bind, &st, s.p, NV3_3D_MAX_PAIRS + 1) != 0);
         CHECK(nv3_3d_verify(NULL, &st, s.p, s.n) != 0);
         { struct nv3_3d_binding bad = bind; bad.bpp = 24; CHECK(nv3_3d_verify(&bad, &st, s.p, s.n) != 0); }
+        /* round 15 decision 3: depth 15 (RGB 5-5-5) only, as the XFree86 nv driver runs NV03 */
+        { struct nv3_3d_binding bad = bind; bad.bpp = 16; CHECK(nv3_3d_verify(&bad, &st, s.p, s.n) != 0); }
         { struct nv3_3d_binding bad = bind; bad.depth.offset = 0x200001; CHECK(nv3_3d_verify(&bad, &st, s.p, s.n) != 0); }
         { struct nv3_3d_binding bad = bind; bad.owner = 0; CHECK(nv3_3d_verify(&bad, &st, s.p, s.n) != 0); }
         { struct nv3_3d_binding bad = bind; bad.texture_bytes = RAM; CHECK(nv3_3d_verify(&bad, &st, s.p, s.n) != 0); }

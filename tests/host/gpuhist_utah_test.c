@@ -29,6 +29,7 @@
 #include "riva_glue.h"
 #include "../../src/kernel/drivers/video/riva128/nv3_3d_verify.h"
 #include "../../src/kernel/drivers/video/riva128/nv3_3d_exec.h"
+#include "../../src/kernel/drivers/video/riva128/nv3_3d_owner.h"
 
 /* glx_symbols.h maps the server's service names onto glxsym; the harness
  * fills those very fields, so it needs the plain names back. */
@@ -61,11 +62,15 @@
 #define WIDTH 640u
 #define HEIGHT 480u
 #define VRAM (4u << 20)
-#define FRONT 0u
-#define BACK 0x100000u
-#define DEPTH 0x200000u
-#define TEXTURE 0x300000u
-#define CACHE 0x380000u
+/* The partition is the display owner's (nv3_3d_plan), not a test choice: the unmodified
+ * Utah texture heap, buffer and swap code run on exactly the layout the kernel binds. */
+static struct nv3_3d_layout layout;
+#define FRONT (layout.front)
+#define BACK (layout.back)
+#define DEPTH (layout.depth)
+#define TEXTURE (layout.texture)
+#define CACHE (layout.cache)
+#define USABLE (layout.usable_bytes)
 
 static unsigned char *vram;
 static int failures;
@@ -169,7 +174,7 @@ static void model_triangle(unsigned a, unsigned b2, unsigned c)
             if (r > 255) r = 255;
             if (g > 255) g = 255;
             if (bl > 255) bl = 255;
-            *pix16(chip.colour, px, py) = (unsigned short)(((r >> 3) << 11) | ((g >> 2) << 5) | (bl >> 3));
+            *pix16(chip.colour, px, py) = (unsigned short)(((r >> 3) << 10) | ((g >> 3) << 5) | (bl >> 3));
             if (!(control_word & 0x04000000u)) *zp = (unsigned short)zi;
             ++model_draws;
         }
@@ -231,44 +236,51 @@ static int submit(void *ctx, const struct ciuki_riva_pair *pairs, unsigned count
 static int idle(void *ctx) { (void)ctx; return 0; }
 
 static struct ciuki_riva_config config = {
-    .ram_kbytes = VRAM / 1024, .bpp = 16, .width = WIDTH, .height = HEIGHT,
+    .bpp = 15, .width = WIDTH, .height = HEIGHT,
     .pitch_colour = WIDTH * 2, .pitch_depth = WIDTH * 2,
-    .buffer_offset = {FRONT, BACK, DEPTH, TEXTURE, CACHE},
-    .linear_size = VRAM,
 };
 static GlxDriverSyms server;
 static struct ciuki_riva_attachment attachment;
 
 static void bring_up(void)
 {
+    CHECK(nv3_3d_plan(WIDTH, HEIGHT, 15, WIDTH * 2, 0, VRAM, &layout) == 0);
+    struct nv3_3d_client_view view;
+    nv3_3d_client_view(&layout, &view);
+    config.ram_kbytes = view.ram_kbytes;
+    config.linear_size = view.linear_size;
+    for (unsigned i = 0; i < 5; ++i) config.buffer_offset[i] = view.buffer_offset[i];
+    config.pitch_colour = view.pitch_colour;
+    config.pitch_depth = view.pitch_depth;
     vram = calloc(1, VRAM);
     config.linear_base = vram;
     config.transport.submit = submit;
     config.transport.idle = idle;
     binding = (struct nv3_3d_binding){.owner = 1, .generation = 1, .width = WIDTH, .height = HEIGHT,
-        .bpp = 16, .ram_bytes = VRAM, .front = {FRONT, WIDTH * 2}, .back = {BACK, WIDTH * 2},
-        .depth = {DEPTH, WIDTH * 2}, .texture_offset = TEXTURE, .texture_bytes = VRAM - TEXTURE};
+        .bpp = 15, .ram_bytes = USABLE, .front = {FRONT, WIDTH * 2}, .back = {BACK, WIDTH * 2},
+        .depth = {DEPTH, WIDTH * 2}, .texture_offset = TEXTURE, .texture_bytes = layout.texture_bytes};
     memset(&vstate, 0, sizeof(vstate));
-    visual.vid = 0x21; visual.class = TrueColor; visual.bitsPerRGBValue = 6;
-    visual.ColormapEntries = 64; visual.nplanes = 16;
-    visual.redMask = 0xf800; visual.greenMask = 0x07e0; visual.blueMask = 0x001f;
-    visual.offsetRed = 11; visual.offsetGreen = 5; visual.offsetBlue = 0;
+    visual.vid = 0x21; visual.class = TrueColor; visual.bitsPerRGBValue = 5;
+    visual.ColormapEntries = 32; visual.nplanes = 15;
+    visual.redMask = 0x7c00; visual.greenMask = 0x03e0; visual.blueMask = 0x001f;
+    visual.offsetRed = 10; visual.offsetGreen = 5; visual.offsetBlue = 0;
     visual_ids[0] = visual.vid;
-    depth16.depth = 16; depth16.numVids = 1; depth16.vids = visual_ids;
-    screen.width = WIDTH; screen.height = HEIGHT; screen.rootDepth = 16; screen.numDepths = 1;
+    depth16.depth = 15; depth16.numVids = 1; depth16.vids = visual_ids;
+    screen.width = WIDTH; screen.height = HEIGHT; screen.rootDepth = 15; screen.numDepths = 1;
     screen.allowedDepths = &depth16; screen.visuals = &visual; screen.numVisuals = 1;
     screen.CreatePixmap = fake_CreatePixmap; screen.DestroyPixmap = fake_DestroyPixmap;
     screen.rootVisual = visual.vid;
     sinfo.numScreens = 1; sinfo.screens[0] = &screen;
     window.drawable.x = 0; window.drawable.y = 0; window.drawable.width = WIDTH;
-    window.drawable.height = HEIGHT; window.drawable.depth = 16; window.drawable.pScreen = &screen;
+    window.drawable.height = HEIGHT; window.drawable.depth = 15; window.drawable.pScreen = &screen;
     window.drawable.type = DRAWABLE_WINDOW;
     window.clipList.extents.x1 = 0; window.clipList.extents.y1 = 0;
     window.clipList.extents.x2 = WIDTH; window.clipList.extents.y2 = HEIGHT;
     window.clipList.data = 0;
-    /* 16 bit pixels, 32 bit scanline pad: what PixmapBytePad(w, 16) needs. */
-    padding[16].padRoundUp = 1; padding[16].padPixelsLog2 = 1; padding[16].padBytesLog2 = 2;
-    padding[16].notPower2 = 0;
+    /* 16 bit words, 32 bit scanline pad: what PixmapBytePad(w, 15) needs
+     * (depth 15, RGB 5-5-5: the XFree86 nv driver's only 16-bit NV03 depth). */
+    padding[15].padRoundUp = 1; padding[15].padPixelsLog2 = 1; padding[15].padBytesLog2 = 2;
+    padding[15].notPower2 = 0;
     window.optional = &window_opt; window_opt.colormap = 0x30;
     memset(&server, 0, sizeof(server));
     server.ErrorF = fake_ErrorF; server.FatalError = fake_FatalError;
@@ -409,8 +421,8 @@ static void software_diagnostic(const unsigned char *hardware_back)
                 else if (!h && w != bg) ++only_sw;
                 else if (h && w != bg) {
                     ++both;
-                    diff += (unsigned)abs((int)(h >> 11) * 8 - (int)(w >> 11) * 8) +
-                            (unsigned)abs((int)((h >> 5) & 63) * 4 - (int)((w >> 5) & 63) * 4) +
+                    diff += (unsigned)abs((int)((h >> 10) & 31) * 8 - (int)((w >> 10) & 31) * 8) +
+                            (unsigned)abs((int)((h >> 5) & 31) * 8 - (int)((w >> 5) & 31) * 8) +
                             (unsigned)abs((int)(h & 31) * 8 - (int)(w & 31) * 8);
                 }
             }

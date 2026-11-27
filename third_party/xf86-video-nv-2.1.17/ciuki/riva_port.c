@@ -167,6 +167,27 @@ int riva_port_attach(struct xddx *p, const struct xddx_layout *l, const struct x
 int riva_port_leave(struct xddx *p) { return xddx_leave(p); }
 int riva_port_close(struct xddx *p) { return xddx_close(p); }
 int riva_port_sync(struct xddx *p) { return xddx_sync(p); }
+/* 2D hand-back after a 3D client (fx-gpuhist round 15): the upstream DDX caches
+ * its ROP/pattern state (pRiva->currentRop) and the clip, so a 3D stream that
+ * programmed those objects makes the cache stale. RivaResetGraphics is the
+ * upstream entry for exactly this (it is what a VT re-entry runs): pattern
+ * shape, clip and ROP are reprogrammed and the cache re-seeded. */
+int riva_port_reset_graphics(struct xddx *p)
+{
+    if (!p || p!=xddx_current) return -22;
+    xddx_wait_begin();
+    for (unsigned i=0;i<XDDX_MAX_SCREENS;i++) {
+        ScrnInfoPtr s=p->screens[i].scrn;
+        RivaPtr r=s?RivaPTR(s):NULL;
+        if (!r || !r->riva.PMC || !r->riva.Rop || !r->riva.PGRAPH || !r->riva.Busy) continue;
+        RivaSync(s);
+        if (p->fault) return p->fault[0]=='e'?-110:-5;
+        RivaResetGraphics(s);
+        RivaSync(s);
+        return p->fault ? p->fault[0]=='e'?-110:-5 : 0;
+    }
+    return -5;
+}
 int riva_port_idle(struct xddx *p)
 {
     if (!p || p!=xddx_current) return -22;

@@ -1,0 +1,54 @@
+{
+  "name": "X11 client headers for the Utah-GLX NV03 client module",
+  "date_acquired": "2026-11-27",
+  "decision": "fx-gpuhist round 15, decision 1: pin the upstream xorgproto and libX11 headers; no hand-written compat header",
+  "licence": "X.Org/Open Group permissive notices in each header; COPYING-x11proto and libX11 COPYING are kept next to the headers",
+  "archives": [
+    {
+      "id": "xorgproto-2024.1",
+      "file": "xorgproto-2024.1.tar.xz",
+      "url": "https://www.x.org/releases/individual/proto/xorgproto-2024.1.tar.xz",
+      "sha256": "372225fd40815b8423547f5d890c5debc72e88b91088fbfb13158c20495ccb59",
+      "size": 760500,
+      "signature_url": "https://www.x.org/releases/individual/proto/xorgproto-2024.1.tar.xz.sig",
+      "signature_sha256": "c04af781e5232cca0df13c1b49db212e74c1fdc6510be8fd616725cd0f8053ba",
+      "signature_key": "DSA 67DC86F2623FC5FD4BB5225D14706DBE1E4B4540",
+      "signature_made": "2024-03-26T08:16:51+01:00",
+      "signature_status": "key not in the build host keyring: the OpenPGP signature was NOT verified; authenticity rests on the HTTPS download from x.org and on the member-by-member comparison below",
+      "role": "protocol headers X.h, Xmd.h, Xproto.h, Xprotostr.h, Xfuncproto.h, Xfuncs.h, Xosdefs.h, keysym.h, keysymdef.h",
+      "archive_vendored": false,
+      "members": {
+        "COPYING-x11proto": "da835951edc6e3b8d168d6afe7447c65d0b9a99937293cf3f288bba8244a9f86",
+        "include/X11/X.h": "3f3ce079a71d26784ea298a75a29fb8add6f0f409cf36850bea7d428fdb1a9fb",
+        "include/X11/Xfuncproto.h": "e3459a7b7ea05634666daabd0fb37351c3cb0090df5aa8fea3d4b92281c42c60",
+        "include/X11/Xfuncs.h": "f2d087fb703bcd883bca0f53b2c6896004d9a78cf35e43f4305b7c1f53cc27c7",
+        "include/X11/Xmd.h": "f9a844b749286102b9f5acb8d0ff62fad3a697f9b5d39f1a525ea087865a13be",
+        "include/X11/Xosdefs.h": "cab0a2d64c7d75dcc07718bbd07a6046be254cd9150fb810c1134ab551532b5b",
+        "include/X11/Xproto.h": "ae2c275f8b7bf4705ef993b50a34ce7418fbbc4789bcb841237116b7c0271c82",
+        "include/X11/Xprotostr.h": "f3ea6f07d8f7e740da7dadab37d0ef8f6101658e52efab871460a1abc883c292",
+        "include/X11/keysym.h": "1a6abb208e617e38ee069f8b014518c3c2815f6a4e46e0fb384a7bfff64405c4",
+        "include/X11/keysymdef.h": "4ba0724695c817a08b4ea3a79c5e8a52e0798cc8d5906281b10f89dc6225208d"
+      }
+    },
+    {
+      "id": "libX11-1.8.12",
+      "file": "libX11-1.8.12.tar.xz",
+      "url": "https://www.x.org/releases/individual/lib/libX11-1.8.12.tar.xz",
+      "sha256": "fa026f9bb0124f4d6c808f9aef4057aad65e7b35d8ff43951cef0abe06bb9a9a",
+      "size": 1895256,
+      "signature_url": "https://www.x.org/releases/individual/lib/libX11-1.8.12.tar.xz.sig",
+      "signature_sha256": "0c4831673ea1c89d4b716f8484ad2e9869bbb93f8bfab0f3c29f0049d9ff4949",
+      "signature_key": "RSA 2F7DBCAD5B30E668BBD516C1CFDF148828C642A7",
+      "signature_made": "2025-03-09T00:58:45+01:00",
+      "signature_status": "key not in the build host keyring: the OpenPGP signature was NOT verified; authenticity rests on the HTTPS download from x.org and on the member-by-member comparison below",
+      "role": "client library headers Xlib.h, Xutil.h, Xresource.h",
+      "archive_vendored": false,
+      "members": {
+        "COPYING": "2e7012a140f000735a7172674a2d314398d79622444fba65d108b029b29ab283",
+        "include/X11/Xlib.h": "7430c535c4e2b0a31d002d5f9d8f21c6b9f7232e9aad2e297662b90c2591f64d",
+        "include/X11/Xresource.h": "b752bc271822119a3cdea3227d2567c30a433bbaa8e34a9342c6207e6f2cbb68",
+        "include/X11/Xutil.h": "cb4d55a41d9fa470f780d747b65ef6ef1df28f79334b5d2ed9c1b673a41708e4"
+      }
+    }
+  ]
+}

@@ -164,7 +164,7 @@ void *ciuki_riva_pixel(unsigned int which, unsigned int pitch, int x, int y, uns
 static int configure(const struct ciuki_riva_config *c)
 {
     unsigned int i;
-    if (!c || (c->bpp != 15 && c->bpp != 16) || !c->width || !c->height ||
+    if (!c || c->bpp != 15 || !c->width || !c->height ||
         c->width > 1600 || c->height > 1200 || !c->linear_base || !c->linear_size ||
         c->ram_kbytes * 1024u < c->linear_size || !c->pitch_colour || !c->pitch_depth)
         return 0;

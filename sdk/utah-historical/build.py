@@ -19,6 +19,7 @@ import tarfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 UTAH = ROOT / 'third_party/utah-glx-historical'
+XHEADERS = ROOT / 'third_party/xorg-client-headers/upstream'
 ROOT_DIR = 'utah-glx-0.0-cvs-20010702'
 
 SERVERGLX = ('glxdecode glxcmds glxmesa glxvisual glximage xsmesa1 xsmesa2 glx_varray glx_clients '
@@ -149,13 +150,42 @@ def patch_server_layer(tree):
     replace(tree / 'servGL/serverglx/glx_clients.c', 'i < (GLX_MAX_CLIENTS + 1); i++', 'i < GLX_MAX_CLIENTS; i++')
 
 
-def generate_decode(tree, gen):
+GENERATED = HERE / 'generated'
+DECODE_FILES = ('glxdecode.c', 'glxdecode.h', 'glxdecode_swapped.c', 'glxdecode_swapped.h')
+
+
+def regenerate_decode(tree, gen):
+    """Run the archive's own gendecode.tcl (needs tclsh); returns the output folder."""
     gen.mkdir(parents=True, exist_ok=True)
     for name in ('glxcommon.c', 'glxcommon.h', 'genGL.tcl'):
         (gen / name).write_bytes((tree / 'libGL' / name).read_bytes())
     (gen / 'gendecode.tcl').write_bytes((tree / 'servGL/serverglx/gendecode.tcl').read_bytes())
     subprocess.run(['tclsh', 'gendecode.tcl', 'genGL.tcl'], cwd=gen, check=True,
                    stdout=subprocess.DEVNULL)
+    return gen
+
+
+def generate_decode(tree, gen):
+    """Stage the decoder sources without needing tclsh (round 15, decision 4).
+
+    The committed output of gendecode.tcl is checked against GENERATED.json
+    (and the inputs against the pinned archive), then copied next to the
+    unchanged glxcommon sources; tests/host/test_gpuhist_utah.py regenerates
+    with tclsh and compares byte for byte.
+    """
+    manifest = json.loads((GENERATED / 'GENERATED.json').read_text())
+    gen.mkdir(parents=True, exist_ok=True)
+    for name, path in (('gendecode.tcl', tree / 'servGL/serverglx/gendecode.tcl'),
+                       ('genGL.tcl', tree / 'libGL/genGL.tcl'), ('glxcommon.c', tree / 'libGL/glxcommon.c'),
+                       ('glxcommon.h', tree / 'libGL/glxcommon.h')):
+        if hashlib.sha256(path.read_bytes()).hexdigest() != manifest['inputs'][name]:
+            raise ValueError(('decoder generator input changed', name))
+        (gen / name).write_bytes(path.read_bytes())
+    for name in DECODE_FILES:
+        data = (GENERATED / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != manifest['outputs'][name]:
+            raise ValueError(('committed decoder output hash mismatch', name))
+        (gen / name).write_bytes(data)
 
 
 def includes(tree, out, gen):
@@ -164,7 +194,9 @@ def includes(tree, out, gen):
     paths = [HERE, gen, tree / 'servGL/hwglx', tree / 'servGL/serverglx', tree / 'include', tree / 'mesa/include',
              xf / 'vga256/drivers/nv', xf / 'common_hw', xf / 'common', xf / 'os-support', xf / 'vga256/vga',
              xf / 'xaa', xf, xs / 'include', tree / 'xc-headers/include/fonts', tree / 'xc-headers/include',
-             tree / 'servGL/hwglx/common', tree / 'mesa/src', out / 'shim']
+             tree / 'servGL/hwglx/common', tree / 'mesa/src', out / 'shim',
+             # pinned xorgproto/libX11 client headers (round 15, decision 1), never the host's
+             XHEADERS / 'xorgproto-2024.1/include', XHEADERS / 'libX11-1.8.12/include']
     flags = []
     for path in paths:
         flags += ['-I', str(path)]
@@ -176,12 +208,8 @@ def base_flags(extra=()):
             '-DMESA31', '-DGLXEXT', '-D__i386__', '-DTNT', '-DGLXCONF="/etc/glx.conf"', *extra]
 
 
-def compile_all(out, tree, *, extra_flags=(), cc='clang'):
-    """Compile every unit of the closure candidates; returns name -> object."""
-    gen = out / 'gen'
-    generate_decode(tree, gen)
-    flags = base_flags(extra_flags) + includes(tree, out, gen)
-    objects = {}
+def unit_jobs(tree, gen):
+    """(object name, source) of every unit of the module, in link order."""
     jobs = [('m_' + name, tree / 'mesa/src' / (name + '.c')) for name in mesa_units(tree)]
     for name in SERVERGLX:
         source = tree / 'servGL/serverglx' / (name + '.c')
@@ -190,9 +218,18 @@ def compile_all(out, tree, *, extra_flags=(), cc='clang'):
     for name in NV_UNITS:
         jobs.append(('n_' + name, tree / 'servGL/hwglx/nv' / (name + '.c')))
     jobs.append(('ciuki_riva_glue', HERE / 'riva_glue.c'))
+    return jobs
+
+
+def compile_all(out, tree, *, extra_flags=(), cc='clang'):
+    """Compile every unit of the closure candidates; returns name -> object."""
+    gen = out / 'gen'
+    generate_decode(tree, gen)
+    flags = base_flags(extra_flags) + includes(tree, out, gen)
+    objects = {}
     obj_dir = out / 'obj'
     obj_dir.mkdir(exist_ok=True)
-    for name, source in jobs:
+    for name, source in unit_jobs(tree, gen):
         obj = obj_dir / (name + '.o')
         subprocess.run([cc, *flags, '-c', str(source), '-o', str(obj)], check=True)
         objects[name] = obj

@@ -129,7 +129,7 @@ int NATIVE_PREPARE(const struct gpuhist_dri_physical *p,
 #endif
                    void **out)
 {
-    assert(p && out && !*out && !state.dri.generation && p->port == state.ddx.port &&
+    assert(p && out && !*out && !dri_gen() && p->port == state.ddx.port &&
         p->generation == state.generations[C_REGISTERS] && p->device == gpu.device &&
         p->register_token == (void *)state.mapped[C_REGISTERS]);
 #ifdef GPUHIST_PHYSICAL_S3V
@@ -142,7 +142,7 @@ int NATIVE_PREPARE(const struct gpuhist_dri_physical *p,
 }
 int NATIVE_RELEASE(void *ctx)
 {
-    assert(ctx == &embedded_native_record && !state.dri.generation);
+    assert(ctx == &embedded_native_record && !dri_gen());
     ++native_releases;
     return native_release_error;
 }
@@ -221,7 +221,7 @@ bool registry_valid(int h, gen_t g)
 { return h >= 0 && h <= NCLAIMS && resources[h].generation == g && resources[h].state == RS_ACTIVE; }
 int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
 {
-    assert(!state.dri.generation && !state.dri.operating && registry_valid(h, g));
+    assert(!dri_gen() && !dri_op() && registry_valid(h, g));
     assert(proof(h, g)); resources[h].state = RS_QUIESCING; return 0;
 }
 int registry_release(int h, gen_t g)
@@ -231,7 +231,7 @@ void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes); ++remaps; return (void *
 void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
 { (void)phys; assert(w && cap == bytes); ++remaps; return w; }
 void vmm_revoke_mmio(void *w, uint32_t bytes)
-{ assert(w && bytes && !state.dri.generation && !state.dri.operating); ++revokes; }
+{ assert(w && bytes && !dri_gen() && !dri_op()); ++revokes; }
 void vmm_release_mmio(void *w, uint32_t bytes) { assert(w && bytes); ++releases; }
 bool video_cpu_ready(void *ctx) { return ((struct video_native *)ctx)->cpu_safe; }
 int video_sync(void *ctx) { (void)ctx; ++touches; return 0; }
@@ -264,8 +264,8 @@ int ATTACH(void *ctx, struct dri1_server *s, struct gpuhist_dri_transport *t)
 int DETACH(void *ctx) { (void)ctx; assert(false); return -EIO; }
 int RESTORE2D(struct xddx *p)
 {
-    assert(p == state.ddx.port && state.dri.closing && state.dri.operating &&
-           !state.dri.device.platform && !state.dri.server.device && !state.dri.native_pending &&
+    assert(p == state.ddx.port && state.dri->closing && state.dri->operating &&
+           !state.dri->device.platform && !state.dri->server.device && !state.dri->native_pending &&
            state.dri_restoring);
     ++restore_calls;
     if (restore_busy) hardware_busy();
@@ -294,14 +294,14 @@ int RESTORE2D(struct xddx *p)
 }
 static int full_idle(void *ctx)
 {
-    assert(ctx == &native_record && state.dri.closing && state.dri.operating);
+    assert(ctx == &native_record && state.dri->closing && state.dri->operating);
     ++idle_calls;
     if (restore_lost_map) state.mapped[C_REGISTERS] = NULL;
     return idle_calls == idle_fail_at ? idle_error : 0;
 }
 int gpuhist_dri_owner_open(struct gpuhist_dri_owner *o, const struct gpuhist_dri_owner_config *c)
 {
-    assert(o == &state.dri && !o->generation && !state.native.cpu_safe &&
+    assert(o == state.dri && !o->generation && !state.native.cpu_safe &&
            !memcmp(&c->family, &FAMILY, sizeof(FAMILY)));
     ++opens; captured = *c;
     o->hardware = c->hardware; o->native = c->native;
@@ -319,7 +319,7 @@ int gpuhist_dri_owner_open(struct gpuhist_dri_owner *o, const struct gpuhist_dri
 }
 int gpuhist_dri_owner_close(struct gpuhist_dri_owner *o)
 {
-    assert(o == &state.dri);
+    assert(o == state.dri);
     ++closes;
     if (o->operating) return -EBUSY;
     if (!o->generation) return 0;
@@ -397,7 +397,7 @@ static void refusal(void)
     memset(&physical, 0x55, sizeof(physical));
     assert(DESCRIBE(&physical) == -EACCES && !physical.port && !physical.generation);
     struct gpuhist_dri_owner_config c = config();
-    assert(OPEN(&c) == -EACCES && !opens && !state.dri.generation);
+    assert(OPEN(&c) == -EACCES && !opens && !dri_gen());
 }
 static void admission(void)
 {
@@ -446,14 +446,14 @@ static void admission(void)
         case 8: bad.native.attach = NULL; break;
         case 9: bad.native.detach = NULL; break;
         }
-        assert(OPEN(&bad) == -EINVAL && !opens && !state.dri.generation);
+        assert(OPEN(&bad) == -EINVAL && !opens && !dri_gen());
     }
     match = false; assert(OPEN(&c) == -EINVAL && !opens); match = true;
     gpu.device = state.pci.device = 0xffff;
     assert(OPEN(&c) == -EOPNOTSUPP && !opens && state.native.cpu_safe);
     gpu.device = state.pci.device = DEVICE;
     state.native.cpu_safe = false; assert(OPEN(&c) == -EINVAL && !opens); state.native.cpu_safe = true;
-    assert(!OPEN(&c) && opens == 1 && CURRENT() == &state.dri && !cpu_ready(&state.native));
+    assert(!OPEN(&c) && opens == 1 && CURRENT() == state.dri && !cpu_ready(&state.native));
     assert(DESCRIBE(&physical) == -EBUSY && !physical.port && !physical.generation);
     assert(OPEN(&c) == -EBUSY && opens == 1);
     c.budget = 0; assert(captured.budget == 1024u * 1024);
@@ -516,7 +516,7 @@ static void native_setup(void)
     /* Failed open before native attach must keep the same reservation when
      * the shared transaction cannot roll back; a second setup never resets it. */
     reset(); c = native_config(); open_error = -ENOMEM; retain_open = true;
-    assert(OPEN_NATIVE(&c) == -ENOMEM && state.dri_native && state.dri.generation && !native_releases);
+    assert(OPEN_NATIVE(&c) == -ENOMEM && state.dri_native && dri_gen() && !native_releases);
     assert(OPEN_NATIVE(&c) == -EBUSY && native_prepares == 1);
     ++resources[C_REGISTERS].generation;
     close_error = -EBUSY;
@@ -529,7 +529,7 @@ static void native_setup(void)
     /* An unexpected native-release refusal also retains CPU/mode exclusion
      * after the DMA transaction has gone, without rerunning native setup. */
     native_release_error = -EBUSY;
-    assert(OPEN_NATIVE(&c) == -ENOMEM && state.dri_native && !state.dri.generation && !cpu_ready(&state.native));
+    assert(OPEN_NATIVE(&c) == -ENOMEM && state.dri_native && !dri_gen() && !cpu_ready(&state.native));
     assert(OPEN(&c) == -EBUSY && OPEN_NATIVE(&c) == -EBUSY && DESCRIBE(&p) == -EBUSY);
     assert(window(C_REGISTERS, c.server.registers, REGISTER_BYTES) == -EBUSY && !lease_idle(0, 0));
     assert(CLOSE() == -EBUSY && state.dri_native);
@@ -564,9 +564,9 @@ static void physical_io(void)
     master_error = 0; master_lost = true;
     assert(captured.server.bus_master(captured.server.ctx) == -EACCES && masters == 4);
     master_lost = false; --resources[C_REGISTERS].generation;
-    state.dri.closing = true;
+    state.dri->closing = true;
     assert(captured.server.bus_master(captured.server.ctx) == -EACCES && masters == 4);
-    state.dri.closing = false;
+    state.dri->closing = false;
 #endif
     assert(p->port_read8 == dri_port_read8 && p->port_write8 == dri_port_write8);
     uint8_t byte = 42;
@@ -609,7 +609,7 @@ static void physical_io(void)
     assert(p->port_read8(p->ctx, 0x3d4, &byte) == -EACCES && byte == 42);
     assert(p->port_write8(p->ctx, 0x3d5, 0) == -EACCES);
 #endif
-    state.dri.closing = true; /* same retained map, no new submission */
+    state.dri->closing = true; /* same retained map, no new submission */
     assert(!p->read32(p->ctx, status, &value) && value == 0xa5a51234);
     assert(!p->write32(p->ctx, reg, 0xabcdef01));
     assert(*(uint32_t *)(mmio + reg) == 0xabcdef01);
@@ -645,28 +645,28 @@ static void upstream_restore(void)
     assert(!OPEN(&c) && captured.native.restore2d == dri_restore2d);
     assert(captured.hardware.idle == dri_idle);
     /* Separate injected restoration error paths from real polling below. */
-    state.dri.hardware.idle = full_idle;
+    state.dri->hardware.idle = full_idle;
     /* A client-visible/open transaction cannot acquire cleanup authority. */
     assert(dri_restore2d(NULL) == -EBUSY && !idle_calls && !restore_calls);
-    state.dri.closing = state.dri.operating = state.dri.restore_pending = true;
-    state.dri.native_pending = true;
+    state.dri->closing = state.dri->operating = state.dri->restore_pending = true;
+    state.dri->native_pending = true;
     assert(dri_restore2d(NULL) == -EBUSY && !idle_calls);
-    state.dri.native_pending = false; state.dri.server.device = &state.dri.device;
+    state.dri->native_pending = false; state.dri->server.device = &state.dri->device;
     assert(dri_restore2d(NULL) == -EBUSY && !idle_calls);
-    state.dri.server.device = NULL; state.dri.device.platform = &state.dri.platform;
+    state.dri->server.device = NULL; state.dri->device.platform = &state.dri->platform;
     assert(dri_restore2d(NULL) == -EBUSY && !idle_calls);
-    state.dri.device.platform = NULL; state.ddx.lease = true;
+    state.dri->device.platform = NULL; state.ddx.lease = true;
     assert(dri_restore2d(NULL) == -EBUSY && !idle_calls);
     state.ddx.lease = false;
-    state.dri.hardware.idle = NULL;
+    state.dri->hardware.idle = NULL;
     assert(dri_restore2d(NULL) == -EINVAL && !restore_calls);
-    state.dri.hardware.idle = full_idle;
-    state.dri.operating = false;
+    state.dri->hardware.idle = full_idle;
+    state.dri->operating = false;
     restore_close = true;
     /* First full-idle failure must precede ANY upstream restore access. */
     idle_fail_at = 1; idle_error = -ETIMEDOUT;
     assert(CLOSE() == -ETIMEDOUT && idle_calls == 1 && !restore_calls &&
-           state.dri.generation && !cpu_ready(&state.native));
+           dri_gen() && !cpu_ready(&state.native));
     idle_calls = 0; idle_error = 1;
     assert(CLOSE() == -EIO && idle_calls == 1 && !restore_calls);
     idle_fail_at = 0; restore_error = -EIO;
@@ -676,7 +676,7 @@ static void upstream_restore(void)
     restore_error = 0; idle_calls = 0; idle_fail_at = 2; idle_error = -ETIMEDOUT;
     assert(CLOSE() == -ETIMEDOUT && idle_calls == 2 && restore_calls == 3 &&
            state.acquired && state.ddx.screen && state.mapped[C_REGISTERS] == mmio &&
-           state.dri.restore_pending && !cpu_ready(&state.native));
+           state.dri->restore_pending && !cpu_ready(&state.native));
     /* Loss of admission does not discard the pinned cleanup authority. */
     ++resources[C_REGISTERS].generation;
     assert(!CURRENT());
@@ -688,14 +688,14 @@ static void upstream_restore(void)
     reset(); c = config();
     c.hardware.ctx = &native_record; c.hardware.idle = full_idle;
     assert(!OPEN(&c));
-    state.dri.hardware.idle = full_idle;
+    state.dri->hardware.idle = full_idle;
     ++resources[C_REGISTERS].generation;
     restore_close = exercise_restore_io = true;
     for (unsigned failure = 1; failure <= 6; ++failure) {
         restore_io_failure = failure;
         delay_error = failure == 1 ? -EIO : 0;
         assert(CLOSE() == (failure == 1 ? -EIO : -EINVAL));
-        assert(!state.dri_restoring && state.dri.generation && !cpu_ready(&state.native));
+        assert(!state.dri_restoring && dri_gen() && !cpu_ready(&state.native));
         assert(*(uint32_t *)(mmio + 0x2158) == 0); /* no write after a latched failure */
     }
     restore_io_failure = 0; delay_error = 0;
@@ -737,7 +737,7 @@ static void physical_completion(void)
         memcpy(mmio_snapshot, mmio, sizeof(mmio));
         advance_clock = true; g_ticks = delays = safe_points = delay_total = 0;
         assert(dri_idle(&native_record) == -ETIMEDOUT && g_ticks == 500 && delays == 500);
-        assert(!memcmp(mmio_snapshot, mmio, sizeof(mmio)) && state.dri.generation &&
+        assert(!memcmp(mmio_snapshot, mmio, sizeof(mmio)) && dri_gen() &&
                !cpu_ready(&state.native) && !revokes && !releases);
         /* The SAME retained mapping can later drain; no cached timeout or
          * successful idle observation may be substituted for fresh reads. */
@@ -779,16 +779,16 @@ static void physical_completion(void)
     lose_generation = true;
     assert(dri_idle(NULL) == -EACCES);
     lose_generation = false;
-    state.dri.closing = true; hardware_complete();
+    state.dri->closing = true; hardware_complete();
     assert(!dri_idle(NULL)); /* admission lost, physical cleanup retained */
-    state.dri.device.platform = NULL; state.dri.server.device = NULL;
+    state.dri->device.platform = NULL; state.dri->server.device = NULL;
     hardware_busy(); complete_after = safe_points + 2;
     assert(!dri_idle(NULL)); /* independent of family private/device lifetime */
     complete_after = 0; hardware_busy(); lose_map = true;
     assert(dri_idle(NULL) == -EACCES);
     lose_map = false; state.mapped[C_REGISTERS] = mmio; hardware_complete();
     restore_close = true; restore_busy = true; advance_clock = true;
-    assert(CLOSE() == -ETIMEDOUT && state.dri.generation && state.acquired &&
+    assert(CLOSE() == -ETIMEDOUT && dri_gen() && state.acquired &&
            state.ddx.screen && !cpu_ready(&state.native)); /* post-restore proof */
     restore_busy = false; hardware_complete();
     assert(!CLOSE() && cpu_ready(&state.native));
@@ -805,7 +805,7 @@ static void retention(void)
 {
     reset(); struct gpuhist_dri_owner_config c = config();
     open_error = -ENOMEM; retain_open = true;
-    assert(OPEN(&c) == -ENOMEM && state.dri.generation == c.dma.generation && !CURRENT());
+    assert(OPEN(&c) == -ENOMEM && dri_gen() == c.dma.generation && !CURRENT());
     close_error = -ETIMEDOUT;
     unsigned before = touches + revokes + remaps + releases;
     assert(release() == -ETIMEDOUT && stop(&state.native) == -ETIMEDOUT);
@@ -822,11 +822,11 @@ static void retention(void)
     assert(window(C_REGISTERS, c.server.registers, REGISTER_BYTES) == -EBUSY);
     assert(!lease_idle(0, 0) && !cpu_ready(&state.native)); EXIT();
     assert(touches + revokes + remaps + releases == before && state.acquired && state.ddx.screen);
-    close_error = 0; assert(!CLOSE() && !state.dri.generation && cpu_ready(&state.native));
+    close_error = 0; assert(!CLOSE() && !dri_gen() && cpu_ready(&state.native));
     assert(!release() && !state.acquired && revokes == 1);
     state.ddx.screen = false; EXIT(); assert(releases == 1);
     reset(); c = config(); open_error = -ENOMEM;
-    assert(OPEN(&c) == -ENOMEM && !state.dri.generation && cpu_ready(&state.native));
+    assert(OPEN(&c) == -ENOMEM && !dri_gen() && cpu_ready(&state.native));
     assert(!release() && revokes == 1);
 }
 int main(void)

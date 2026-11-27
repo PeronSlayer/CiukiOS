@@ -97,6 +97,12 @@ directory. All changes to the compilation view follow.
    have no CiukiOS counterpart. The complete shadow, DGA and XAA source is
    compiled. X GC point/arc fallbacks have no window-system consumer and
    latch `x_gc_unavailable` if called; they are not advertised by a native API.
+10. **2D hand-back entry (fx-gpuhist round 15).** `riva_port.c` adds
+   `riva_port_reset_graphics`, a thin owner of the upstream `RivaResetGraphics`
+   (pattern shape, clip, `currentRop` re-seed, as a VT re-entry runs it) for the
+   hand-back after a Utah-GLX 3D client programmed the shared ROP/clip objects.
+   It writes no register itself and is only called by the RIVA128 3D owner
+   (`src/kernel/drivers/video/riva128/nv3_3d_owner.c`) after the engine drained.
 
 10. **Uninitialized memory clock.** Before kept or explicit mode calculation,
     the view validates the memory PLL M/N fields and the integer memory

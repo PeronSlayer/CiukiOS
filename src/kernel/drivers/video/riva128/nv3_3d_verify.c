@@ -116,7 +116,7 @@ int nv3_3d_verify(const struct nv3_3d_binding *b, struct nv3_3d_state *state,
     struct nv3_3d_state s;
     unsigned at = 0;
     if (!b || !state || !p || !pairs || pairs > NV3_3D_MAX_PAIRS) return -EINVAL;
-    if (!b->owner || !b->generation || (b->bpp != 15 && b->bpp != 16) || !b->width || !b->height ||
+    if (!b->owner || !b->generation || b->bpp != 15 || !b->width || !b->height ||
         b->width > 1600 || b->height > 1200 || !b->ram_bytes || !surface_ok(b, &b->front) ||
         !surface_ok(b, &b->back) || !surface_ok(b, &b->depth) ||
         b->texture_offset >= b->ram_bytes || b->texture_bytes > b->ram_bytes - b->texture_offset)

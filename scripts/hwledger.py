@@ -327,9 +327,14 @@ FAMILIES = [
     # ---------------- display: NVIDIA
     F("display.nvidia.riva128", "display", "NVIDIA/SGS-Thomson RIVA 128 (NV03)", "riva128",
       gpu("partial", "independent native PIO owner derived from X.Org nv",
-          "absent", "R3D_NOT_IMPLEMENTED; no viable Mesa/DRM NV03 pair; source-archaeology lane",
+          "absent", "R3D_NOT_IMPLEMENTED; whole Utah-GLX NV03 (Debian cvs-20010702, Mesa 3.2 core) built for host, native SDK and PE; RIVA128.CKM carries the D5 verifier/executor and the retained 3D session (depth 15 only, copied streams, idle/revoke/2D hand-back); chip model is CiukiOS-written; no client frontend or exact-chip evidence (docs/design/gpu-historical-ports.md Round 15)",
           "absent", D3D_NONE),
-      source=T(V + "riva128/driver.c", "matches"), ids=[I("12d2", "0018", "RIVA 128/128ZX")]),
+      source=T(V + "riva128/driver.c", "matches"), ids=[I("12d2", "0018", "RIVA 128/128ZX")],
+      notes="Exact-chip items for the Riva 128 3D grammar (no NVIDIA register documentation exists; envytools' NV3 3D page is a stub): "
+            "(1) a triangle draw is a vertex write whose index bits 11:4 are set; (2) the texture Control/Filter/FogColor/AlphaTest "
+            "words carry no addresses; (3) texture coordinates wrap/clamp inside the declared size; (4) the clip at stream start is the "
+            "widest; (5) the NV3 3D pixel format is depth 15 (5-5-5) as the XFree86 nv driver runs the chip, with Utah's ARGB4444/RGB565 "
+            "texture formats unchanged."),
     F("display.nvidia.nv04", "display", "NVIDIA RIVA TNT / TNT2 / Vanta / Aladdin TNT2 (NV04/NV05)", "nv2d",
       gpu("partial", "native nv2d engine (X.Org nv donor); no whole nouveau DDX/KMS",
           "partial", "complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33; Linux v3.3 3D units with TTM/GEM, VBIOS/KMS/PM/AGP excluded (docs/validation/fx-mesanv.md)",

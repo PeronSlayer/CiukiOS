@@ -39,6 +39,8 @@
 #include <ciuki/display.h>
 #include <ciuki/swdib.h>
 #include "nv3.h"
+#include <ciuki/kpages.h>
+#include "gl3d.h"
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
 
@@ -66,8 +68,8 @@ static struct window {
     {NV3_FIFO,0x10000,0,0}, {NV3_INSTANCE,NV3_INSTANCE_BYTES,0,0},
     {0xa0000,0x10000,0,0}
 };
-static int claims[6]={-1,-1,-1,-1,-1,-1};
-static gen_t generations[6];
+static int claims[7]={-1,-1,-1,-1,-1,-1,-1};
+static gen_t generations[7];
 static struct xddx_pci xpci;
 static bool release_safe=true;
 static const struct display_match matches[]={{0x12d2,0x0018,3,255}};
@@ -179,9 +181,167 @@ static bool map_window(struct window *w,uint32_t phys)
     w->mapping=w->reservation ? vmm_replace_mmio(w->reservation,w->bytes,phys,w->bytes) : 0;
     return w->mapping!=0;
 }
+
+/* ---- Utah-GLX 3D session (fx-gpuhist round 15) --------------------------
+ * One trusted client (the X server), the verifier/executor of
+ * nv3_3d_owner.c, under the display reservation the caller holds. The 2D
+ * owner stays the mode/cursor owner; every 2D engine entry first ends the 3D
+ * session (revoke the CPU view, idle proof, 2D objects back), so the two
+ * writers never overlap. */
+#define GL3D_CLAIM 6
+/* The 33 KiB immovable record is a NORMAL page run taken at attempt_begin and given back at
+ * attempt_end (fx-bootmap: no 16 KiB image storage in a driver unit); the generation floor
+ * survives it so a stale client token can never match a later session. */
+static struct nv3_3d_owner *gl3d_rec;
+static unsigned gl3d_floor;
+#define gl3d_state() (gl3d_rec ? gl3d_rec->state : NV3_3D_CLOSED)
+static struct riva128_3d_client gl3d_client;
+static bool gl3d_view_revoked,gl3d_marker;
+static const struct riva128_3d_client *gl3d_copy_scope;
+static void quarantine(const char *why);
+static int marker(struct vfs *vfs,bool clear,bool *previous);
+int riva128_3d_active(void) { return gl3d_state()!=NV3_3D_CLOSED; }
+/* The same retained I/O services the 2D engine uses (transport). */
+static uint16_t gl3d_read16(void *ctx,uint32_t off){(void)ctx;return transport->read16(transport->ctx,off);}
+static void gl3d_write32(void *ctx,uint32_t off,uint32_t v){(void)ctx;transport->write32(transport->ctx,off,v);}
+static uint64_t gl3d_now(void *ctx){(void)ctx;return transport->now_us(transport->ctx);}
+static int gl3d_idle(void *ctx)
+{
+    (void)ctx;
+    int e=engine.ops.sync ? engine.ops.sync(&engine) : -EIO;
+    /* A quarantined engine stays quarantined, but a fresh idle proof is what lets the
+     * session end (the same rule as the 2D owner's stop). */
+    return e ? e : engine.cpu_safe ? 0 : -EIO;
+}
+static int gl3d_copy(void *ctx,void *kernel,const void *client,unsigned bytes)
+{
+    (void)ctx;
+    return gl3d_copy_scope && gl3d_copy_scope->copy_from ? gl3d_copy_scope->copy_from(gl3d_copy_scope->ctx,kernel,client,bytes) : -EFAULT;
+}
+static int gl3d_reset_graphics(void *ctx)
+{
+    (void)ctx;
+    int e=engine.port ? riva_port_reset_graphics(engine.port) : -EIO;
+    /* The DDX wrote FIFO registers (the engine marked the CPU unsafe): the engine's own
+     * idle proof makes it safe again. */
+    return e ? e : gl3d_idle(0);
+}
+static void gl3d_quarantine(void *ctx,const char *why){(void)ctx;quarantine(why);}
+/* The claim covers VRAM the 3D executor wrote: it may be released once the engine drained. */
+static bool gl3d_idle_proof(int handle,gen_t generation)
+{ (void)handle; (void)generation; return engine.cpu_safe; }
+static int gl3d_end(void)
+{
+    if (gl3d_state()==NV3_3D_CLOSED) return 0;
+    if (!gl3d_view_revoked) {
+        int e=gl3d_client.revoke_view ? gl3d_client.revoke_view(gl3d_client.ctx) : -EIO;
+        if (e) return e<0 ? e : -EIO;
+        gl3d_view_revoked=true;
+    }
+    int e=nv3_3d_owner_revoke(gl3d_rec);
+    if (!e) e=nv3_3d_owner_restore2d(gl3d_rec);
+    if (!e) e=nv3_3d_owner_close(gl3d_rec);
+    if (e) return e;
+    if (claims[GL3D_CLAIM]>=0) {
+        const struct resource *r=registry_get(claims[GL3D_CLAIM]);
+        int c=r && r->generation==generations[GL3D_CLAIM] && r->state==RS_CLAIMED ? 0 :
+            registry_quiesce(claims[GL3D_CLAIM],generations[GL3D_CLAIM],gl3d_idle_proof);
+        if (!c) c=registry_release(claims[GL3D_CLAIM],generations[GL3D_CLAIM]);
+        if (c) return c;
+        claims[GL3D_CLAIM]=-1;
+    }
+    gl3d_view_revoked=false;
+    gl3d_client=(struct riva128_3d_client){0};
+    return 0;
+}
+/* The session carries the same durable attempt marker as the 2D owner (a hang of
+ * the chip in a stream must not be retried by the next boot). File I/O never
+ * runs under the display reservation, so the marker has its own steps, as
+ * attempt_begin/attempt_end have: begin before open, end after the session was
+ * handed back. A marker that cannot be cleared stays (the next boot does not
+ * retry). */
+int riva128_3d_attempt_begin(struct vfs *vfs)
+{
+    if (!vfs || gl3d_marker || marker_pending || gl3d_state()!=NV3_3D_CLOSED) return -EBUSY;
+    if (!engine.port || !engine.active || engine.quarantined || blocked || attempted==false) return -EOPNOTSUPP;
+    bool previous=false;
+    int e=marker(vfs,false,&previous);
+    if (e || previous) { blocked=true; reason=previous ? "previous_attempt" : "marker_unavailable"; return e ? e : -EIO; }
+    gl3d_rec=kpages_alloc(sizeof(*gl3d_rec));
+    if (!gl3d_rec) { bool cleared=false; (void)marker(vfs,true,&cleared); return -ENOMEM; }
+    gl3d_rec->last_generation=gl3d_floor;
+    marker_pending=gl3d_marker=true;
+    return 0;
+}
+int riva128_3d_attempt_end(struct vfs *vfs)
+{
+    if (!gl3d_marker) return 0;
+    if (gl3d_state()!=NV3_3D_CLOSED) return -EBUSY;
+    bool previous=false;
+    int e=marker(vfs,true,&previous);
+    if (e) return e;
+    gl3d_marker=marker_pending=false;
+    if (gl3d_rec) { gl3d_floor=gl3d_rec->last_generation; kpages_free(gl3d_rec,sizeof(*gl3d_rec)); gl3d_rec=0; }
+    return 0;
+}
+int riva128_3d_open(unsigned process,const struct riva128_3d_client *client,struct riva128_3d_lease *out)
+{
+    struct nv3_3d_layout layout;
+    const struct fb_device *fb=&engine.fb;
+    if (!process || !client || !client->copy_from || !client->revoke_view || !out) return -EINVAL;
+    if (gl3d_state()!=NV3_3D_CLOSED || claims[GL3D_CLAIM]>=0) return -EBUSY;
+    if (!gl3d_marker) return -EPERM; /* riva128_3d_attempt_begin first */
+    if (!engine.port || !engine.active || engine.quarantined || !engine.cpu_safe || engine.mode_lease ||
+        blocked || xpci.vendor!=0x12d2) return -EOPNOTSUPP;
+    if (fb->bpp!=16 || !nv3_mode_supported(fb)) return -EOPNOTSUPP;
+    uint32_t frame=xpci.bar[1], ram=engine.ram_bytes;
+    if (fb->phys<frame) return -EOPNOTSUPP;
+    int e=nv3_3d_plan(fb->width,fb->height,15,fb->pitch,fb->phys-frame,ram,&layout);
+    if (e) return e;
+    /* The engine must be idle and the 2D objects known before the client's
+     * first stream; the 3D owner takes the engine from here. */
+    e=gl3d_idle(0);
+    if (e) return e;
+    uint32_t end=(layout.depth+layout.pitch*layout.height+4095u)&~4095u; /* first page after the depth surface */
+    if (end<fb->size) end=(fb->size+4095u)&~4095u;
+    if (end>=layout.usable_bytes) return -ENOSPC;
+    if (claim(GL3D_CLAIM,frame+end,layout.usable_bytes-end,"riva128-3d-vram")) return -EBUSY;
+    struct nv3_3d_owner_ops ops={.ctx=0,.io={.ctx=0,.read16=gl3d_read16,.write32=gl3d_write32,.now_us=gl3d_now,.idle=gl3d_idle},
+        .copy_from=gl3d_copy,.reset_graphics=gl3d_reset_graphics,.quarantine=gl3d_quarantine};
+    unsigned generation=0;
+    e=nv3_3d_owner_open(gl3d_rec,&layout,&ops,process,&generation);
+    if (e) {
+        const struct resource *r=registry_get(claims[GL3D_CLAIM]);
+        if (r && !registry_quiesce(claims[GL3D_CLAIM],generations[GL3D_CLAIM],gl3d_idle_proof) &&
+            !registry_release(claims[GL3D_CLAIM],generations[GL3D_CLAIM])) claims[GL3D_CLAIM]=-1;
+        return e;
+    }
+    gl3d_client=*client; gl3d_view_revoked=false;
+    out->physical=frame; out->bytes=layout.usable_bytes; out->generation=generation;
+    nv3_3d_client_view(&layout,&out->view);
+    return 0;
+}
+int riva128_3d_submit(unsigned process,unsigned generation,const void *pairs,unsigned count)
+{
+    if (gl3d_state()!=NV3_3D_OPEN || engine.quarantined || !engine.active) return gl3d_state()==NV3_3D_OPEN ? -EIO : -ESTALE;
+    gl3d_copy_scope=&gl3d_client;
+    int e=nv3_3d_owner_submit(gl3d_rec,process,generation,pairs,count);
+    gl3d_copy_scope=0;
+    return e;
+}
+int riva128_3d_close(unsigned process,unsigned generation)
+{
+    if (gl3d_state()==NV3_3D_CLOSED) return 0;
+    if (process!=gl3d_rec->client || (gl3d_rec->generation && generation!=gl3d_rec->generation)) return -EPERM;
+    return gl3d_end();
+}
+/* 2D entry: a 3D session never overlaps the 2D engine. */
+static int gl3d_yield(void){return gl3d_state()==NV3_3D_CLOSED ? 0 : gl3d_end();}
 static int adapter_stop(void *ctx)
 {
     struct nv3_engine *s=ctx;
+    int y=gl3d_yield();
+    if (y) { quarantine("gl3d_handback_failed"); return y; }
     int e=s->touched ? s->ops.stop(ctx) : 0;
     if (e) return e;
     release_safe=s->cpu_safe;
@@ -194,7 +354,19 @@ static int adapter_stop(void *ctx)
     return e;
 }
 static int adapter_sync(void *ctx)
-{ return engine.touched ? engine.ops.sync(ctx) : engine.cpu_safe ? 0 : -EIO; }
+{
+    int y=gl3d_yield();
+    if (y) return y;
+    return engine.touched ? engine.ops.sync(ctx) : engine.cpu_safe ? 0 : -EIO;
+}
+static int adapter_fill(void *ctx,const struct fb_rect *r,uint32_t c)
+{ int y=gl3d_yield(); return y ? y : engine.ops.fill_rect(ctx,r,c); }
+static int adapter_copy(void *ctx,const struct fb_rect *r,int32_t dx,int32_t dy)
+{ int y=gl3d_yield(); return y ? y : engine.ops.copy_rect(ctx,r,dx,dy); }
+static int adapter_pattern(void *ctx,const struct fb_rect *r,const uint8_t *p,uint32_t fg,uint32_t bg)
+{ int y=gl3d_yield(); return y ? y : engine.ops.pattern_rect(ctx,r,p,fg,bg); }
+static bool adapter_cpu_ready(void *ctx)
+{ return gl3d_state()==NV3_3D_CLOSED && (!engine.ops.cpu_ready || engine.ops.cpu_ready(ctx)); }
 static int adapter_cursor_show(void *ctx,bool visible)
 { return engine.touched ? engine.ops.cursor_show(ctx,visible) : visible ? -EIO : 0; }
 static const struct accel_ops *fallback(void)
@@ -232,6 +404,8 @@ static int activation_check(void *ctx)
     if (engine.ops.sync) {
         ops=engine.ops; ops.stop=adapter_stop; ops.sync=adapter_sync;
         ops.cursor_show=adapter_cursor_show;
+        ops.fill_rect=adapter_fill; ops.copy_rect=adapter_copy; ops.pattern_rect=adapter_pattern;
+        ops.cpu_ready=adapter_cpu_ready;
     }
     if (e) { reason=engine.quarantined ? engine.reason : "scanout_refused"; return e; }
     release_safe=false;
@@ -438,7 +612,7 @@ static bool mode_supported(const struct fb_device *fb,uint16_t number)
 static int mode_prepare(const struct fb_device *fb,uint16_t number)
 {
     if(!mode_supported(fb,number))return -EOPNOTSUPP;
-    if(engine.mode_lease || linear)return -EBUSY;
+    if(engine.mode_lease || linear || gl3d_state()!=NV3_3D_CLOSED)return -EBUSY;
     mode_pci=single_adapter();linear_phys=fb->phys;linear_bytes=fb->size;
     frame_handle=fb->handle;frame_generation=fb->generation;
     if(!linear_window)linear_window=vmm_reserve_mmio(MODE_WINDOW_BYTES);
@@ -572,7 +746,7 @@ static const struct display_mode_provider modes={.supported=mode_supported,.prep
  * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
 void riva128_module_exit(void)
 {
-    if (linear) return;
+    if (linear || gl3d_rec) return;
     for (unsigned i=0;i<ARRAY_SIZE(windows);i++) if (windows[i].mapping) return;
     for (unsigned i=0;i<ARRAY_SIZE(claims);i++) if (claims[i]>=0) return;
     for (unsigned i=0;i<ARRAY_SIZE(windows);i++) {

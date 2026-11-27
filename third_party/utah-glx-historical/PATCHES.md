@@ -59,12 +59,29 @@ is `-fno-common`; the 2001 sources define variables in headers), `-std=gnu89`,
 `-DTNT` (selects the nv driver in `glxmesa.c`, as `configure --enable-tnt`),
 `-DGLXCONF`. The harness compiles the units with ASan/UBSan.
 
+## Round 15 (2026-11-27)
+
+No upstream file changed. Build recipe changes only:
+
+- the X11 client headers come from `third_party/xorg-client-headers` (xorgproto
+  2024.1, libX11 1.8.12), listed before every host include path; the host's
+  `/usr/include/X11` is never read;
+- `glxdecode*.c/h` are the committed output of the archive's `gendecode.tcl`
+  (`sdk/utah-historical/generated/`, hashes in `GENERATED.json`); a test
+  regenerates them with `tclsh` (8.6.16) and compares;
+- `sdk/utah-historical/target.py` builds the module for the CiukiOS SDK and PE
+  with `-Di386=1 -Dlinux=1` (the 3.3 `servermd.h` selectors for the x86 layout,
+  no Linux API), the `compat/dlfcn.h` shim, and for PE the `target_pe.h`
+  prelude (msvcrt level, `_WIN32` dropped after `corecrt.h`, `bcopy` as
+  `memmove`) and `pe_runtime.c` (`_chkstk`, `_fltused`, `__iob_func` adapter);
+- the glue and the owner admit depth 15 (RGB 5-5-5) only.
+
 ## Files of the port that are CiukiOS code
 
-- `sdk/utah-historical/{build.py,riva_capture.h,riva_glue.h,riva_glue.c}`;
-- `src/kernel/drivers/video/riva128/nv3_3d_verify.{h,c}` and
-  `nv3_3d_exec.{h,c}` (D5 verifier and ordered executor; packaged in
-  `RIVA128.CKM`);
+- `sdk/utah-historical/{build.py,target.py,target_pe.h,pe_runtime.c,compat/dlfcn.h,riva_capture.h,riva_glue.h,riva_glue.c}`;
+- `src/kernel/drivers/video/riva128/nv3_3d_verify.{h,c}`,
+  `nv3_3d_exec.{h,c}` and `nv3_3d_owner.{h,c}` + `gl3d.h` (D5 verifier, ordered
+  executor and the retained 3D session; packaged in `RIVA128.CKM`);
 - `tests/host/gpuhist_utah_test.c`, `nv3_3d_verify_test.c`,
   `test_gpuhist_utah.py`.
 

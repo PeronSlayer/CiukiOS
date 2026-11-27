@@ -182,6 +182,7 @@ static void reset(unsigned depth)
     bound=0;owner=0;snprintf(software_reason,sizeof(software_reason),"%s","pending"); /* a copy since fx-kmod K1 (KM10.7 rule 1) */
     memset(native_count,0,sizeof(native_count));memset(software_count,0,sizeof(software_count));
     mode_pci=0;linear_mode=0;published=restore_failed=false;strikes=0;
+    free(gl3d_rec);gl3d_rec=0;gl3d_floor=0;memset(&gl3d_client,0,sizeof(gl3d_client));gl3d_marker=gl3d_view_revoked=false;
 }
 static const struct accel_ops *activate(void)
 {
@@ -254,6 +255,118 @@ static void provider(void)
     assert(!o->stop(o->ctx));assert(!mode_end());exclusive=false;
     assert(!engine.port && !engine.mode_lease);
 }
+/* fx-gpuhist round 15: the Utah-GLX 3D session on the production owner: mode admission,
+ * durable marker, claim, copied streams through the real verifier/executor, the 2D engine
+ * taking the screen back (revoke + idle + hand-back), refusal and retry. */
+static unsigned g3_copies,g3_revokes;static int g3_revoke_fail,g3_copy_fail;
+static int g3_copy(void *ctx,void *kernel,const void *client,unsigned bytes)
+{ (void)ctx;g3_copies++;if(g3_copy_fail)return -EFAULT;memcpy(kernel,client,bytes);return 0; }
+static int g3_revoke(void *ctx){ (void)ctx;if(g3_revoke_fail)return -EBUSY;g3_revokes++;return 0; }
+static uint32_t g3_f(float v){union{float f;uint32_t u;}b;b.f=v;return b.u;}
+static unsigned g3_stream(struct nv3_3d_pair *p,const struct nv3_3d_client_view *v)
+{
+    unsigned n=0;
+#define PUT(o,x) do{p[n].offset=(o);p[n].value=(x);n++;}while(0)
+    PUT(NV3_3D_SET_OBJECT,NV3_3D_OBJ_SURF3D_COLOUR);PUT(NV3_3D_SURFACE_OFFSET,v->buffer_offset[1]);
+    PUT(NV3_3D_SET_OBJECT,NV3_3D_OBJ_SURF3D_DEPTH);PUT(NV3_3D_SURFACE_OFFSET,v->buffer_offset[2]);
+    PUT(NV3_3D_SET_OBJECT,NV3_3D_OBJ_TRIANGLE);
+    const uint32_t st[6]={v->buffer_offset[3],0x22300000u,0,0,0x04481160u,0x800};
+    for(unsigned i=0;i<6;i++)PUT(NV3_3D_STATE+4*i,st[i]);
+    const float xy[3][2]={{100.25f,380.25f},{400.25f,360.25f},{200.25f,100.25f}};
+    const uint32_t idx[3]={0,1,0x102};
+    for(unsigned k=0;k<3;k++) {
+        const uint32_t w[8]={idx[k],0xff808080u,g3_f(xy[k][0]),g3_f(xy[k][1]),g3_f(0.5f),g3_f(1.0f),g3_f(0.0f),g3_f(0.0f)};
+        for(unsigned i=0;i<8;i++)PUT(NV3_3D_VERTEX+4*i,w[i]);
+    }
+#undef PUT
+    return n;
+}
+/* the marker steps run outside the display reservation, like attempt_begin/attempt_end */
+static int g3_begin(void){bool x=exclusive;exclusive=false;int e=riva128_3d_attempt_begin(&fs);exclusive=x;return e;}
+static int g3_end(void){bool x=exclusive;exclusive=false;int e=riva128_3d_attempt_end(&fs);exclusive=x;return e;}
+static void gl3d_session(void)
+{
+    struct riva128_3d_client cl={.copy_from=g3_copy,.revoke_view=g3_revoke};
+    struct riva128_3d_lease lease;static struct nv3_3d_pair pairs[64];
+    /* only the RGB555 boot scanout of an active owner qualifies */
+    for(unsigned depth=8;depth<=24;depth+=depth==8?7:9) {
+        reset(depth);const struct accel_ops *o=activate();assert(o && engine.active);assert(!attempt_end(&fs));
+        assert(!g3_begin());exclusive=true;
+        assert(riva128_3d_open(7,&cl,&lease)==(depth==15?0:-EOPNOTSUPP));
+        if(depth==15)assert(!riva128_3d_close(7,lease.generation));
+        assert(!riva128_3d_active() && claims[GL3D_CLAIM]<0);
+        assert(!g3_end() && !marker_size && !marker_pending);
+        assert(!o->stop(o->ctx));exclusive=false;
+    }
+    reset(15);g3_copies=g3_revokes=0;const struct accel_ops *o=activate();assert(o && !attempt_end(&fs));
+    /* open needs the durable marker first; a stale marker blocks the session */
+    exclusive=true;assert(riva128_3d_open(7,&cl,&lease)==-EPERM && !riva128_3d_active());exclusive=false;
+    legacy_size=1;assert(g3_begin()==-EIO && blocked && !gl3d_marker);legacy_size=0;blocked=false;
+    assert(!g3_begin() && marker_size && marker_pending && g3_begin()==-EBUSY);
+    exclusive=true;
+    assert(riva128_3d_open(0,&cl,&lease)==-EINVAL && riva128_3d_open(7,0,&lease)==-EINVAL &&
+           riva128_3d_open(7,&cl,0)==-EINVAL);
+    struct riva128_3d_client no_copy=cl;no_copy.copy_from=0;assert(riva128_3d_open(7,&no_copy,&lease)==-EINVAL);
+    claim_fail_after=0;assert(riva128_3d_open(7,&cl,&lease)==-EBUSY && !riva128_3d_active() && claims[GL3D_CLAIM]<0);
+    claim_fail_after=-1;
+    assert(!riva128_3d_open(7,&cl,&lease) && riva128_3d_active() && marker_size && marker_pending);
+    assert(lease.physical==RIVA_BAR1 && lease.bytes==RIVA_RAM-0x8000u && lease.generation==1 &&
+           lease.view.bpp==15 && lease.view.width==640 && lease.view.pitch_colour==1280 &&
+           lease.view.ram_kbytes==(RIVA_RAM-0x8000u)/1024 && lease.view.buffer_offset[0]==0);
+    assert(claims[GL3D_CLAIM]>=0 && resources[claims[GL3D_CLAIM]].end==RIVA_BAR1+lease.bytes &&
+           resources[claims[GL3D_CLAIM]].start>=RIVA_BAR1+lease.view.buffer_offset[2]+1280u*480u);
+    assert(riva128_3d_open(7,&cl,&lease)==-EBUSY);
+    assert(!o->cpu_ready(o->ctx) && mode_prepare(&fake.fb,0x101)==-EBUSY);
+    unsigned n=g3_stream(pairs,&lease.view);
+    assert(riva128_3d_submit(8,1,pairs,n)==-EPERM && riva128_3d_submit(7,2,pairs,n)==-ESTALE && !g3_copies);
+    g3_copy_fail=1;assert(riva128_3d_submit(7,1,pairs,n)==-EFAULT);g3_copy_fail=0;
+    struct nv3_3d_pair bad[64];memcpy(bad,pairs,sizeof(bad));bad[1].value=0x13370;
+    unsigned launches=chip.launches,before=chip.writes;
+    assert(riva128_3d_submit(7,1,bad,n)==-EINVAL && chip.launches==launches && chip.writes==before);
+    assert(!riva128_3d_submit(7,1,pairs,n) && chip.writes>before);
+    assert(word(chip.reg+0x800000+NV3_3D_VERTEX+4*7)==g3_f(0.0f) &&
+           word(chip.reg+0x800000+NV3_3D_STATE)==lease.view.buffer_offset[3] &&   /* TextureOffset */
+           word(chip.reg+0x800000+NV3_3D_STATE+4)==0x22300000u);
+    /* a 2D operation takes the screen back: revoke the view, idle, 2D objects, claim */
+    struct fb_rect r={10,10,8,8};
+    assert(!o->fill_rect(o->ctx,&r,0x7fff) && g3_revokes==1 && !riva128_3d_active() && claims[GL3D_CLAIM]<0 &&
+           o->cpu_ready(o->ctx));
+    assert(word(chip.reg+0x800300)==0xcc && word(chip.reg+0x802300)==0 && model_pixel(&chip,10,10)==0x7fff);
+    assert(marker_pending && !g3_end() && !marker_size && !marker_pending);   /* marker cleared after hand-back */
+    /* the next session gets the next generation; sync yields too */
+    assert(!g3_begin() && !riva128_3d_open(7,&cl,&lease) && lease.generation==2);
+    assert(!o->sync(o->ctx) && !riva128_3d_active() && g3_revokes==2 && !g3_end());
+    /* a view that cannot be revoked keeps the whole session, the claim and the marker */
+    assert(!g3_begin() && !riva128_3d_open(7,&cl,&lease));
+    g3_revoke_fail=1;
+    assert(o->sync(o->ctx)==-EBUSY && riva128_3d_active() && claims[GL3D_CLAIM]>=0 && marker_pending);
+    assert(g3_end()==-EBUSY && riva128_3d_close(9,lease.generation)==-EPERM);
+    g3_revoke_fail=0;assert(!riva128_3d_close(7,lease.generation) && !riva128_3d_active());
+    assert(!riva128_3d_close(7,lease.generation) && !g3_end() && !marker_size);   /* idempotent */
+    /* a stalled chip: the stream stops, the engine is quarantined, no further admission */
+    assert(!g3_begin() && !riva128_3d_open(7,&cl,&lease));
+    chip.hang=true;
+    assert(riva128_3d_submit(7,lease.generation,pairs,n)==-EBUSY && engine.quarantined && blocked);
+    assert(riva128_3d_submit(7,lease.generation,pairs,n)==-EIO);
+    chip.hang=false;
+    assert(riva128_3d_submit(7,lease.generation,pairs,n)==-EIO);        /* quarantine is sticky */
+    exclusive=false;exclusive=true;
+    assert(!riva128_3d_close(7,lease.generation) && !riva128_3d_active() && claims[GL3D_CLAIM]<0);
+    exclusive=false;
+    assert(marker_size && marker_pending);   /* the marker stays after a hung stream: the next boot does not retry */
+    /* stopping the 2D owner ends an open session first; a view that cannot be revoked refuses the stop */
+    reset(15);g3_revokes=0;o=activate();assert(o && !attempt_end(&fs) && !g3_begin());
+    exclusive=true;assert(!riva128_3d_open(7,&cl,&lease));
+    n=g3_stream(pairs,&lease.view);assert(!riva128_3d_submit(7,1,pairs,n));
+    g3_revoke_fail=1;assert(o->stop(o->ctx)==-EBUSY && riva128_3d_active() && engine.quarantined && claims[GL3D_CLAIM]>=0);
+    g3_revoke_fail=0;exclusive=false;
+    reset(15);g3_revokes=0;o=activate();assert(o && !attempt_end(&fs) && !g3_begin());
+    exclusive=true;assert(!riva128_3d_open(7,&cl,&lease));
+    n=g3_stream(pairs,&lease.view);assert(!riva128_3d_submit(7,1,pairs,n));
+    assert(!o->stop(o->ctx) && !riva128_3d_active() && g3_revokes==1 && !engine.port);
+    for(unsigned i=0;i<ARRAY_SIZE(claims);i++)assert(claims[i]<0);
+    exclusive=false;assert(!g3_end() && !marker_size);
+}
 /* fx-kmod K2: RIVA128.CKM nominated, bound, started, refused while a full screen is up, stopped,
  * exited (the nine register windows) and reloaded. */
 static const struct kfam_meta metas[]={KFAM_META(riva128_driver)};
@@ -292,7 +405,7 @@ int main(void)
 {
     memcpy(&module_copy,&ckm_module,sizeof(module_copy));
     kfam_load(&module_copy,metas,1,0,0);
-    success(8);success(15);success(24);refusals();timeout_and_release();provider();module_lifecycle();cleanup();
+    success(8);success(15);success(24);refusals();timeout_and_release();provider();gl3d_session();module_lifecycle();cleanup();
     puts("NV03 DDX owner: markers, claims, activation, formats, timeout/idle/release, provider and published lease PASS");
     return 0;
 }

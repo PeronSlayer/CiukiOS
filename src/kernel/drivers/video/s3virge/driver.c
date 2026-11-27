@@ -12,6 +12,7 @@
  * historical DRI DRM/DDX branches. They still lack an admitted complete
  * verifier/owner transport here; render3d remains NULL. See the historical
  * source and completion ledger in docs/design/gpu-historical-ports.md. */
+#include <ciuki/kpages.h>
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/display.h>
@@ -39,7 +40,7 @@ enum { C_COLOUR, C_MONO, C_REGISTERS, C_CURSOR, C_VGA, NCLAIMS };
 #define VGA_BYTES 0x10000u
 static struct virge {
     struct video_native native;
-    struct gpuhist_dri_owner dri; /* same immovable transaction through failed close */
+    struct gpuhist_dri_owner *dri; /* same immovable transaction through failed close: a NORMAL page run (fx-bootmap: 25 KiB, not image storage), freed only after close succeeded */
     void *dri_native; /* this CKM's reserved native record, also before attach */
     const struct pci_func *dri_adapter;
     struct virge_ddx ddx;
@@ -58,6 +59,9 @@ static struct virge {
                .reason = "pending", .cpu_safe = true},
     .claims = {-1, -1, -1, -1, -1},
 };
+static inline unsigned dri_gen(void) { return state.dri ? state.dri->generation : 0; }
+static inline bool dri_op(void) { return state.dri && state.dri->operating; }
+static inline bool dri_cl(void) { return state.dri && state.dri->closing; }
 extern const struct display_driver s3virge_driver;
 
 /* Private DRI entry under the existing display reservation. The frontend
@@ -90,7 +94,7 @@ int s3virge_dri_describe(struct gpuhist_dri_physical *out)
 {
     if (!out) return -EINVAL;
     memset(out, 0, sizeof(*out));
-    if (state.dri_native || state.dri.generation || state.dri.operating) return -EBUSY;
+    if (state.dri_native || dri_gen() || dri_op()) return -EBUSY;
     int e = s3virge_dri_live(NULL, state.generations[C_REGISTERS]);
     if (e) return e;
     const struct pci_func *p = state.dri_adapter;
@@ -111,9 +115,9 @@ static uint64_t sv_now(void *ctx);
 static void sv_log(void *ctx, const char *format, va_list args);
 static int dri_io_ready(void)
 {
-    if (!state.dri.generation || !state.acquired || !state.mapped[C_REGISTERS] ||
-        state.dri.generation != state.generations[C_REGISTERS]) return -EACCES;
-    return state.dri.closing ? 0 : s3virge_dri_live(NULL, state.dri.generation);
+    if (!dri_gen() || !state.acquired || !state.mapped[C_REGISTERS] ||
+        dri_gen() != state.generations[C_REGISTERS]) return -EACCES;
+    return dri_cl() ? 0 : s3virge_dri_live(NULL, dri_gen());
 }
 static int dri_restore_check(void)
 {
@@ -197,7 +201,7 @@ static int dri_port_write8(void *ctx, uint16_t port, uint8_t value)
 static int dri_bus_master(void *ctx)
 {
     (void)ctx;
-    if (state.dri.closing) return -EACCES;
+    if (dri_cl()) return -EACCES;
     int e = dri_io_ready();
     if (e) return e;
     if (!ciuki_agp_pci_master) return -ENODEV;
@@ -216,13 +220,13 @@ static int dri_restore2d(void *ctx)
     /* Only the retained transaction's last cleanup phase may restore the
      * SAME native screen. All client/native/DRM admission is already gone;
      * the physical mapping and pool remain pinned until both idle proofs. */
-    if (!state.dri.closing || !state.dri.operating || !state.dri.restore_pending ||
-        state.dri.native_pending || state.dri.server.device || state.dri.device.platform ||
+    if (!dri_cl() || !dri_op() || !state.dri->restore_pending ||
+        state.dri->native_pending || state.dri->server.device || state.dri->device.platform ||
         !state.ddx.screen || state.ddx.lease || !state.ddx.port) return -EBUSY;
     int e = dri_io_ready();
     if (e) return e;
-    if (!state.dri.hardware.idle) return -EINVAL;
-    e = state.dri.hardware.idle(state.dri.hardware.ctx);
+    if (!state.dri->hardware.idle) return -EINVAL;
+    e = state.dri->hardware.idle(state.dri->hardware.ctx);
     if (!e) e = dri_io_ready();
     if (!e) {
         state.dri_restore_error = 0;
@@ -232,7 +236,7 @@ static int dri_restore2d(void *ctx)
         if (state.dri_restore_error) e = state.dri_restore_error;
     }
     if (!e) e = dri_io_ready();
-    if (!e) e = state.dri.hardware.idle(state.dri.hardware.ctx);
+    if (!e) e = state.dri->hardware.idle(state.dri->hardware.ctx);
     if (!e) e = dri_io_ready();
     return e > 0 ? -EIO : e;
 }
@@ -240,7 +244,7 @@ static int dri_restore2d(void *ctx)
 static int dri_open(const struct gpuhist_dri_owner_config *input)
 {
     if (!input) return -EINVAL;
-    if (state.dri.generation || state.dri.operating) return -EBUSY;
+    if (dri_gen() || dri_op()) return -EBUSY;
     struct gpuhist_dri_owner_config c = *input;
     int e = s3virge_dri_live(NULL, c.dma.generation);
     if (e) return e;
@@ -270,8 +274,16 @@ static int dri_open(const struct gpuhist_dri_owner_config *input)
     c.native.restore2d = dri_restore2d;
     c.family = gpuhist_s3v_owner_family; /* no caller-selected DMA implementation */
     state.native.cpu_safe = false; /* before the first provider/hardware entry */
-    e = gpuhist_dri_owner_open(&state.dri, &c);
-    if (!state.dri.generation) state.native.cpu_safe = true; /* successful rollback */
+    if (!state.dri) {
+        state.dri = kpages_alloc(sizeof(*state.dri));
+        if (!state.dri) { state.native.cpu_safe = true; return -ENOMEM; }
+    }
+    e = gpuhist_dri_owner_open(state.dri, &c);
+    if (!dri_gen()) { /* successful rollback: the record was cleared and unlinked */
+        state.native.cpu_safe = true;
+        kpages_free(state.dri, sizeof(*state.dri));
+        state.dri = NULL;
+    }
     return e;
 }
 int s3virge_dri_open(const struct gpuhist_dri_owner_config *input)
@@ -281,7 +293,7 @@ int s3virge_dri_open(const struct gpuhist_dri_owner_config *input)
 int s3virge_dri_open_native(const struct gpuhist_dri_owner_config *input, const struct gpuhist_s3v_layout *layout)
 {
     if (!input) return -EINVAL;
-    if (state.dri_native || state.dri.generation || state.dri.operating) return -EBUSY;
+    if (state.dri_native || dri_gen() || dri_op()) return -EBUSY;
     /* Snapshot transient inputs before any provider can reuse them. The
      * native preparer has no allocation/provider or hardware side effects. */
     struct gpuhist_dri_owner_config c = *input;
@@ -295,7 +307,7 @@ int s3virge_dri_open_native(const struct gpuhist_dri_owner_config *input, const 
     c.native = (struct gpuhist_dri_native){.ctx=state.dri_native,
         .attach=gpuhist_s3v_native_attach, .detach=gpuhist_s3v_native_detach};
     e = dri_open(&c);
-    if (e && !state.dri.generation) {
+    if (e && !dri_gen()) {
         int released = gpuhist_s3v_native_release(state.dri_native);
         if (!released) state.dri_native = NULL;
         else state.native.cpu_safe = false; /* retry through named close */
@@ -304,8 +316,9 @@ int s3virge_dri_open_native(const struct gpuhist_dri_owner_config *input, const 
 }
 int s3virge_dri_close(void)
 {
-    bool retained = state.dri.generation != 0 || state.dri_native != NULL;
-    int e = gpuhist_dri_owner_close(&state.dri);
+    bool retained = dri_gen() != 0 || state.dri_native != NULL;
+    int e = state.dri ? gpuhist_dri_owner_close(state.dri) : 0;
+    if (!e && state.dri) { kpages_free(state.dri, sizeof(*state.dri)); state.dri = NULL; }
     if (!e && state.dri_native) {
         e = gpuhist_s3v_native_release(state.dri_native);
         if (!e) state.dri_native = NULL;
@@ -316,12 +329,12 @@ int s3virge_dri_close(void)
 }
 struct gpuhist_dri_owner *s3virge_dri_current(void)
 {
-    return state.dri.generation && !state.dri.operating && !state.dri.closing &&
-        !s3virge_dri_live(NULL, state.dri.generation) ? &state.dri : NULL;
+    return dri_gen() && !dri_op() && !dri_cl() &&
+        !s3virge_dri_live(NULL, dri_gen()) ? state.dri : NULL;
 }
 static bool cpu_ready(void *ctx)
 {
-    return !state.dri_native && !state.dri.generation && !state.dri.operating && video_cpu_ready(ctx);
+    return !state.dri_native && !dri_gen() && !dri_op() && video_cpu_ready(ctx);
 }
 static int sync_2d(void *ctx)
 {
@@ -342,7 +355,7 @@ static bool extent(uint32_t base, uint32_t bytes)
 }
 static bool lease_idle(int handle, gen_t generation)
 {
-    if (state.dri_native || state.dri.generation || state.dri.operating) return false;
+    if (state.dri_native || dri_gen() || dri_op()) return false;
     (void)handle; (void)generation;
     /* The SAME retained DRI transaction must already be closed. Only the
      * synchronous 2D aliases remain to be revoked below. */
@@ -379,7 +392,7 @@ static int claim(unsigned which, enum res_type type, uint32_t base, uint32_t byt
 }
 static int window(unsigned which, uint32_t base, uint32_t bytes)
 {
-    if (state.dri_native || state.dri.generation || state.dri.operating) return -EBUSY;
+    if (state.dri_native || dri_gen() || dri_op()) return -EBUSY;
     if (!state.windows[which]) state.windows[which] = vmm_reserve_mmio(bytes);
     void *at = state.windows[which] ? vmm_replace_mmio(state.windows[which], bytes, base, bytes) : 0;
     if (!at) return -ENOMEM;
@@ -736,7 +749,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     const char *why;
     struct xddx_layout l;
     struct xddx_mode m;
-    if (state.dri_native || state.dri.generation || state.dri.operating || display_accel_disabled(&why) || s->quarantined || !s->armed || !f || f != fbdev_get() || !f->mapped || !probe(p) ||
+    if (state.dri_native || dri_gen() || dri_op() || display_accel_disabled(&why) || s->quarantined || !s->armed || !f || f != fbdev_get() || !f->mapped || !probe(p) ||
         !virge_ddx_describe(p->device, f, bootinfo_get()->display.vram_bytes, &l, &m) ||
         display_driver_select(f, table, 1, &proved) != &s3virge_driver || p != proved || !adopt(p, f)) return 0;
     s->fb = *f; s->cpu_safe = true; s->reason = "transport_refused"; s->pending_record = true;
@@ -993,7 +1006,7 @@ static const struct display_mode_provider modes = {
 void s3virge_module_release(void)
 {
     static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
-    if (state.dri_native || state.dri.generation || state.dri.operating || state.acquired || state.ddx.lease || state.ddx.screen || linear) return;
+    if (state.dri_native || dri_gen() || dri_op() || state.acquired || state.ddx.lease || state.ddx.screen || linear) return;
     for (unsigned i = 0; i < NCLAIMS; i++) {
         if (state.windows[i] && sizes[i]) vmm_release_mmio(state.windows[i], sizes[i]);
         state.windows[i] = 0;

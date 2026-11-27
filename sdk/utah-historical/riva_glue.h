@@ -20,7 +20,7 @@ struct ciuki_riva_transport {
 
 struct ciuki_riva_config {
     unsigned int ram_kbytes;
-    unsigned int bpp;                  /* 15 or 16: the NV03 3D modes */
+    unsigned int bpp;                  /* 15 only: RGB 5-5-5 in 16-bit words (XFree86 nv, NV03) */
     unsigned int width, height;
     unsigned int pitch_colour;         /* CurrentState->pitch1, bytes */
     unsigned int pitch_depth;          /* CurrentState->pitch3, bytes */
