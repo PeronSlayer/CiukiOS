@@ -320,6 +320,7 @@ class Kernel32Files(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS final-close publication:',result.stdout)
             self.assertIn('PASS VCACHE native/Win32 delayed close errors:',result.stdout)
+            self.assertIn('PASS fx-vcachefix process end:',result.stdout)   # B6 acc-installer-cab-sfx/iexpress
             print(result.stdout,end='')
 
     def test_drive_service_on_real_vfs(self):

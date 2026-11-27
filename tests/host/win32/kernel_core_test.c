@@ -2182,6 +2182,157 @@ static void test_exe_cache(void)
     w32_image_cache_flush();
     CHECK(!image_cache_valid());
 }
+/* fx-vcachefix: an installer waits for its child (WaitForSingleObject on the
+ * process handle), then deletes the child's EXE and its folder at once
+ * (acc-installer-cab-sfx and acc-installer-iexpress, B6 image 2bcc4822:
+ * DeleteFile error 5, RemoveDirectory error 170). Windows signals the process
+ * object only after every handle is closed and the views are unmapped
+ * (Microsoft ExitProcess remarks, steps 6-8; ReactOS PspExitThread:
+ * ObKillProcess, MmCleanProcessAddressSpace, then KeSetProcess; Wine
+ * process_killed: close_process_handles, free_mapped_views, then wake_up).
+ * The watch is the waiter: from every wake and every scheduling point after
+ * the signal, the EXE and its DLLs are mapped by nobody, the folders are
+ * nobody's current directory, the handles are closed and the address space
+ * is gone. Before the fix the signal came from w32_process_cleanup, ahead of
+ * the views, handles, current directories and address space. */
+static struct {
+    struct w32_object *identity, *held;
+    struct process *child;
+    struct file_image_key files[2];
+    unsigned file_count, cwd_releases, cwd_expected, observed;
+    const uint32_t *backing_active; /* kernel_paged_test.inc: the paged EXE's holds */
+} exit_watch;
+static void exit_watch_cwd_release(void *cwd) { CHECK(cwd); exit_watch.cwd_releases++; }
+static void exit_watch_check(void)
+{
+    struct w32_object *o = exit_watch.identity;
+    if (!o || !o->signalled) return;
+    for (unsigned i = 0; i < exit_watch.file_count; i++) {
+        const struct file_image_key *k = &exit_watch.files[i];
+        if (w32_image_entry_mapped(k->vfs, k->volume, k->parent, k->index, k->first)) {
+            fprintf(stderr, "fx-vcachefix: process signalled while image file %u is still mapped\n", i);
+            CHECK(false);
+        }
+    }
+    if (exit_watch.backing_active && *exit_watch.backing_active) {
+        fprintf(stderr, "fx-vcachefix: process signalled while its paged image holds its file (%u)\n",
+                *exit_watch.backing_active);
+        CHECK(false);
+    }
+    if (exit_watch.cwd_releases != exit_watch.cwd_expected) {
+        fprintf(stderr, "fx-vcachefix: process signalled with %u of %u current directories held\n",
+                exit_watch.cwd_expected - exit_watch.cwd_releases, exit_watch.cwd_expected);
+        CHECK(false);
+    }
+    if (exit_watch.held && exit_watch.held->refs != 1) {
+        fprintf(stderr, "fx-vcachefix: process signalled before its handles were closed\n");
+        CHECK(false);
+    }
+    if (exit_watch.child) {
+        const struct process *p = exit_watch.child;
+        if (p->w32 || p->fds || p->cwd || p->memory) {
+            fprintf(stderr, "fx-vcachefix: process signalled before its teardown (w32=%d fds=%d cwd=%d memory=%d)\n",
+                    !!p->w32, !!p->fds, !!p->cwd, !!p->memory);
+            CHECK(false);
+        }
+        exit_watch.child = 0; /* the record is reaped after this pass */
+    }
+    CHECK(o->exit_code == 37); /* stop_collect's code, set with the signal */
+    exit_watch.observed++;
+}
+/* Watch child end (stop_collect) as its waiter does; cwd_expected counts
+ * the current directories the child holds through exit_watch_cwd_release. */
+static void exit_watch_collect(struct process *child, unsigned cwd_expected)
+{
+    struct w32_object *identity = child->w32->identity;
+    w32_retain(identity); /* the waiter's handle */
+    CHECK(!identity->signalled && identity->exit_code == 259);
+    exit_watch.identity = identity; exit_watch.child = child;
+    exit_watch.cwd_releases = 0; exit_watch.cwd_expected = cwd_expected; exit_watch.observed = 0;
+    void (*preempt)(void) = on_preempt_point, (*scheduled)(void) = on_schedule;
+    on_kwait_wake = exit_watch_check; on_preempt_point = exit_watch_check; on_schedule = exit_watch_check;
+    stop_collect(child);
+    on_kwait_wake = 0; on_preempt_point = preempt; on_schedule = scheduled;
+    CHECK(identity->signalled && identity->exit_code == 37 && exit_watch.observed && !exit_watch.child);
+    CHECK(exit_watch.cwd_releases == cwd_expected);
+    exit_watch.identity = 0;
+    w32_release(identity);
+}
+/* The child's own current directories (the folder an installer passes as
+ * lpCurrentDirectory) and one handle only its table holds. */
+static void exit_watch_hold(struct process *child)
+{
+    static int folder, drive_folder;
+    if (child->cwd && child->cwd_release) child->cwd_release(child->cwd);
+    child->cwd = &folder; child->cwd_retain = 0; child->cwd_release = exit_watch_cwd_release;
+    child->w32->drive_cwd[2] = (struct px_node *)&drive_folder;
+    struct w32_object *held = w32_object_new(W32_OBJ_EVENT);
+    uint32_t handle = 0;
+    CHECK(held && !w32_handle_install(child, held, ~0u, false, &handle) && handle && held->refs == 2);
+    exit_watch.held = held;
+}
+static void exit_watch_release_held(void)
+{
+    CHECK(exit_watch.held && exit_watch.held->refs == 1);
+    w32_release(exit_watch.held);
+    exit_watch.held = 0;
+}
+static void test_exit_release(void)
+{
+    memset(model_key_files, 0, sizeof(model_key_files));
+    snprintf(model_key_files[0].path, sizeof(model_key_files[0].path), "/fixture.exe");
+    snprintf(model_key_files[1].path, sizeof(model_key_files[1].path), "/fixture.dll");
+    model_key_files[0].generation = model_key_files[1].generation = 1;
+    model_keys = true;
+    make_pe(pe_data, false); make_reloc_dll(dll_data);
+    static const struct ciuki_file_ops ops = { .open = loader_open };
+    proc_set_file_ops(&ops);
+    struct process *parent = proc_supervisor();
+    unsigned objects = w32_accounts.objects, handles = w32_accounts.handles;
+    /* A Win32 child from the cached EXE that loads a DLL from its folder. */
+    struct ciuki_file f;
+    CHECK(!w32_image_cache_exec_open(parent->cwd, parent->subject, "/fixture.exe", &f));
+    struct process *child;
+    struct proc_thread *t = exe_spawn(&f, &child);
+    f.close(f.cookie);
+    (void)cache_load(t, "/fixture.dll", 0);
+    model_key_fill("/fixture.exe", sizeof(pe_data), &exit_watch.files[0]);
+    model_key_fill("/fixture.dll", sizeof(dll_data), &exit_watch.files[1]);
+    exit_watch.file_count = 2;
+    for (unsigned i = 0; i < 2; i++) {
+        const struct file_image_key *k = &exit_watch.files[i];
+        CHECK(w32_image_entry_mapped(k->vfs, k->volume, k->parent, k->index, k->first));
+    }
+    exit_watch_hold(child);
+    exit_watch_collect(child, 2);
+    exit_watch_release_held();
+    puts("PASS fx-vcachefix EXE and DLL: the process object is signalled (exit code set) only after its EXE and DLL "
+         "views, handles, current directories and address space are released");
+    /* An MS-DOS program: the waited process is the DOS agent, whose current
+     * directory is the program's folder (the DOS session's own files close
+     * at CIUKI_DOSVM_CLOSE, before the desktop reports the DOS Box's end). */
+    exit_watch.file_count = 0;
+    static uint8_t mz[0x400];
+    memset(mz, 0, sizeof(mz)); put16(mz, 0x5a4d);
+    struct ciuki_file dos = { mz, sizeof(mz), pe_read, 0 };
+    struct proc_strings *s = proc_strings_new();
+    CHECK(s && !proc_strings_add(s, "/GAME.EXE", 10, false) && !proc_strings_add(s, "A=B", 4, true));
+    struct process *agent = 0;
+    CHECK(proc_spawn_file(parent, &dos, s, 0, 0, 0, 0, &agent) > 0 && agent->personality == PROC_WIN32 && agent->w32);
+    proc_strings_free(s);
+    exit_watch_hold(agent);
+    exit_watch_collect(agent, 2);
+    exit_watch_release_held();
+    puts("PASS fx-vcachefix DOS program: the DOS agent's process object is signalled only after its current "
+         "directories and handles are released");
+    model_keys = false;
+    w32_image_cache_flush();
+    CHECK(!image_cache_valid());
+    if (w32_accounts.objects != objects || w32_accounts.handles != handles)
+        fprintf(stderr, "fx-vcachefix accounts: objects %u -> %u, handles %u -> %u\n", objects, w32_accounts.objects,
+                handles, w32_accounts.handles);
+    CHECK(w32_accounts.objects == objects && w32_accounts.handles == handles);
+}
 #include "kernel_paged_test.inc"
 #include "../../../src/kernel/proc/win32/counter.c"
 static uint64_t shared_cycles(void) { return __builtin_ia32_rdtsc(); }
@@ -2489,6 +2640,6 @@ int main(int argc, char **argv)
     }
 #endif
     test_context_extended_precedence();test_context_zero_fcw();
-    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_paged_image();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

@@ -807,14 +807,44 @@ void w32_thread_died(struct proc_thread *t)
     t->w32->ending = true;
     thread_identity_end(t, t->value, false);
 }
+/* fx-vcachefix: the process's last thread is gone and its teardown begins.
+ * Its process object is NOT signalled here: Windows signals it only after
+ * every handle of the process is closed and its address space (the EXE and
+ * DLL image views) is cleaned (Microsoft ExitProcess remarks, steps 6-8:
+ * handles closed, exit status set, then the object signalled; ReactOS
+ * PspExitThread: ObKillProcess, MmCleanProcessAddressSpace, KeSetProcess;
+ * Wine server process_killed: close_process_handles, free_mapped_views,
+ * wake_up). A waiter that deletes the program's EXE, a DLL or the folder it
+ * ran in (an installer's temporary tree) must find none of them in use. The
+ * signal used to be set here, before w32_views_cleanup, the handle table,
+ * the native descriptors, the current directories and ua_destroy; the woken
+ * installer ran at the reaper's first scheduling point (B6 image 2bcc4822:
+ * DeleteFile error 5, RemoveDirectory error 170 once fx-vcache let its
+ * preceding DeleteFile complete without a durability wait). The object is
+ * kept here and signalled by w32_process_ended at the end of the teardown. */
 void w32_process_died(struct process *p)
 {
     if (!p->w32)
         return;
     w32_diagnostic_exit(p);
-    p->w32->identity->signalled = true;
-    p->w32->identity->exit_code = (uint32_t)p->raw_exit;
+    if (!p->w32_ending) {
+        p->w32_ending = p->w32->identity;
+        w32_retain(p->w32_ending);
+    }
+}
+/* fx-vcachefix: process.c, after close_resources and release_threads (every
+ * handle, view, descriptor, current directory and the address space are
+ * released): the exit status leaves STILL_ACTIVE and waiters are released. */
+void w32_process_ended(struct process *p)
+{
+    struct w32_object *o = p->w32_ending;
+    if (!o)
+        return;
+    p->w32_ending = 0;
+    o->exit_code = (uint32_t)p->raw_exit;
+    o->signalled = true;
     w32_changed_wake();
+    w32_release(o);
 }
 void w32_thread_objects_cleanup(struct proc_thread *t)
 {
