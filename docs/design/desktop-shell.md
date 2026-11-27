@@ -888,6 +888,13 @@ file, command interpreter or v2 single-argument conversion is used.
 
 `apps/libdeskui/v3.h` is the f5-10/f5-19 user-mode handoff. `du3_request` validates
 outgoing payloads and returns a request token; `du3_next` validates server events.
+`du3_notify` sends DAMAGE, SCROLL, TEXT_CARET, SOUND, ACCESS_PUBLISH and
+foreground MENU notices with request token zero and no RESULT. USER uses it
+for calls that already have no result waiter: a long unpacking loop can paint
+progress without consuming a queue of renderer acknowledgements. No input is
+retrieved and no UI-progress PONG is implied. Other requests, including window
+creation, mode changes and GL PRESENT, keep their matching replies. See
+[fx-instmore evidence and sources](../validation/fx-instmore.md).
 A PING requires an explicit `du3_ui_progress` after the guest UI makes progress;
 a transport thread must not reply for a frozen guest task. Native toolkit
 windows still use their existing implementation and wire versions.

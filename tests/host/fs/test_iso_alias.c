@@ -28,6 +28,7 @@ static void walk(uint64_t dir,const char *path,const char *spath,unsigned depth)
         snprintf(p,sizeof(p),"%s/%s",path,n.name); snprintf(sp,sizeof(sp),"%s/%s",spath,n.alias);
         printf("A\t%s\t%s\t%s\n",p,sp,n.alias);
         struct fs_ro_node hit;
+        CHECK(!fs_ro_lookup(&volume,dir,n.name,&hit) && hit.id==n.id);
         CHECK(!fs_ro_lookup(&volume,dir,n.alias,&hit) && hit.id==n.id);
         char full[FS_PATH_BYTES]; snprintf(full,sizeof(full),"D:%s",sp);
         struct fat_entry st; CHECK(!vfs_stat(&table,full,&st));

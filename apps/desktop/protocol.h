@@ -321,7 +321,8 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
  * fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
  * loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
  * it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
- * active" covers programs' own menus. USER does not wait for this answer.
+ * active" covers programs' own menus. MENU alone may carry token zero,
+ * a one-way notice with no foreground snapshot or RESULT (du3_notify).
  * RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
  * the lock it releases) or -EINVAL (no such process or window: Windows'
  * ERROR_INVALID_PARAMETER). Before the

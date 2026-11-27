@@ -6291,6 +6291,9 @@ void desk_end_task_choice(struct desktop *d, int end)
  * All parsing is byte based; channel sender_pid remains the sole PID authority. */
 static void v3_reply(struct desktop *d, int peer, const struct desk_packet *p, int error)
 {
+    /* fx-instmore: zero-token notifications have no waiter. Painting while
+     * an installer unpacks must not fill its channel with unread RESULTs. */
+    if (!p->request) return;
     struct ciuki_message m;
     desk_v3_message(&m,DESK_V3_RESULT,8,p->request,p->window_id,p->generation);
     desk_put32(m.data+16,p->opcode); desk_put32(m.data+20,(uint32_t)error);
@@ -7588,7 +7591,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if(p.opcode==DESK_V3_FOREGROUND && !id && !generation) {   /* fx-xprocwin round 2 */
         int error=desk_fg_request(d,peer,p.index,p.values[0],p.flags,p.values[1]);
-        fg_state(d,peer,p.request);
+        if (p.request) fg_state(d,peer,p.request);
         v3_reply(d,peer,&p,error);
         return error;
     }
@@ -7618,7 +7621,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if (p.opcode==DESK_V3_CLIPBOARD && desk_clip_receive) { desk_clip_receive(d,peer,m,&p); return 0; }
     int error=0;
-    if (!p.request && p.opcode!=DESK_PONG) error=-EINVAL;
+    if (!p.request && p.opcode!=DESK_PONG && p.opcode!=DESK_DAMAGE &&
+        p.opcode!=DESK_SCROLL && p.opcode!=DESK_TEXT_CARET && p.opcode!=DESK_V3_SOUND) error=-EINVAL;
     if (p.opcode==DESK_CREATE_WINDOW && !error) {
         unsigned web_slot=0;
         if(p.style&DESK_V3_DESKTOP) {

@@ -12573,7 +12573,8 @@ activation), otherwise the window's taskbar button flashes.
 fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
 loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
 it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
-active" covers programs' own menus. USER does not wait for this answer.
+active" covers programs' own menus. MENU alone may carry token zero,
+a one-way notice with no foreground snapshot or RESULT (du3_notify).
 RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
 the lock it releases) or -EINVAL (no such process or window: Windows'
 ERROR_INVALID_PARAMETER). Before the
@@ -19539,6 +19540,15 @@ transport transfers a reference. Payload is the documented byte encoding.
 ```c
 uint32_t du3_request(struct du3_connection *, unsigned opcode, uint32_t window,
                      uint32_t generation, const void *payload, unsigned bytes, int fd);
+```
+
+One-way DAMAGE, SCROLL, TEXT_CARET, SOUND, ACCESS_PUBLISH or foreground
+MENU notice. Zero token, no RESULT, no fd; 0 sent, -1 errno. Does not
+retrieve input or acknowledge UI progress. Other operations are refused.
+
+```c
+int du3_notify(struct du3_connection *, unsigned opcode, uint32_t window,
+               uint32_t generation, const void *payload, unsigned bytes);
 ```
 
 1 event, 0 clean EOF, -1 errno (including EAGAIN); no implicit PONG.

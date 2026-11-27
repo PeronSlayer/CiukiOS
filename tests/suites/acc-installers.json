@@ -9626,7 +9626,7 @@
      "name": "installer-start",
      "check": "started",
      "timeout": 300,
-     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Total\\ Annihilation\\.exe) ",
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Total_Annihilation\\.exe) ",
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
       "^\\[user \\d+\\] \\[launch\\] name="
@@ -11279,9 +11279,13 @@
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
       "programs": "installer-start",
-      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$|GISplashWindow$|GIPresetupWindow$)\\S*$",
       "keys": [
-       "ret"
+       "ret",
+       "ret",
+       "ret",
+       "tab",
+       "spc"
       ],
       "then": "ret",
       "idle": 4,
@@ -11519,7 +11523,7 @@
      "name": "installer-start",
      "check": "started",
      "timeout": 300,
-     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Setup\\ Generator\\.ver\\.2000\\.2\\.6\\.Multi\\ \\(eng\\)\\.exe) ",
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Setup_Generator\\.ver\\.2000\\.2\\.6\\.Multi__eng_\\.exe) ",
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
       "^\\[user \\d+\\] \\[launch\\] name="
@@ -11532,6 +11536,27 @@
      "timeout": 180,
      "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=[1-9]\\d* window=\\d+ owner=\\d+ modal=\\d state=shown ",
      "note": "a window of the installer is shown (the check `ui`)"
+    },
+    {
+     "name": "installer-license",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<inst>> window=\\d+ owner=[1-9]\\d* modal=1 state=shown title=Installing_Setup_Generator$",
+     "note": "the licence page, after the nonmodal installer background"
+    },
+    {
+     "name": "installer-license-accept",
+     "check": "ui",
+     "settle": 2,
+     "actions": [
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "spc"
+      }
+     ],
+     "note": "the focused I agree checkbox (candidate-B screen); Space enables Next"
     },
     {
      "name": "installer-exit",
