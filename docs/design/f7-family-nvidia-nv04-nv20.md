@@ -12,9 +12,19 @@ status W1C bits are never replayed as part of command writes. Peer handles
 are read-only and scoped to the port lifetime. D3 and failed configuration
 block register/VRAM I/O and work/IRQ dispatch. Research and exclusions are in
 [the validation record](../validation/fx-nvvieux.md#round-10-continuation-bound-configuration-and-pm-services).
-These are services for the still-required original retained-device
-suspend/resume transaction; they do not claim that path or the remaining
-sensor/ACPI/backlight publication is complete.
+These services support the original retained-device suspend/resume
+transaction. The monitoring continuation adds the complete
+original external I2C drivers, device-bound attribute lifetimes and bounded
+read-only copies of real sensor/PM/platform attributes. Platform ACPI/APM
+power-source and backlight facts come from the existing kernel services
+through versioned K2 exports. Original PM power notifications are delivered
+synchronously under the retained device reservation; no NV40/NV50 backlight
+backend or second firmware owner is selected. Retained-device sleep/resume
+now invokes the original PCI callbacks, with checked native BO/CPU-map,
+AGP, IRQ and exclusive resume-POST lifetimes. The native console retains
+the device and publishes a fresh framebuffer generation after restore.
+Complete implementation and host coverage are recorded in
+[the retained PM continuation](../validation/fx-nvvieux.md#retained-pm-transaction-implementation).
 
 Primary sources checked before implementation:
 
@@ -68,8 +78,8 @@ The private K2 hooks `nv2d_mesa_unload_ready` / `nv2d_mesa_fini` now refuse
 live/attached/retained state and release the sub-owner MMIO cookie only after
 proved clean teardown. Round 9 packages them in NVIDIA.CKM and makes the
 complete idle proof a display-class stop veto before provider slots clear.
-The implementation report records the remaining production platform and
-shared-platform/module integration dependencies.
+The implementation report records verification and the lead's remaining
+integration and outside-sandbox coverage checks.
 
 The next Round 10 continuation links original CH7006/SIL164 encoder drivers
 and a device-scoped v3.3 I2C registry (driver ID match, probe/refusal, explicit
@@ -162,19 +172,31 @@ Packed DOS tuples opt into the existing native provider route with original
 probed timings, bounded write/LFB and mode-switch/console lifetimes. Indexed
 and legacy VGA modes retain firmware routing.
 
-Cold console suspend closes all clients and BOs before platform sleep;
-resume re-creates the device with exclusive POST and fresh grants. This does
-not expose the original retained-device PCI suspend/resume entry points.
-Those entry points, external I2C monitoring drivers and ACPI/hwmon/backlight
-publication remain implementation work, with no board/tester gate. Because
+The earlier cold console suspend/recreate is superseded for this provider
+by retained-device PCI PM. Suspend closes GL borrowers, revokes fbdev/CPU
+aliases, stages bounded VRAM backups, runs original eviction and engine
+save, drains routed IRQ, disables PCI DMA/decode, unbinds requester AGP
+without freeing pages, and retires all BAR1 claims. Resume restores PCI,
+runs original POST under exclusive whole-BAR1 authority, obtains fresh
+heap/guard authority at the retained VA, restores VRAM/maps/AGP and original
+engines/modes, rearms IRQ, then publishes a fresh console generation. An
+early allocation refusal republishes the retained front with fresh grants;
+late uncertainty disables DMA and retains the device/backing. Because
 upstream saves its display graph after BIOS init, an initially unposted or
 force-POSTed device requests mediated firmware restoration on clean return;
 its post-POST graph cannot prove the previous firmware framebuffer.
 
 Round 2 adds five unmodified PM units (`nouveau_pm`, `nouveau_volt`,
 `nouveau_perf`, `nouveau_temp`, `nv04_pm`), including boot clock discovery and
-original teardown. Linux sysfs and unlinked I2C sensor-driver requests explicitly
-refuse; ACPI/hwmon/backlight remain shared-platform integration work. The
+original teardown. The monitoring continuation also builds the complete
+W83L785TS, W83781D, ADT7475-family (ADT7473), F75375S-family (F75375) and
+LM90-family (LM99) drivers plus VID helpers. Module requests resolve original
+I2C ID aliases. Original detection precedes programming a candidate monitor;
+original show callbacks publish millidegrees/voltage/fan units through a
+private read-only attribute-copy seam. Failed reads preserve the prior cache
+and return an error; partial groups, failed probe, unbind and device removal
+retire all callbacks. This is not a Linux sysfs filesystem. The host CPU's
+regulator is not inferred from a GPU sensor's VID inputs. The
 private `nv_mesa_io.rom_copy` service accepts at most `NV_PROM_SIZE` bytes and
 restores all ROM ownership in its platform callback. `bios_fb_map`/`unmap`
 requires an exclusive full BAR1 lease before TTM/scanout ownership, including

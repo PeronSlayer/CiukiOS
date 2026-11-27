@@ -238,6 +238,20 @@ static uint32_t nvgm_ramfc(struct nvgm *g, int chid)
     return ((reg & 0xffff) << 8) + (uint32_t)chid * ((reg & 0x10000) ? 64u : 32u);
 }
 
+static void nvgm_save_ramfc(struct nvgm *g, int chid)
+{
+    struct nvgm_chan *c = &g->chan[chid];
+    if (!c->loaded || !(g->regs[NV04_PFIFO_MODE / 4] & (1u << chid))) return;
+    uint32_t fc = nvgm_ramfc(g, chid), engine = 0;
+    if (fc + 32 > NVGM_RAMIN_BYTES) abort();
+    memcpy(g->ramin + fc, &c->put, 4); memcpy(g->ramin + fc + 4, &c->get, 4);
+    uint32_t inst_at = g->chipset < 0x10 ? 8 : 12;
+    memcpy(g->ramin + fc + inst_at, &c->inst, 4);
+    if (g->chipset >= 0x10) memcpy(g->ramin + fc + 8, &c->ref_cnt, 4);
+    for (unsigned i = 0; i < 8; i++) engine |= (c->subc_engine[i] & 15) << (i * 4);
+    memcpy(g->ramin + fc + (g->chipset < 0x10 ? 20 : 24), &engine, 4);
+}
+
 static void nvgm_load_ramfc(struct nvgm *g, int chid)
 {
     struct nvgm_chan *c = &g->chan[chid];
@@ -245,6 +259,9 @@ static void nvgm_load_ramfc(struct nvgm *g, int chid)
     c->put = nvgm_ri32(g, fc);
     c->get = nvgm_ri32(g, fc + 4);
     c->inst = nvgm_ri32(g, fc + (g->chipset < 0x10 ? 8 : 12)) & 0xffff;
+    if (g->chipset >= 0x10) c->ref_cnt = nvgm_ri32(g, fc + 8);
+    uint32_t engine = nvgm_ri32(g, fc + (g->chipset < 0x10 ? 20 : 24));
+    for (unsigned i = 0; i < 8; i++) c->subc_engine[i] = (engine >> (i * 4)) & 15;
     c->loaded = 1;
 }
 
@@ -501,6 +518,7 @@ static void nvgm_pump(struct nvgm *g)
             if (c->get == c->put && !c->has_pending) continue;
             if (g->pfifo_intr || !(g->regs[NV04_PFIFO_CACHE1_PULL0 / 4] & 1)) goto out;
             if (chid != g->cur && !(g->regs[NV03_PFIFO_CACHES / 4] & 1)) continue;
+            if (chid != g->cur) nvgm_save_ramfc(g, g->cur);
             g->cur = chid;
             g->regs[NV03_PFIFO_CACHE1_PUSH1 / 4] = NV03_PFIFO_CACHE1_PUSH1_DMA | (uint32_t)chid;
             uint32_t get = c->get;
@@ -581,6 +599,25 @@ static void nvgm_write(struct nvgm *g, uint32_t off, uint32_t v)
     if (off >= 0x700000) return;
     struct nvgm_chan *c = &g->chan[g->cur];
     switch (off) {
+    case NV03_PMC_ENABLE:
+        if ((g->regs[off / 4] & NV_PMC_ENABLE_PFIFO) && !(v & NV_PMC_ENABLE_PFIFO)) {
+            /* PMC_ENABLE holds the engine in reset: no channel/mode cache
+             * survives. Original nv04/nv10 FIFO init reloads restored RAMFC. */
+            for (unsigned i = 0; i < NVGM_CHANNELS; i++) {
+                /* The PGRAPH context is the model's per-object/subchannel
+                 * state, restored separately by the original graph engine.
+                 * Reset the PFIFO pusher/cache state represented here. */
+                struct nvgm_chan *ch = &g->chan[i];
+                ch->put = ch->get = ch->inst = ch->ref_cnt = ch->subr = 0;
+                ch->run_addr = ch->run_count = ch->run_ni = 0;
+                ch->subr_active = ch->loaded = ch->stalled = ch->has_pending = 0;
+                memset(ch->subc_engine, 0, sizeof(ch->subc_engine));
+            }
+            g->regs[NV04_PFIFO_MODE / 4] = 0;
+            g->pfifo_intr = 0;
+        }
+        g->regs[off / 4] = v;
+        return;
     case NV03_PMC_INTR_0: return;
     case NV03_PFIFO_INTR_0: g->pfifo_intr &= ~v; nvgm_pump(g); return;
     case NV03_PGRAPH_INTR:

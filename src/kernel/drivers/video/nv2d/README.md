@@ -19,9 +19,15 @@ Its private PCI backend now supplies bound configuration, bounded capability
 traversal, header/control save and verified restore, decode/master management
 and D0/D3hot services. Peer reads support original nForce detection; peer
 writes refuse. Failed configuration and D3 prohibit subsequent MMIO/VRAM
-access and work dispatch. Retained-device nouveau suspend/resume still needs
-its BO/scanout and exclusive resume-POST transaction; these service additions
-do not replace that transaction or claim sensor/ACPI/backlight publication.
+access and work dispatch. Retained-device nouveau suspend/resume now
+coordinates BO/scanout preservation, CPU-map retirement, requester AGP,
+drained IRQ and exclusive resume POST before fresh framebuffer publication.
+The complete original external monitoring
+drivers now have device-bound I2C/sysfs/hwmon lifetimes and a private bounded
+read-only attribute seam. Power-source and backlight snapshots reuse the
+kernel's existing cached services through versioned exports, with original
+v3.3 PM notifications serialized under the retained device's reservation.
+Unknown/error states are preserved; no native NV40/NV50 backlight is used.
 
 Exact donor chipset IDs nominate candidates. Explicit 00f bridge aliases
 require read-only BAR0+1800 identification; Mac-only and GeForce7 IDs refuse.
@@ -56,7 +62,8 @@ at their exact extents after stop. Durable attempt markers remain PCI-keyed.
 ## 3D admission (f7-26, fx-mesanv stage 2)
 
 NV04-NV2x hardware 3D is the complete Linux v3.3 nouveau DRM port in
-`mesa/` (unchanged upstream units, `docs/validation/fx-mesanv.md`), DRM
+`mesa/` (pinned release units with documented derived-copy patches,
+`docs/validation/fx-nvvieux.md`), DRM
 driver 10 in `mesa_owner.c` and its platform in `mesa_platform.c`: while a
 client is open this owner is stopped and nouveau owns PFIFO, PGRAPH and
 instance memory; afterwards setup and DM9 run again. A mode change while a
@@ -81,8 +88,12 @@ before OPEN, outside the presenter: any old metadata service drains after
 framebuffer revocation, and the new framebuffer generation requires fresh
 grants. An unsupported adoption cannot load under live BAR1 claims. Packed
 DOS tuples use the original KMS timing/mode/write/LFB/restore path. Console
-sleep retires all clients/BOs and recreates native ownership on resume;
-retained-device PCI PM and sensor/backlight/ACPI publication remain incomplete.
+sleep closes GL borrowers and retains the original device and BOs through
+the original PCI PM callbacks. All BAR1 aliases/claims retire before POST;
+fresh heap authority, restored backing/IRQ and verified mode precede a fresh
+framebuffer generation. Early refusal republishes with fresh grants; late
+failure disables DMA and retains backing. Sensor/backlight/power-source
+publication is bound to this same device and refuses access while asleep.
 A boot that required POST uses mediated firmware restoration on return,
 because upstream saved its display graph after POST. See docs/validation/fx-nvvieux.md.
 

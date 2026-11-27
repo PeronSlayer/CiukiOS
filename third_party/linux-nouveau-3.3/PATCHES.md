@@ -8,6 +8,8 @@ The `.c` files in this directory remain byte-identical to the release.
 
 | Original unit | Patch in `src/kernel/drivers/video/nv2d/mesa/patches/` | Adaptation |
 | --- | --- | --- |
+| nouveau_drv.c | nouveau_drv.c.patch | Retained native PCI PM: propagate eviction, GPU-object save, PCI, engine, AGP, pin/map, display and IRQ errors; insert quiescent BO/alias/IRQ/AGP ownership hooks around original save/restore; support platform sleep without a PM capability after checked decode disable. Correct VRAM SKIPS indexing from outer register index to inner skip-list index. Original POST and IRQ-postinstall calls are renamed only in this unit for exclusive POST/fresh heap and routed IRQ reattachment. |
+| nouveau_pm.c | nouveau_pm.c.patch | Performance-file failure unwinds only its files, preserving the PM subsystem; failed hwmon publication removes earlier groups. Make the two publication initializers private-link callable for whole-production allocation fixtures. |
 | nouveau_state.c | nouveau_state.c.patch | Refuse all three register/callback waits before timer access and on each iteration when D3 or a configuration fault prohibits GPU access. Original timeout semantics remain on accessible devices. Prevent inaccessible PTIMER from causing an endless wait. |
 | drm_encoder_slave.c | drm_encoder_slave.c.patch | Clear slave/client pointers after failed initialization before client removal. |
 | drm_crtc.c | drm_crtc.c.patch | Return IDR errors, release failed mode/blob IDs and refuse EDID-blob allocation failure; retain errors of void object constructors in the private device; check standard, DVI, TV, scaling, dithering and dirty-property allocations and enum insertions; free a property when its ID allocation fails. The containing failed KMS initialization destroys the whole property list. |
@@ -37,9 +39,16 @@ calling original initialization. No original source or predicate is changed.
 KMS saves its inherited graph after BIOS initialization, so an unposted or
 force-POSTed boot requests mediated firmware console restoration following
 clean teardown. A post-POST saved graph does not prove the pre-POST console.
-The shared ordinary-render console transaction, DOS provider route and cold
-console sleep/recreate are owner adapters; original retained-device PM and
-external hwmon/backlight/ACPI publication are still not exposed.
+The shared ordinary-render console transaction and DOS provider route are
+owner adapters. Native console sleep now retains the device through the
+original PCI PM callbacks; `mesa/pm.c` stages bounded BO backups, retires
+all CPU/BAR1 aliases and requester AGP bindings, and restores fresh heap
+authority, backing and maps around exclusive original POST and engine
+restore. IRQ detach is synchronous; reattachment follows engine restore.
+Native fbdev retirement/publication supplies fresh grants and generations.
+Preflight allocation failure can republish; late failure quarantines and
+retains the device/backing. No Linux fbcon instance is created; the existing
+native console owns that lifetime.
 
 `bios_access.h` is forced after drmP.h/nouveau_drv.h for original nouveau
 units only. ROM16/ROM32/ROM64 use memcpy loads for the original byte-packed
@@ -74,8 +83,32 @@ The I2C glue implements matching/probing and client/adapter lifetimes from
 v3.3 i2c-core.c against private v3.3 records. The linked encoder module entry
 points register and remove the actual original drivers around nouveau's
 device lifetime. `request_module` resolves those built-in drivers by name;
-unlinked sensor drivers still return `-ENODEV`. This is synchronous under
-the owner's serialization, not an asynchronous Linux module loader.
+the five original monitoring drivers now resolve through their I2C ID-table
+aliases as well. This is synchronous under the owner's serialization, not an
+asynchronous Linux module loader. Their original detectors run before a
+candidate's probe; `nouveau_temp.c` itself remains unchanged. The private
+glue rematches the detected type within that driver's original ID table,
+as i2c_detect_address does, so a candidate LM99 alias can bind an actual
+LM90 with its own original conversion rather than the LM99 correction.
+The private
+I2C services implement BYTE/WORD transfers, swapped word helpers and PEC,
+preserving short/negative-transfer errors. No new `.c` inclusion was added.
+
+`mesa/monitor.c` implements device-bound file/group/hwmon lifetimes and a
+bounded read-only attribute-copy seam. It removes optional files on failed
+probe/unbind/device removal and snapshots the five drivers' mutable caches
+around reads: bus failure refuses the value and restores the previous cache.
+The original sensor units and VID helpers are unchanged. The CPU-based VRM
+inference in hwmon-vid uses its original unknown-VRM branch for a GPU I2C
+sensor (`monitor_cpu.h`); no CPU MSR access is authorized by a GPU sensor.
+`monitor_pm.h` enables the original PM ACPI/power-supply notification block
+only in `nouveau_pm.c`. Notifications use cached existing platform services,
+polled and delivered under the device reservation. Other original units keep
+the owner-mediated ROM/EDID configuration. Original hardware hwmon support
+is compiled; NV04-NV2x has external sensors rather than NV40/NV50 native
+backlight/temperature register backends. Attribute access refuses asleep,
+removed or quarantined devices. Native diagnostics read the original sensor
+and platform values once at bind, outside the frame hot path.
 
 The bound configuration continuation adds `mesa/pci.c` and the private
 `mesa_pci.h` backend. These implement the v3.3 conventional PCI services:
@@ -88,9 +121,11 @@ AGP negotiation remains with the existing requester-bound agpgart owner.
 Failed config access/write/readback quarantines without MMIO and retains
 saved authority/backing. D3 blocks register/VRAM I/O, work and IRQ dispatch;
 entering D3 requires a saved header, disabled decode/master and detached
-routed IRQ. These services do not expose original retained-device PM before
-its BO/scanout/POST ownership transaction is complete. No upstream bytes, public SDK headers or original PM callbacks were changed.
-The wait-cancellation patch above is the sole new source patch.
+routed IRQ. The retained-device transaction uses these services through the
+checked original callbacks in the derived `nouveau_drv.c` above. No original
+vendor bytes or public SDK headers were changed. There are twelve derived
+source patches: nine KMS patches, inaccessible waits, PM publication unwind,
+and retained PCI PM.
 
 `nv04_timer.c` additionally renames its read definition to
 `ciuki_nv_linux_timer_read`. The port's wrapper always uses that original

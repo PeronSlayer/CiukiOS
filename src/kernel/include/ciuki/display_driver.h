@@ -79,6 +79,12 @@ struct display_mode_provider {
      * loads the DAC (lease_palette) and copies the frame those entries
      * belong to, so both reach the screen in the same refresh. */
     int (*lease_vblank)(void);
+    /* Retained native-console sleep, inside an admitted framebuffer change.
+     * suspend drains/revokes all CPU/GL aliases and retains the device.
+     * resume also handles an aborted preflight: returns a fresh publication
+     * for fbdev_change_commit, never revives an old framebuffer grant. */
+    int (*suspend)(void);
+    int (*resume)(struct fb_device *);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;

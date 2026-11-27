@@ -31,7 +31,7 @@
 
 static struct nvgm gpu;
 #include "nouveau_agp_model.h"
-static int use_agp, agp_fault, master, native_display;
+static int use_agp, agp_fault, master, native_display, retained_pm;
 static unsigned hsync_samples;
 static int t_master(void *ctx, int enabled) { (void)ctx; master = enabled; return 0; }
 static long live_allocs;
@@ -64,6 +64,8 @@ static const struct nv_mesa_io io = {
     .alloc = t_alloc, .free = t_free, .read = t_read, .write = t_write, .read8 = t_read8, .write8 = t_write8,
     .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free, .step = t_step, .log = t_log, .bus_master = t_master,
 };
+
+#include "nouveau_pm_model.h"
 
 /* cm_display.ioctl: the copied wire record; the kernel side checks the
  * header as the CiukiOS DRM driver does, then runs the port. */
@@ -218,6 +220,7 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
         .heap = gpu.vram + (2u << 20), .heap_first = 2u << 20, .heap_bytes = vram - (3u << 20),
         .ram_budget = 32u << 20, .width = w, .height = h, .cpp = cpp, .zcpp = zcpp, .scanout_pitch = 1024,
         .display_only=native_display};
+    if (retained_pm) pm_model_init(&effective,&cfg);
     struct nv_mesa *nv = NULL;
     int e = nv_mesa_create(&effective, &cfg, &nv);
     if (e) { fprintf(stderr, "%s: create %d\n", chip->name, e); abort(); }
@@ -360,6 +363,14 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
         /* A new borrow must run the disposable checker again; the native
          * port, saved mode, server channel and published front survive. */
         assert(!nv_mesa_drawable_release(nv));
+        if (retained_pm) {
+            assert(!nv_mesa_kms_cpu(nv,1,&scanout));
+            unsigned binds_before=use_agp ? model_agp.binds : 0;
+            assert(!nv_mesa_suspend(nv) && !pm_model.heap_live && pm_model.releases==1);
+            assert(!nv_mesa_resume(nv,&scanout) && pm_model.heap_live && pm_model.acquisitions==1);
+            if (use_agp) assert(model_agp.binds>binds_before && model_agp.acquired);
+            assert(!nv_mesa_kms_cpu(nv,0,&scanout));
+        }
         struct nv_mesa_config drawable = {.width=w,.height=h,.cpp=cpp,.zcpp=zcpp};
         assert(!nv_mesa_drawable_acquire(nv, &drawable));
         int32_t premature=0;
@@ -372,6 +383,7 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
         struct cm_context *fresh=cm_device_context(again,NULL,1,bits==32?8:0,stencil?8:0);
         assert(fresh && !cm_nouveau_admission_triangle(fresh,w,h));
         cm_destroy(fresh);cm_device_close(again);
+        if (retained_pm) printf("%s: %s retained PM -> fresh complete Mesa context/triangle/readback PASS\n",chip->name,use_agp ? "requester AGP" : "PCI GART");
         assert(!nv_mesa_drawable_release(nv));
         assert(!nv_mesa_kms_cpu(nv,1,&scanout) && !nv_mesa_kms_restore(nv));
     }
@@ -384,7 +396,8 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
 
 int main(int argc, char **argv)
 {
-    native_display = argc > 1 && !strcmp(argv[1], "--native");
+    retained_pm = argc > 1 && strstr(argv[1], "pm") != NULL;
+    native_display = retained_pm || (argc > 1 && !strcmp(argv[1], "--native"));
     use_agp = argc > 1 && !strncmp(argv[1], "--agp", 5);
     agp_fault = argc > 1 ? (!strcmp(argv[1], "--agp-hang") ? 1 : !strcmp(argv[1], "--agp-bus") ? 2 : 0) : 0;
     if (agp_fault) {

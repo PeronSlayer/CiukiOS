@@ -12,6 +12,7 @@
 struct ciuki_nv_window { const void *base; uint32_t bytes; int writable; };
 struct nouveau_bo;
 struct ciuki_nv_scanout;
+struct ciuki_nv_pm;
 
 struct ciuki_nv_port {
     const struct nv_mesa_io *io;
@@ -21,6 +22,8 @@ struct ciuki_nv_port {
      * callers do not put every reference; cache dies with the port. */
     struct pci_dev pci_peers[32];
     unsigned pci_peer_count;
+    struct ciuki_nv_pm *pm;
+    bool pm_sleep, pm_transition;
     bool pci_d3; /* config accessible; no MMIO, work or IRQ dispatch */
     u64 cancellation_time; /* terminates raw PTIMER waits after I/O revocation */
     struct drm_driver *driver;          /* registered by drm_pci_init (nouveau_drv.c) */
@@ -28,6 +31,12 @@ struct ciuki_nv_port {
     struct drm_device *dev;             /* drm_get_pci_dev */
     struct drm_minor primary;
     struct list_head i2c_adapters, i2c_drivers;
+    int i2c_error; /* per callback transaction; failed sensors publish no cached/default reading */
+    struct list_head attributes, hwmon_devices;
+    uint32_t attribute_serial;
+    struct notifier_block *power_notifier;
+    struct nv_mesa_environment environment;
+    bool environment_valid;
     struct list_head works;             /* queued work items */
     struct ciuki_nv_window windows[CIUKI_NV_WINDOWS];
     unsigned nwindows;
@@ -72,6 +81,19 @@ void ciuki_nv_fail(struct ciuki_nv_port *, const char *reason);
 void ciuki_nv_enter(struct ciuki_nv_port *);
 void ciuki_nv_leave(void);
 int ciuki_nv_irq_detach(struct ciuki_nv_port *);
+int ciuki_nv_irq_reattach(struct ciuki_nv_port *);
+int ciuki_nv_pm_stage(struct ciuki_nv_port *);
+int ciuki_nv_pm_quiet(struct drm_device *);
+int ciuki_nv_pm_snapshot(struct drm_device *);
+int ciuki_nv_pm_release(struct drm_device *);
+int ciuki_nv_pm_resume_begin(struct drm_device *);
+int ciuki_nv_pm_restore_backing(struct drm_device *);
+int ciuki_nv_pm_finish(struct ciuki_nv_port *);
+void ciuki_nv_pm_discard(struct ciuki_nv_port *);
+int ciuki_nv_pm_run_vbios_init(struct drm_device *);
+int ciuki_nv_pm_irq_postinstall(struct drm_device *);
+int ciuki_nv_scanout_pm_detach(struct ciuki_nv_port *);
+int ciuki_nv_scanout_pm_finish(struct ciuki_nv_port *, struct nv_mesa_scanout *);
 /* Copy windows: the copied wire payload and the glue's result records are
  * the only "user" memory an original handler may read or write. */
 void ciuki_nv_window(const void *, uint32_t, int);
@@ -83,6 +105,18 @@ void ciuki_nv_user_window(uint64_t, uint32_t, int);
 void ciuki_nv_run_work(int force);
 int ciuki_nv_i2c_init(struct ciuki_nv_port *);
 void ciuki_nv_i2c_fini(struct ciuki_nv_port *);
+void ciuki_nv_monitor_init(struct ciuki_nv_port *);
+void ciuki_nv_monitor_fini(struct ciuki_nv_port *);
+void ciuki_nv_environment_init(struct ciuki_nv_port *);
+void ciuki_nv_environment_poll(struct ciuki_nv_port *);
+/* Original publication helpers retain private visibility after combine;
+ * exposed here for their focused whole-production allocation fixtures. */
+int nouveau_sysfs_init(struct drm_device *);
+int nouveau_hwmon_init(struct drm_device *);
+void ciuki_nv_device_attributes_remove(struct device *);
+size_t ciuki_nv_allocation_bytes(const void *);
+int ciuki_nv_attribute_next(struct ciuki_nv_port *, uint32_t, struct nv_mesa_attribute *);
+int ciuki_nv_attribute_read(struct ciuki_nv_port *, uint32_t, char *, uint32_t);
 void ciuki_nv_events_release(struct drm_file *);
 void ciuki_nv_event_destroy(struct drm_pending_event *);
 int ciuki_nv_kms_output(struct drm_device *, uint32_t, struct linuxdrm_kms_output *,

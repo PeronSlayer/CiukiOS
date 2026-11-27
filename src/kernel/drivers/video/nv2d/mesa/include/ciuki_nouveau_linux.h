@@ -33,6 +33,7 @@
 /* ---- configuration: what Linux v3.3 would see on an i686 PCI box ---------- */
 #define CONFIG_X86 1
 #define CONFIG_X86_32 1
+#define CONFIG_HWMON 1
 #define CONFIG_AGP 1
 #define __OS_HAS_AGP 1          /* optional requester-bound shared AGP; PCI fallback */
 #define __OS_HAS_MTRR 0
@@ -221,6 +222,7 @@ static inline u32 swab32(u32 v) { return __builtin_bswap32(v); }
 #define MODULE_DEVICE_TABLE(t, n)
 #define MODULE_FIRMWARE(n)
 #define module_param_named(n, v, t, p)
+#define module_param_array(name, type, count, perm)
 #define module_param(v, t, p)
 /* The port calls the module's own init/exit (nouveau_init/nouveau_exit),
  * which register and remove the PCI driver as on Linux. */
@@ -262,6 +264,7 @@ int ciuki_nv_snprintf(char *, size_t, const char *, ...) __printf(3, 4);
 /* sysfs store handlers (never called: no sysfs) parse nothing. */
 int ciuki_nv_sscanf(const char *, const char *, ...);
 long simple_strtol(const char *, char **, unsigned int);
+unsigned long simple_strtoul(const char *, char **, unsigned int);
 #define sscanf ciuki_nv_sscanf
 #define snprintf ciuki_nv_snprintf
 #define sprintf(buf, ...) ciuki_nv_snprintf((buf), 64, __VA_ARGS__)
@@ -515,19 +518,26 @@ void ciuki_nv_kobject_put(struct kobject *);
 #define kobject_get(k) (kref_get(&(k)->kref), (k))
 #define kobject_create_and_add(n, p) ciuki_nv_kobject_create(n)
 struct kobject *ciuki_nv_kobject_create(const char *);
-#define sysfs_create_file(k, a) ((void)(k), (void)(a), 0)
-#define sysfs_remove_file(k, a) ((void)(k), (void)(a))
+struct attribute_group { const char *name; struct attribute **attrs; };
+int sysfs_create_file(struct kobject *, const struct attribute *);
+void sysfs_remove_file(struct kobject *, const struct attribute *);
+int sysfs_create_group(struct kobject *, const struct attribute_group *);
+void sysfs_remove_group(struct kobject *, const struct attribute_group *);
+int sysfs_chmod_file(struct kobject *, const struct attribute *, umode_t);
 struct device_type;
 struct device { struct device *parent; struct kobject kobj; void *driver_data, *platform_data; const struct device_type *type; void (*release)(struct device *); };
 struct device_attribute { struct attribute attr;
     ssize_t (*show)(struct device *, struct device_attribute *, char *);
     ssize_t (*store)(struct device *, struct device_attribute *, const char *, size_t); };
-/* No Linux sysfs filesystem exists. Refuse publication explicitly; the
- * upstream PM initialization still records/restores the real boot profile. */
+/* Private device-bound attribute registry, not a Linux filesystem. */
+#define __ATTR(n, m, r, w) { {#n, (m)}, (r), (w) }
 #define DEVICE_ATTR(n, m, r, w) struct device_attribute dev_attr_##n = { {#n, (m)}, (r), (w) }
-static inline int device_create_file(struct device *d, const struct device_attribute *a)
-{ (void)d; (void)a; return -ENOSYS; }
-static inline void device_remove_file(struct device *d, const struct device_attribute *a) { (void)d; (void)a; }
+int device_create_file(struct device *, const struct device_attribute *);
+void device_remove_file(struct device *, const struct device_attribute *);
+struct device *hwmon_device_register(struct device *);
+void hwmon_device_unregister(struct device *);
+#define dev_get_drvdata(d) ((d)->driver_data)
+#define dev_set_drvdata(d, p) ((d)->driver_data = (p))
 #define sysfs_attr_init(a) ((void)(a))
 #define dev_name(d) "nouveau"
 struct device_type { const char *name; void (*release)(struct device *); };
@@ -886,7 +896,6 @@ struct pci_dev {
     int irq;
     struct resource resource[7];
     struct device dev;
-    void *drvdata;
     bool msi_enabled;
     u16 bdf;
     u32 saved_config[16];
@@ -909,8 +918,8 @@ struct pci_driver {
 };
 #define pci_resource_start(p, b) ((p)->resource[(b)].start)
 #define pci_resource_len(p, b) ((p)->resource[(b)].end ? (p)->resource[(b)].end - (p)->resource[(b)].start + 1 : 0)
-#define pci_get_drvdata(p) ((p)->drvdata)
-#define pci_set_drvdata(p, d) ((p)->drvdata = (d))
+#define pci_get_drvdata(p) dev_get_drvdata(&(p)->dev)
+#define pci_set_drvdata(p, d) dev_set_drvdata(&(p)->dev, d)
 #define pci_set_dma_mask(p, m) ((m) < DMA_BIT_MASK(32) ? -EIO : 0)
 #define pci_set_consistent_dma_mask(p, m) ((m) < DMA_BIT_MASK(32) ? -EIO : 0)
 #define pci_dma_supported(p, m) ((m) <= DMA_BIT_MASK(32))
@@ -983,6 +992,8 @@ struct agp_memory {
     u32 *bus;
     unsigned long page_count, capacity;
     u32 handle;
+    long start;
+    bool pm_bound;
     int type, is_bound, is_flushed, allocated;
 };
 struct agp_memory *agp_allocate_memory(struct agp_bridge_data *, size_t, u32);
@@ -1003,6 +1014,14 @@ struct seq_file;
 #define seq_printf(m, ...) ((void)(m), 0)
 #define seq_puts(m, s) ((void)(m), 0)
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); };
+struct acpi_bus_event { char device_class[20]; char bus_id[15]; u32 type; u32 data; };
+#ifndef ENODATA
+#define ENODATA 61
+#endif
+#define NOTIFY_OK 1
+int register_acpi_notifier(struct notifier_block *);
+int unregister_acpi_notifier(struct notifier_block *);
+int power_supply_is_system_supplied(void);
 struct kthread;
 struct fb_info;
 struct backlight_device;
@@ -1013,7 +1032,7 @@ struct i2c_adapter;
 struct i2c_msg;
 struct i2c_algorithm { int (*master_xfer)(struct i2c_adapter *, struct i2c_msg *, int); u32 (*functionality)(struct i2c_adapter *); };
 struct i2c_adapter { struct module *owner; unsigned int class; const struct i2c_algorithm *algo; void *algo_data;
-    int timeout, retries; struct device dev; char name[48];
+    int timeout, retries, nr; struct device dev; char name[48];
     struct list_head registry_link, clients; bool registered; };
 struct i2c_algo_bit_data { void *data; void (*setsda)(void *, int); void (*setscl)(void *, int);
     int (*getsda)(void *); int (*getscl)(void *); int (*pre_xfer)(struct i2c_adapter *);
@@ -1025,8 +1044,11 @@ struct i2c_driver { unsigned int class; int (*probe)(struct i2c_client *, const 
     int (*remove)(struct i2c_client *); int (*detect)(struct i2c_client *, struct i2c_board_info *);
     int (*suspend)(struct i2c_client *, pm_message_t); int (*resume)(struct i2c_client *);
     struct list_head registry_link; bool registered;
+    const unsigned short *address_list;
+    void (*alert)(struct i2c_client *, unsigned int);
     const struct i2c_device_id *id_table; struct { struct module *owner; const char *name; } driver; };
 struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapter *adapter; struct device dev; struct i2c_driver *driver; struct list_head registry_link; };
+#define i2c_adapter_id(a) ((a)->nr)
 #define I2C_NAME_SIZE 20
 #define I2C_M_RD 0x0001
 #define I2C_FUNC_I2C 0x00000001
@@ -1037,6 +1059,18 @@ struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapte
 #define I2C_SMBUS_READ 1
 #define I2C_SMBUS_WRITE 0
 #define I2C_SMBUS_BYTE_DATA 2
+#define I2C_SMBUS_BYTE 1
+#define I2C_SMBUS_WORD_DATA 3
+#define I2C_FUNC_SMBUS_BYTE 0x00060000u
+#define I2C_FUNC_SMBUS_BYTE_DATA 0x00180000u
+#define I2C_FUNC_SMBUS_WORD_DATA 0x00600000u
+#define I2C_CLASS_HWMON 1u
+#define I2C_CLIENT_END 0xfffeu
+#define I2C_CLIENT_PEC 4u
+#define I2C_PROTOCOL_SMBUS_ALERT 0u
+#ifndef EBADMSG
+#define EBADMSG 74
+#endif
 union i2c_smbus_data { u8 byte; u16 word; u8 block[34]; };
 static inline void i2c_set_adapdata(struct i2c_adapter *a, void *d) { a->dev.driver_data = d; }
 int i2c_add_adapter(struct i2c_adapter *);
@@ -1044,6 +1078,31 @@ void i2c_del_adapter(struct i2c_adapter *);
 int i2c_transfer(struct i2c_adapter *, struct i2c_msg *, int);
 s32 i2c_smbus_xfer(struct i2c_adapter *, u16, unsigned short, char, u8, int, union i2c_smbus_data *);
 int i2c_register_driver(struct module *, struct i2c_driver *);
+#define i2c_add_driver(d) i2c_register_driver(THIS_MODULE, d)
+#define to_i2c_adapter(d) container_of(d, struct i2c_adapter, dev)
+#define to_i2c_client(d) container_of(d, struct i2c_client, dev)
+#define i2c_get_clientdata(c) ((c)->dev.driver_data)
+#define i2c_set_clientdata(c, p) ((c)->dev.driver_data = (p))
+static inline int i2c_check_functionality(struct i2c_adapter *a, u32 mask)
+{ return a && a->algo && a->algo->functionality && (a->algo->functionality(a) & mask) == mask; }
+struct i2c_client *i2c_new_dummy(struct i2c_adapter *, u16);
+s32 i2c_smbus_read_byte(const struct i2c_client *);
+s32 i2c_smbus_write_byte(const struct i2c_client *, u8);
+s32 i2c_smbus_read_byte_data(const struct i2c_client *, u8);
+s32 i2c_smbus_write_byte_data(const struct i2c_client *, u8, u8);
+s32 i2c_smbus_read_word_data(const struct i2c_client *, u8);
+s32 i2c_smbus_write_word_data(const struct i2c_client *, u8, u16);
+static inline s32 i2c_smbus_read_word_swapped(const struct i2c_client *c, u8 reg)
+{ s32 v = i2c_smbus_read_word_data(c, reg); return v < 0 ? v : swab16(v); }
+static inline s32 i2c_smbus_write_word_swapped(const struct i2c_client *c, u8 reg, u16 v)
+{ return i2c_smbus_write_word_data(c, reg, swab16(v)); }
+int kstrtol(const char *, unsigned int, long *);
+int kstrtoul(const char *, unsigned int, unsigned long *);
+#define strict_strtol kstrtol
+#define strict_strtoul kstrtoul
+size_t strlcpy(char *, const char *, size_t);
+#define DIV_ROUND_CLOSEST(x, d) ({ __typeof__(x) _x = (x); __typeof__(d) _d = (d); (_x >= 0 ? _x + _d / 2 : _x - _d / 2) / _d; })
+#define SENSORS_LIMIT(v, low, high) min(max((v), (low)), (high))
 void i2c_del_driver(struct i2c_driver *);
 #define I2C_MODULE_PREFIX "i2c:"
 #define I2C_BOARD_INFO(n, a) .type = n, .addr = a

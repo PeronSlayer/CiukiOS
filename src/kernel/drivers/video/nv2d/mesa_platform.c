@@ -34,6 +34,8 @@
 #include <ciuki/display_driver.h>
 #include <ciuki/display.h>
 #include <ciuki/pci_aperture.h>
+#include <ciuki/power_source.h>
+#include <ciuki/backlight.h>
 #include "nv2d.h"
 #include "mesa_owner.h"
 #include "mesa_native.h"
@@ -97,7 +99,7 @@ static struct {
     struct nv_mesa *nv;
     struct nv_mesa_scanout scanout;
     uint32_t output, generation;
-    bool prepared, touched, restored, published, idle, bios_restore_required;
+    bool prepared, touched, restored, published, idle, bios_restore_required, suspended;
 } native;
 static int native_poll(void);
 
@@ -279,9 +281,39 @@ static int config_read(void *ctx, uint16_t bdf, unsigned offset, unsigned width,
 static int config_write(void *ctx, uint16_t bdf, unsigned offset, unsigned width, uint32_t value)
 {
     (void)ctx;
-    return nv2d_pci_write(platform.lost,bdf,offset,width,value);
+    int e = nv2d_pci_write(platform.lost,bdf,offset,width,value);
+    if (!e && offset == 4) platform.master = (value & 4u) != 0;
+    return e;
+}
+/* Cached platform facts only. The same bound-owner guard used for GPU
+ * access prevents a stale device/module from publishing another function's
+ * state; the kernel retains all ACPI/APM/backlight method ownership. */
+static int environment_snapshot(void *ctx, struct nv_mesa_environment *out)
+{
+    (void)ctx;
+    if (!out || !valid()) return -ENODEV;
+    struct power_source_snapshot power;
+    struct ciuki_backlight light;
+    power_source_snapshot(&power);
+    backlight_snapshot(&light);
+    *out = (struct nv_mesa_environment){.power_provider = power.active ? power.provider : POWER_SOURCE_NONE,
+        .ac = power.active ? power.status.ac : POWER_SOURCE_UNKNOWN,
+        .power_events = power.events, .power_error = power.error,
+        .backlight_method = light.method, .backlight_current = light.current,
+        .backlight_percent = light.percent, .backlight_sequence = light.sequence,
+        .backlight_error = light.error};
+    return 0;
 }
 static int agp_status(void *ctx) { (void)ctx; return platform.agp.error; }
+static int heap_release_sleep(void *ctx)
+{
+    (void)ctx;
+    if (!platform.native || !native.nv || native.published || !platform.heap || platform.agp_maps) return -EBUSY;
+    int e = nv2d_mesa_heap_release();
+    if (!e) { platform.heap = NULL; e = nv2d_mesa_native_pause(); }
+    if (e) { (void)bus_master(NULL, 0); platform.lost = true; }
+    return e;
+}
 static int heap_acquire(void *ctx, uint32_t first, uint32_t bytes, volatile uint8_t **out)
 {
     (void)ctx;
@@ -425,7 +457,7 @@ static const struct nv_mesa_io io = {.alloc = allocate, .free = deallocate, .rea
     .agp = &platform.agp.ops, .agp_status = agp_status, .agp_map = agp_map, .agp_unmap = agp_unmap,
     .bios_fb_map = bios_fb_map, .bios_fb_unmap = bios_fb_unmap, .bios_fb_status = bios_fb_status,
     .irq_attach = irq_attach, .irq_detach = irq_detach, .irq_status = irq_status, .heap_acquire = heap_acquire,
-    .pci_read = config_read, .pci_write = config_write};
+    .pci_read = config_read, .pci_write = config_write, .environment = environment_snapshot, .heap_release = heap_release_sleep};
 
 static void release_pages(void)
 {
@@ -964,6 +996,28 @@ static int native_set(uint16_t id)
     if (e==-EIO) { (void)bus_master(NULL,0); platform.lost=true; }
     return e;
 }
+/* Publish original monitor/platform facts through the native driver's
+ * ordinary diagnostics. Read once at bind, outside the frame hot path;
+ * optional sensor/cache failures never become a GPU admission gate. */
+static void native_attribute_diagnostics(void)
+{
+    struct nv_mesa_attribute a;
+    uint32_t after = 0;
+    while (!nv_mesa_attribute_next(native.nv, after, &a)) {
+        after = a.id;
+        size_t length = strlen(a.name);
+        bool temperature = length >= 11 && !strncmp(a.name, "temp", 4) &&
+            !strncmp(a.name + length - 6, "_input", sizeof("_input"));
+        if (!temperature && strncmp(a.name, "platform_ac", sizeof("platform_ac")) &&
+            strncmp(a.name, "platform_brightness_percent", sizeof("platform_brightness_percent"))) continue;
+        char value[64];
+        int e = nv_mesa_attribute_read(native.nv, a.id, value, sizeof(value));
+        if (e >= 0) {
+            if (e && value[e - 1] == '\n') value[e - 1] = 0;
+            klog("[display] nouveau attribute device=%s name=%s value=%s", a.device, a.name, value);
+        } else klog("[display] nouveau attribute device=%s name=%s error=%d", a.device, a.name, e);
+    }
+}
 static int native_begin_serialized(void *arg)
 {
     uint16_t id=(uint16_t)(uintptr_t)arg;
@@ -1014,6 +1068,7 @@ static int native_begin_serialized(void *arg)
         }
         if (e==-EOPNOTSUPP) e=-ENOENT; /* post-load refusal needs normal rollback */
     }
+    if (!e) native_attribute_diagnostics();
     if (e==-EIO) { (void)bus_master(NULL,0); platform.lost=true; }
 done:
     __atomic_store_n(&platform.binding,false,__ATOMIC_RELEASE);
@@ -1128,15 +1183,60 @@ static void native_complete(bool recovered)
 {
     if (recovered && !platform.native) memset(&native,0,sizeof(native));
 }
+static int native_suspend_serialized(void *arg)
+{
+    (void)arg;
+    if (!platform.native || !native.nv || platform.lost || native.suspended) return -ENODEV;
+    if (platform.consumer || platform.probing || platform.stopping ||
+        __atomic_exchange_n(&platform.binding, true, __ATOMIC_ACQ_REL)) return -EBUSY;
+    int e = 0;
+    if (native.published) {
+        e = nv2d_mesa_native_reclaim();
+        if (!e) e = nv_mesa_kms_cpu(native.nv, 1, &native.scanout);
+        if (!e) native.published = false;
+    }
+    if (!e) e = nv_mesa_suspend(native.nv);
+    if (!e) native.suspended = true;
+    if (e == -EIO) { (void)bus_master(NULL, 0); platform.lost = true; }
+    __atomic_store_n(&platform.binding, false, __ATOMIC_RELEASE);
+    return e;
+}
+static int native_suspend(void) { return w32_render3d_locked(native_suspend_serialized, NULL); }
+static int native_resume_serialized(void *arg)
+{
+    struct fb_device *out = arg;
+    if (!out || !platform.native || !native.nv || platform.lost) return -EIO;
+    if (platform.consumer || platform.probing || platform.stopping ||
+        __atomic_exchange_n(&platform.binding, true, __ATOMIC_ACQ_REL)) return -EBUSY;
+    int e = 0;
+    /* An early suspend refusal can precede reclaim; an allocation refusal
+     * can follow it. Both aborts republish the same retained BO with a fresh
+     * framebuffer claim, never restore old grants. */
+    if (native.published) {
+        e = nv2d_mesa_native_reclaim();
+        if (!e) e = nv_mesa_kms_cpu(native.nv, 1, &native.scanout);
+        if (!e) native.published = false;
+    }
+    if (!e && native.suspended) {
+        e = nv_mesa_resume(native.nv, &native.scanout);
+        if (!e) native.suspended = false;
+    }
+    if (!e) e = native_publish(out);
+    if (e == -EIO) { (void)bus_master(NULL, 0); platform.lost = true; }
+    __atomic_store_n(&platform.binding, false, __ATOMIC_RELEASE);
+    return e;
+}
+static int native_resume(struct fb_device *out) { return w32_render3d_locked(native_resume_serialized, out); }
 const struct display_mode_provider nv2d_native_modes={.supported=native_supported,.prepare=native_prepare,
     .begin=native_begin,.set_mode=native_set,.write=native_write,.lfb=native_lfb,
-    .end=native_end,.complete=native_complete,.publish=native_publish,.bios_modes=true};
+    .end=native_end,.complete=native_complete,.publish=native_publish,.bios_modes=true,
+    .suspend=native_suspend,.resume=native_resume};
 
 /* Native KMS owns PFIFO/PGRAPH for the whole display lease, including the
  * interval without GL. fbdev retains these synchronous presenter hooks;
  * ordinary CPU drawing uses the published front only after sync. */
 static bool native_cpu_ready(void *ctx)
-{ (void)ctx; return platform.native && native.idle && !platform.lost; }
+{ (void)ctx; return platform.native && native.idle && !native.suspended && !platform.lost; }
 static unsigned native_caps(void *ctx) { (void)ctx; return 0; }
 static int native_sync(void *ctx)
 {

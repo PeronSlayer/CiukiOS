@@ -33,10 +33,12 @@ void ciuki_nv_fail(struct ciuki_nv_port *p, const char *reason)
     if (!p || p->lost) return;
     p->lost = 1;
     int dma = p->io->bus_master ? p->io->bus_master(p->io->ctx, 0) : -ENODEV;
-    p->io->write(p->io->ctx, NV03_PMC_INTR_EN_0, 0);
-    p->io->write(p->io->ctx, NV04_PFIFO_MODE, 0);
-    p->io->write(p->io->ctx, NV04_PFIFO_CACHE1_PULL0, 0);
-    p->io->write(p->io->ctx, NV04_PGRAPH_FIFO, 0);
+    if (!p->pci_d3 && !p->pm_sleep) {
+        p->io->write(p->io->ctx, NV03_PMC_INTR_EN_0, 0);
+        p->io->write(p->io->ctx, NV04_PFIFO_MODE, 0);
+        p->io->write(p->io->ctx, NV04_PFIFO_CACHE1_PULL0, 0);
+        p->io->write(p->io->ctx, NV04_PGRAPH_FIFO, 0);
+    }
     printk(KERN_ERR "nouveau port: quarantine reason=%s dma_disable=%d (resources retained)\n", reason, dma);
 }
 
@@ -81,7 +83,7 @@ int ciuki_nv_linux_fence_wait(void *, void *, bool, bool);
 int __nouveau_fence_wait(void *sync, void *arg, bool lazy, bool intr)
 {
     if (ciuki_nv_current && ciuki_nv_current->lost) return -EIO;
-    if (ciuki_nv_current && ciuki_nv_current->pci_d3) return -EBUSY;
+    if (ciuki_nv_current && (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep)) return -EBUSY;
     int ret = ciuki_nv_linux_fence_wait(sync, arg, lazy, intr);
     if (ret == -EBUSY) ciuki_nv_fail(ciuki_nv_current, "fence_timeout");
     return ciuki_nv_current && ciuki_nv_current->lost ? -EIO : ret;
@@ -354,6 +356,14 @@ void *ciuki_nv_krealloc(const void *ptr, size_t bytes)
     return out;
 }
 
+size_t ciuki_nv_allocation_bytes(const void *ptr)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (p) for (union ciuki_nv_allocation *a = p->allocations; a; a = a->link.next)
+        if ((const void *)(a + 1) == ptr) return a->link.bytes;
+    return 0;
+}
+
 void ciuki_nv_kfree(const void *ptr)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
@@ -519,7 +529,7 @@ void ciuki_nv_iounmap(void __iomem *a)
 #define CIUKI_NV_PMC_INTR_EN_0 0x00000140u
 bool ciuki_nv_io_blocked(void)
 {
-    return ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3);
+    return ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep));
 }
 u64 ciuki_nv_linux_timer_read(struct drm_device *);
 u64 nv04_timer_read(struct drm_device *dev)
@@ -535,7 +545,7 @@ u64 nv04_timer_read(struct drm_device *dev)
 }
 u32 ciuki_nv_ioread32(const void __iomem *a)
 {
-    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return ~0u;
+    if (ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep))) return ~0u;
     u32 off;
     if (bar0_cookie(a, &off)) return ciuki_nv_current->io->read(ciuki_nv_current->io->ctx, off);
     return *(const volatile u32 *)a;
@@ -543,7 +553,7 @@ u32 ciuki_nv_ioread32(const void __iomem *a)
 
 void ciuki_nv_iowrite32(u32 v, void __iomem *a)
 {
-    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
+    if (ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep))) return;
     u32 off;
     if (bar0_cookie(a, &off)) {
         if (ciuki_nv_current->lost) return;
@@ -556,7 +566,7 @@ void ciuki_nv_iowrite32(u32 v, void __iomem *a)
 
 u16 ciuki_nv_ioread16(const void __iomem *a)
 {
-    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return 0xffffu;
+    if (ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep))) return 0xffffu;
     u32 off;
     if (bar0_cookie(a, &off)) return (u16)(ciuki_nv_ioread32((const char __iomem *)a - (off & 3)) >> ((off & 2) * 8));
     return *(const volatile u16 *)a;
@@ -564,7 +574,7 @@ u16 ciuki_nv_ioread16(const void __iomem *a)
 
 void ciuki_nv_iowrite16(u16 v, void __iomem *a)
 {
-    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
+    if (ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep))) return;
     u32 off;
     if (bar0_cookie(a, &off)) {
         if (ciuki_nv_current->lost) return;
@@ -577,7 +587,7 @@ void ciuki_nv_iowrite16(u16 v, void __iomem *a)
 
 u8 ciuki_nv_ioread8(const void __iomem *a)
 {
-    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return 0xffu;
+    if (ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep))) return 0xffu;
     u32 off;
     if (bar0_cookie(a, &off)) return ciuki_nv_current->io->read8(ciuki_nv_current->io->ctx, off);
     return *(const volatile u8 *)a;
@@ -585,7 +595,7 @@ u8 ciuki_nv_ioread8(const void __iomem *a)
 
 void ciuki_nv_iowrite8(u8 v, void __iomem *a)
 {
-    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
+    if (ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep))) return;
     u32 off;
     if (bar0_cookie(a, &off)) {
         if (!ciuki_nv_current->lost) ciuki_nv_current->io->write8(ciuki_nv_current->io->ctx, off, v);
@@ -596,7 +606,7 @@ void ciuki_nv_iowrite8(u8 v, void __iomem *a)
 
 void ciuki_nv_memcpy_fromio(void *d, const void __iomem *s, size_t n)
 {
-    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) { memset(d, 0xff, n); return; }
+    if (ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep))) { memset(d, 0xff, n); return; }
     u32 off;
     if (bar0_cookie(s, &off)) {
         for (size_t i = 0; i < n; i++) ((u8 *)d)[i] = ciuki_nv_ioread8((const char __iomem *)s + i);
@@ -607,7 +617,7 @@ void ciuki_nv_memcpy_fromio(void *d, const void __iomem *s, size_t n)
 
 void ciuki_nv_memcpy_toio(void __iomem *d, const void *s, size_t n)
 {
-    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
+    if (ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep))) return;
     u32 off;
     if (bar0_cookie(d, &off)) {
         for (size_t i = 0; i < n; i++) ciuki_nv_iowrite8(((const u8 *)s)[i], (char __iomem *)d + i);
@@ -618,7 +628,7 @@ void ciuki_nv_memcpy_toio(void __iomem *d, const void *s, size_t n)
 
 void ciuki_nv_memset_io(void __iomem *d, int v, size_t n)
 {
-    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
+    if (ciuki_nv_current && (ciuki_nv_current->lost || (ciuki_nv_current->pci_d3 || ciuki_nv_current->pm_sleep))) return;
     u32 off;
     if (bar0_cookie(d, &off)) {
         for (size_t i = 0; i < n; i++) ciuki_nv_iowrite8((u8)v, (char __iomem *)d + i);
@@ -663,7 +673,7 @@ static int service_irq(struct ciuki_nv_port *p)
 {
     int handled = 0;
     if (p->lost) return -EIO;
-    if (p->pci_d3) return 0;
+    if (p->pci_d3 || p->pm_sleep || p->pm_transition) return 0;
     if (p->irq_installed && p->dev && p->driver->irq_handler && !p->in_irq) {
         u32 stat = p->io->read(p->io->ctx, NV03_PMC_INTR_0);
         if (stat == ~0u) ciuki_nv_fail(p, "bus_fault");
@@ -681,7 +691,7 @@ static int service_irq(struct ciuki_nv_port *p)
 static int routed_irq(void *ctx)
 {
     struct ciuki_nv_port *p = ctx;
-    if (p->pci_d3) return -EBUSY;
+    if (p->pci_d3 || p->pm_sleep || p->pm_transition) return -EBUSY;
     ciuki_nv_enter(p);
     if (!p->lost && p->irq_routed) {
         u32 stat = p->io->read(p->io->ctx, NV03_PMC_INTR_0), registered = 0;
@@ -706,7 +716,7 @@ void ciuki_nv_wait_step(void)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
     if (!p) return;
-    if (p->lost || p->pci_d3) {
+    if (p->lost || p->pci_d3 || p->pm_sleep) {
         /* An original fence wait may have entered before a wait-point
          * discovers the fault. Its jiffies deadline still needs a running
          * CPU clock. Delay advances no GPU/work/IRQ and never calls step. */
@@ -768,7 +778,7 @@ int ciuki_nv_cancel_work(struct work_struct *w)
 void ciuki_nv_run_work(int force)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
-    if (!p || p->in_work) return;
+    if (!p || p->in_work || p->lost || p->pci_d3 || p->pm_sleep || p->pm_transition) return;
     p->in_work = 1;
     /* Each item queued now runs at most once in this pass. */
     LIST_HEAD(ready);
@@ -1066,22 +1076,81 @@ void drm_class_device_unregister(struct device *dev)
  * nouveau supplies the full bit-banging master_xfer implementation. */
 int i2c_transfer(struct i2c_adapter *a, struct i2c_msg *msgs, int count)
 {
-    if (!a || !a->algo || !a->algo->master_xfer || count < 0) return -EINVAL;
-    return a->algo->master_xfer(a, msgs, count);
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    int ret;
+    if (!p || p->lost) return -EIO;
+    if (p->pci_d3 || p->pm_sleep) return -EBUSY;
+    if (!a || !a->registered || !a->algo || !a->algo->master_xfer || !msgs || count <= 0) return -EINVAL;
+    for (int i = 0; i < count; i++)
+        if (msgs[i].addr > 0x7f || (msgs[i].flags & ~I2C_M_RD) || (!msgs[i].buf && msgs[i].len)) return -EINVAL;
+    ret = a->algo->master_xfer(a, msgs, count);
+    if (ret != count) p->i2c_error = ret < 0 ? ret : -EIO;
+    return ret;
+}
+static u8 pec(u8 crc, const u8 *bytes, unsigned count)
+{
+    while (count--) {
+        crc ^= *bytes++;
+        for (unsigned i = 0; i < 8; i++) crc = (u8)((crc << 1) ^ ((crc & 0x80) ? 7 : 0));
+    }
+    return crc;
 }
 s32 i2c_smbus_xfer(struct i2c_adapter *a, u16 address, unsigned short flags,
                    char rw, u8 command, int size, union i2c_smbus_data *data)
 {
-    if (!data || size != I2C_SMBUS_BYTE_DATA || flags || address > 0x7f) return -EOPNOTSUPP;
-    u8 tx[2] = {command, data->byte}, rx = 0;
-    struct i2c_msg msgs[2] = {{address, 0, 1, tx}, {address, I2C_M_RD, 1, &rx}};
-    int count = rw == I2C_SMBUS_READ ? 2 : 1;
-    if (count == 1) msgs[0].len = 2;
+    if ((rw != I2C_SMBUS_READ && rw != I2C_SMBUS_WRITE) || address > 0x7f ||
+        (flags & ~I2C_CLIENT_PEC) || (size != I2C_SMBUS_BYTE && size != I2C_SMBUS_BYTE_DATA && size != I2C_SMBUS_WORD_DATA) ||
+        (!data && (size != I2C_SMBUS_BYTE || rw == I2C_SMBUS_READ))) return -EOPNOTSUPP;
+    u8 tx[4] = {command, 0, 0, 0}, rx[3] = {0};
+    unsigned n = size == I2C_SMBUS_WORD_DATA ? 2 : 1;
+    struct i2c_msg msgs[2] = {{address, 0, 1, tx}, {address, I2C_M_RD, n, rx}};
+    int count = rw == I2C_SMBUS_READ && size != I2C_SMBUS_BYTE ? 2 : 1;
+    if (rw == I2C_SMBUS_READ && count == 1) msgs[0] = msgs[1];
+    if (rw == I2C_SMBUS_WRITE && size != I2C_SMBUS_BYTE) {
+        tx[1] = size == I2C_SMBUS_WORD_DATA ? data->word & 255 : data->byte;
+        if (n == 2) tx[2] = data->word >> 8;
+        msgs[0].len += n;
+    }
+    u8 crc = 0;
+    if (flags & I2C_CLIENT_PEC) {
+        u8 addr = address << 1;
+        if (!(msgs[0].flags & I2C_M_RD)) { crc = pec(crc, &addr, 1); crc = pec(crc, tx, msgs[0].len); }
+        if (rw == I2C_SMBUS_WRITE) tx[msgs[0].len++] = crc;
+        else msgs[count - 1].len++;
+    }
     int ret = i2c_transfer(a, msgs, count);
     if (ret != count) return ret < 0 ? ret : -EIO;
-    if (count == 2) data->byte = rx;
+    if (rw == I2C_SMBUS_READ) {
+        if (flags & I2C_CLIENT_PEC) {
+            u8 addr = (address << 1) | 1;
+            crc = pec(pec(crc, &addr, 1), rx, n);
+            if (crc != rx[n]) { ciuki_nv_current->i2c_error = -EBADMSG; return -EBADMSG; }
+        }
+        if (n == 2) data->word = rx[0] | (u16)rx[1] << 8;
+        else data->byte = rx[0];
+    }
     return 0;
 }
+static s32 smbus(const struct i2c_client *c, char rw, u8 command, int size, union i2c_smbus_data *data)
+{
+    if (!c) return -EINVAL;
+    s32 ret = i2c_smbus_xfer(c->adapter, c->addr, c->flags, rw, command, size, data);
+    if (ret) return ret;
+    if (rw == I2C_SMBUS_WRITE) return 0;
+    return size == I2C_SMBUS_WORD_DATA ? data->word : data->byte;
+}
+s32 i2c_smbus_read_byte(const struct i2c_client *c)
+{ union i2c_smbus_data d = {0}; return smbus(c, I2C_SMBUS_READ, 0, I2C_SMBUS_BYTE, &d); }
+s32 i2c_smbus_write_byte(const struct i2c_client *c, u8 v)
+{ return smbus(c, I2C_SMBUS_WRITE, v, I2C_SMBUS_BYTE, NULL); }
+s32 i2c_smbus_read_byte_data(const struct i2c_client *c, u8 reg)
+{ union i2c_smbus_data d = {0}; return smbus(c, I2C_SMBUS_READ, reg, I2C_SMBUS_BYTE_DATA, &d); }
+s32 i2c_smbus_write_byte_data(const struct i2c_client *c, u8 reg, u8 v)
+{ union i2c_smbus_data d = {.byte = v}; return smbus(c, I2C_SMBUS_WRITE, reg, I2C_SMBUS_BYTE_DATA, &d); }
+s32 i2c_smbus_read_word_data(const struct i2c_client *c, u8 reg)
+{ union i2c_smbus_data d = {0}; return smbus(c, I2C_SMBUS_READ, reg, I2C_SMBUS_WORD_DATA, &d); }
+s32 i2c_smbus_write_word_data(const struct i2c_client *c, u8 reg, u16 v)
+{ union i2c_smbus_data d = {.word = v}; return smbus(c, I2C_SMBUS_WRITE, reg, I2C_SMBUS_WORD_DATA, &d); }
 int strcasecmp(const char *a, const char *b)
 {
     unsigned char x, y;
@@ -1092,4 +1161,13 @@ int strcasecmp(const char *a, const char *b)
         if (x != y) return (int)x - (int)y;
     } while (x);
     return 0;
+}
+
+int ciuki_nv_irq_reattach(struct ciuki_nv_port *p)
+{
+    if (!p || p->lost || p->pci_d3 || p->pm_sleep || p->irq_routed || !p->io->irq_attach) return -EINVAL;
+    int ret = p->io->irq_attach(p->io->ctx, routed_irq, p);
+    if (ret == -ENODEV) return 0; /* same polled fallback as initial install */
+    if (!ret) p->irq_routed = true;
+    return ret;
 }

@@ -38,6 +38,51 @@ static unsigned bus_master;
 static int verbose, failed, unposted, pci_rom, compute_mem, refuse_mem;
 static int deferred_heap, deferred_refuse;
 static unsigned heap_acquisitions;
+static int pm_test, pm_no_cap;
+static const char *pm_fault;
+static struct nv_mesa_io pm_run_io;
+static unsigned heap_live, heap_releases;
+static uint32_t pm_config[64];
+static bool pm_suspending, pm_resuming, irq_quiet_probe;
+static int t_suspend(struct nv_mesa *nv)
+{
+    pm_suspending = true;
+    int e = nv_mesa_suspend(nv);
+    pm_suspending = false;
+    return e;
+}
+static int t_resume(struct nv_mesa *nv, struct nv_mesa_scanout *out)
+{
+    pm_resuming = true;
+    int e = nv_mesa_resume(nv, out);
+    pm_resuming = false;
+    return e;
+}
+static int (*irq_callback)(void *);
+static int t_pci_read(void *ctx, uint16_t bdf, unsigned offset, unsigned width, uint32_t *out)
+{
+    (void)ctx; assert(pm_test && !bdf && offset < 256 && width && !(offset & (width - 1)));
+    if (pm_fault && !strcmp(pm_fault,"pci-power") && heap_releases && offset==0x44) return -EIO;
+    *out = pm_config[offset / 4] >> ((offset & 3) * 8);
+    if (width < 4) *out &= (1u << (width * 8)) - 1;
+    return 0;
+}
+static int t_pci_write(void *ctx, uint16_t bdf, unsigned offset, unsigned width, uint32_t value)
+{
+    (void)ctx; assert(pm_test && !bdf && offset < 256 && width && !(offset & (width - 1)));
+    if (pm_fault && !strcmp(pm_fault,"pci-restore") && heap_releases && offset==0x14) return -EIO;
+    uint32_t mask = width == 4 ? UINT32_MAX : (1u << (width * 8)) - 1;
+    pm_config[offset / 4] = (pm_config[offset / 4] & ~(mask << ((offset & 3) * 8))) | (value & mask) << ((offset & 3) * 8);
+    if (offset == 4) bus_master = !!(value & 4);
+    if (offset == 0x44 && (value & 3) == 3) {
+        assert(!heap_live && !(pm_config[1] & 7) && !irq_callback);
+        memset(gpu.vram, 0xa5, gpu.vram_bytes); memset(gpu.ramin, 0, sizeof(gpu.ramin));
+        pm_config[4] = pm_config[5] = 0; /* BARs lose state in D3 */
+    }
+    return 0;
+}
+static int t_heap_release(void *ctx)
+{ (void)ctx; assert(pm_test && heap_live && !bus_master && !irq_callback); if (pm_fault && !strcmp(pm_fault,"release")) return -EIO; heap_live = 0; heap_releases++; return 0; }
 static int scanout_test, scanout_dcb;
 static unsigned hsync_samples;
 static int scanout_bad_start;
@@ -58,11 +103,27 @@ static uint32_t extra_pmc;
 static int (*irq_callback)(void *);
 static void *irq_context;
 static unsigned irq_dispatches;
+static unsigned platform_ac;
+static void probe_pm_irq(int (*service)(void *), void *context)
+{
+    irq_quiet_probe = true;
+    assert(service(context) == -EBUSY);
+    irq_quiet_probe = false;
+}
+static int t_environment(void *ctx, struct nv_mesa_environment *out)
+{
+    (void)ctx;
+    *out = (struct nv_mesa_environment){.power_provider = 1, .ac = platform_ac,
+        .backlight_current = UINT32_MAX, .backlight_percent = UINT32_MAX};
+    return 0;
+}
 static int t_irq_attach(void *ctx, int (*service)(void *), void *private_context)
 {
     (void)ctx;
     if (!routed) return -ENODEV;
+    if (pm_fault && !strcmp(pm_fault,"irq") && heap_acquisitions>1) return -EIO;
     assert(!irq_callback && service && private_context && !gpu.regs[NV03_PMC_INTR_EN_0 / 4]);
+    if (pm_resuming) probe_pm_irq(service, private_context);
     irq_callback = service; irq_context = private_context;
     return 0;
 }
@@ -70,6 +131,7 @@ static int t_irq_detach(void *ctx)
 {
     (void)ctx;
     assert(irq_callback && !gpu.regs[NV03_PMC_INTR_EN_0 / 4]);
+    if (pm_suspending) probe_pm_irq(irq_callback, irq_context);
     if (detach_refused) return -EBUSY;
     irq_callback = NULL; irq_context = NULL;
     return 0;
@@ -88,7 +150,9 @@ static int t_rom_copy(void *c, void *out, uint32_t capacity)
 static void *t_bios_fb_map(void *c, uint32_t bytes)
 {
     (void)c;
-    assert(bytes == gpu.vram_bytes && !gpu.pages_live);
+    assert(bytes == gpu.vram_bytes && (!gpu.pages_live || pm_test));
+    if (pm_test) assert(!heap_live);
+    if (pm_fault && !strcmp(pm_fault,"post") && heap_releases) return NULL;
     bios_maps++;
     if (aperture_fault == 1) { aperture_error = -EIO; return NULL; }
     return refuse_mem ? NULL : gpu.vram;
@@ -104,12 +168,14 @@ static int t_bios_fb_status(void *c) { (void)c; return aperture_error; }
 static int t_heap_acquire(void *c, uint32_t first, uint32_t bytes, volatile uint8_t **out)
 {
     (void)c;
-    assert(deferred_heap && !gpu.pages_live && bios_maps==1 && bios_unmaps==1);
+    assert(deferred_heap && (!gpu.pages_live || pm_test) && bios_maps==bios_unmaps && bios_maps>=1);
+    if (pm_test) assert(!heap_live);
     assert(gpu.regs[0x1100/4]==0x1badb002u && first==(2u<<20) && bytes==gpu.vram_bytes-(3u<<20));
     heap_acquisitions++;
     *out=NULL;
-    if (deferred_refuse) return -ENOMEM;
+    if (deferred_refuse || (pm_fault && !strcmp(pm_fault,"heap") && heap_releases)) return -ENOMEM;
     *out=gpu.vram+first;
+    if (pm_test) heap_live=1;
     return 0;
 }
 static char fault_record[256];
@@ -161,6 +227,7 @@ static void report_live(void)
 static uint32_t t_read(void *c, uint32_t o)
 {
     (void)c;
+    assert(!irq_quiet_probe);
     if (scanout_test && o == 0x6013dau) return ++hsync_samples & 1u;
     if (scanout_test && (o == 0x680608u || o == 0x682608u || o == 0x680670u))
         return nvgm_read(&gpu, o) | (1u << 28);
@@ -169,12 +236,14 @@ static uint32_t t_read(void *c, uint32_t o)
 static void t_write(void *c, uint32_t o, uint32_t v)
 {
     (void)c;
+    assert(!irq_quiet_probe);
     if (scanout_bad_start && (o == 0x600800u || o == 0x602800u)) return;
     nvgm_write(&gpu, o, v);
 }
 static uint8_t t_read8(void *c, uint32_t o)
 {
     (void)c;
+    assert(!irq_quiet_probe);
     /* Original analog load detection samples HBLANK transitions and the
      * DAC comparator. Model a connected analog monitor, without overriding
      * connector functions or inserting synthetic modes in the driver. */
@@ -182,12 +251,12 @@ static uint8_t t_read8(void *c, uint32_t o)
     if (scanout_test && o == 0x6013c2u) return 0x10u;
     return nvgm_read8(&gpu, o);
 }
-static void t_write8(void *c, uint32_t o, uint8_t v) { (void)c; nvgm_write8(&gpu, o, v); }
+static void t_write8(void *c, uint32_t o, uint8_t v) { (void)c; assert(!irq_quiet_probe); nvgm_write8(&gpu, o, v); }
 static uint64_t t_now(void *c) { (void)c; return gpu.now_ns; }
 static void t_delay(void *c, unsigned us) { (void)c; gpu.now_ns += (uint64_t)us * 1000u; }
 static void *t_dma_alloc(void *c, uint32_t *bus) { (void)c; return nvgm_page_alloc(&gpu, bus); }
 static void t_dma_free(void *c, void *p, uint32_t bus) { (void)c; nvgm_page_free(&gpu, p, bus); }
-static int t_bus_master(void *c, int on) { (void)c; bus_master = (unsigned)on; return 0; }
+static int t_bus_master(void *c, int on) { (void)c; bus_master = (unsigned)on; if (pm_test) pm_config[1] = (pm_config[1] & ~4u) | (on ? 4u : 0); return 0; }
 static void t_step(void *c) { (void)c; gpu.now_ns += 1000; nvgm_pump(&gpu); }
 static void t_log(void *c, const char *line) {
     (void)c;
@@ -204,7 +273,7 @@ static const struct nv_mesa_io io = {
     .rom_copy = t_rom_copy, .bios_fb_map = t_bios_fb_map, .bios_fb_unmap = t_bios_fb_unmap,
     .bios_fb_status = t_bios_fb_status,
     .irq_attach = t_irq_attach, .irq_detach = t_irq_detach, .irq_status = t_irq_status,
-    .heap_acquire = t_heap_acquire,
+    .heap_acquire = t_heap_acquire, .environment = t_environment,
 };
 
 /* One wire request: header + record, as cm_nouveau_wire_control sends it. */
@@ -400,10 +469,17 @@ static void run(const struct chip *chip)
      * through PRESENT. */
     for (uint32_t i = 0; i < (2u << 20); i++) gpu.vram[i] = (uint8_t)(i * 7 + 3);
     struct nv_mesa *nv = NULL;
-    heap_acquisitions=0;
+    heap_acquisitions=0; platform_ac=1;
+    heap_live=heap_releases=0;
+    memset(pm_config,0,sizeof(pm_config));
+    pm_config[0]=0x10deu | (uint32_t)chip->device<<16; pm_config[1]=0x00100002u;
+    pm_config[4]=cfg.bar0; pm_config[5]=cfg.bar1; pm_config[0x34/4]=pm_no_cap ? 0 : 0x40; pm_config[0x40/4]=1;
     if (deferred_heap) cfg.heap=NULL;
     assert(!nv_mesa_unload_ready());
-    int e = nv_mesa_create(&io, &cfg, &nv);
+    struct nv_mesa_io run_io = io;
+    if (pm_test) { run_io.pci_read=t_pci_read;run_io.pci_write=t_pci_write;run_io.heap_release=t_heap_release; }
+    pm_run_io=run_io;
+    int e = nv_mesa_create(pm_test ? &pm_run_io : &run_io, &cfg, &nv);
     if (deferred_heap) assert(heap_acquisitions==1);
     if (deferred_refuse) {
         assert(e==-ENOMEM && !nv && !live_allocs && !gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
@@ -441,6 +517,24 @@ static void run(const struct chip *chip)
         return;
     }
     if (e) { fprintf(stderr, "%s: create %d\n", chip->name, e); abort(); }
+    /* Original nouveau_pm.c registers its real notifier; the private
+     * polling bridge copies platform facts and calls it under the owner. */
+    struct nv_mesa_attribute attribute;
+    uint32_t after = 0, ac_attribute = 0;
+    while (!nv_mesa_attribute_next(nv, after, &attribute)) {
+        after = attribute.id;
+        if (!strcmp(attribute.name, "platform_ac")) ac_attribute = attribute.id;
+    }
+    char platform_value[16];
+    assert(ac_attribute && nv_mesa_attribute_read(nv, ac_attribute, platform_value, sizeof(platform_value)) == 2 &&
+        !strcmp(platform_value, "1\n"));
+    platform_ac = 0;
+    assert(!nv_mesa_poll(nv));
+    struct nv_mesa_stats platform_stats;
+    nv_mesa_get_stats(nv, &platform_stats);
+    assert(platform_stats.platform_notifications == 1);
+    assert(nv_mesa_attribute_read(nv, ac_attribute, platform_value, sizeof(platform_value)) == 2 &&
+        !strcmp(platform_value, "0\n"));
     if (routed) {
         assert(irq_callback && gpu.regs[NV03_PMC_INTR_EN_0 / 4] == 1);
         /* A pending FIFO status reaches the original handler from the
@@ -480,6 +574,42 @@ static void run(const struct chip *chip)
         if (result) { fprintf(stderr, "%s: native scanout set=%d\n", chip->name, result); abort(); }
         assert(frame.width == 640 && frame.height == 480 && frame.cpp == 4 && !frame.front);
         assert(gpu.regs[(0x600800 + scanout_head * 0x2000) / 4] == frame.offset[0]);
+        if (pm_test) for (unsigned cycle=0;cycle<3;cycle++) {
+            for (unsigned i=0;i<256;i++) frame.pixels[frame.front][i]=(uint8_t)(i*13+7);
+            unsigned pages_before=gpu.pages_live;
+            if (pm_fault && !strcmp(pm_fault,"hang")) gpu.hung=1;
+            if (pm_fault && !strcmp(pm_fault,"bus")) gpu.bus_fault=1;
+            if (!pm_fault && !cycle) {
+                scanout_active=1;scanout_fail_point=1;scanout_allocations=0;
+                assert(t_suspend(nv)==-ENOMEM && heap_live && !heap_releases && bus_master);
+                scanout_active=0;scanout_fail_point=0;
+            }
+            result=t_suspend(nv);
+            if (pm_fault && (!strcmp(pm_fault,"hang") || !strcmp(pm_fault,"bus") ||
+                !strcmp(pm_fault,"release") || !strcmp(pm_fault,"pci-power"))) {
+                assert(result==-EIO && !bus_master && live_allocs>0 && gpu.pages_live && nv_mesa_destroy(nv)==-EIO &&
+                    nv_mesa_unload_ready()==-EBUSY);
+                printf("%s: retained suspend %s fault quarantined, DMA off and device/backing retained PASS\n",chip->name,pm_fault);
+                return;
+            }
+            if (result) { fprintf(stderr,"PM suspend %s result=%d %s\n",chip->name,result,fault_record);abort(); }
+            assert(!heap_live && heap_releases==cycle+1 && !bus_master && !irq_callback && gpu.pages_live>=pages_before);
+            assert(nv_mesa_poll(nv)==-EBUSY && nv_mesa_destroy(nv)==-EBUSY && nv_mesa_unload_ready()==-EBUSY);
+            if (pm_no_cap) { memset(gpu.vram,0xa5,gpu.vram_bytes);memset(gpu.ramin,0,sizeof(gpu.ramin));pm_config[4]=pm_config[5]=0; }
+            result=t_resume(nv,&frame);
+            if (pm_fault) {
+                assert(result==-EIO && !bus_master && live_allocs>0 && gpu.pages_live && nv_mesa_destroy(nv)==-EIO &&
+                    nv_mesa_unload_ready()==-EBUSY);
+                printf("%s: retained resume %s fault quarantined, DMA off and device/backing retained PASS\n",chip->name,pm_fault);
+                return;
+            }
+            if (result) { fprintf(stderr,"PM resume %s result=%d %s\n",chip->name,result,fault_record);abort(); }
+            assert(heap_live && heap_acquisitions==cycle+2 && bus_master && bios_maps==cycle+2 && bios_unmaps==cycle+2);
+            for(unsigned i=0;i<256;i++) assert(frame.pixels[frame.front][i]==(uint8_t)(i*13+7));
+            assert(!nv_mesa_idle(nv));
+            for(unsigned i=0;i<256;i++) frame.pixels[frame.front][i]=0;
+            printf("%s: original retained PCI PM, D3 VRAM/PRAMIN/BAR loss, exclusive POST, pinned-front restore and fresh IRQ/fence PASS\n",chip->name);
+        }
         assert(nv_mesa_swap(nv) == -EBUSY && nv_mesa_present(nv) == -EBUSY);
         struct drm_nouveau_getparam busy = {.param = NOUVEAU_GETPARAM_CHIPSET_ID};
         assert(control(nv, DRM_NOUVEAU_GETPARAM, &busy, sizeof(busy)) == -EBUSY);
@@ -511,7 +641,7 @@ static void run(const struct chip *chip)
             assert(nv_mesa_drawable_acquire(nv, &draw) == -EOPNOTSUPP);
             draw.cpp = 2;
             assert(!nv_mesa_drawable_acquire(nv, &draw));
-            assert(draw.scanout_offset == 0 && draw.scanout_pitch == guard.pitch && draw.heap == cfg.heap);
+            assert(draw.scanout_offset == 0 && draw.scanout_pitch == guard.pitch && draw.heap == (cfg.heap ? cfg.heap : gpu.vram + cfg.heap_first));
             assert(nv_mesa_drawable_acquire(nv, &draw) == -EBUSY);
             assert(nv_mesa_kms_cpu(nv, 1, &frame) == -EBUSY);
             assert(nv_mesa_kms_set(nv, scanout_output, 640, 480, 2, &frame) == -EBUSY);
@@ -1051,14 +1181,22 @@ int main(int argc, char **argv)
         fault_case(&chips[index], argv[3]);
         return 0;
     }
+    if (argc==4 && !strcmp(argv[1],"--pm-fault")) {
+        unsigned index=(unsigned)strtoul(argv[2],NULL,10);assert(index<10);
+        pm_fault=argv[3];pm_test=scanout_test=deferred_heap=compute_mem=unposted=routed=1;
+        verbose=getenv("NV_VERBOSE")!=NULL;setvbuf(stdout,NULL,_IOLBF,0);alarm(20);
+        run(&chips[index]);return 0;
+    }
     pci_rom = argc == 2 && !strcmp(argv[1], "--pci-rom");
-    routed = argc == 2 && !strcmp(argv[1], "--routed");
+    routed = argc == 2 && (!strcmp(argv[1], "--routed") || (!strcmp(argv[1], "--pm") || !strcmp(argv[1], "--pm-no-cap")));
     scanout_oom = argc == 2 && !strcmp(argv[1], "--scanout-oom");
     scanout_dcb = argc == 2 && !strcmp(argv[1], "--scanout-dcb");
-    scanout_test = scanout_oom || scanout_dcb || (argc == 2 && !strcmp(argv[1], "--scanout"));
+    pm_no_cap = argc==2 && !strcmp(argv[1],"--pm-no-cap");
+    pm_test = pm_no_cap || (argc == 2 && !strcmp(argv[1], "--pm"));
+    scanout_test = pm_test || scanout_oom || scanout_dcb || (argc == 2 && !strcmp(argv[1], "--scanout"));
     refuse_mem = argc == 2 && !strcmp(argv[1], "--refuse-mem");
     deferred_refuse = argc==2 && !strcmp(argv[1],"--deferred-refuse");
-    deferred_heap = deferred_refuse || (argc==2 && !strcmp(argv[1],"--deferred-heap"));
+    deferred_heap = pm_test || deferred_refuse || (argc==2 && !strcmp(argv[1],"--deferred-heap"));
     compute_mem = deferred_heap || refuse_mem || (argc == 2 && !strcmp(argv[1], "--compute-mem"));
     unposted = compute_mem || (argc == 2 && !strcmp(argv[1], "--unposted"));
     verbose = getenv("NV_VERBOSE") != NULL;

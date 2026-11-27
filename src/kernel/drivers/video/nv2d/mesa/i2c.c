@@ -6,25 +6,55 @@
  * i2c_unregister_device and i2c_del_adapter. */
 #include "port.h"
 
-int ciuki_nv_init_ch7006_drv(void);
-void ciuki_nv_exit_ch7006_drv(void);
-int ciuki_nv_init_sil164_drv(void);
-void ciuki_nv_exit_sil164_drv(void);
+struct builtin_i2c { int (*init)(void); void (*exit)(void); };
+#define BUILTIN(n) int ciuki_nv_init_##n(void); void ciuki_nv_exit_##n(void);
+BUILTIN(ch7006_drv)
+BUILTIN(sil164_drv)
+BUILTIN(w83l785ts)
+BUILTIN(w83781d)
+BUILTIN(adt7475)
+BUILTIN(f75375s)
+BUILTIN(lm90)
+#undef BUILTIN
+#define BUILTIN(n) {ciuki_nv_init_##n, ciuki_nv_exit_##n}
+static const struct builtin_i2c builtins[] = {
+    BUILTIN(ch7006_drv), BUILTIN(sil164_drv), BUILTIN(w83l785ts),
+    BUILTIN(w83781d), BUILTIN(adt7475), BUILTIN(f75375s), BUILTIN(lm90),
+};
+#undef BUILTIN
 
-static const struct i2c_device_id *match(struct i2c_driver *d, struct i2c_client *c)
+static const struct i2c_device_id *match(struct i2c_driver *d, const char *name)
 {
     if (d->id_table)
         for (const struct i2c_device_id *id = d->id_table; id->name[0]; id++)
-            if (!strcmp(id->name, c->name)) return id;
+            if (!strcmp(id->name, name)) return id;
     return NULL;
 }
 
 static void bind(struct i2c_driver *d, struct i2c_client *c)
 {
-    const struct i2c_device_id *id = match(d, c);
+    const struct i2c_device_id *id = match(d, c->name);
     if (c->driver || !id || !d->probe) return;
+    /* nouveau tries several monitoring IDs at the same address. Unlike
+     * explicit board instantiation, those are candidates: the original
+     * detector must accept the silicon before probe programs it. */
+    if (d->class & I2C_CLASS_HWMON) {
+        struct i2c_board_info info = {.addr = c->addr};
+        ciuki_nv_current->i2c_error = 0;
+        if (!d->detect || d->detect(c, &info) || ciuki_nv_current->i2c_error) return;
+        /* As i2c_detect_address does, instantiate the detected ID. The
+         * requested alias may name another supported variant of this same
+         * driver (e.g. nouveau requests LM99 on an actual LM90). */
+        id = match(d, info.type);
+        if (!id) return;
+        strlcpy(c->name, info.type, sizeof(c->name));
+        c->flags = info.flags;
+    }
     c->driver = d;
-    if (d->probe(c, id)) { c->driver = NULL; c->dev.driver_data = NULL; }
+    if (d->probe(c, id)) {
+        ciuki_nv_device_attributes_remove(&c->dev);
+        c->driver = NULL; c->dev.driver_data = NULL;
+    }
 }
 
 int i2c_add_adapter(struct i2c_adapter *a)
@@ -42,7 +72,8 @@ void i2c_unregister_device(struct i2c_client *c)
 {
     if (!c) return;
     if (c->driver && c->driver->remove) c->driver->remove(c);
-    c->driver = NULL;
+    ciuki_nv_device_attributes_remove(&c->dev);
+    c->driver = NULL; c->dev.driver_data = NULL;
     list_del(&c->registry_link);
     kfree(c);
 }
@@ -69,6 +100,7 @@ struct i2c_client *i2c_new_device(struct i2c_adapter *a, const struct i2c_board_
     c->adapter = a; c->addr = b->addr; c->flags = b->flags;
     memcpy(c->name, b->type, sizeof(c->name));
     c->dev.parent = &a->dev; c->dev.platform_data = b->platform_data;
+    c->dev.kobj.parent = &a->dev.kobj; c->dev.kobj.name = c->name;
     list_add_tail(&c->registry_link, &a->clients);
     struct i2c_driver *d;
     list_for_each_entry(d, &p->i2c_drivers, registry_link) bind(d, c);
@@ -104,7 +136,8 @@ void i2c_del_driver(struct i2c_driver *d)
         list_for_each_entry(c, &a->clients, registry_link) {
             if (c->driver != d) continue;
             if (d->remove) d->remove(c);
-            c->driver = NULL;
+            ciuki_nv_device_attributes_remove(&c->dev);
+            c->driver = NULL; c->dev.driver_data = NULL;
         }
     }
     list_del(&d->registry_link);
@@ -117,10 +150,14 @@ int request_module(const char *fmt, ...)
     va_start(args, fmt); int n = ciuki_nv_vsnprintf(name, sizeof(name), fmt, args); va_end(args);
     if (n < 4 || n >= (int)sizeof(name) || strncmp(name, "i2c:", 4)) return -ENODEV;
     struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || !p->i2c_drivers.next) return -ENODEV;
     struct i2c_driver *d;
-    list_for_each_entry(d, &p->i2c_drivers, registry_link)
+    list_for_each_entry(d, &p->i2c_drivers, registry_link) {
         if (!strcmp(name + 4, d->driver.name)) return 0;
-    return -ENODEV; /* No external sensor module is silently invented. */
+        for (const struct i2c_device_id *id = d->id_table; id && id->name[0]; id++)
+            if (!strcmp(name + 4, id->name)) return 0;
+    }
+    return -ENODEV;
 }
 
 static int master(const struct i2c_client *c, char *data, int bytes, bool read)
@@ -136,18 +173,27 @@ int i2c_master_send(const struct i2c_client *c, const char *data, int bytes)
 int i2c_master_recv(const struct i2c_client *c, char *data, int bytes)
 { return master(c, data, bytes, true); }
 
+struct i2c_client *i2c_new_dummy(struct i2c_adapter *adapter, u16 address)
+{
+    struct i2c_board_info info = {.type = "dummy", .addr = address};
+    return i2c_new_device(adapter, &info);
+}
+
 int ciuki_nv_i2c_init(struct ciuki_nv_port *p)
 {
+    ciuki_nv_monitor_init(p);
     INIT_LIST_HEAD(&p->i2c_adapters); INIT_LIST_HEAD(&p->i2c_drivers);
-    int ret = ciuki_nv_init_ch7006_drv();
-    if (ret) return ret;
-    ret = ciuki_nv_init_sil164_drv();
-    if (ret) ciuki_nv_exit_ch7006_drv();
-    return ret;
+    for (unsigned i = 0; i < ARRAY_SIZE(builtins); i++) {
+        int ret = builtins[i].init();
+        if (!ret) continue;
+        while (i) builtins[--i].exit();
+        return ret;
+    }
+    return 0;
 }
 void ciuki_nv_i2c_fini(struct ciuki_nv_port *p)
 {
     while (!list_empty(&p->i2c_adapters))
         i2c_del_adapter(list_first_entry(&p->i2c_adapters, struct i2c_adapter, registry_link));
-    ciuki_nv_exit_sil164_drv(); ciuki_nv_exit_ch7006_drv();
+    for (unsigned i = ARRAY_SIZE(builtins); i; ) builtins[--i].exit();
 }

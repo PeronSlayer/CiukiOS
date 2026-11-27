@@ -132,7 +132,7 @@ int agp_bind_memory(struct agp_memory *m, long start)
     }
     /* The platform writes CPU caches back before installing the GATT entries. */
     e = a->bind(a->ctx, m->handle, (u32)start, m->bus, (u32)m->page_count);
-    if (!e) m->is_bound = 1;
+    if (!e) { m->is_bound = 1; m->start = start; }
     return e;
 }
 int agp_unbind_memory(struct agp_memory *m)

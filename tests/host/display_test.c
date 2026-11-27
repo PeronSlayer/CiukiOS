@@ -137,10 +137,10 @@ static int ddx_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {(void)data;(void)bytes;ddx_vbe_calls++;r->eax=0x004f;return 0;}
 static const struct display_mode_provider ddx_modes={
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank */
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank */
 static const struct display_mode_provider fixture_modes = {
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
 };
 /* fx-ddraw8b: a provider with the 8-bpp lease hooks (Savage platform.c). */
 static bool indexed_fixture;
@@ -173,7 +173,7 @@ static int indexed_vblank(void)
 { assert(suspended && fbdev_get()->present);lease_vblanks++;return lease_vblank_error; }
 static const struct display_mode_provider indexed_modes={
     indexed_supported,savage_display_prepare,indexed_begin,savage_display_write,savage_display_end,savage_display_complete,
-    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank};
+    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank,NULL,NULL};
 static const struct display_mode_provider *provider_override;
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
 { (void)fb; return provider_override ? provider_override : is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }

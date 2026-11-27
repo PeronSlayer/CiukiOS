@@ -32,6 +32,17 @@
  * pool when an allocation fails inside a fill (upstream defect, recorded in
  * docs/validation/fx-mesanv.md). step is one wait step of the owner (on
  * the host: the GPU model advances); it may be NULL. */
+struct nv_mesa_environment {
+    uint32_t power_provider;
+    uint32_t ac; /* UINT32_MAX: unknown, 0: battery, 1: AC, 2: backup */
+    uint32_t power_events;
+    int32_t power_error;
+    uint32_t backlight_method;
+    uint32_t backlight_current;
+    uint32_t backlight_percent;
+    uint32_t backlight_sequence;
+    int32_t backlight_error;
+};
 struct linuxdrm_agp;
 struct nv_mesa_io {
     void *ctx;
@@ -95,6 +106,14 @@ struct nv_mesa_io {
      * Both callbacks are required together; PM refuses when absent. */
     int (*pci_read)(void *, uint16_t bdf, unsigned offset, unsigned width, uint32_t *);
     int (*pci_write)(void *, uint16_t bdf, unsigned offset, unsigned width, uint32_t);
+    /* Optional cache-only platform snapshots for this bound owner. Never
+     * evaluates AML or takes framebuffer/DRM ownership from a callback. */
+    int (*environment)(void *, struct nv_mesa_environment *);
+    /* Retained sleep only: every BO map is detached, DMA/IRQ stopped.
+     * Retire heap, reserved/tail and scanout BAR1 claims, keeping the virtual
+     * reservation. Resume's heap_acquire must return that same VA with a
+     * fresh mapping authority, after exclusive original POST. */
+    int (*heap_release)(void *);
 };
 
 /* The adapter as the owner found it. bar0/bar1 are bus addresses; irq is
@@ -131,9 +150,24 @@ struct nv_mesa_stats {
     /* BIOS scripts ran before KMS saved its inherited graph. That graph
      * alone cannot prove the pre-POST firmware console on teardown. */
     uint32_t bios_restore_required;
+    uint32_t platform_notifications;
 };
 
 struct nv_mesa;
+/* Kernel-private copied attribute view. IDs are monotonic for this retained
+ * device and cannot name removed/replaced attributes. No store entry is
+ * exported to clients; original stores stay private to the personality. */
+struct nv_mesa_attribute {
+    uint32_t id;
+    uint32_t mode;
+    char device[32];
+    char name[64];
+};
+int nv_mesa_attribute_next(struct nv_mesa *, uint32_t after, struct nv_mesa_attribute *);
+int nv_mesa_attribute_read(struct nv_mesa *, uint32_t id, char *, uint32_t bytes);
+struct nv_mesa_scanout;
+int nv_mesa_suspend(struct nv_mesa *);
+int nv_mesa_resume(struct nv_mesa *, struct nv_mesa_scanout *);
 struct linuxdrm_kms_output;
 struct linuxdrm_kms_mode;
 /* Read-only copied KMS records, using the shared platform's record format.

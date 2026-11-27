@@ -776,6 +776,17 @@ int nv2d_mesa_native_end(void)
     native_grant=0;
     return 0;
 }
+/* The retained port proved all channels/CPU maps/AGP aliases idle before
+ * releasing the heap. Retire the remaining BAR1 claims for resume POST. */
+int nv2d_mesa_native_pause(void)
+{
+    if (native_grant != 2 || heap_claim >= 0 || !native_access_valid()) return -EBUSY;
+    int e = nv2d_mesa_native_end();
+    if (!e) e = drop_pinned(&tail_claim, tail_generation, &tail_mapping, tail_bytes);
+    if (!e) { native_grant = 1; if (!native_access_valid()) e = -EIO; }
+    if (e) quarantine("native_pm_release");
+    return e ? -EIO : 0;
+}
 static bool native_hole_idle(int handle, gen_t generation)
 {
     const struct resource *r=handle>=0 ? registry_get((unsigned)handle) : NULL;
@@ -785,8 +796,25 @@ static bool native_hole_idle(int handle, gen_t generation)
 int nv2d_mesa_native_publish(uint32_t offset, uint32_t bytes)
 {
     uint64_t phys=(uint64_t)activation_fb.phys+offset;
-    if (native_grant!=2 || !native_access_valid() || !heap_mapping || heap_split || !bytes ||
+    if (native_grant!=2 || !native_access_valid() || !heap_mapping || !bytes ||
         ((offset|bytes)&0xfffu) || phys<heap_phys || phys+bytes>(uint64_t)heap_phys+heap_bytes) return -EINVAL;
+    if (heap_split) {
+        /* Aborted sleep preflight: reclaim already restored the same middle
+         * slice. Revoke every temporary alias, then offer that slice again.
+         * fbdev's new claim supplies a fresh generation as on first publish. */
+        if (phys != heap_hole_phys || bytes != heap_hole_bytes) return -EBUSY;
+        int e = registry_quiesce(heap_claim, heap_generation, heap_unused);
+        for (unsigned i = 0; i < 3 && !e; i++) if (i != 1 && heap_parts[i] >= 0) {
+            const struct resource *r = registry_get((unsigned)heap_parts[i]);
+            if (!r || r->state != RS_ACTIVE || r->generation != heap_part_generations[i] ||
+                !vmm_replace_mmio((uint8_t *)heap_window + (r->start - heap_phys), r->end - r->start,
+                    r->start, r->end - r->start)) e = -EIO;
+        }
+        if (!e) e = registry_offer_takeover(heap_claim, heap_generation, "fbdev", native_hole_idle);
+        if (!e) heap_mapping = heap_window;
+        if (e) registry_quarantine(heap_claim, heap_generation);
+        return e ? -EIO : 0;
+    }
     /* The KMS caller drained all writers and detached its BO CPU maps.
      * Retire the entire temporary alias before splitting the ownership;
      * only the two retained subranges are mapped again below. */

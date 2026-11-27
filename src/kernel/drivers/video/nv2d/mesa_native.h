@@ -16,6 +16,7 @@ struct nv2d_mesa_view {
 int nv2d_mesa_native_begin(struct nv2d_mesa_view *);
 int nv2d_mesa_native_heap(uint32_t first, uint32_t bytes);
 int nv2d_mesa_native_end(void);
+int nv2d_mesa_native_pause(void);
 int nv2d_mesa_native_publish(uint32_t offset, uint32_t bytes);
 int nv2d_mesa_native_reclaim(void);
 bool nv2d_mesa_native_ready(const struct fb_device *);

@@ -20,13 +20,21 @@ _Alignas(4096) static uint8_t ram[8u<<20];
 #define V2P(p) ((uint32_t)((uint8_t *)(p)-ram)+0x100000u)
 #include "src/kernel/drivers/video/nv2d/mesa_platform.c"
 
+/* Existing kernel services, modelled cache-only; no firmware call. */
+void power_source_snapshot(struct power_source_snapshot *out)
+{ *out = (struct power_source_snapshot){.provider = POWER_SOURCE_ACPI, .active = true, .status = {.ac = 1}}; }
+void backlight_snapshot(struct ciuki_backlight *out)
+{ *out = (struct ciuki_backlight){.version = CIUKI_BACKLIGHT_VERSION, .size = sizeof(*out),
+    .method = CIUKI_BACKLIGHT_ACPI, .levels = 8, .current = 3, .percent = 43, .sequence = 1}; }
+
 static struct nv2d model;
 static struct fb_device saved;
 static uint8_t *vram;
 static uint32_t regs[NV2D_MMIO_BYTES/4];
 static unsigned grant, pages, pins, instances, borrowed;
 static bool drm_reserved;
-static int create_error;
+static int create_error, pm_refuse;
+void nvvieux_display_pm_refuse(int e) { pm_refuse=e; }
 static bool bios_restore_required;
 void nvvieux_display_create_error(int e) { create_error=e; }
 void nvvieux_display_bios_restore(bool needed) { bios_restore_required=needed; }
@@ -77,7 +85,7 @@ int nv2d_mesa_native_begin(struct nv2d_mesa_view *out)
 }
 int nv2d_mesa_native_heap(uint32_t first,uint32_t bytes) { assert(grant==1 && first && bytes);grant=2;return 0; }
 volatile uint8_t *nv2d_mesa_heap(uint32_t first,uint32_t bytes) { assert(grant==2 && first+bytes<=(32u<<20));return vram+first; }
-int nv2d_mesa_heap_release(void) { assert(!instances);return 0; }
+int nv2d_mesa_heap_release(void) { assert(!instances || (drm_reserved && !native.published && !borrowed));return 0; }
 int nv2d_mesa_native_publish(uint32_t first,uint32_t bytes) { assert(grant==2 && first && bytes);return 0; }
 int nv2d_mesa_native_reclaim(void)
 {
@@ -85,6 +93,7 @@ int nv2d_mesa_native_reclaim(void)
     assert(!f->present && fbdev_firmware_ready() && registry_get(f->handle)->state==RS_QUIESCING);
     return registry_release(f->handle,f->generation);
 }
+int nv2d_mesa_native_pause(void) { assert(drm_reserved && grant==2 && instances==1);grant=1;return 0; }
 int nv2d_mesa_native_end(void) { assert(drm_reserved && grant && !instances && !pages && !pins);grant=0;return 0; }
 uint32_t pci_bar_bytes(const struct pci_func *f,unsigned bar) { (void)f;return bar==1?32u<<20:0; }
 void *desktop_buffer_alloc(uint32_t n,enum mm_owner o) { (void)o;return calloc(1,n); }
@@ -119,13 +128,17 @@ int display_attempt_session(struct vfs *fs,const char *key,const struct pci_func
 
 /* Upstream seam model: all original device/BO/TTM semantics run separately
  * in test_nouveau_port.py --mesa, including native drawable reuse. */
-struct nv_mesa { unsigned live; };
+struct nv_mesa { const struct nv_mesa_io *io; struct nv_mesa_config cfg; bool asleep; };
 int nv_mesa_create(const struct nv_mesa_io *ops,const struct nv_mesa_config *c,struct nv_mesa **out)
 {
     assert(!instances && !c->heap && ops->heap_acquire);
+    struct nv_mesa_environment env;
+    assert(ops->environment && !ops->environment(NULL, &env));
+    assert(env.power_provider == POWER_SOURCE_ACPI && env.ac == 1 &&
+        env.backlight_method == CIUKI_BACKLIGHT_ACPI && env.backlight_current == 3 && env.backlight_percent == 43);
     if(create_error)return create_error;
     volatile uint8_t *heap=NULL;assert(!ops->heap_acquire(NULL,c->heap_first,c->heap_bytes,&heap));
-    *out=calloc(1,sizeof(**out));assert(*out);instances++;return 0;
+    *out=calloc(1,sizeof(**out));assert(*out);(*out)->io=ops;(*out)->cfg=*c;instances++;return 0;
 }
 int nv_mesa_destroy(struct nv_mesa *nv) { assert(instances==1 && !borrowed);free(nv);instances--;return 0; }
 int nv_mesa_unload_ready(void) { return instances ? -EBUSY : 0; }
@@ -156,3 +169,23 @@ int nv_mesa_control_ref(struct nv_mesa *nv,uint32_t cmd,void *arg,uint32_t bytes
 { (void)address;(void)n;(void)user;return nv_mesa_wire(nv,cmd,arg,bytes); }
 uint32_t nv_mesa_reply_bytes(uint32_t cmd,const void *data,uint32_t bytes)
 { (void)cmd;(void)data;(void)bytes;return 0; }
+
+int nv_mesa_suspend(struct nv_mesa *nv)
+{
+    assert(drm_reserved && instances==1 && !borrowed && !nv->asleep);
+    if (pm_refuse) return pm_refuse;
+    assert(!nv->io->bus_master(NULL,0));
+    assert(!nv->io->heap_release(NULL)); nv->asleep=true; return 0;
+}
+int nv_mesa_resume(struct nv_mesa *nv, struct nv_mesa_scanout *out)
+{
+    assert(drm_reserved && instances==1 && nv->asleep && grant==1);
+    volatile uint8_t *heap=NULL;
+    assert(!nv->io->heap_acquire(NULL,nv->cfg.heap_first,nv->cfg.heap_bytes,&heap) && heap);
+    assert(!nv->io->bus_master(NULL,1));nv->asleep=false;*out=native.scanout;return 0;
+}
+
+int nv_mesa_attribute_next(struct nv_mesa *nv, uint32_t after, struct nv_mesa_attribute *out)
+{ (void)nv; (void)after; (void)out; return -ENOENT; }
+int nv_mesa_attribute_read(struct nv_mesa *nv, uint32_t id, char *out, uint32_t bytes)
+{ (void)nv; (void)id; (void)out; (void)bytes; return -ENOENT; }

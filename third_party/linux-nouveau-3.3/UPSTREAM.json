@@ -104,6 +104,13 @@
     "drivers/gpu/drm/ttm/ttm_module.c",
     "drivers/gpu/drm/ttm/ttm_page_alloc.c",
     "drivers/gpu/drm/ttm/ttm_tt.c",
+    "drivers/hwmon/adt7475.c",
+    "drivers/hwmon/f75375s.c",
+    "drivers/hwmon/hwmon-vid.c",
+    "drivers/hwmon/lm75.h",
+    "drivers/hwmon/lm90.c",
+    "drivers/hwmon/w83781d.c",
+    "drivers/hwmon/w83l785ts.c",
     "include/drm/drm.h",
     "include/drm/drm_crtc.h",
     "include/drm/drm_crtc_helper.h",
@@ -129,14 +136,17 @@
     "include/drm/ttm/ttm_object.h",
     "include/drm/ttm/ttm_page_alloc.h",
     "include/drm/ttm/ttm_placement.h",
+    "include/linux/f75375s.h",
+    "include/linux/hwmon-sysfs.h",
+    "include/linux/hwmon-vid.h",
     "include/linux/list_sort.h",
     "include/linux/rbtree.h",
     "lib/list_sort.c",
     "lib/rbtree.c"
   ],
-  "excluded": "Console/fbdev (nouveau_fbcon.c, nv04_fbcon.c), nouveau_mxm.c, NV30+ engines, nouveau_vm.c (NV50+), nouveau_acpi.c, nouveau_backlight.c, nouveau_debugfs.c, nouveau_ioc32.c, ttm_bo_vm.c (no client mapping), ttm_object.c, ttm_lock.c, ttm_execbuf_util.c, ttm_page_alloc_dma.c. KMS core/helpers, original NV04-NV2x display/output and CH7006/SIL164 encoder units are built; native provider/console/GL sharing, ordinary-render pre-claim console adoption, native packed DOS and cold console sleep/recreate are implemented; retained-device PCI PM, external I2C sensors and ACPI/backlight publication remain integration gaps. No hardware/tester prerequisite or approved exception; see docs/validation/fx-nvvieux.md.",
-  "hashes": "SHA256SUMS records original release bytes. All vendored files stay unchanged. Nine explicit KMS refusal/unwind patches and one inaccessible-device wait-cancellation patch are applied with --fuzz=0 to derived build/external copies; see PATCHES.md. The existing fence and AGP .c wrappers remain included once.",
-  "admission": "Partial fx-nvvieux port on nv2d: original VBIOS/clock/GPIO/I2C/PM and TTM AGP backend compile. Native/PE disposable-triangle bootstrap, client-bound provisional admission/PRESENT gating, durable attempts and boot refusal are host-tested; no separate probe prerequisite. Private requester-bound shared AGP bridge and lifetime/fault fixtures are implemented. Shared requester-bound AGP, ROM assignment/shadow, whole-BAR borrower, private IRQ routing and K2 packaging are implemented. Original KMS/output and external encoder units build with checked allocation/unwind patches; Native private scanout transactions use original mode selection/commit and synchronous flips, owned linear BOs and verified restoration; built native display provider adds a distinct quiesced grant, post-BIOS heap/tail acquisition and atomic retained heap partition for fbdev publication/reacquisition. The advertised native provider shares one KMS device with separately acquired/drained GL drawables and supplies synchronous presenter/stop and console return; same-layout ownership adoption and fresh client admission are host-tested. Ordinary-render pre-claim console adoption, native packed DOS leases and cold console sleep/recreate are implemented. Retained-device PCI PM and sensor/backlight/ACPI publication remain. No whole-driver hardware admission claimed. Bound configuration/capability/header-control save/verified restore and D0/D3 services are implemented; original retained-device PM and sensor/ACPI/backlight publication are still incomplete.",
+  "excluded": "Linux console/fbdev (nouveau_fbcon.c, nv04_fbcon.c; native CiukiOS console supplies its lifetime), nouveau_mxm.c, NV30+ engines, nouveau_vm.c (NV50+), nouveau_acpi.c and nouveau_backlight.c (existing kernel power-source/backlight services supply bound cached facts; no NV40/NV50 backend), nouveau_debugfs.c, nouveau_ioc32.c, ttm_bo_vm.c (no client mapping), ttm_object.c, ttm_lock.c, ttm_execbuf_util.c, ttm_page_alloc_dma.c. Original NV04-NV2x KMS/output, encoder and external sensor drivers build. Original retained PCI PM integrates native console/BO/CPU-map, AGP/IRQ, exclusive resume POST and fresh framebuffer publication. No hardware/tester admission prerequisite; no hardware qualification claimed. See docs/validation/fx-nvvieux.md.",
+  "hashes": "SHA256SUMS pins 140 original release files, all byte-identical. Twelve explicit patches (nine KMS, inaccessible waits, PM publication unwind and retained PCI PM) apply with --fuzz=0 to derived build/external copies; see PATCHES.md. Original fence and AGP .c wrappers remain included once. The private port has 89 compile units and 23 nv_mesa_* exports.",
+  "admission": "Complete NV04-NV2x fx-nvvieux implementation on nv2d: original VBIOS/clock/GPIO/I2C/PM and TTM AGP backend compile. Native/PE disposable-triangle bootstrap, client-bound provisional admission/PRESENT gating, durable attempts and boot refusal are host-tested; no separate probe prerequisite. Private requester-bound shared AGP bridge and lifetime/fault fixtures are implemented. Shared requester-bound AGP, ROM assignment/shadow, whole-BAR borrower, private IRQ routing and K2 packaging are implemented. Original KMS/output and external encoder units build with checked allocation/unwind patches; Native private scanout transactions use original mode selection/commit and synchronous flips, owned linear BOs and verified restoration; built native display provider adds a distinct quiesced grant, post-BIOS heap/tail acquisition and atomic retained heap partition for fbdev publication/reacquisition. The advertised native provider shares one KMS device with separately acquired/drained GL drawables and supplies synchronous presenter/stop and console return; same-layout ownership adoption and fresh client admission are host-tested. Ordinary-render pre-claim console adoption, native packed DOS leases and retained-device PCI PM with exclusive resume POST and fresh console grants are implemented. Whole external sensors and bound existing-platform power/backlight copies publish through device-scoped attributes. No whole-driver hardware admission claimed. Bound configuration/capability/header-control save/verified restore and D0/D3 services are implemented; the original retained-device PM callbacks preserve native console/BO/CPU-map, requester AGP and routed IRQ lifetimes with late-failure quarantine.",
   "kms_adapters": {
     "drm_crtc.c": {
       "compile_renames": [
@@ -172,12 +182,12 @@
     "i2c-core.c": {
       "archive_path": "drivers/i2c/i2c-core.c",
       "archive_file_sha256": "d076065b3c0ceb498bf9e85ad9ca41ee36b9bbd392c73d1eb2d12bc6a2a0b53c",
-      "adapted_services": "Serialized ID match/probe, explicit client/adapter/driver lifetimes and builtin encoder registration; v3.3 private typed records, no OF/hotplug or external sensor-module autoload.",
+      "adapted_services": "Serialized matching, detection before candidate monitor programming and rematch of the returned same-driver silicon ID, explicit client/adapter/driver lifetimes and builtin original encoder/monitoring registration with ID aliases. BYTE/WORD/swapped/PEC SMBus emulation; no OF, hotplug or asynchronous autoload.",
       "glue": "src/kernel/drivers/video/nv2d/mesa/i2c.c"
     },
     "native_scanout": {
       "glue": "src/kernel/drivers/video/nv2d/mesa/scanout.c",
-      "services": "Exclusive native transaction: original connector/encoder routing and modes, private mapped/pinned double-buffer framebuffer ownership, bounded original fence drain, synchronous original flips, scanout-address readback and saved-display restore; quarantine retains current and candidate backing. Checked detach/reacquire of both BO CPU maps surrounds alias-free framebuffer publication; set/flip/restore/destroy refuse detached backing. Built private display_mode_provider implements prepare/begin/set/write/lfb/publish/end/complete, quiesced BAR0 grant, post-BIOS heap/tail acquisition, atomic retained registry partition and fbdev subrange return. The provider is advertised with one native KMS device, independently acquired/drained drawable BOs/client files, fresh per-borrow admission evidence, server-only pinned-front targeting, synchronous presenter/stop and actual display/fbdev console return fixtures. Device creation defers drawable allocations. Native begin/end share the existing task-reentrant global DRM reservation through a versioned kernel import. IRQ workers take the presenter without a GL consumer and retry transient contention with the line held; the fallback guard retains the current framebuffer generation. Ordinary render preparation adopts a separate native console before OPEN: an old metadata service drains after framebuffer revocation; whole-BAR POST precedes heap/TTM and fresh framebuffer grants. OPEN always borrows the native device. Packed DOS uses the KMS provider; cold console sleep/recreate drains all clients/BOs and grants fresh generations. The original posted predicate is recorded before BIOS init; an unposted/force-POSTed boot requires mediated firmware restoration because the inherited KMS graph was saved after POST."
+      "services": "Exclusive native transaction: original connector/encoder routing and modes, private mapped/pinned double-buffer framebuffer ownership, bounded original fence drain, synchronous original flips, scanout-address readback and saved-display restore; quarantine retains current and candidate backing. Checked detach/reacquire of both BO CPU maps surrounds alias-free framebuffer publication; set/flip/restore/destroy refuse detached backing. Built private display_mode_provider implements prepare/begin/set/write/lfb/publish/end/complete, quiesced BAR0 grant, post-BIOS heap/tail acquisition, atomic retained registry partition and fbdev subrange return. The provider is advertised with one native KMS device, independently acquired/drained drawable BOs/client files, fresh per-borrow admission evidence, server-only pinned-front targeting, synchronous presenter/stop and actual display/fbdev console return fixtures. Device creation defers drawable allocations. Native begin/end share the existing task-reentrant global DRM reservation through a versioned kernel import. IRQ workers take the presenter without a GL consumer and retry transient contention with the line held; the fallback guard retains the current framebuffer generation. Ordinary render preparation adopts a separate native console before OPEN: an old metadata service drains after framebuffer revocation; whole-BAR POST precedes heap/TTM and fresh framebuffer grants. OPEN always borrows the native device. Packed DOS uses the KMS provider; retained console sleep drains GL borrowers, retires CPU/framebuffer grants and restores the original device with fresh generations. The original posted predicate is recorded before BIOS init; an unposted/force-POSTed boot requires mediated firmware restoration because the inherited KMS graph was saved after POST."
     },
     "ROM16/ROM32/ROM64": {
       "glue": "src/kernel/drivers/video/nv2d/mesa/bios_access.h",
@@ -191,13 +201,40 @@
     "bound_pci": {
       "glue": "src/kernel/drivers/video/nv2d/mesa/pci.c",
       "platform": "src/kernel/drivers/video/nv2d/mesa_pci.h",
-      "services": "Private v3.3 conventional PCI configuration with bound writes/read-only enumerated peers; bounded capability chains; header, PCIe/PCI-X control save/restore before command/decode; native D0/D3hot with readback and mandatory D3 delay; D3 requires saved header, decode/master disabled and synchronous routed-IRQ detach. Config faults and D3 block register/VRAM access and work/IRQ dispatch. AGP negotiation remains requester-owned. Original retained-device PM still requires BO/scanout/resume-POST ownership integration. Cyclic capability lists return absence with bounded traversal as Linux does; reserved pointer bits are masked. This is not an extra 3D admission gate."
+      "services": "Private v3.3 conventional PCI configuration with bound writes/read-only enumerated peers; bounded capability chains; header, PCIe/PCI-X control save/restore before command/decode; native D0/D3hot with readback and mandatory D3 delay; D3 requires saved header, decode/master disabled and synchronous routed-IRQ detach. Config faults and D3 block register/VRAM access and work/IRQ dispatch. AGP negotiation remains requester-owned. Original retained-device PM now uses the checked BO/scanout/resume-POST transaction in pm.c. Cyclic capability lists return absence with bounded traversal as Linux does; reserved pointer bits are masked. This is not an extra 3D admission gate."
     },
     "inaccessible_waits": {
       "glue": "src/kernel/drivers/video/nv2d/mesa/port.c",
       "patch": "src/kernel/drivers/video/nv2d/mesa/patches/nouveau_state.c.patch",
       "compile_rename": "nv04_timer_read=ciuki_nv_linux_timer_read",
       "reason": "When config faults or D3 revoke GPU I/O, original register/callback/fence waits refuse. Original DMA/display loops that use timer.read directly receive monotonic cancellation ticks; healthy devices always read the original PTIMER. No constant inaccessible PTIMER can leave an unwind spinning forever. Cancellation ticks are never timing/qualification evidence."
+    },
+    "monitoring": {
+      "units": [
+        "drivers/hwmon/w83l785ts.c",
+        "drivers/hwmon/w83781d.c",
+        "drivers/hwmon/adt7475.c",
+        "drivers/hwmon/f75375s.c",
+        "drivers/hwmon/lm90.c",
+        "drivers/hwmon/hwmon-vid.c",
+        "drivers/hwmon/lm75.h",
+        "include/linux/hwmon-sysfs.h",
+        "include/linux/hwmon-vid.h",
+        "include/linux/f75375s.h"
+      ],
+      "glue": "src/kernel/drivers/video/nv2d/mesa/monitor.c",
+      "reason": "Whole original monitoring drivers and device-scoped attribute/I2C lifetimes; native read-only copy seam. ISA/CPU VRM autodetection is not enabled on a GPU I2C adapter.",
+      "services": "Device-scoped file/group/hwmon lifetimes, original read callbacks through bounded read-only copies, cache rollback on I2C errors, device-core cleanup of optional files. Host CPU VRM inference explicitly unknown for GPU sensors. Original PM notifier block uses polled cached kernel power-source/backlight copies through versioned exports; original PM/hwmon allocation unwinds patched on derived copies. Attributes refuse asleep/removed/quarantined devices. Native diagnostics read sensor/platform facts once at bind.",
+      "patch": "src/kernel/drivers/video/nv2d/mesa/patches/nouveau_pm.c.patch"
+    },
+    "retained_pm": {
+      "glue": "src/kernel/drivers/video/nv2d/mesa/pm.c",
+      "patch": "src/kernel/drivers/video/nv2d/mesa/patches/nouveau_drv.c.patch",
+      "compile_renames": [
+        "nouveau_run_vbios_init=ciuki_nv_pm_run_vbios_init",
+        "nouveau_irq_postinstall=ciuki_nv_pm_irq_postinstall"
+      ],
+      "services": "Enumerate the original TTM VM tree after bounded channel/delayed-destroy drain; stage references and heap-bounded VRAM backups before mutation. Retire scanout/unpinned maps before eviction, remaining live maps after original GPU-object save, synchronous IRQ detach, checked PCI decode/DMA disable, AGP unbind retaining pages/handles and full BAR1 claim retirement. Original resume POST obtains exclusive whole-BAR1 access, fresh heap authority at retained VA, then AGP/pinned VRAM/maps restore before original engines/modes and IRQ reattach. Native console and GL borrower lifetimes use fresh fbdev generations. Preflight refusal republishes; late failure disables DMA and retains backing. Global diagnostic bo_count is not an ownership oracle because original transfer ghosts decrement it without matching increments."
     }
   }
 }

@@ -1486,6 +1486,7 @@ static int monitor_power(struct process *p,int state)
 }
 static bool power_display_saved, power_video_valid;
 static bool power_render_console;
+static bool power_native_retained;
 /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P5):
  * the cycle runs inside fbdev's power transaction (the bound accelerator's
  * accel_ops.power), the mode, framebuffer claim and generation kept, so a
@@ -1517,10 +1518,45 @@ static int power_suspend_kept(void)
     power_kept=true;power_video_valid=true;power_display_saved=true;
     return 0;
 }
+static int power_suspend_native(void)
+{
+    const struct display_mode_provider *p = render_console_provider;
+    if (!p || !p->suspend || !p->resume) return 1;
+    if (grants_display_busy()) return -EBUSY;
+    switching = true;
+    int e = grants_display_suspend(true);
+    if (e) { switching = false; return e; }
+    power_display = *fbdev_get(); power_refresh_request = current_refresh_request;
+    e = fbdev_change_begin();
+    if (e) { switching = false; (void)grants_display_suspend(false); return e; }
+    e = p->suspend();
+    if (!e) {
+        power_native_retained = true; power_display_saved = true;
+        return 0;
+    }
+    if (e != -EIO) {
+        struct fb_device restored;
+        int r = p->resume(&restored);
+        if (!r) r = fbdev_change_commit(&restored);
+        if (r) e = r;
+    }
+    switching = false; fbdev_change_end();
+    if (fbdev_get()->present) (void)grants_display_suspend(false);
+    else if (power_devices_resume_failed) power_devices_resume_failed();
+    changed();
+    if (fbdev_get()->present && grants_display_pid()) {
+        awaiting_frame=awaiting_restored_frame=awaiting_native_frame=true;
+        awaiting_present_frame=false;fullscreen_return_timed=false;
+        frame_deadline=deadline_after_ms(10000);
+    }
+    return e;
+}
 int display_power_suspend(void)
 {
     if(monitor_asleep){int e=monitor_power_run(-1);if(e)return e;}
     if(switching || fullscreen_display || present_provider || check_display || awaiting_frame || power_display_saved)return -EBUSY;
+    int native = power_suspend_native();
+    if (native <= 0) return native;
     bool native_console=render_console_provider!=0;
     int retired=render_console_retire();
     if (retired) return retired;
@@ -1558,6 +1594,23 @@ static int power_render_console_resume(int error)
 int display_power_resume(void)
 {
     if(!power_display_saved)return 0;
+    if (power_native_retained) {
+        struct fb_device restored;
+        int e = render_console_provider->resume(&restored);
+        if (!e) e = fbdev_change_commit(&restored);
+        power_native_retained = false; power_display_saved = false; switching = false;
+        fbdev_change_end();
+        if (!e) (void)grants_display_suspend(false);
+        else if (power_devices_resume_failed) power_devices_resume_failed();
+        changed();
+        if (!e && grants_display_pid()) {
+            awaiting_frame=awaiting_restored_frame=awaiting_native_frame=true;
+            awaiting_present_frame=false;fullscreen_return_timed=false;
+            frame_deadline=deadline_after_ms(10000);
+        }
+        klog("[display] render_console phase=retained-resume result=%d generation=%u", e, fbdev_get()->generation);
+        return e;
+    }
     const struct display_driver *driver=display_driver_bound();
     if(power_kept){
         /* fx-legacydrm round 5 (L.11): the firmware restores the same mode

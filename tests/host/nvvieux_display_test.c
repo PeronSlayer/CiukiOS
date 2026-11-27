@@ -148,10 +148,16 @@ int main(int argc,char **argv)
     gen_t native_generation=fb->generation;
     if(console) assert(!monitor_power_run(-1) && render_console_provider && service->drm && fb->generation==native_generation);
     if(sleep) {
-        assert(!display_power_suspend() && power_display_saved && power_render_console && !render_console_provider);
+        extern void nvvieux_display_pm_refuse(int);
+        nvvieux_display_pm_refuse(-ENOMEM);
+        assert(display_power_suspend()==-ENOMEM && !power_display_saved && !power_native_retained &&
+            render_console_provider && fbdev_get()->present && fbdev_get()->generation!=native_generation);
+        display_frame_complete(fbdev_get()->generation,true);
+        nvvieux_display_pm_refuse(0);
+        assert(!display_power_suspend() && power_display_saved && power_native_retained && render_console_provider);
         assert(!service->drm && !service->admission);
-        /* A cold resume's POST starts after all old BO/client backing went. */
-        assert(!display_power_resume() && !power_display_saved && !power_render_console);
+        /* Retained instance survives; the borrower retires and the framebuffer gets a fresh grant. */
+        assert(!display_power_resume() && !power_display_saved && !power_native_retained);
         assert(render_console_provider==&nv2d_native_modes && fbdev_get()->present &&
             fbdev_get()->generation!=native_generation && fbdev_get()->phys==0xe0400000);
         assert(!display_fullscreen_active());

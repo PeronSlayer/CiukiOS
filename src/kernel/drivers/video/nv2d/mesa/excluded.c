@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Remaining Linux v3.3 units outside this port: fbcon/console services and
- * later engines. fx-nvvieux now builds nouveau_bios.c,
+ * Linux v3.3 units outside this NV04-NV2x port: Linux fbcon and later
+ * engines. The native CiukiOS console supplies its own framebuffer and
+ * retained PM lifetime, without a Linux fbcon instance. fx-nvvieux builds nouveau_bios.c,
  * nouveau_hw.c, nouveau_calc.c, nouveau_gpio.c, nv10_gpio.c and
  * nouveau_i2c.c, the five NV04-NV2x PM units, KMS core/helpers and the
- * original NV04-NV2x display/output units unchanged. Production scanout
- * ownership and console handoff remain with nv2d/VBE until integrated.
- * These exclusions are implementation gaps, not hardware limitations or
- * prerequisites for a physical tester; see docs/validation/fx-nvvieux.md. */
+ * original NV04-NV2x display/output units, plus external sensors. Derived
+ * source patches are inventoried separately. The native provider owns
+ * scanout, console handoff and retained PCI PM; see docs/validation/fx-nvvieux.md. */
 #include "drmP.h"
 #include "nouveau_drv.h"
 #include "nouveau_fbcon.h"

@@ -463,6 +463,18 @@ static void native_handoff(bool consume)
     }
     assert(!nv2d_mesa_native_reclaim() && extra[heap_parts[1]-1].state==RS_ACTIVE);
     assert(!offered[heap_parts[1]-1] && heap_part_generations[1]!=hole_gen);
+    /* A refused sleep can re-offer the reclaimed front with all temporary
+     * aliases retired, then reclaim it again without an old grant. */
+    gen_t reclaimed = heap_generation;
+    assert(!nv2d_mesa_native_publish(2u<<20,2u*4096));
+    assert(extra[heap_parts[1]-1].state==RS_QUARANTINED && !strcmp(offered[heap_parts[1]-1],"fbdev"));
+    assert(!nv2d_mesa_native_reclaim() && heap_generation!=reclaimed);
+    /* Successful retained sleep returns every BAR1 claim, including tail,
+     * without unloading BAR0/device; POST precedes fresh heap claims. */
+    assert(!nv2d_mesa_heap_release() && !nv2d_mesa_native_pause() && native_grant==1 && io_valid(NULL));
+    whole=registry_claim(RES_MMIO,view.bar1,view.bar1+bar1_bytes,"resume-bios-test",false);
+    assert(whole>0 && !registry_release(whole,9));
+    assert(!nv2d_mesa_native_heap(1u<<20,4u<<20) && nv2d_mesa_heap(1u<<20,4u<<20));
     assert(!nv2d_mesa_heap_release() && !nv2d_mesa_native_end() && !native_grant);
     assert(native_guards[0]<0 && native_guards[1]<0);
     assert(!io_valid(NULL)); /* the renderer never accepts the revoked old frame */

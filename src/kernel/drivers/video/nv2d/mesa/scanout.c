@@ -340,3 +340,22 @@ int ciuki_nv_scanout_cpu(struct ciuki_nv_port *p, bool acquire, struct nv_mesa_s
     }
     return 0;
 }
+
+int ciuki_nv_scanout_pm_detach(struct ciuki_nv_port *p)
+{
+    struct ciuki_nv_scanout *s = p->scanout;
+    if (!s || s->external || s->retained) return -EBUSY;
+    for (unsigned i = 0; i < 2; i++) nouveau_bo_unmap(s->fb[i]->nvbo);
+    return 0;
+}
+int ciuki_nv_scanout_pm_finish(struct ciuki_nv_port *p, struct nv_mesa_scanout *out)
+{
+    struct ciuki_nv_scanout *s = p->scanout;
+    if (!s || s->external || s->retained || !out) return -EBUSY;
+    if (s->crtc->fb != &s->fb[s->front]->base || !s->crtc->enabled) return -EIO;
+    for (unsigned i = 0; i < 2; i++)
+        if (!s->fb[i]->nvbo->kmap.virtual || !s->fb[i]->nvbo->pin_refcnt) return -EIO;
+    int ret = verify_start(p, s->crtc, s->fb[s->front]->nvbo->bo.offset);
+    if (!ret) describe(p, s, out);
+    return ret;
+}

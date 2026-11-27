@@ -569,10 +569,12 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
     p->cfg = *cfg;
     INIT_LIST_HEAD(&p->works);
     ciuki_nv_enter(p);
+    ciuki_nv_monitor_init(p);
     p->start_ns = io->now_ns(io->ctx);
     p->pdev = (struct pci_dev){.bdf = cfg->pci_bdf, .vendor = PCI_VENDOR_ID_NVIDIA, .device = cfg->pci_device,
         .subsystem_vendor = cfg->pci_subsystem_vendor, .subsystem_device = cfg->pci_subsystem_device,
         .class = PCI_BASE_CLASS_DISPLAY << 16, .irq = (int)cfg->irq};
+    p->pdev.dev.kobj.name = "nouveau";
     p->pdev.resource[0] = (struct resource){cfg->bar0, (u64)cfg->bar0 + CIUKI_NV_BAR0_BYTES - 1, 0};
     p->pdev.resource[1] = (struct resource){cfg->bar1, (u64)cfg->bar1 + cfg->bar1_bytes - 1, 0};
     if (io->bus_master && io->bus_master(io->ctx, 1)) {
@@ -582,6 +584,7 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
         io->free(io->ctx, nv);
         return -EIO;
     }
+    ciuki_nv_environment_init(p);
     drm_global_init();
     nouveau_vram_pushbuf = 1;
     int ret = ciuki_nv_init_ttm_module();
@@ -613,6 +616,7 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
     if (ret) {
         kfree(p->apertures); /* original failed load never reaches fbcon release */
         drm_global_release();
+        ciuki_nv_monitor_fini(p);
         if (io->bus_master) io->bus_master(io->ctx, 0);
         ciuki_nv_leave();
         active_nv = NULL;
@@ -651,6 +655,7 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
 
 int nv_mesa_destroy(struct nv_mesa *nv)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (!nv) return 0;
     if (nv->port.lost) { quarantined_nv = nv; return -EIO; }
     if (nv->borrowed) return -EBUSY;
@@ -697,6 +702,7 @@ int nv_mesa_destroy(struct nv_mesa *nv)
     }
     ciuki_nv_flush_work();
     drm_global_release();
+    ciuki_nv_monitor_fini(p);
     if (io->bus_master) io->bus_master(io->ctx, 0);
     int lost = p->lost;
     if (lost) {
@@ -713,6 +719,7 @@ int nv_mesa_destroy(struct nv_mesa *nv)
 
 int nv_mesa_drawable_acquire(struct nv_mesa *nv, struct nv_mesa_config *cfg)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (!nv || !cfg || !nv->loaded || !nv->port.scanout) return -ENODEV;
     struct ciuki_nv_port *p = &nv->port;
     if (p->lost) return -EIO;
@@ -760,6 +767,7 @@ int nv_mesa_drawable_acquire(struct nv_mesa *nv, struct nv_mesa_config *cfg)
 
 int nv_mesa_idle(struct nv_mesa *nv)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (!nv || !nv->loaded) return -ENODEV;
     if (nv->port.lost) return -EIO;
     ciuki_nv_enter(&nv->port);
@@ -770,6 +778,7 @@ int nv_mesa_idle(struct nv_mesa *nv)
 
 int nv_mesa_drawable_release(struct nv_mesa *nv)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (!nv || !nv->loaded || !nv->borrowed) return -EINVAL;
     struct ciuki_nv_port *p = &nv->port;
     if (p->lost) return -EIO;
@@ -786,6 +795,7 @@ int nv_mesa_drawable_release(struct nv_mesa *nv)
 
 int nv_mesa_control(struct nv_mesa *nv, uint32_t command, void *payload, uint32_t bytes)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     struct ciuki_nv_port *p = &nv->port;
     int ret;
     if (p->lost) return -EIO;
@@ -880,6 +890,7 @@ static int pushbuf_ref(struct nv_mesa *nv, struct drm_nouveau_gem_pushbuf *req, 
 int nv_mesa_control_ref(struct nv_mesa *nv, uint32_t command, void *argument, uint32_t argument_bytes,
                         uint32_t data_address, uint32_t data_bytes, const struct nv_mesa_user *user)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     struct cm_nouveau_wire *w = argument;
     if (!nv || !user || !user->read || !user->write || !w || argument_bytes < sizeof(*w) ||
         w->version != CM_NOUVEAU_WIRE_VERSION || w->command != command || w->reserved ||
@@ -939,6 +950,7 @@ uint32_t nv_mesa_reply_bytes(uint32_t command, const void *record, uint32_t byte
 
 int nv_mesa_wire(struct nv_mesa *nv, uint32_t command, void *record, uint32_t bytes)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     struct cm_nouveau_wire *w = record;
     if (!w || bytes < sizeof(*w) || bytes > CM_NOUVEAU_WIRE_LIMIT || w->version != CM_NOUVEAU_WIRE_VERSION ||
         w->command != command || w->reserved || w->bytes != bytes - sizeof(*w)) return -EINVAL;
@@ -947,6 +959,7 @@ int nv_mesa_wire(struct nv_mesa *nv, uint32_t command, void *record, uint32_t by
 
 int nv_mesa_swap(struct nv_mesa *nv)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (nv->port.lost) return -EIO;
     if (!nv->client || (nv->port.scanout && !nv->borrowed)) return -EBUSY;
     ciuki_nv_enter(&nv->port);
@@ -960,6 +973,7 @@ int nv_mesa_swap(struct nv_mesa *nv)
 int nv_mesa_kms_set(struct nv_mesa *nv, uint32_t output, uint32_t width, uint32_t height,
                    uint32_t cpp, struct nv_mesa_scanout *out)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
     if (nv->borrowed) return -EBUSY;
     if (nv->port.lost) return -EIO;
@@ -977,6 +991,7 @@ int nv_mesa_kms_set(struct nv_mesa *nv, uint32_t output, uint32_t width, uint32_
 
 int nv_mesa_kms_flip(struct nv_mesa *nv, unsigned buffer, struct nv_mesa_scanout *out)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
     if (nv->borrowed) return -EBUSY;
     ciuki_nv_enter(&nv->port);
@@ -987,6 +1002,7 @@ int nv_mesa_kms_flip(struct nv_mesa *nv, unsigned buffer, struct nv_mesa_scanout
 
 int nv_mesa_kms_restore(struct nv_mesa *nv)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
     if (nv->borrowed) return -EBUSY;
     ciuki_nv_enter(&nv->port);
@@ -997,6 +1013,7 @@ int nv_mesa_kms_restore(struct nv_mesa *nv)
 
 int nv_mesa_kms_cpu(struct nv_mesa *nv, int acquire, struct nv_mesa_scanout *out)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
     if (nv->borrowed) return -EBUSY;
     if (acquire!=0 && acquire!=1) return -EINVAL;
@@ -1008,6 +1025,7 @@ int nv_mesa_kms_cpu(struct nv_mesa *nv, int acquire, struct nv_mesa_scanout *out
 
 int nv_mesa_present(struct nv_mesa *nv)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (nv->port.lost) return -EIO;
     if (!nv->client || (nv->port.scanout && !nv->borrowed)) return -EBUSY;
     ciuki_nv_enter(&nv->port);
@@ -1022,8 +1040,10 @@ int nv_mesa_present(struct nv_mesa *nv)
 
 int nv_mesa_poll(struct nv_mesa *nv)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     ciuki_nv_enter(&nv->port);
     ciuki_nv_wait_step();
+    ciuki_nv_environment_poll(&nv->port);
     int lost = nv->port.lost;
     ciuki_nv_leave();
     return lost ? -EIO : 0;
@@ -1050,6 +1070,7 @@ void nv_mesa_get_stats(const struct nv_mesa *nv, struct nv_mesa_stats *out)
 int nv_mesa_kms_output(struct nv_mesa *nv, uint32_t index, struct linuxdrm_kms_output *out,
                       struct linuxdrm_kms_mode *modes, uint32_t max)
 {
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
     if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
     if (nv->port.lost) return -EIO;
     ciuki_nv_enter(&nv->port);
@@ -1057,4 +1078,53 @@ int nv_mesa_kms_output(struct nv_mesa *nv, uint32_t index, struct linuxdrm_kms_o
     ciuki_nv_wait_step();
     ciuki_nv_leave();
     return nv->port.lost ? -EIO : ret;
+}
+
+int nv_mesa_attribute_next(struct nv_mesa *nv, uint32_t after, struct nv_mesa_attribute *out)
+{
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
+    if (!nv || !nv->loaded) return -ENODEV;
+    ciuki_nv_enter(&nv->port);
+    int ret = ciuki_nv_attribute_next(&nv->port, after, out);
+    ciuki_nv_leave();
+    return ret;
+}
+int nv_mesa_attribute_read(struct nv_mesa *nv, uint32_t id, char *out, uint32_t bytes)
+{
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
+    if (!nv || !nv->loaded) return -ENODEV;
+    ciuki_nv_enter(&nv->port);
+    int ret = ciuki_nv_attribute_read(&nv->port, id, out, bytes);
+    ciuki_nv_leave();
+    return ret;
+}
+
+int nv_mesa_suspend(struct nv_mesa *nv)
+{
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
+    if (!nv || !nv->loaded || nv->borrowed || !nv->port.scanout) return -EBUSY;
+    struct ciuki_nv_port *p = &nv->port;
+    if (p->lost) return -EIO;
+    ciuki_nv_enter(p);
+    int ret = ciuki_nv_pm_stage(p);
+    if (!ret) {
+        ret = nouveau_pci_suspend(&p->pdev, (pm_message_t){PM_EVENT_SUSPEND});
+        if (ret || p->lost || !p->pm_sleep) { ciuki_nv_fail(p, "suspend_transaction"); ret = -EIO; }
+    }
+    ciuki_nv_leave();
+    return ret;
+}
+int nv_mesa_resume(struct nv_mesa *nv, struct nv_mesa_scanout *out)
+{
+    if (nv && nv->port.lost) return -EIO;
+    if (!nv || !nv->loaded || !out || !nv->port.pm_sleep) return -EINVAL;
+    struct ciuki_nv_port *p = &nv->port;
+    if (p->lost) return -EIO;
+    ciuki_nv_enter(p);
+    int ret = nouveau_pci_resume(&p->pdev);
+    if (!ret) ret = ciuki_nv_pm_finish(p);
+    if (!ret) ret = ciuki_nv_scanout_pm_finish(p, out);
+    if (ret || p->lost) { ciuki_nv_fail(p, "resume_transaction"); ret = -EIO; }
+    ciuki_nv_leave();
+    return ret;
 }

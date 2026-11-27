@@ -66,6 +66,13 @@ static void cpu_outw(uint16_t port,uint16_t value) { (void)port;if (!fail_disabl
 #include NV2D_MESA_PLATFORM_SOURCE
 #include <ciuki/agp.h>
 
+/* Existing kernel services, modelled cache-only; no firmware call. */
+void power_source_snapshot(struct power_source_snapshot *out)
+{ *out = (struct power_source_snapshot){.provider = POWER_SOURCE_ACPI, .active = true, .status = {.ac = 1}}; }
+void backlight_snapshot(struct ciuki_backlight *out)
+{ *out = (struct ciuki_backlight){.version = CIUKI_BACKLIGHT_VERSION, .size = sizeof(*out),
+    .method = CIUKI_BACKLIGHT_ACPI, .levels = 8, .current = 3, .percent = 43, .sequence = 1}; }
+
 /* Actual console adoption is composed in nvvieux_display_test.c. */
 int display_render3d_adopt(uint32_t generation) { (void)generation;return -EOPNOTSUPP; }
 
@@ -990,3 +997,12 @@ int main(int argc,char **argv) {
     fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);
     return 0;
 }
+
+int nv2d_mesa_native_pause(void) { return -EOPNOTSUPP; }
+int nv_mesa_suspend(struct nv_mesa *nv) { (void)nv; return -EOPNOTSUPP; }
+int nv_mesa_resume(struct nv_mesa *nv, struct nv_mesa_scanout *out) { (void)nv; (void)out; return -EOPNOTSUPP; }
+
+int nv_mesa_attribute_next(struct nv_mesa *nv, uint32_t after, struct nv_mesa_attribute *out)
+{ (void)nv; (void)after; (void)out; return -ENOENT; }
+int nv_mesa_attribute_read(struct nv_mesa *nv, uint32_t id, char *out, uint32_t bytes)
+{ (void)nv; (void)id; (void)out; (void)bytes; return -ENOENT; }

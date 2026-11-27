@@ -1,9 +1,15 @@
 # fx-nvvieux: NV04-NV2x port continuation
 
-Latest continuation: [bound configuration and PM services](#round-10-continuation-bound-configuration-and-pm-services).
-The port remains partial. Actual PCI configuration/capability/header-control
-save/verified restore and D0/D3hot services are implemented; original
-retained-device PM and sensor/ACPI/backlight publication remain incomplete.
+Latest continuation: [retained PM transaction](#retained-pm-transaction-implementation)
+and [original external monitoring drivers](#round-10-continuation-original-external-monitoring-drivers).
+The Round 10 implementation is complete: original retained-device PCI PM,
+native console/BO/CPU-map lifetimes, requester AGP and IRQ, exclusive resume
+POST and fresh framebuffer publication are implemented. Whole external
+drivers, device-bound attributes and cached platform power/backlight facts
+use the original PM notifier. Host verification and required outside-sandbox
+coverage reruns are in the report. No guest, hardware or Windows runtime
+qualification is claimed. Earlier status paragraphs below describe their
+respective rounds and are superseded by this continuation.
 
 ## Round 10 continuation: render console ownership research (2026-11-27)
 
@@ -1468,3 +1474,131 @@ hashes match the archive. Ledger generation is byte-idempotent and preserves
 every evidence/unknown record. Exact commands, interrupted development runs
 and required outside-sandbox LSan/H1/i386 reruns are in the report's bound-PCI
 continuation. No owner decision is requested; the lane remains incomplete.
+
+
+## Round 10 continuation: original external monitoring drivers
+
+Research checked before implementation (date checked with `date -Iseconds`):
+[Linux I2C lifecycle](https://docs.kernel.org/i2c/instantiating-devices.html),
+[hwmon attribute units/lifetime](https://docs.kernel.org/hwmon/sysfs-interface.html),
+and the pinned [Linux v3.3 archive](https://cdn.kernel.org/pub/linux/kernel/v3.x/linux-3.3.tar.xz).
+The online version-specific source views were unavailable; the original archive
+supplies the matching implementation. `nouveau_temp.c:265-303` requests five
+I2C IDs; ADT7473 is implemented by `adt7475.c`, F75375 by `f75375s.c`, LM99
+by `lm90.c`. Driver-name-only module alias lookup cannot satisfy these IDs.
+Port all five complete original drivers with their hwmon/VID helpers and
+original notices; keep ISA/platform auto-enumeration outside the bound GPU's
+I2C adapter. Preserve explicit adapter/client teardown and Linux's attribute
+group rollback. Use a private device-bound attribute registry for original
+show/store callback lifetimes; no Linux sysfs filesystem is claimed. Native
+consumers get bounded copies, never original pointers. Reject access after
+D3, removal or quarantine. Probe candidates through their original detect
+callback before their probe can program a different monitor; record this
+ordering adaptation separately. SMBus helpers must preserve negative and
+short-transfer errors, BYTE/WORD byte order and address ownership. Original
+sensor callbacks that return cached/default data after I2C failures must not
+turn that into a successful published read.
+
+Retained PCI PM remains unexposed: `nouveau_pci_suspend` unpins an active
+framebuffer once and evicts only evictable VRAM. Both native scanout pins and
+pinned channel buffers can survive that call. Exclusive resume POST needs
+preservation of those buffers as well as retirement of all CPU aliases,
+reserved BAR1 claims and requester AGP mappings. This is independent of the
+sandbox's excluded LSan/H1 coverage. No cold teardown is called retained PM.
+The Resource Kit `wrkc30_3.htm:230-240` was rechecked at the supplied read-only
+path: firmware chooses primary VGA ownership. No platform ownership or
+memory limit is inferred from the presence of the new monitoring drivers.
+
+
+The platform publication follow-up checked the primary
+[backlight contract](https://docs.kernel.org/gpu/backlight.html) and
+[power supply contract](https://docs.kernel.org/power/power_supply_class.html).
+Reuse the kernel's cached `power_source_snapshot` and `backlight_snapshot`
+through versioned K2 exports; no second AML evaluator, native NV40 backlight
+backend, or host CPU regulator inference is introduced. The owner checks its
+bound-function authority before copying these snapshots. Preserve unknown,
+provider and error fields. Deliver changes to the original v3.3 PM notifier
+synchronously while polling under the same device reservation; it is not an
+asynchronous ACPI subscription or an invented firmware event. Compile that
+original PM notification block with its ACPI/power-supply service contract;
+the rest of the private personality retains its existing owner-mediated
+ROM/EDID/firmware routing. Platform attribute copies and notifier references
+go away with this exact retained device. This publication does not expose
+the unfinished retained-device suspend/resume entry points.
+
+
+Enabling real publication exposes two upstream PM allocation unwind issues:
+`nouveau_sysfs_init` recursively calls `nouveau_pm_fini` on a performance
+file failure, destroying the PM subsystem whose initializer then continues;
+`nouveau_hwmon_init` leaves earlier attribute groups on later group failure.
+The derived-source PM patch restricts both unwinds to their own files/groups.
+The private PCI drvdata service must alias `dev.driver_data`, as Linux does,
+so original PM attributes that use `dev_get_drvdata` see the same device.
+Sensor reads transactionally preserve original kmalloc-owned cache state:
+on I2C error, the copied result is refused and the cache restored, preventing
+a later cached read from publishing an error byte/default as a measurement.
+Original device-core removal also retires individual optional W83781D files
+outside its groups. Both effects are exercised by the whole-driver fixtures.
+
+
+## Retained PM transaction implementation
+
+Date checked before this record. The original v3.3 `nouveau_drv.c:169-380`
+and TTM `ttm_bo.c:1165-1250,1648-1718` define the transaction: every original
+nouveau BO is a `ttm_bo_type_device` with a node in the per-device VM tree.
+Enumerate that tree under the owner reservation, retain references and stage
+bounded backup storage before mutating the device. The sum of VRAM backups
+excludes the low/high owner reservations and cannot exceed the live heap;
+allocation refusal is a preflight refusal, with no memory-limit change.
+The original callbacks still unpin/evict/idle/save/reinitialize. At their
+quiescent boundary preserve pinned VRAM contents, detach every BO CPU map,
+synchronously detach IRQ, save/disable PCI decode/DMA, unbind requester AGP
+entries without freeing pages/handles, and retire all BAR1 claims/aliases.
+Resume restores PCI, runs the original POST with exclusive whole-BAR1 access,
+acquires a fresh heap grant in the retained virtual reservation, rebinds AGP,
+restores pinned contents/maps before engine initialization, and rearms IRQ
+only after engines are initialized. Check all original fallible operations;
+late failure quarantines and retains the exact device/backing. Native
+framebuffer/grant retirement precedes suspend; publication after verified
+resume obtains a fresh generation and no old GL borrower survives. No cold
+device teardown/recreation stands in for retained PM.
+
+
+The first retained-cycle model fence exposed a model omission: original
+`nv04_fifo_init_reset` resets PFIFO through PMC_ENABLE, while the model kept
+its old PFIFO_MODE/channel state. Rechecked the primary
+[PMC engine-enable/reset specification](https://envytools.readthedocs.io/en/latest/hw/bus/pmc.html)
+and [PFIFO context operation](https://envytools.readthedocs.io/en/latest/hw/fifo/intro.html)
+before completing that model behavior. Reset must clear channel/mode state,
+then the original driver reloads its restored RAMFC. No production resume
+shortcut or relaxed fence check is justified by the old model behavior.
+
+
+Repeated-cycle preflight uses the authoritative per-device VM tree, not
+TTM's global diagnostic `bo_count`: v3.3 `ttm_buffer_object_transfer`
+constructs an uncounted transfer ghost whose normal list release decrements
+the global counter. A numeric equality would incorrectly refuse a healthy
+second cycle. All nouveau BOs are `type_device`; temporary transfer ghosts
+must have left the delayed-destroy list after the bounded channel drain.
+No statistics-based admission gate or unrelated upstream counter patch is
+added. The model now also saves/restores RAMFC pusher/ref/engine fields at
+its represented hardware channel switches, as the original nv04/nv10 FIFO
+context layout requires; PGRAPH object state retains its existing separate
+model abstraction. No full hardware reset simulation is claimed.
+
+The final callback review also checked Linux's
+[suspend and device IRQ ordering](https://docs.kernel.org/power/suspend-and-interrupts.html).
+The private routed callback must refuse the entire PM transition before its
+raw interrupt-status read, not merely skip the original handler. A queued
+route arriving after engines quiesce or during reattachment must stay busy
+until original postinstall completes. The regression invokes the actual
+routed callback at detach and resume reattachment; ordinary IRQ and fault
+tests retain their existing handler and quarantine checks.
+
+Candidate identity review checked original v3.3 `i2c-core.c:1472-1526`:
+the detector's returned type, not the initial candidate alias, selects the
+instantiated ID. Rematch that type against the same original driver's ID
+table before probe. Otherwise an LM90 found through nouveau's LM99 request
+would be refused, or probed as LM99 with its incorrect +16 C correction.
+The fixture checks the actual original LM90 path and remote-temperature
+units after that alias replacement. An unknown detector ID still refuses.

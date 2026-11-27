@@ -68,7 +68,7 @@ static int ddc_xfer(struct i2c_adapter *a, struct i2c_msg *msg, int count)
 static const struct i2c_algorithm ddc_algo = {.master_xfer = ddc_xfer};
 static int modes_from_ddc(struct drm_connector *c)
 {
-    struct i2c_adapter ddc = {.algo = &ddc_algo};
+    struct i2c_adapter ddc = {.algo = &ddc_algo, .registered = true};
     struct edid *edid = drm_get_edid(c, &ddc);
     if (!edid) return 0;
     int count = drm_add_edid_modes(c, edid);
@@ -125,7 +125,7 @@ int main(void)
     edid_bytes[35] = 1 << 5;
     for (unsigned i = 38; i < 54; i++) edid_bytes[i] = 1;
     for (unsigned i = 0; i < 127; i++) edid_bytes[127] -= edid_bytes[i];
-    struct i2c_adapter ddc = {.algo = &ddc_algo};
+    struct i2c_adapter ddc = {.algo = &ddc_algo, .registered = true};
     struct edid *edid = drm_get_edid(&connector, &ddc);
     CHECK(edid && ddc_reads && drm_edid_is_valid(edid));
     CHECK(drm_add_edid_modes(&connector, edid) > 0);

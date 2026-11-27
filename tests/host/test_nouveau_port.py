@@ -135,6 +135,11 @@ def main():
                     *recipe.flags(), *recipe.includes(),
                     str(ROOT / 'tests/host/nouveau_i2c_test.c'), *map(str, objects), '-o', str(i2c_test)], check=True)
     subprocess.run([str(i2c_test)], check=True, cwd=ROOT, env=ENV)
+    monitor_test = out / 'nouveau_monitor_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_monitor_test.c'), *map(str, objects), '-o', str(monitor_test)], check=True)
+    subprocess.run([str(monitor_test)], check=True, cwd=ROOT, env=ENV)
     if '--kms-only' in sys.argv:
         return
     agp_test = out / 'nouveau_agp_test'
@@ -160,9 +165,11 @@ def main():
         return
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
     for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--deferred-heap', '--deferred-refuse', '--routed', '--kms-oom',
-                 '--scanout', '--scanout-dcb', '--scanout-oom'):
+                 '--scanout', '--scanout-dcb', '--scanout-oom', '--pm', '--pm-no-cap'):
         subprocess.run([str(binary), mode], check=True, cwd=ROOT, env=ENV)
     for chip in range(10):
+        for fault in ('hang','bus','release','pci-power','pci-restore','post','heap','irq'):
+            subprocess.run([str(binary), '--pm-fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
         for fault in ('init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom', 'irq-detach', 'irq-queue', 'irq-bus',
                       'irq-unhandled', 'aperture-map', 'aperture-unmap',
                       'scanout-hang', 'scanout-bus', 'scanout-start', 'scanout-restore', 'borrow-hang', 'borrow-bus'):
@@ -184,6 +191,8 @@ def main():
         subprocess.run([str(e2e)], check=True, cwd=ROOT, env=ENV)
         subprocess.run([str(e2e), '--agp'], check=True, cwd=ROOT, env=ENV)
         subprocess.run([str(e2e), '--native'], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(e2e), '--native-pm'], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(e2e), '--agp-native-pm'], check=True, cwd=ROOT, env=ENV)
         for chip in range(10):
             for fault in ('--agp-hang', '--agp-bus'):
                 subprocess.run([str(e2e), fault, str(chip)], check=True, cwd=ROOT, env=ENV)
