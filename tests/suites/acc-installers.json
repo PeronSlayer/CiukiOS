@@ -3328,7 +3328,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      },
      "note": "reach the license page through the ordinary wizard"
     },
@@ -3370,7 +3371,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -3614,7 +3616,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      },
      "note": "reach the license page through the ordinary wizard"
     },
@@ -3656,7 +3659,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -3900,7 +3904,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      },
      "note": "reach the license page through the ordinary wizard"
     },
@@ -3942,7 +3947,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -4186,7 +4192,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      },
      "note": "reach the license page through the ordinary wizard"
     },
@@ -4228,7 +4235,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -4477,7 +4485,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -4726,7 +4735,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -4980,7 +4990,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -5222,7 +5233,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -5475,7 +5487,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -5717,7 +5730,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -5987,7 +6001,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -6241,7 +6256,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -6495,7 +6511,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -6749,7 +6766,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -7003,7 +7021,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -7257,7 +7276,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -7511,7 +7531,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -7765,7 +7786,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -8019,7 +8041,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -8273,7 +8296,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -8527,7 +8551,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -8777,7 +8802,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -8988,7 +9014,7 @@
      "name": "installer-start",
      "check": "started",
      "timeout": 300,
-     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Total\\ Annihilation\\.exe) ",
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Total_Annihilation\\.exe) ",
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
       "^\\[user \\d+\\] \\[launch\\] name="
@@ -9030,7 +9056,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -9283,7 +9310,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -9537,7 +9565,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -9791,7 +9820,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -10041,7 +10071,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -10294,7 +10325,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -10544,7 +10576,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -10755,7 +10788,7 @@
      "name": "installer-start",
      "check": "started",
      "timeout": 300,
-     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Setup\\ Generator\\.ver\\.2000\\.2\\.6\\.Multi\\ \\(eng\\)\\.exe) ",
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Setup_Generator\\.ver\\.2000\\.2\\.6\\.Multi__eng_\\.exe) ",
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
       "^\\[user \\d+\\] \\[launch\\] name="
@@ -10793,7 +10826,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -11050,7 +11084,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -11312,7 +11347,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -11566,7 +11602,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -11815,7 +11852,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {

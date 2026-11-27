@@ -794,6 +794,13 @@ group_w32bigfind() {
 python3 -B tests/host/fs/w32bigfind.py
 }
 host_run_group w32bigfind group_w32bigfind
+group_w32alias() {
+# fx-instwin32: MoveFile of ~GLHnnnn.TMP to a long name (the Wise installer's
+# pattern, Python 2.2's Doc\lib) reads a constant number of directory passes;
+# the 8.3 aliases are the same lowest free numeric tails.
+python3 -B tests/host/fs/w32alias.py
+}
+host_run_group w32alias group_w32alias
 group_q3io() {
 # fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
 # extents, scattered) bounded per read; appends keep the shared runs; the

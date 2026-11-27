@@ -112,8 +112,21 @@ def run_steps(command):
     ]
 
 
+def record_path(path):
+    """The spelling of a path in the kernel's protected `[win32] start` record.
+
+    docs/design/execution-abi.md ("Title paths retain drive/separators;
+    nonidentifier bytes are escaped as underscores") and its writer,
+    src/kernel/proc/win32/diagnostics.c diag_path: every byte other than
+    A-Z a-z 0-9 . _ - / \\ : is written as `_`, so `Total Annihilation.exe`
+    is recorded as `Total_Annihilation.exe` (fx-instwin32: the case waited 300 s
+    for a spelling with the space, which the record never has)."""
+    keep = b'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/\\:'
+    return ''.join(chr(b) if b in keep else '_' for b in path.encode('utf-8'))
+
+
 def start_step(entry, since=None):
-    name = re.escape(entry)
+    name = re.escape(record_path(entry))
     return {'name': 'installer-start', 'check': 'started', 'timeout': 300,
             'wait': r'^\[win32\] start pid=(?P<inst>\d+) exe=[^\n]*?(?i:%s) ' % name,
             'fail': [r'^\[user \d+\] \[desktop\] message icon=error ', r'^\[user \d+\] \[launch\] name='],
@@ -135,8 +148,14 @@ def shutdown_steps():
 
 
 def wizard(max_presses=40):
+    # fx-instwin32: a copy phase shows a progress window whose bar is a small change, so the wizard pressed Enter on
+    # it every focus_stable (12 s) and Python 2.2's 2,182 files (acc-installer-wise32) used 32 of the 40 presses
+    # before the final page. small_backoff spaces the presses a window does not answer: 12, 12, 12, 24, 48, 96 and
+    # then 192 s apart, so a progress window that lasts the whole 1200 guest seconds of the step (3,000 host seconds
+    # at the 0.4 guest/host rate of that run) takes 21 presses and the pages before it keep theirs. The number of
+    # presses and the awaited exit record stay as they were.
     return {'focus': FOCUS, 'press_when': PRESS, 'keys': ['ret'], 'then': 'ret', 'idle': 4, 'max': max_presses,
-            'close_when': CLOSE, 'close_keys': ['alt+f4'], 'max_closes': 3, 'start_after': 3}
+            'close_when': CLOSE, 'close_keys': ['alt+f4'], 'max_closes': 3, 'start_after': 3, 'small_backoff': 16}
 
 
 def completed_step(floor, lanes, timeout=1200, with_wizard=True):

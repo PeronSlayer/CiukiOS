@@ -66,6 +66,17 @@ rule off) and every screen change in that time stayed inside a box of at most
 why it has not pressed (screen never still, focus not matched, presses used
 up), its poll count and its longest still interval, so a step timeout tells
 an unsettled screen from an input failure.
+fx-instwin32: `small_backoff` (2..64, off when absent) is for a progress
+window that lasts: a press under the small rule that the window does not
+answer is repeated after `focus_stable` twice more and then after 2, 4, 8...
+times `focus_stable`, at most `small_backoff` times it. An answer is a change
+larger than `small_px` within `focus_stable` seconds of the press, or another
+focus record: either starts again at `focus_stable`. A larger change at any
+other time is not an answer. Without the option a copy phase longer than `max`
+presses x `focus_stable` used every press up and the final page was never
+confirmed (acc-installer-wise32: 32 of 40 presses on "Installing"). `max` and
+the step's wait are unchanged; `wizard_wait.blocked` counts the polls held
+back as `unanswered presses back off`.
 fx-idlework2: `screen_settle` takes the same `small_px`: a change inside a box
 of at most that many pixels (a caret, a progress bar) does not restart its
 `stable` interval and does not count as the `changed` the step waits for, so
@@ -130,7 +141,7 @@ PRIVATE_SCREEN = 'private input may be on screen'
 ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'required', 'known_failure', 'note', 'tcg_user_work'}
 FIGURE_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'reducer', 'page'}
 WIZARD_KEYS = {'keys', 'then', 'idle', 'max', 'focus', 'press_when', 'close_when', 'close_keys', 'max_closes',
-               'focus_stable', 'small_px',
+               'focus_stable', 'small_px', 'small_backoff',
                'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries'}
 PAGE_KEYS = {'name', 'title', 'modal', 'keys', 'timeout'}
 REDUCERS = ('dosvm_perf', 'lines', 'count', 'first', 'last')
@@ -527,6 +538,9 @@ def validate_wizard(spec, where):
             refuse(type(spec[key]) is int and 0 <= spec[key] <= 64, '%s: wizard %s 0..64' % (where, key))
     if 'small_px' in spec:
         refuse(type(spec['small_px']) is int and 0 <= spec['small_px'] <= 1 << 20, where + ': wizard small_px 0..1048576')
+    if 'small_backoff' in spec:
+        refuse(type(spec['small_backoff']) is int and 2 <= spec['small_backoff'] <= 64, where + ': wizard small_backoff 2..64')
+        refuse('pages' not in spec, where + ': wizard small_backoff is for a wizard without pages (pages have retry)')
     for key in ('focus', 'press_when', 'close_when'):
         if key in spec:
             compile_pattern(spec[key], where + ' wizard ' + key)
@@ -2060,19 +2074,37 @@ class Session:
         diag['last_block'] = {'t': self._rel(now), 'reason': reason, 'still_s': round(now - w['last_change'], 1)}
         diag['last_focus'] = text[:160] if text else None
 
-    def _wizard_ready(self, w, spec, now, focused):
+    def _wizard_ready(self, w, spec, now, focused, scale=1):
         """'still' once the screen has not changed for `idle` seconds since
         its last change and the wizard's last action; 'small' once the focus
         has stayed on the same record for `focus_stable` seconds and only
-        small regions changed meanwhile; None otherwise."""
+        small regions changed meanwhile (`scale` times that long since the
+        last action or larger change: small_backoff); None otherwise."""
         idle = spec.get('idle', 6)
         if now - max(w['last_change'], w['last_action']) >= idle:
             return 'still'
         stable = self._focus_stable(spec)
         if stable and focused and w.get('focus_since') is not None and now - w['focus_since'] >= stable and \
-                now - max(w.get('last_large', now), w['last_action']) >= stable:
+                now - max(w.get('last_large', now), w['last_action']) >= stable * scale:
             return 'small'
         return None
+
+    def _small_scale(self, w, spec, text):
+        """fx-instwin32: how many times `focus_stable` the small rule waits.
+        w['unanswered'] counts the presses made under that rule on this focus
+        record that the window did not answer. An answer is a change larger
+        than `small_px` within `focus_stable` seconds of the press (the next
+        page); a larger change at any other time (a progress window
+        repainting more than its bar) is not one, or every such repaint
+        would start the presses again at `focus_stable`."""
+        limit = spec.get('small_backoff')
+        if not limit:
+            return 1
+        if w.get('unanswered_focus') != text:
+            w['unanswered'] = 0; w['unanswered_focus'] = text
+        elif w['last_action'] < w.get('last_large', 0) <= w['last_action'] + self._focus_stable(spec):
+            w['unanswered'] = 0
+        return min(1 << max(0, w.get('unanswered', 0) - 2), limit)
 
     @staticmethod
     def _page_spec(spec, window):
@@ -2193,9 +2225,11 @@ class Session:
         closing = bool(close and close.match(text))
         matched = bool(spec.get('press_when') and press and press.match(text))
         # The small-change rule needs a focus record that names the target.
-        rule = self._wizard_ready(w, spec, now, closing or matched)
+        scale = self._small_scale(w, spec, text)
+        rule = self._wizard_ready(w, spec, now, closing or matched, scale)
         if rule is None:
-            self._wizard_block('screen not still', w, now, text)
+            held = scale > 1 and self._wizard_ready(w, spec, now, closing or matched) == 'small'
+            self._wizard_block('unanswered presses back off' if held else 'screen not still', w, now, text)
             return
         if closing and w['closes'] < spec.get('max_closes', 8):
             keys, kind = spec.get('close_keys', ['alt+f4']), 'close'
@@ -2210,9 +2244,12 @@ class Session:
         for k in keys:
             self._press(chord(k), qmp)
         w['last_action'] = now
+        if kind == 'press' and rule == 'small':
+            w['unanswered'] = w.get('unanswered', 0) + 1
         if len(log) < 64:
             log.append({'t': self._rel(now), 'kind': kind, 'keys': keys, 'focus': text[:160],
-                        'idle': round(now - w['last_change'], 1), 'rule': rule})
+                        'idle': round(now - w['last_change'], 1), 'rule': rule,
+                        **({'backoff': scale} if rule == 'small' and scale > 1 else {})})
 
     def _check_screen(self, step, qmp):
         if step['name'] == 'gameplay' and self.gameplay_checkpoint is not None:
