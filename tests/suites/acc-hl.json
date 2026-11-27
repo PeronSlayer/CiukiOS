@@ -370,6 +370,22 @@
      "note": "fx-gamesquit: the IS5 engine finishes by itself after the components page (acc-hl 5ceebbb2: IsUn0410.exe, 'Installazione completata.', exit code 0). Required now: Shut Down while the setup still runs is refused by it (WM_QUERYENDSESSION; desktop 'end-session cancelled at=0'), as Windows 98 refuses it, and the run then stopped without the files reaching the disk (acc-hl-play found no hl.exe). A finish page still waiting after 600 s gets Enter (Fine)"
     },
     {
+     "name": "w-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "fx-endsession round 2 (lead decision 2026-11-26): before Shut Down the case closes the Win32 programs still open, as a user does (runner step close_programs: brought forward, Alt+F4 until the process exits; a process that never shows a window is left to the end of session). Windows 98 cancels the shutdown when a program answers FALSE to WM_QUERYENDSESSION; the shutdown steps that follow are unchanged. Not required: what the system does with a program that could not be closed is judged by those steps"
+    },
+    {
      "name": "w-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -1330,6 +1346,22 @@
      ]
     },
     {
+     "name": "w-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "fx-endsession round 2 (lead decision 2026-11-26): before Shut Down the case closes the Win32 programs still open, as a user does (runner step close_programs: brought forward, Alt+F4 until the process exits; a process that never shows a window is left to the end of session). Windows 98 cancels the shutdown when a program answers FALSE to WM_QUERYENDSESSION; the shutdown steps that follow are unchanged. Not required: what the system does with a program that could not be closed is judged by those steps"
+    },
+    {
      "name": "w-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -2140,6 +2172,22 @@
      "requires": [
       "hl-key-done"
      ]
+    },
+    {
+     "name": "w-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "fx-endsession round 2 (lead decision 2026-11-26): before Shut Down the case closes the Win32 programs still open, as a user does (runner step close_programs: brought forward, Alt+F4 until the process exits; a process that never shows a window is left to the end of session). Windows 98 cancels the shutdown when a program answers FALSE to WM_QUERYENDSESSION; the shutdown steps that follow are unchanged. Not required: what the system does with a program that could not be closed is judged by those steps"
     },
     {
      "name": "w-shutdown",

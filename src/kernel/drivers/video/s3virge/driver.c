@@ -53,9 +53,9 @@ extern const struct display_driver s3virge_driver;
 static bool extent(uint32_t base, uint32_t bytes)
 {
     uint64_t end = (uint64_t)base + bytes;
-    if (!bytes || end > UINT32_MAX || (base < g_boot.kernel_end && end > g_boot.kernel_start)) return false;
-    for (unsigned n = 0; n < g_boot.e820_count; n++) {
-        const struct ciuki_e820 *e = &g_boot.e820[n];
+    if (!bytes || end > UINT32_MAX || (base < bootinfo_get()->kernel_end && end > bootinfo_get()->kernel_start)) return false;
+    for (unsigned n = 0; n < bootinfo_get()->e820_count; n++) {
+        const struct ciuki_e820 *e = &bootinfo_get()->e820[n];
         if (e->type == CBI_E820_RAM && base < e->base + e->length && end > e->base) return false;
     }
     return true;
@@ -193,9 +193,9 @@ static void sv_delay(void *ctx, unsigned us)
 static uint64_t sv_now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks * 1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks() * 1000;
     uint64_t c = ktime_cycles();
-    return c / g_tsc_per_ms * 1000 + c % g_tsc_per_ms * 1000 / g_tsc_per_ms;
+    return c / ktime_tsc_per_ms() * 1000 + c % ktime_tsc_per_ms() * 1000 / ktime_tsc_per_ms();
 }
 static void *sv_alloc(void *ctx, size_t bytes) { (void)ctx; return virge_arena_alloc(&state.arena, bytes); }
 static void sv_free(void *ctx, void *p, size_t bytes) { (void)ctx; (void)bytes; virge_arena_free(&state.arena, p); }
@@ -226,7 +226,7 @@ static bool probe(const struct pci_func *p)
 }
 static bool adopt(const struct pci_func *p, const struct fb_device *f)
 {
-    uint32_t vram = g_boot.display.vram_bytes;
+    uint32_t vram = bootinfo_get()->display.vram_bytes;
     if (!probe(p) || (p->bar[0] & ~15u) != f->phys || !vram || vram > 0x1000000 || (vram & (PAGE_SIZE - 1))) return false;
     state.pci = (struct xddx_pci){.vendor = p->vendor, .device = p->device, .revision = p->revision,
         .bar0 = p->bar[0] & ~15u, .primary = true};
@@ -243,7 +243,7 @@ static bool eligible(const struct fb_device *f)
     const struct pci_func *p = display_driver_owner();
     if (display_accel_disabled(&why)) { s->reason = why; return false; }
     if (s->quarantined || s->attempted || !f || !f->mapped || !probe(p)) return false;
-    if (!virge_ddx_describe(p->device, f, g_boot.display.vram_bytes, &l, &m)) { s->reason = "unsupported_format"; return false; }
+    if (!virge_ddx_describe(p->device, f, bootinfo_get()->display.vram_bytes, &l, &m)) { s->reason = "unsupported_format"; return false; }
     return true;
 }
 
@@ -367,7 +367,7 @@ static int probe_pixels(void *ctx)
         if (!e) passed++;
     }
     if (!e && !passed) e = -EOPNOTSUPP;
-    if (!e && s->cursor_available) e = video_cursor_test(&s->ops, g_ticks + 100, NULL, NULL);
+    if (!e && s->cursor_available) e = video_cursor_test(&s->ops, ktime_ticks() + 100, NULL, NULL);
     int quiet = video_sync(s);
     if (!quiet && s->cpu_safe) {
         for (unsigned y = 0; y < 16; y++) memcpy(s->fb.mapped + y * s->fb.pitch, saved + y * pitch, pitch);
@@ -388,7 +388,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     struct xddx_layout l;
     struct xddx_mode m;
     if (display_accel_disabled(&why) || s->quarantined || !s->armed || !f || f != fbdev_get() || !f->mapped || !probe(p) ||
-        !virge_ddx_describe(p->device, f, g_boot.display.vram_bytes, &l, &m) ||
+        !virge_ddx_describe(p->device, f, bootinfo_get()->display.vram_bytes, &l, &m) ||
         display_driver_select(f, table, 1, &proved) != &s3virge_driver || p != proved || !adopt(p, f)) return 0;
     s->fb = *f; s->cpu_safe = true; s->reason = "transport_refused"; s->pending_record = true;
     /* lowmem2: the X server records live in NORMAL pages taken now, before
@@ -487,7 +487,7 @@ static bool supported(const struct fb_device *f, uint16_t mode)
     const struct pci_func *p = single_adapter();
     struct xddx_layout l;
     struct xddx_mode want;
-    uint32_t vram = g_boot.display.vram_bytes;
+    uint32_t vram = bootinfo_get()->display.vram_bytes;
     return strikes < NATIVE_STRIKES && !state.native.quarantined && dos_video_native_legacy(mode) && m && p &&
         f && f->present && (p->bar[0] & ~15u) == f->phys && f->size >= DOS_VBE_LEGACY_BYTES && vram && vram <= 0x1000000 &&
         !(vram & (PAGE_SIZE - 1)) && virge_ddx_app_mode(p->device, m->width, m->height, m->bpp, m->pitch, vram, &l, &want);
@@ -516,7 +516,7 @@ static int enter(uint16_t mode)
     if (!m || !adapter) return -EOPNOTSUPP;
     state.pci = (struct xddx_pci){.vendor = adapter->vendor, .device = adapter->device, .revision = adapter->revision,
         .bar0 = adapter->bar[0] & ~15u, .primary = true};
-    state.vram = g_boot.display.vram_bytes;
+    state.vram = bootinfo_get()->display.vram_bytes;
     state.ddx.services = &services;
     if (virge_arena_reserve(&state.arena)) {
         klog("[display] native_s3virge phase=enter mode=%x result=%d reason=arena_no_memory", mode, -ENOMEM);
@@ -627,6 +627,21 @@ static const struct display_mode_provider modes = {
     .set_mode=provider_set_mode
 };
 
+/* fx-kmod K2 (KM3, KM10.5, section 11): S3.CKM's exit (s3legacy_module_exit) returns the
+ * ViRGE's kernel MMIO windows reserved once per load: registers, cursor page and
+ * VGA window of window(), and the DOS full-screen window of prepare(). The settled
+ * stop revoked the aliases; an unsettled one stays QUARANTINED and never reaches exit. */
+void s3virge_module_release(void)
+{
+    static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
+    if (state.acquired || state.ddx.lease || state.ddx.screen || linear) return;
+    for (unsigned i = 0; i < NCLAIMS; i++) {
+        if (state.windows[i] && sizes[i]) vmm_release_mmio(state.windows[i], sizes[i]);
+        state.windows[i] = 0;
+    }
+    if (linear_window) vmm_release_mmio(linear_window, DOS_VBE_LEGACY_BYTES);
+    linear_window = 0;
+}
 const struct display_driver s3virge_driver = {
     .id = "s3virge", .name = "S3 ViRGE",
     .attempt_files = {"accel.cfg", "accel-s3virge.cfg"},

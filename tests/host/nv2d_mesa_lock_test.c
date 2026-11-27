@@ -208,8 +208,8 @@ static unsigned held_pins;
 int mm_pin(struct mm_pin *p) { p->ticket=++held_pins;return 0; }
 int mm_unpin(struct mm_pin *p,uint32_t generation) { (void)generation;if (fail_unpin) return -EBUSY;p->ticket=0;held_pins--;return 0; }
 static char cookie[16];
-void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;return cookie; }
-static unsigned cookie_releases;
+static unsigned cookie_reserves,cookie_releases;
+void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;cookie_reserves++;return cookie; }
 void vmm_release_mmio(void *p,uint32_t bytes) { assert(p==cookie && bytes==(16u<<20));cookie_releases++; }
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner) { (void)owner;return malloc(bytes); }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner) { (void)bytes;(void)owner;free(p); }
@@ -349,16 +349,19 @@ static void setup(bool admit) {
 }
 static void teardown(void) {
     me=9;unsigned before=restarts;
+    /* K2 exit cannot release an attached provider, even after a clean DRM close. */
+    nv2d_mesa_module_release();assert(!cookie_releases);
     assert(!drm_close_service(service) && !service->drm && !platform.loaded && !engine_model.lent);
     assert(restarts==before+1 && !unlocked && presenter_free());
     /* round 6: the clean close released the heap claim, the pages and bus mastering */
     assert(!heap_live && heap_releases==heap_claims && !live_pages && !held_pins && !(pci_command&4u));
     assert(!engine_model.port_stop);
     assert(nv2d_mesa_unload_ready()==-EBUSY); /* an attached provider still refers to module state */
+    nv2d_mesa_module_release();assert(!cookie_releases && platform.consumer==service);
     assert(!render3d_close(service) && !platform.consumer);
-    assert(!nv2d_mesa_unload_ready() && !nv2d_mesa_fini());
-    assert(cookie_releases==1 && !platform.cookie && !platform.owner.ready);
-    assert(!nv2d_mesa_fini() && cookie_releases==1); /* no double release */
+    assert(!nv2d_mesa_unload_ready());nv2d_mesa_module_release();
+    assert(cookie_releases==cookie_reserves && cookie_releases==1 && !platform.cookie && !platform.owner.ready);
+    nv2d_mesa_module_release();assert(cookie_releases==1); /* no double release */
     free(service);free(heap_model);
 }
 static void concurrent(void) {
@@ -642,13 +645,22 @@ static void marker_refusal(int previous)
     assert(drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true)<0 && marker_begins==1);
     assert(!marker_ends && nv2d_mesa_unload_ready()==-EBUSY);
 }
-static void deferred_marker(void)
+static void deferred_marker(bool failure)
 {
     unsigned before=marker_ends;
     assert(!mode_change_stop() && !service->drm && !platform.loaded);
     assert(platform.pending_end && platform.attempt && marker_live && marker_ends==before);
     assert(!platform.failed && !live_pages && !heap_live);
+    assert(nv2d_mesa_unload_ready()==-EBUSY); /* clean pending END is retired before K2's proof */
+    if (failure) marker_failure=2;
     nv2d_mesa_maintain(); /* same entry as the outside-presenter desktop notification */
+    if (failure) {
+        assert(!platform.pending_end && platform.failed && platform.attempt && marker_live);
+        assert(!platform.consumer && !port_live && nv2d_mesa_unload_ready()==-EBUSY);
+        nv2d_mesa_module_release();assert(!cookie_releases && platform.cookie);
+        assert(nv2d_mesa_fini()==-EBUSY);
+        free(service);free(heap_model);return;
+    }
     assert(!platform.pending_end && !platform.attempt && !marker_live && marker_ends==before+1);
     assert(!nv2d_mesa_fini());
     free(service);free(heap_model);
@@ -728,9 +740,10 @@ int main(int argc,char **argv) {
         if(unreported) unreported_admission(); else cancelled_marker();
         fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;
     }
-    if(provisional || !strcmp(argv[1],"marker_deferred") || !strcmp(argv[1],"marker_end")) {
+    if(provisional || !strcmp(argv[1],"marker_deferred") || !strcmp(argv[1],"marker_deferred_fail") || !strcmp(argv[1],"marker_end")) {
         if(provisional) provisional_admission(!strcmp(argv[1],"admission_fail"));
-        else if(!strcmp(argv[1],"marker_deferred")) deferred_marker();
+        else if(!strcmp(argv[1],"marker_deferred") || !strcmp(argv[1],"marker_deferred_fail"))
+            deferred_marker(!strcmp(argv[1],"marker_deferred_fail"));
         else failed_marker_end();
         fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;
     }

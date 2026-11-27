@@ -100,7 +100,7 @@ class Nouveau(Family, unittest.TestCase):
     scenarios = ('concurrent', 'refused', 'probe', 'handoff', 'handoff_refused', 'handoff_lost',
                  'probe_teardown', 'probe_dma', 'open_cleanup', 'close_heap', 'close_unpin',
                  'admission', 'admission_fail', 'admission_missing', 'marker_store', 'marker_previous',
-                 'marker_deferred', 'marker_end', 'marker_cancel', 'agp', 'agp_map_refused', 'agp_retained',
+                 'marker_deferred', 'marker_deferred_fail', 'marker_end', 'marker_cancel', 'agp', 'agp_map_refused', 'agp_retained',
                  'rom', 'rom_lost')
     # fx-nv30 round 6 (the DOS hand-off, design f7-family-nvidia-nv30.md
     # 18.1): one safeguard of mesa_platform.c taken out of a scratch copy;

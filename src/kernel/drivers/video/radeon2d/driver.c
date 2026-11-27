@@ -206,9 +206,9 @@ static bool safe_range(uint32_t start, uint32_t bytes)
 {
     if (start<0x100000u || !bytes || bytes>UINT32_MAX-start) return false;
     uint64_t end=(uint64_t)start+bytes;
-    if (start<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0; i<g_boot.e820_count; i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (start<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0; i<bootinfo_get()->e820_count; i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->length>UINT64_MAX-e->base ||
             (e->type==CBI_E820_RAM && start<e->base+e->length && end>e->base)) return false;
     }
@@ -223,7 +223,7 @@ static bool probe(const struct pci_func *p)
     for (unsigned i=0; i<ARRAY_SIZE(matches); i++) if (matches[i].device==p->device) found=true;
     uint32_t base=p->bar[2] & ~15u, regs=radeon_register_bytes(chip_group(p->device));
     if (!found || (base & (regs-1u)) || !safe_range(base,regs)) return false;
-    uint32_t fb=p->bar[0] & ~15u, bytes=g_boot.display.vram_bytes;
+    uint32_t fb=p->bar[0] & ~15u, bytes=bootinfo_get()->display.vram_bytes;
     return safe_range(fb,bytes) && !(base<(uint64_t)fb+bytes && (uint64_t)base+regs>fb);
 }
 static bool eligible(const struct fb_device *d)
@@ -245,9 +245,9 @@ static void hw_write(void *ctx, uint32_t reg, uint32_t value)
 static uint64_t hw_now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000u;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000u;
     uint64_t cycles=ktime_cycles();
-    return cycles/g_tsc_per_ms*1000u + cycles%g_tsc_per_ms*1000u/g_tsc_per_ms;
+    return cycles/ktime_tsc_per_ms()*1000u + cycles%ktime_tsc_per_ms()*1000u/ktime_tsc_per_ms();
 }
 static int hw_delay(void *ctx, uint32_t us) { (void)ctx; return udelay(us); }
 static void hw_drain(void *ctx) { (void)ctx; cpu_write_drain(); }
@@ -337,7 +337,7 @@ static const struct accel_ops *start_with_io(const struct fb_device *d, struct v
     /* Firmware and device memory size must agree on every reserved byte.
      * Cursor allocation never overlaps the active framebuffer lease. */
     uint32_t vram=io->read(io->ctx,CNFG_MEMSIZE);
-    if (vram>g_boot.display.vram_bytes) vram=g_boot.display.vram_bytes;
+    if (vram>bootinfo_get()->display.vram_bytes) vram=bootinfo_get()->display.vram_bytes;
     if (vram>engine.local_bytes) vram=(uint32_t)engine.local_bytes;
     if ((engine.group->features & RADEON_CURSOR) && vram>=RADEON_CURSOR_BYTES) {
         uint32_t off=(vram-RADEON_CURSOR_BYTES) & ~(RADEON_CURSOR_BYTES-1u);
@@ -493,7 +493,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline, bool (*ca
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned step=0; step<4 && !e; step++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!step) e=ops->cursor_show(ops->ctx,false);
         else if (step==1) e=ops->cursor_set(ops->ctx,&transparent);
         else if (step==2) e=ops->cursor_move(ops->ctx,0,0);
@@ -501,6 +501,24 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline, bool (*ca
     }
     int hidden=ops->cursor_show(ops->ctx,false);
     return e ? e : hidden;
+}
+/* fx-kmod K2 (KM3, KM10.5, section 11): RADEON.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across stops: the register and cursor windows of start() and the
+ * 3D owner's heap window. The settled stop revoked the aliases and released the claims; an
+ * unsettled stop is QUARANTINED and never reaches exit, and the guard keeps the windows then. */
+extern void radeon3d_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int radeon3d_probe_join(void);
+void radeon2d_module_exit(void)
+{
+    (void)radeon3d_probe_join();
+    if (!registers && !engine.cursor && reg_claim<0 && cursor_claim<0) {
+        if (register_window) vmm_release_mmio(register_window,register_capacity);
+        if (cursor_window) vmm_release_mmio(cursor_window,RADEON_CURSOR_BYTES);
+        register_window=cursor_window=0; register_capacity=0;
+    }
+    radeon3d_module_release();
 }
 const struct display_driver radeon2d_driver={
     .render3d=&render_family,

@@ -9,6 +9,7 @@
 #ifndef CIUKI_FS_SYSVC_H
 #define CIUKI_FS_SYSVC_H
 #include "fs_port.h"
+#include "../include/ciuki/ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include "path.h"
 struct vfs;
 struct security_subject;
@@ -83,7 +84,7 @@ int sysvc_system_rewrite(const char *path, const char *text, size_t length, size
  * as empty) and writes the new text to out (size bytes), returning its
  * length; 0 writes nothing (-EINVAL; a file just created stays empty). */
 typedef size_t (*sysvc_edit_fn)(void *ctx, const char *current, size_t length, bool readable, char *out, size_t size);
-int sysvc_system_edit(const char *path, size_t keep, sysvc_edit_fn edit, void *ctx, char *out, size_t size);
+CKM_EXPORT int sysvc_system_edit(const char *path, size_t keep, sysvc_edit_fn edit, void *ctx, char *out, size_t size);
 /* SYSTEM appends to C:\SYSTEM\LOGS\name (limit 0: the default). */
 int sysvc_log_system_append(const char *name, const void *data, size_t bytes, uint32_t limit, uint32_t *total);
 /* ---- end sec-sysvc2 ---- */

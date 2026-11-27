@@ -2128,3 +2128,26 @@ names and protocol inside its family files; behaviour is unchanged.
   module selection, the setting, the 640x480 capability size, the 16-bit
   depth/no stencil/no alpha pixel formats and the `[gl] voodoo ...` record
   texts. `mesa.c` keeps the bind/present/close flow with board-neutral calls.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+Banshee/Velocity/Voodoo3/VSA-100 retain their functional boot probe and diagnostic precision comparisons. Voodoo Graphics/Voodoo2 retain Glide detection, session bring-up and live failure containment without a tester requirement. Voodoo5 SLI/AA and Voodoo1/2 SLI remain implementation exclusions, not evidence gates.
+
+The Voodoo Graphics/Voodoo2 ledger OpenGL tier is now `implemented`: the
+complete staged fxMesa/Glide path no longer has a partial tier solely for
+missing board evidence. Direct3D keeps its actual reduced/full-screen limits.

@@ -32,6 +32,46 @@ This record supersedes the hardware/tester prerequisite of
 requires a whole driver and automatic admission; the current source does not
 meet that acceptance criterion yet.
 
+## Round 9 research decision: K2 lifetime boundary (2026-11-27)
+
+Read K2 sections 13–14 of `docs/design/kernel-modules.md` and the pinned
+Linux v3.3 `nouveau_state.c:810-865,1179-1192`: channel/fence teardown,
+engines, TTM/GART, IRQ, PM and BIOS precede freeing the device. Online
+requests for the [original source](https://github.com/torvalds/linux/blob/v3.3/drivers/gpu/drm/nouveau/nouveau_state.c)
+failed (cache miss); the hash-checked vendored original is the behavioral
+reference. The [PCI API documentation](https://www.kernel.org/doc/html/latest/driver-api/pci/pci.html)
+requires paired resource ownership and mappings. The read-only Resource Kit
+`wrkc28_3.htm:26-30,53` describes dynamic driver loading and management of
+device state across applications. The [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+and [libdrm 2.4.33 archives](https://dri.freedesktop.org/libdrm/)
+remain the pinned client pairing.
+
+Decision before implementation: preserve the complete existing v3.3
+sub-owner idle proof and durable refusal. Add a kernel-private provider
+operation checked after service teardown, before the display class clears
+its slots; a failed proof quarantines the binding. A void module exit alone
+cannot veto freeing the module. Export the requester-bound AGP binder with
+its paired unbind and scan its retained holder through the existing Linux
+platform scanner. Package `rom.c` with all v3.3 owner objects in NVIDIA.CKM.
+Keep NOUVEAU61_LINK and the NV30+ production-link decision unchanged. The
+existing owner-stop path defers a clean session END while the presenter is
+held. Therefore the unbind operation runs in worker context outside the
+presenter and retires that bounded deferred persistence before its idle
+proof. It never starts hardware work. A persistence failure remains sticky
+and vetoes unbind; a void module exit uses only the cached idle guard. The
+class uses the bound provider for task joining, X teardown and this stop
+proof even after 2D publication is withdrawn. An empty accelerator slot
+must not bypass a live module's retained private state.
+
+The host module link also exposed a missing private `strncpy` implementation
+(the existing kernel libc does not define it). Supply the v3.3 Linux service
+inside the port: bounded copy, zero padding, original destination returned.
+Keep its name private through the existing localization. Original
+`nouveau_i2c.c` requires it. Online attempts to read Linux v3.3 `lib/string.c`
+and the Open Group `strncpy` specification failed; the existing declaration
+and original callers were inspected. Export the existing read-only
+`pci_bar_flags` query required by the ROM borrower.
+
 ## Research and source decisions
 
 Round 5 source decision (2026-11-26): retain the original v3.3 channel/fence
@@ -611,3 +651,73 @@ coverage. Shared ROM assignment/shadow ownership, whole-BAR1 BIOS ownership,
 v3.3 KMS/output/IRQ/console/PM and K2 family packaging remain open. Exact final
 commands, results and outside-sandbox LSan/H1/CONTROL_REF reruns are recorded
 in `build/codex/nvvieux-report.md`, Round 8; no sandbox approval is requested.
+
+
+## Round 9: NVIDIA.CKM integration (2026-11-27)
+
+Resolved all four integration content conflicts, preserving the Round 8
+assigned-ROM borrower, AGP bridge, provisional admission and failed-session
+state, together with K2's optional nv61 operation table and exit cleanup.
+NOUVEAU61_LINK remains false; the parallel NV30+ DDX production-link work
+is unchanged.
+
+The family recipe now includes `rom.c` alongside its owners and the 55-unit
+v3.3 object. No v3.3 owner remains in VMM.ELF. The session leaf
+`accel-3d-nvvieux-10de-%04x.cfg` is declared in both provider and manifest
+with 3D mask bit 1. Freestanding v3.3 owner references are strong. The PCI
+ROM borrower imports the existing `pci_bar_flags` through a marked export;
+the original I2C name copy uses the private `ciuki_nv_strncpy` service,
+localized by the combined object, rather than an unavailable kernel libc
+symbol. No original upstream file changed.
+
+The shared requester AGP binder/unbinder is a versioned RETAINS pair.
+Unbind refuses live/failed acquisitions without clearing the record; its
+holder is counted by the existing Linux platform scanner through
+`linuxdrm_kernel_agp_references`. Clean v3.3 fini unbinds before resetting
+its storage. The new kernel-private provider `unbind_ready` runs after
+task joining and render3d/X teardown, outside the presenter, before class
+slot clear. NV04-NV2x retires a clean deferred marker END there, then
+checks its complete private idle proof. Failed persistence, ROM uncertainty,
+AGP/maps/pages/pins, attached consumers and retained Linux backing veto the
+stop and retain the binding in quarantine. Joining, X teardown and this
+operation use the bound provider even if 2D publication was withdrawn.
+The defensive void exit uses only the cached guard, and the compatibility
+module-release wrapper uses the same complete guarded fini.
+
+The sandbox K2 command (full log `build/codex/nvvieux-round9-kmod.log`):
+
+```bash
+env ASAN_OPTIONS=detect_leaks=0 CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1 nice -n 19 bash scripts/test/host_kmod_tests.sh --skip-h1
+```
+
+returned 0: **72 groups, zero failures**, including nv2d, the Mesa owner
+concurrency/mutation group, Linux DRM and the final kernel compile gate.
+The latter hand-back group executes the final bound-provider regression.
+The real host-built NVIDIA.CKM is 515,584 bytes (84 read-only pages, one
+writable page), contains 55 v3.3 plus nine family units, one provider and
+232 PCI records, and imports 82 versioned exports. The real C loader
+accepts it and rejects all six metadata mutations (24 checks). `nm` finds
+no duplicate external definitions within the family/combined port or
+against the actual shared `linuxdrm.o`; no private weak import remains.
+This gate builds only a host module fixture, not an OS image.
+
+H1/i386 adapters, LeakSanitizer and canonical-output-dependent comparisons
+remain lead reruns outside the sandbox. The current family is still
+partial: shared ROM assignment/primary-shadow proof, an exclusive full-BAR1
+BIOS lease, and the original v3.3 KMS/output/console/routed-IRQ/PM services
+remain incomplete. The exact interfaces, additional rendering regressions
+and rerun commands are in the Round 9 implementation report. No board or
+tester is an admission prerequisite. Public SDK/syscall ABI, memory limits
+and sanitizer defaults are unchanged by Round 9; no new panic path exists.
+
+
+Additional Round 9 host evidence: both original nouveau/Mesa and WGL-to-real
+v3.3-port compositions pass under ASan/UBSan and independent UBSan. The
+private string service agrees with host libc across 121 length/capacity
+pairs with guards. The ROM borrower's canonical i686 compile and all 30
+scenarios pass in both tiers after removing its redundant hosted
+bootinfo_get fixture definition (K2 supplies that inline accessor).
+The generated ledger updates only the two NVIDIA OpenGL descriptions;
+all eight prior evidence records and unknown-device records are preserved.
+All 16 ledger tests pass. Exact commands and final logs are in the Round 9
+report. These results do not close the shared-service gaps listed above.

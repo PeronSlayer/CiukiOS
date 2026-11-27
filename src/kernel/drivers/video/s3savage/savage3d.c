@@ -661,7 +661,7 @@ static bool mip_gradient(const struct render3d_request *q,unsigned first,unsigne
     return (int64_t)size*(33+2*magnitude)*(512*ratio*perimeter+area)<=262144*area;
 }
 /* fx-t34: the refusing line, logged by render3d's AUTO fallback. */
-#define R3D_REFUSE() do { render3d_refusal_line=__LINE__; return -EOPNOTSUPP; } while (0)
+#define R3D_REFUSE() do { render3d_note_refusal(__LINE__); return -EOPNOTSUPP; } while (0)
 static int validate(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct savage3d_device *d=device;

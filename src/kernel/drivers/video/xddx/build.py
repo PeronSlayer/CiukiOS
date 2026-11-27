@@ -174,7 +174,7 @@ def _symbols(path, *options, nm="llvm-nm"):
     return [line.split() for line in out.splitlines() if line.strip()]
 
 
-def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), allowed=None):
+def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), allowed=None, imported=None):
     """The server and its DDX ports as ONE relocatable object.
 
     server: the server's objects (server_sources() compiled with
@@ -195,6 +195,11 @@ def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), 
          that the object stays far inside a module's section limit
          (KMOD_ELF_SECTIONS_MAX) and the kernel link sees four sections.
     Anything left undefined must be in `allowed` (ALLOWED_UNDEFINED).
+    imported (fx-kmod K2): the server's global names when the server is NOT
+    in this link because the kernel links it once and exports it to modules
+    (a module's port, docs/design/kernel-modules.md section 13): a port that
+    defines one of them is refused as above, and the port may leave them
+    undefined (they become the module's imports of the server).
     Returns output."""
     allowed = ALLOWED_UNDEFINED if allowed is None else allowed
     output = Path(output)
@@ -202,7 +207,9 @@ def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), 
     work.mkdir(parents=True, exist_ok=True)
     temporary = []
     server_object = None
-    server_names = set()
+    server_names = set(imported or ())
+    if imported is not None:
+        allowed = set(allowed) | server_names
     if server:
         server_object = work / "server.o"
         run([*linker, "-r", "-o", str(server_object), *map(str, server)])
@@ -241,4 +248,44 @@ def link_ports(run, server, ports, output, linker=("ld.lld", "-m", "elf_i386"), 
     extra = sorted(undefined - set(allowed))
     if extra:
         raise SystemExit(f"xddx link_ports: {output.name} leaves undefined {extra[:20]}")
+    return output
+
+
+def server_globals(server, nm="llvm-nm"):
+    """The global names the server's objects define (what a module's port may
+    import from the kernel's one server, fx-kmod K2)."""
+    names = set()
+    for o in server:
+        names |= {f[-1] for f in _symbols(o, "-g", "--defined-only", nm=nm) if len(f) >= 3}
+    return names
+
+
+def link_server(run, server, exports, output, linker=("ld.lld", "-m", "elf_i386"), allowed=None):
+    """fx-kmod K2 (docs/design/kernel-modules.md section 13): the kernel's one
+    X server with no port linked in. Every DDX port is in its family's
+    module and imports the server from the kernel's export table, as Xorg's
+    loader resolves a driver module's names against the one server process
+    (xorg-server 1.7.7 hw/xfree86/loader/dlloader.c 105-145). Only `exports`
+    (the names the modules import) stay global; --gc-sections rooted at them
+    drops what no module reaches; the sections are merged by kind as in
+    link_ports. Returns output."""
+    allowed = ALLOWED_UNDEFINED if allowed is None else allowed
+    output = Path(output)
+    work = output.with_suffix(".parts")
+    work.mkdir(parents=True, exist_ok=True)
+    joined, kept, script = work / "server.o", work / "kept.o", work / "merge.ld"
+    run([*linker, "-r", "-o", str(joined), *map(str, server)])
+    missing = sorted(set(exports) - {f[-1] for f in _symbols(joined, "-g", "--defined-only") if len(f) >= 3})
+    if missing:
+        raise SystemExit(f"xddx link_server: the server does not define {missing[:12]}")
+    run(["llvm-objcopy", *[f"--keep-global-symbol={n}" for n in sorted(exports)], str(joined), str(kept)])
+    script.write_text(MERGE_SCRIPT)
+    run([*linker, "-r", "--gc-sections", *[a for n in sorted(exports) for a in ("-u", n)], "-T", str(script),
+         "-o", str(output), str(kept)])
+    for path in (joined, kept, script):
+        path.unlink()
+    work.rmdir()
+    extra = sorted({f[-1] for f in _symbols(output, "-u")} - set(allowed))
+    if extra:
+        raise SystemExit(f"xddx link_server: {output.name} leaves undefined {extra[:20]}")
     return output

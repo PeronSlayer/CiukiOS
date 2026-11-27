@@ -82,9 +82,9 @@ static bool extent(uint32_t base,uint32_t bytes)
 {
     uint64_t end=(uint64_t)base+bytes;
     if (base<0x100000 || end>UINT32_MAX) return false;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -128,9 +128,9 @@ static void write8(void *ctx,uint32_t reg,uint8_t value)
 static uint64_t now_us(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000u;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000u;
     uint64_t t=ktime_cycles();
-    return t/g_tsc_per_ms*1000u + t%g_tsc_per_ms*1000u/g_tsc_per_ms;
+    return t/ktime_tsc_per_ms()*1000u + t%ktime_tsc_per_ms()*1000u/ktime_tsc_per_ms();
 }
 static int delay_us(void *ctx,uint32_t us) { (void)ctx; return udelay(us); }
 static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
@@ -222,7 +222,7 @@ static void quarantine(const char *why)
 static int activation_check(void *ctx)
 {
     const struct fb_device *fb=ctx;
-    uint32_t ram=g_boot.display.vram_bytes;
+    uint32_t ram=bootinfo_get()->display.vram_bytes;
     if (ram<0x8000u || fb->size>ram-0x8000u) {
         reason="vram_mismatch"; return -EOPNOTSUPP;
     }
@@ -393,8 +393,8 @@ static void record(void)
 static int cursor_test(const struct accel_ops *selected,uint64_t deadline,bool (*cancel)(void *),void *ctx)
 {
     if (selected!=&ops) return -EOPNOTSUPP;
-    if (g_ticks>=deadline) return -ETIMEDOUT;
-    uint64_t left=deadline-g_ticks;
+    if (ktime_ticks()>=deadline) return -ETIMEDOUT;
+    uint64_t left=deadline-ktime_ticks();
     if (left>NV3_WAIT_US/1000) left=NV3_WAIT_US/1000;
     return nv3_engine_cursor_test(&engine,now_us(0)+left*1000u,cancel,ctx);
 }
@@ -425,12 +425,12 @@ static bool mode_tuple(const struct dos_video_mode *m,uint32_t capacity)
     struct xddx_layout l={m->bpp,m->bpp==8?8:24,m->pitch/(m->bpp/8)};
     struct xddx_mode want={m->width,m->height,0};
     return (uint64_t)m->pitch*m->height<=capacity &&
-        !riva_port_mode_valid(0x18,&l,&want,g_boot.display.vram_bytes/1024);
+        !riva_port_mode_valid(0x18,&l,&want,bootinfo_get()->display.vram_bytes/1024);
 }
 static bool mode_supported(const struct fb_device *fb,uint16_t number)
 {
     const struct pci_func *p=single_adapter();
-    uint32_t ram=g_boot.display.vram_bytes;
+    uint32_t ram=bootinfo_get()->display.vram_bytes;
     return strikes<3 && !blocked && !engine.quarantined && p && fb && fb->present &&
         fb->phys==(p->bar[1]&~15u) && ram>=0x8000 && ram<=0x800000 && fb->size<=ram-0x8000 &&
         mode_tuple(dos_video_mode(number),fb->size);
@@ -456,7 +456,7 @@ static int mode_enter(uint16_t number)
     if(!mode_pci || !probe(mode_pci) || !frame_leased() || !mode_tuple(m,linear_bytes))return -EOPNOTSUPP;
     int e=acquire(mode_pci);
     if(e)return e;
-    uint32_t ram=g_boot.display.vram_bytes;
+    uint32_t ram=bootinfo_get()->display.vram_bytes;
     if(claims[2]<0 && claim(2,linear_phys+ram-0x8000,0x8000,"riva128-reserved"))return -EBUSY;
     release_safe=false;
     if(!engine.mode_lease) {
@@ -566,6 +566,22 @@ static const struct display_mode_provider modes={.supported=mode_supported,.prep
     .write=mode_write,.end=mode_end,.complete=mode_complete,.lfb=mode_lfb,.publish=mode_publish,
     .indexed_dac_bits=8,.set_mode=mode_set,.lease_prepare=mode_prepare,.lease_palette=lease_palette};
 
+/* fx-kmod K2 (KM3, KM10.5, section 11): RIVA128.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across starts (the nine register windows and the DOS full-screen window). The settled stop already
+ * revoked every alias and released the claims; an unsettled stop keeps the
+ * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
+void riva128_module_exit(void)
+{
+    if (linear) return;
+    for (unsigned i=0;i<ARRAY_SIZE(windows);i++) if (windows[i].mapping) return;
+    for (unsigned i=0;i<ARRAY_SIZE(claims);i++) if (claims[i]>=0) return;
+    for (unsigned i=0;i<ARRAY_SIZE(windows);i++) {
+        if (windows[i].reservation) vmm_release_mmio(windows[i].reservation,windows[i].bytes);
+        windows[i].reservation=0;
+    }
+    if (linear_window) vmm_release_mmio(linear_window,MODE_WINDOW_BYTES);
+    linear_window=0;
+}
 const struct display_driver riva128_driver={
     .render3d=&render_family,.modes=&modes,.mode_adapter=probe,
     .id="riva128",.attempt_files={LEGACY_MARKER_LEAF,MARKER_LEAF},.name="NVIDIA Riva 128",.matches=matches,.match_count=ARRAY_SIZE(matches),

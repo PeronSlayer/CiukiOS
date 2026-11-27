@@ -2,6 +2,7 @@
 #ifndef CIUKI_BLACKBOX_H
 #define CIUKI_BLACKBOX_H
 #include <stddef.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stdint.h>
 #include <stdbool.h>
 #define BLACKBOX_DESCRIPTOR 8u
@@ -16,8 +17,8 @@ void blackbox_serial_replay(const char *, size_t); /* output sink, no recapture 
 int blackbox_bind(struct blkdev *, uint64_t start, uint64_t count,
                   void (*serial)(const char *, size_t));
 void blackbox_capture(const char *, size_t); /* RAM only, any producer */
-bool blackbox_available(void); /* validated descriptor and durable device */
-int blackbox_checkpoint(void); /* rare checkpoint/shutdown: drain full bounded RAM */
+CKM_EXPORT bool blackbox_available(void); /* validated descriptor and durable device */
+CKM_EXPORT int blackbox_checkpoint(void); /* rare checkpoint/shutdown: drain full bounded RAM */
 int blackbox_flush(void); /* direct writes + device flush, task context */
 void blackbox_panic(const char *, size_t); /* bounded emergency callback */
 /* Asynchronous checkpoint: a dedicated flusher (kernel task; host thread)

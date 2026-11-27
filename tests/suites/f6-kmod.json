@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "image": "full",
+  "host_tests": true,
+  "cases": [
+    {
+      "id": "kmod-cycle-cirrus",
+      "probe": "kmod-cycle",
+      "profile": "qemu-desktop-1998",
+      "selector": "f6:kmod-cycle run={run_id}",
+      "timeout": 180,
+      "expected": {
+        "terminal": "END",
+        "predicates": [
+          {"where": {"event": "READY"}, "fields": {"name": "CIRRUS.CKM", "state": "live", "bindings": {"ge": 1}}, "exact_count": 1},
+          {"where": {"event": "DATA", "case": "unload"}, "fields": {"call": 0, "status": 3, "result": 0, "state": "released", "unloads": {"ge": 1}, "driver": "none"}, "exact_count": 1},
+          {"where": {"event": "DATA", "case": "reload"}, "fields": {"call": 0, "status": 3, "result": 0, "state": "live", "loads": {"ge": 2}, "bindings": {"ge": 1}, "driver": "cirrus"}, "exact_count": 1},
+          {"where": {"event": "END"}, "fields": {"status": "PASS"}, "exact_count": 1}
+        ]
+      }
+    }
+  ]
+}

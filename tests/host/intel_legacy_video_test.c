@@ -9,6 +9,8 @@
 #include "../../src/kernel/drivers/video/i740/driver.h"
 #include <ciuki/swdib.h>
 #include "../../src/kernel/fs/vfs.h"
+#include "../../src/kernel/drivers/video/intel2d/module.c"   /* fx-kmod K2: INTEL.CKM's records (the i915 drivers are display_driver_stubs.c's) */
+#include "kmod_family_fixture.h"
 
 #define APERTURE 0xe0000000u
 #define MMIO 0xf0000000u
@@ -203,7 +205,9 @@ int registry_release(int h, gen_t g)
 { assert(registry_valid(h,g)); resources[h].state=RS_RELEASED; releases++; return 0; }
 int registry_quarantine(int h, gen_t g)
 { assert(registry_valid(h,g)); resources[h].state=RS_QUARANTINED; return 0; }
-void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes); return (void *)(uintptr_t)1; }
+static unsigned window_reserves, window_releases;
+void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes); window_reserves++; return (void *)(uintptr_t)1; }
+void vmm_release_mmio(void *window, uint32_t bytes) { assert(window && bytes); window_releases++; }
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
     assert(window && capacity==bytes); maps++;
@@ -633,10 +637,53 @@ static void vblank_tests(void)
     assert(s->ops.wait_vblank(s)==-EOPNOTSUPP);
     model.dead=false;
 }
+/* fx-kmod K2: INTEL.CKM (i740, i810, the two i915 providers). Stop releases every claim, alias and,
+ * since K2, every kernel MMIO window (native.c video_release); the exit gives back the engine record
+ * engine_bind took for this load (and the i810 3D state, i8103d_module_release). The stub is
+ * nominated from the manifest alone, the fake load binds the real provider, start works on the model,
+ * the unload query refuses while a full screen is up, stop leaves no claim, mapping or window, the
+ * exit keeps the record while an access is held and gives it back once after the stop (the unbound
+ * driver then reports its template), and a reload binds and starts again. */
+/* fx-kmod K2: INTEL.CKM's exit joins the i810 3D worker first (i8103d_owner.c, not in this model). */
+static unsigned joins3d;
+int i8103d_probe_join(void) { joins3d++; return 0; }
+static const struct kfam_meta metas[]={KFAM_META(i740_driver),KFAM_META(i810_driver),
+    KFAM_META(intel2d_gen2_driver),KFAM_META(intel2d_gen3_driver)};
+static void module_tests(bool newer)
+{
+    /* The i740 donor remains a regression fixture; its replacement DDX
+     * owner has its own production module gate in test_i740_ddx.py. */
+    kfam_declarations(&ckm_module,1,&metas[1]);
+    assert(ckm_module.exit && !ckm_module.init && ckm_module.provider_count==4);
+    display_driver_unbind(); setup(newer,24); window_reserves=window_releases=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&live);
+    assert(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !strcmp(stub->id,newer ? "i810" : "i740"));
+    assert(display_driver_stub_provider(stub)==(newer ? 1 : 0) && !kfam_enters && !model.reads && !model.writes && !claims);
+    const struct display_driver *d=bind_driver(newer);
+    assert(!d->attempt_begin(&volume_vfs));
+    const struct accel_ops *ops=d->start(&live,NULL);
+    assert(ops && claims && maps && window_reserves==maps && !window_releases);
+    kfam_fullscreen=1; assert(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; assert(!kfam_query());
+    bool ready,used; const char *why;
+    unsigned joins_before=joins3d;
+    ckm_module.exit(); assert(joins3d==joins_before+1);                               /* live: the record stays */
+    assert(d->summary(&ready,&used,&why) && strcmp(why,"pending"));
+    assert(!d->attempt_end(&volume_vfs) && !ops->stop(ops->ctx));
+    assert(releases==claims && revokes==maps && window_releases==window_reserves);   /* stop leaves nothing */
+    ckm_module.exit();                                                                 /* the record goes back */
+    assert(d->summary(&ready,&used,&why) && !ready && !strcmp(why,"pending"));       /* unbound: the template */
+    ckm_module.exit();                                                                 /* nothing left to give back */
+    display_driver_unbind(); assert(!display_driver_bound());
+    assert(bind_driver(newer)==d && kfam_enters==kfam_leaves);                         /* reload: the stub commits again */
+    assert(!d->attempt_begin(&volume_vfs) && (ops=d->start(&live,NULL)));             /* a fresh record, started */
+    assert(!d->attempt_end(&volume_vfs) && !ops->stop(ops->ctx)); ckm_module.exit();
+}
 int main(int argc, char **argv)
 {
+    kfam_load(&ckm_module,metas,4,NULL,0);
     assert(argc==3); bool newer=!strcmp(argv[1],"i810"); const char *test=argv[2];
-    if (!strcmp(test,"core")) core_tests(newer);
+    if (!strcmp(test,"module")) module_tests(newer);
+    else if (!strcmp(test,"core")) core_tests(newer);
     else if (!strcmp(test,"vblank")) { assert(newer); vblank_tests(); }
     else if (!strcmp(test,"nomination")) nomination_tests(newer);
     else if (!strcmp(test,"reservation")) reservation_tests();

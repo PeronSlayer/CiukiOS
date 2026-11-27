@@ -102,9 +102,9 @@ static bool safe_extent(uint32_t base,uint32_t bytes)
 {
     if (base<0x100000 || !bytes || bytes>UINT32_MAX-base) return false;
     uint64_t end=(uint64_t)base+bytes;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -119,7 +119,7 @@ static bool hiqv_eligible(const struct fb_device *fb)
     if (!hiqv_mode_supported(fb)) { decline_reason="unsupported_mode"; return false; }
     if (!display_driver_select(fb,table,1,&p) || !p ||
         (fb->phys&0xffffffu) || !safe_extent(fb->phys,0x1000000u) ||
-        g_boot.display.vram_bytes>(p->device==0xe0 ? 0x200000u : 0x400000u)) {
+        bootinfo_get()->display.vram_bytes>(p->device==0xe0 ? 0x200000u : 0x400000u)) {
         decline_reason="unproved_framebuffer"; return false;
     }
     return true;
@@ -156,9 +156,9 @@ static void hw_palette(void *ctx,const uint8_t rgb[6])
 static uint64_t hw_now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
     uint64_t cycles=ktime_cycles();
-    return cycles/g_tsc_per_ms*1000 + cycles%g_tsc_per_ms*1000/g_tsc_per_ms;
+    return cycles/ktime_tsc_per_ms()*1000 + cycles%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms();
 }
 static int hw_delay(void *ctx,uint32_t us) { (void)ctx; return udelay(us); }
 static void hw_drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
@@ -230,8 +230,8 @@ static const struct accel_ops *hiqv_start(const struct fb_device *fb,struct vfs 
     uint32_t offset=PAGE_ALIGN_UP(fb->size);
     /* FR1A includes the internal STN panel buffer. Do not allocate in an
      * unknown firmware reservation, even if VBE reports more total VRAM. */
-    if (!(read_index(0x3d0,0x1a)&1u) && offset<=g_boot.display.vram_bytes &&
-        HIQV_SCRATCH_BYTES<=g_boot.display.vram_bytes-offset && safe_extent(fb->phys+offset,HIQV_SCRATCH_BYTES)) {
+    if (!(read_index(0x3d0,0x1a)&1u) && offset<=bootinfo_get()->display.vram_bytes &&
+        HIQV_SCRATCH_BYTES<=bootinfo_get()->display.vram_bytes-offset && safe_extent(fb->phys+offset,HIQV_SCRATCH_BYTES)) {
         if (!claim(RES_MMIO,fb->phys+offset,HIQV_SCRATCH_BYTES,&scratch_claim,&scratch_gen)) {
             if (!scratch_window) scratch_window=vmm_reserve_mmio(HIQV_SCRATCH_BYTES);
             scratch=scratch_window ? vmm_replace_mmio(scratch_window,HIQV_SCRATCH_BYTES,fb->phys+offset,HIQV_SCRATCH_BYTES) : 0;
@@ -328,6 +328,17 @@ static void hiqv_record(void)
 {
     klog("[accel] driver=chipshiqv ready=%u quarantined=%u cpu_ready=%u reason=%s",
          engine.active,engine.quarantined,engine.cpu_safe,engine.quarantined ? engine.reason : decline_reason);
+}
+/* fx-kmod K2 (KM3, KM10.5, section 11): CHIPSHQV.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across starts (the register page and the scratch area). The settled stop already
+ * revoked every alias and released the claims; an unsettled stop keeps the
+ * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
+void chipshiqv_module_exit(void)
+{
+    if (registers || scratch || port_claim>=0 || reg_claim>=0 || scratch_claim>=0) return;
+    if (register_window) vmm_release_mmio(register_window,PAGE_SIZE);
+    if (scratch_window) vmm_release_mmio(scratch_window,HIQV_SCRATCH_BYTES);
+    register_window=scratch_window=0;
 }
 const struct display_driver chipshiqv_driver={
     .id="chipshiqv",.name="Chips & Technologies HiQV",.matches=hiqv_matches,

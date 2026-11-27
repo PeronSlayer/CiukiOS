@@ -8,4 +8,7 @@ int devices_query(uint32_t address, uint32_t bytes);
 /* fx-kmod K1 (KM13): the driver catalogue from the inventory's device
  * records (devices_snapshot output); no allocation, waiting or device I/O. */
 void devices_catalog(struct ciuki_driver_catalog *out, const struct ciuki_devices_info *devices);
+/* fx-kmod K2: whether the Device Manager control request may persist a
+ * Disable or driver override for this listed device (any bus); devices.c. */
+int devices_control_target(uint32_t id, unsigned *bus);
 #endif

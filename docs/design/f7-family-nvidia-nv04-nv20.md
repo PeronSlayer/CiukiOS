@@ -55,7 +55,8 @@ to the desktop notification outside the presenter. The copy probe remains a
 diagnostic and cannot qualify 3D. No public ABI or upstream source changes.
 The private K2 hooks `nv2d_mesa_unload_ready` / `nv2d_mesa_fini` now refuse
 live/attached/retained state and release the sub-owner MMIO cookie only after
-proved clean teardown. They do not constitute NVIDIA.CKM packaging.
+proved clean teardown. Round 9 packages them in NVIDIA.CKM and makes the
+complete idle proof a display-class stop veto before provider slots clear.
 The implementation report records the remaining production platform and
 shared-platform/module integration dependencies.
 
@@ -112,6 +113,32 @@ PRAMIN/PROM fallback remains available on clean refusals. Host coverage includes
 the actual borrower on config/resource fixtures, presenter policy, and original
 nouveau PCIROM-owner faults on ten chipsets. The whole-BAR1 BIOS lease, KMS/
 output/IRQ/console/PM services and whole-family K2 packaging remain incomplete.
+
+
+Round 9 (2026-11-27) integrates the K2 head. NVIDIA.CKM contains every
+current v3.3 family source, the 55-unit original nouveau/TTM/DRM object,
+ROM borrower and owner/platform glue. No v3.3 owner source remains built in.
+The optional nv61 operations table is preserved; NOUVEAU61_LINK stays false.
+The NV04-NV2x session leaf is declared as a 3D attempt in both provider and
+manifest metadata. All v3.3 references are strong in freestanding builds.
+The shared requester AGP bind/unbind imports are versioned kernel exports;
+its acquired holder participates in the existing platform retained-pointer
+scanner. A failed release remains counted and cannot be cleared by unbind.
+
+K2 drains entries, stops the engines and detaches render3d/X clients before
+calling the kernel-private provider operation `unbind_ready`. NV04-NV2x
+uses `nv2d_mesa_unload_ready`: busy/pending/failed sessions, ROM uncertainty,
+retained AGP/maps/pages/pins, Linux backing and attached clients veto the
+stop and keep the binding quarantined. Only clean exit releases the cookie
+and pinned 2D windows. The operation changes the generated module layout
+version; public SDK and syscall ABI are unchanged.
+
+This closes packaging and the v3.3 sub-owner lifetime boundary, not the
+remaining shared ROM assignment/primary-shadow proof, exclusive whole-BAR1
+BIOS lease, v3.3 KMS/output/console bridge, routed IRQ and PM publication.
+The current shared KMS core uses v6.1.100 records and cannot accept a v3.3
+drm_device by a cast. The full port remains incomplete; host chip models
+are not physical-output evidence. See the Round 9 report and validation.
 
 
 ---

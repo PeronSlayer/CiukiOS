@@ -679,7 +679,15 @@ int nv2d_mesa_fini(void)
 {
     int e = nv2d_mesa_unload_ready();
     if (e) return e; /* No release or state reset on a refusal. */
+    e = linuxdrm_kernel_agp_unbind(&platform.agp);
+    if (e) return e;
     if (platform.cookie) vmm_release_mmio(platform.cookie, NV_MESA_COOKIE_BYTES);
     memset(&platform, 0, sizeof(platform));
     return 0;
+}
+
+/* K2 exit uses the same complete idle proof as the v3.3 sub-owner. */
+void nv2d_mesa_module_release(void)
+{
+    (void)nv2d_mesa_fini();
 }

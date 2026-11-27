@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "linuxdrm.h"
+#include "../../../include/ciuki/ckm_export.h"
 
 extern const struct linuxdrm_agp linuxdrm_kernel_agp;
 
@@ -32,5 +33,10 @@ struct linuxdrm_kernel_agp_binding {
     bool acquired;
     int error;
 };
+CKM_EXPORT_RETAINS(linuxdrm, linuxdrm_kernel_agp_unbind)
 int linuxdrm_kernel_agp_bind(const struct pci_func *, struct linuxdrm_kernel_agp_binding *);
+/* After release, before the consumer's storage goes away. A live or failed
+ * acquisition is retained; never use unbind to clear a cleanup fault. */
+CKM_EXPORT int linuxdrm_kernel_agp_unbind(struct linuxdrm_kernel_agp_binding *);
+unsigned linuxdrm_kernel_agp_references(uint32_t lo, uint32_t hi);
 #endif

@@ -16,7 +16,6 @@ static uint32_t inl(uint16_t);
 #define BASE 0xe0000000u
 #define BYTES 0x20000u
 struct ciuki_boot_info g_boot;
-const struct ciuki_boot_info *bootinfo_get(void) { return &g_boot; }
 static struct pci_func function = {.bus=1,.dev=2,.vendor=0x10de,.device=0x0110,.class_code=3,.command=2};
 static struct resource claim;
 static uint8_t image[BYTES];

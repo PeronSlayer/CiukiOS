@@ -51,7 +51,9 @@ class MatroxTests(unittest.TestCase):
             self.assertEqual(set(symbols), {'matrox_driver', 'matrox_probe', 'matrox_mode',
                 'matrox_engine_init', 'matrox_engine_prove', 'matrox_engine_quarantine', 'matrox_mono',
                 'matrox_engine_reserve', 'matrox_engine_sync', 'matrox_engine_dma_sync', 'matrox_dma_master',
-                'matrox_ddx_start', 'matrox_ddx_stop', 'matrox_ddx_modes', 'matrox_ddx_allowed'})
+                'matrox_ddx_start', 'matrox_ddx_stop', 'matrox_ddx_modes', 'matrox_ddx_allowed',
+                # fx-kmod K2: MATROX.CKM's exit (driver.c) and the DDX glue's window release (ddx.c)
+                'matrox_module_exit', 'matrox_ddx_module_release'})
             builder = (ROOT/'scripts/build_kernel.py').read_text()
             self.assertIn('SRC / "drivers/video/matrox"', builder)
             self.assertIn('("engine.c", "driver.c", "ddx.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_dma.c", "mesa_owner.c")', builder)

@@ -360,7 +360,7 @@ static int push(struct du_ui *u)
     du_overlays_forget(u, u->dialog.items, DU_DIALOG_ITEMS);
     du_menu_close(u);
     if (u->dialog_view) du_view_leave(u, 1);
-    du_release(u);
+    du_pointer_release(u);
     memcpy(&l->dialog, &u->dialog, sizeof(l->dialog));
     l->dialog.dragging = 0; l->dialog.capture = -1;
     l->canvas = u->dialog_canvas; l->shown = u->dialog_shown; l->focused = u->dialog_focused; l->dirty = 1;
@@ -434,7 +434,7 @@ static int begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *
     snprintf(d->title, sizeof(d->title), "%s", title ? title : "");
     snprintf(d->text, sizeof(d->text), "%s", text ? text : "");
     du_menu_close(u);
-    du_release(u);
+    du_pointer_release(u);
     dialog_damage(u);
     return 0;
 scratch:

@@ -51,6 +51,7 @@ class Radeon3DTests(unittest.TestCase):
         for name in ('R100_cp.bin','R200_cp.bin'):
             self.assertEqual(payloads['/System/firmware/'+name].stat().st_size,2048)
         self.assertIn('SPDX-License-Identifier: MIT',payloads['/System/firmware/radeon-WHENCE.txt'].read_text())
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_H1") == "1", "i386 H1: lead reruns outside sandbox")
     def test_h1(self):
         # Same copied Win32 GL transport and private deterministic H1 fixture.
         # The fixture calls the Radeon MMIO decoder, never the scalar engine.

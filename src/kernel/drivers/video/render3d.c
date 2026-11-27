@@ -7,7 +7,11 @@
 _Static_assert(sizeof(struct render3d_request) <= R3D_JOB_BYTES, "job bound");
 _Static_assert(sizeof(((struct render3d_service *)0)->ring) == 262144, "ring bound");
 
-unsigned render3d_refusal_line;
+/* fx-t34: the backend line that last refused a state (diagnostics). Private
+ * since fx-kmod K2: a module never reads or writes kernel data (KM4), so a
+ * backend records its line through render3d_note_refusal. */
+static unsigned render3d_refusal_line;
+void render3d_note_refusal(unsigned line) { render3d_refusal_line=line; }
 static unsigned refusal_logs;
 /* fx-q3exit round 3: the client close with the DRM lifetime exclusion
  * already held (render3d_close holds it for the whole teardown). */

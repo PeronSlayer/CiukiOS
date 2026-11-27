@@ -278,3 +278,22 @@ qualification. See [research and validation](../validation/f7-bgqual.md).
 
 The owner orchestration seam stubs a restored scene; the separate packet/runtime
 models retain responsibility for actual LP-ring programming and restoration.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+The i810/i815 native/Mesa path already uses the live GTT/ring probe, guard checks and fault quarantine. Strict precision gates are host-fixture controls only; production comparisons are diagnostic. The unported overlay/pageflip portions remain incomplete.

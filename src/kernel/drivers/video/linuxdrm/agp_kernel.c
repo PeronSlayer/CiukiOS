@@ -206,3 +206,17 @@ int linuxdrm_kernel_agp_bind(const struct pci_func *f, struct linuxdrm_kernel_ag
             .alloc = kb_alloc, .bind = kb_bind, .unbind = kb_unbind, .free = kb_free, .flush = kb_flush}};
     return 0;
 }
+
+int linuxdrm_kernel_agp_unbind(struct linuxdrm_kernel_agp_binding *b)
+{
+    if (!b) return -EINVAL;
+    if (b->acquired || b->error || ka.explicit_holder == b) return -EBUSY;
+    *b = (struct linuxdrm_kernel_agp_binding){0};
+    return 0;
+}
+
+unsigned linuxdrm_kernel_agp_references(uint32_t lo, uint32_t hi)
+{
+    uint32_t holder = (uint32_t)(uintptr_t)ka.explicit_holder;
+    return holder && holder >= lo && holder < hi;
+}

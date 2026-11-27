@@ -1820,8 +1820,15 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         break;
     case 952: if (e->type==DU_EV_ACTIVATE) build(a); break;
     case 982:
+        if (e->type==DU_EV_SELECT && e->index==-1) {
+            a->uninstall_selected=CP_PROGRAM_MAX;
+            du_get(u,982)->selection_active=0;
+            du_get(u,983)->disabled=1;
+        }
         if (e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->uninstall_count) {
             a->uninstall_selected=(unsigned)e->index;
+            du_get(u,982)->active=a->uninstall_selected;
+            du_get(u,982)->selection_active=1;
             struct desk_uninstall_entry *r=&a->uninstall[a->uninstall_selected];
             if (a->host.log) {   /* fx-accuninst: the entry Remove would act on, one record per selection */
                 static const char *const kinds[]={"win32","bundled-dos","dos","native","dos-c"};
@@ -1831,7 +1838,7 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
                          r->kind<5 ? kinds[r->kind] : "invalid",!(r->no_remove || r->system_component || uninstall_locked(a,r)),name);
                 a->host.log(a->host.ctx,line);
             }
-            du_get(u,983)->disabled=r->no_remove || r->system_component || uninstall_locked(a,r) || a->remove_busy;   /* sec-user-04 */
+            du_get(u,983)->disabled=(!a->host.program_remove && !a->host.uninstall_run) || r->no_remove || r->system_component || uninstall_locked(a,r) || a->remove_busy;   /* sec-user-04 */
             text(a,985,uninstall_locked(a,r) ? _("You must be an administrator to change this setting.") : _("Protected components cannot be removed."));
         }
         break;
@@ -3420,7 +3427,7 @@ static void build(struct cp_app *a)
         int loading=count==-EINPROGRESS;   /* cpaudit: the inventory is read off the UI thread */
         int scanning=loading || (a->host.programs_scanning && a->host.programs_scanning(a->host.ctx));
         a->uninstall_count=count>=0 && count<=(int)CP_PROGRAM_MAX ? (unsigned)count : 0;
-        a->uninstall_selected=0;
+        a->uninstall_selected=CP_PROGRAM_MAX;
         for(unsigned k=0;had_selected && k<a->uninstall_count;k++)
             if(desk_program_identity(selected,&a->uninstall[k])){a->uninstall_selected=k;break;}
         free(selected);
@@ -3444,7 +3451,9 @@ static void build(struct cp_app *a)
         }
         add(a,DU_LABEL,981,24,48,508,16,_("Install/Uninstall: select a program to remove."));
         w=add(a,DU_LISTVIEW,982,24,76,508,224,"");
-        w->items=a->uninstall_items; w->count=a->uninstall_count; w->active=a->uninstall_selected; list_style(w,_("Name"));
+        w->items=a->uninstall_items; w->count=a->uninstall_count;
+        w->selection_active=a->uninstall_selected<a->uninstall_count;
+        w->active=w->selection_active ? a->uninstall_selected : 0; list_style(w,_("Name"));
         w->column_count=4;
         w->columns[0]=(struct du_column){_("Name"),170,0};
         w->columns[1]=(struct du_column){_("Version"),64,0};
@@ -3457,7 +3466,7 @@ static void build(struct cp_app *a)
          * note below it follow the bottom edge (Windows 98 appwiz.cpl keeps
          * Add/Remove... under its list), never covered by the grown list. */
         w=add(a,DU_BUTTON,983,24,316,100,24,_("Remove"));w->anchors=DU_ANCHOR_BOTTOM;
-        w->disabled=!a->uninstall_count || a->remove_busy ||
+        w->disabled=a->uninstall_selected>=a->uninstall_count || a->remove_busy ||
             (!a->host.program_remove && !a->host.uninstall_run) || a->uninstall[a->uninstall_selected].no_remove || a->uninstall[a->uninstall_selected].system_component ||
             uninstall_locked(a,&a->uninstall[a->uninstall_selected]);   /* sec-user-04 */
         w=add(a,DU_BUTTON,984,136,316,96,24,_("Refresh"));w->anchors=DU_ANCHOR_BOTTOM;w->disabled=a->remove_busy || scanning;
@@ -3756,6 +3765,7 @@ static void startup_finish(struct cp_app *a)
 int cp_attach(struct cp_app *a, struct du_ui *u, int page)
 {
     a->ui = u;
+    a->uninstall_selected=CP_PROGRAM_MAX;   /* no program selected on first opening */
     a->page=CP_HOME;
     uint64_t mark=attach_clock(), now;
 #define ATTACH_STEP(k) do { now=attach_clock(); a->startup_us[k]=(uint32_t)((now-mark)/1000u); mark=now; } while (0)

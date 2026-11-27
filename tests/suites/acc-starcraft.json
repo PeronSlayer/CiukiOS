@@ -287,6 +287,7 @@
      ],
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "setup-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -301,7 +302,23 @@
       "max_closes": 3,
       "start_after": 3
      },
-     "note": "the copy from the MPQ, the registry, the Start-menu group, the DirectX offer and the last page: Enter on each page that holds the focus (Files windows opened over the last page close); the installer exits 0"
+     "note": "the copy from the MPQ, the registry, the Start-menu group, the DirectX offer and the last page: Enter on each page that holds the focus (Files windows opened over the last page close); the installer exits 0 (fx-endsession round 2: only on windows of the setup and of the processes started after it)"
+    },
+    {
+     "name": "sc-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "fx-endsession round 2 (lead decision 2026-11-26): before Shut Down the case closes the Win32 programs still open, as a user does (runner step close_programs: brought forward, Alt+F4 until the process exits; a process that never shows a window is left to the end of session). Windows 98 cancels the shutdown when a program answers FALSE to WM_QUERYENDSESSION; the shutdown steps that follow are unchanged. Not required: what the system does with a program that could not be closed is judged by those steps"
     },
     {
      "name": "sc-shutdown",

@@ -13,6 +13,16 @@ struct ciuki_nv_port *ciuki_nv_current;
 unsigned int drm_debug;
 struct cpuinfo_x86 boot_cpu_data;
 
+/* Linux lib/string.c service for the original I2C adapter name copy. The
+ * kernel's small libc has no strncpy; keep this within the v3.3 personality. */
+char *ciuki_nv_strncpy(char *dest, const char *src, size_t bytes)
+{
+    size_t i = 0;
+    for (; i < bytes && src[i]; i++) dest[i] = src[i];
+    for (; i < bytes; i++) dest[i] = 0;
+    return dest;
+}
+
 /* A real fault ends this boot's use of the device. Stop submission and
  * PCI DMA before any caller can release memory. Allocations are retained
  * by device.c if the hardware cannot be proved idle. CACHE_ERROR alone is

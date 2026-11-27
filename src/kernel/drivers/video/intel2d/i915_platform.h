@@ -60,9 +60,10 @@ uint64_t intel2d_i915_now_us(void);
 int intel2d_i915_handover(struct intel_handover *);
 int intel2d_i915_takeback(void);
 void intel2d_i915_quarantine(const char *why);
-/* i915_platform.c: the hardware probe (self-test check, display_driver
- * qualify_3d) and the DRM-only render3d backend it admits. */
+/* i915_platform.c: functional bring-up (ordinary desktop/first OPEN and
+ * display_driver.qualify_3d). QUERY never starts a probe. */
 int intel_i915_probe(uint32_t generation) __attribute__((weak));
+void intel_i915_desktop_presented(uint32_t generation) __attribute__((weak));
 /* Round 4: the bound module's counters (the probe record, host fixtures):
  * -ENODEV while no module is bound. */
 struct i915_port_stats;

@@ -105,6 +105,9 @@ static int refused(void)
 static int explicit_binding(const char *mode)
 {
     struct linuxdrm_kernel_agp_binding b = {0}, other = {0};
+    uint32_t lo = (uint32_t)(uintptr_t)&b, hi = lo + sizeof(b);
+    CHECK(linuxdrm_kernel_agp_unbind(NULL) == -EINVAL);
+    CHECK(!linuxdrm_kernel_agp_unbind(&b) && !linuxdrm_kernel_agp_references(lo, hi));
     struct pci_func invalid = funcs[2]; invalid.device++;
     CHECK(linuxdrm_kernel_agp_bind(NULL, &b) == -EINVAL);
     CHECK(linuxdrm_kernel_agp_bind(&invalid, &b) == -ENODEV && !b.ops.ctx);
@@ -127,6 +130,10 @@ static int explicit_binding(const char *mode)
         a->release(a->ctx); CHECK(!port.releases && port.acquired);
         port.acquired = 0;
         CHECK(!a->acquire(a->ctx) && a->acquire(a->ctx) == -EBUSY);
+        CHECK(linuxdrm_kernel_agp_references(lo, hi) == 1);
+        CHECK(!linuxdrm_kernel_agp_references(lo, lo) && !linuxdrm_kernel_agp_references(hi, hi+1));
+        struct linuxdrm_kernel_agp_binding saved = b;
+        CHECK(linuxdrm_kernel_agp_unbind(&b) == -EBUSY && !memcmp(&saved, &b, sizeof(b)));
         CHECK(linuxdrm_kernel_agp_bind(&funcs[2], &b) == -EBUSY && b.acquired);
         const struct linuxdrm_agp *legacy = &linuxdrm_kernel_agp;
         unsigned releases_before = port.releases, frees_before = port.frees;
@@ -153,6 +160,14 @@ static int explicit_binding(const char *mode)
         }
         if (b.error) CHECK(linuxdrm_kernel_agp_bind(&funcs[2], &b) == -EBUSY && b.acquired);
         CHECK(port.bringups == 1 && !binding);
+    }
+    if (b.error) {
+        struct linuxdrm_kernel_agp_binding saved = b;
+        CHECK(linuxdrm_kernel_agp_unbind(&b) == -EBUSY && !memcmp(&saved, &b, sizeof(b)));
+        CHECK(linuxdrm_kernel_agp_references(lo, hi) == 1);
+    } else {
+        CHECK(!linuxdrm_kernel_agp_unbind(&b) && !b.requester && !b.ops.ctx);
+        CHECK(!linuxdrm_kernel_agp_references(lo, hi) && !linuxdrm_kernel_agp_unbind(&b));
     }
     printf("AGP explicit %s: %u checks, %d failures\n", mode, checks, failures);
     return failures ? 1 : 0;

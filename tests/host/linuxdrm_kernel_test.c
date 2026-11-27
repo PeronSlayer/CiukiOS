@@ -318,6 +318,8 @@ int linuxdrm_kernel_firmware(void *ctx, const char *name, const void **data, siz
 void linuxdrm_kernel_firmware_release(void *ctx, void *cookie) { (void)ctx; (void)cookie; }
 /* fx-r300 round 8: the AGP seam (agp_kernel.c, its own test), by identity. */
 const struct linuxdrm_agp linuxdrm_kernel_agp = {0};
+static uint32_t agp_holder;
+unsigned linuxdrm_kernel_agp_references(uint32_t lo,uint32_t hi) { return agp_holder && agp_holder>=lo && agp_holder<hi; }
 
 /* Round 6: irq_kernel.c's default route (the active device's owner
  * function through the DRI1 core), faked: NULL unless a test installs one. */
@@ -539,6 +541,30 @@ int main(void)
     CHECK(!linuxdrm_kernel_irq_route(&route));                 /* an installed route is asked first */
     CHECK(!p->irq_attach(p->ctx, 7) && rt.line == 7 && default_asks == asks + 1);
     CHECK(!p->irq_detach(p->ctx, 7) && !rt.line && !linuxdrm_kernel_irq_route(NULL));
+    /* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 2, KM10.7.1): a
+     * route record is the display owner's storage (a module's, now that the
+     * layer's CiukiOS side is built in and exported once). The scanner counts
+     * the installed route and the route a line is attached through; the
+     * binding end forgets an unattached route, never an attached one. */
+    {
+        uint32_t lo = (uint32_t)(uintptr_t)&route, hi = lo + (uint32_t)sizeof(route);
+        CHECK(!linuxdrm_kernel_references(lo, hi));
+        agp_holder = lo;
+        CHECK(linuxdrm_kernel_references(lo, hi) == 1 && !linuxdrm_kernel_references(hi, hi+1));
+        linuxdrm_kernel_unbind_clear();
+        CHECK(linuxdrm_kernel_references(lo, hi) == 1); /* class clear never erases a live AGP acquisition */
+        agp_holder = 0;
+        CHECK(!linuxdrm_kernel_irq_route(&route) && linuxdrm_kernel_references(lo, hi) == 1);
+        CHECK(!p->irq_attach(p->ctx, 7) && rt.line == 7 && linuxdrm_kernel_references(lo, hi) == 2);
+        CHECK(!linuxdrm_kernel_references(hi, hi + 64));          /* only the module's range counts */
+        linuxdrm_kernel_unbind_clear();                           /* attached: kept, still counted */
+        CHECK(linuxdrm_kernel_references(lo, hi) == 2);
+        CHECK(!p->irq_detach(p->ctx, 7) && !rt.line && linuxdrm_kernel_references(lo, hi) == 1);
+        linuxdrm_kernel_unbind_clear();
+        CHECK(!linuxdrm_kernel_references(lo, hi));
+        CHECK(!linuxdrm_kernel_irq_route(&route) && !linuxdrm_kernel_irq_route(NULL));   /* a reload installs again */
+        puts("PASS fx-kmod K2 route records: scanned in the module range, an unattached route forgotten at the binding end, an attached one kept");
+    }
     default_route = &byfunc;
     rt.attach_answer = -ENODEV;                                /* the default's claim has no proven route */
     linuxdrm_kernel_get_stats(&st);

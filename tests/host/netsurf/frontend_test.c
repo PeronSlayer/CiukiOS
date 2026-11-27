@@ -1130,6 +1130,59 @@ static void window_open_checks(void)
     ciuki_chrome_activation(false);
     puts("PASS fx-browser2-ui round 3 windows: _blank and window.open without pop-up features open tabs (owner returns, names reused, blocked until Allow), pop-up features open a window, proxy closed/name/focus/navigate/close");
 }
+#include "desktop/textarea.h"
+static void modkeys_form_text(struct form_control *field,const char *expected)
+{
+    char value[80];
+    assert(textarea_get_text(field->data.text.ta,value,sizeof(value))>0);
+    assert(!strcmp(value,expected));
+}
+static void modkeys_page_key(unsigned code,unsigned ch)
+{
+    input(CIUKI_INPUT_KEY,code,1,0);input(CIUKI_INPUT_TEXT,ch,0,0);
+    input(CIUKI_INPUT_KEY,code,0,0);drain();
+}
+static void modkeys_page_checks(void)
+{
+    char page[600];
+    write_page("modkeys.html","<!doctype html><title>Modifiers</title><body style=\"margin:0\"><form><input value=original style=\"width:200px;height:24px\"></form>",page,sizeof(page));
+    navigate(page);pump_title(window_list->bw,"Modifiers");
+    test_clock_offset+=1000000000u;page_click(30,12);
+    struct form_control *field=first_control(window_list->bw);assert(field);
+    for(unsigned side=0;side<2;side++) {
+        unsigned ctrl=side?DU_KEY_RCTRL:DU_KEY_LCTRL;
+        input(CIUKI_INPUT_KEY,ctrl,1,0);drain();
+        modkeys_page_key(0x1e,'a');modkeys_form_text(field,"original");
+        modkeys_page_key(0x2e,'c');modkeys_form_text(field,"original");
+        modkeys_page_key(0x2d,'x');modkeys_form_text(field,"");
+        modkeys_page_key(0x2f,'v');modkeys_form_text(field,"original");
+        modkeys_page_key(0x2c,'z');modkeys_form_text(field,"");
+        modkeys_page_key(0x2f,'v');modkeys_form_text(field,"original");
+        modkeys_page_key(0x10,'q');modkeys_form_text(field,"original");
+        input(CIUKI_INPUT_KEY,ctrl,0,0);drain();
+    }
+    /* The modifier starts in the address and stays down as focus returns to
+     * the page; neither side may forget it just because chrome took keys. */
+    click_at(du_get(&ui,URL)->box.x+40,40);drain();
+    input(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0);drain();
+    test_clock_offset+=1000000000u;page_click(30,12);
+    modkeys_page_key(0x1e,'a');modkeys_form_text(field,"original");
+    input(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);drain();
+    text("after");drain();modkeys_form_text(field,"after");
+    shortcut(0x26);drain(); /* address field: the same edit commands */
+    struct du_widget *url=du_get(&ui,URL);snprintf(url->text,sizeof(url->text),"original");
+    url->cursor=url->anchor=8;url->edit_undo.kind=0;
+    input(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0);drain();
+    modkeys_page_key(0x1e,'a');assert(url->anchor==0 && url->cursor==8);
+    modkeys_page_key(0x2e,'c');assert(!strcmp(url->text,"original"));
+    modkeys_page_key(0x2d,'x');assert(!url->text[0]);
+    modkeys_page_key(0x2f,'v');assert(!strcmp(url->text,"original"));
+    modkeys_page_key(0x2c,'z');assert(!url->text[0]);
+    input(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);drain();
+    text("typed");drain();assert(!strcmp(url->text,"typed"));
+    shortcut(0x2c);drain();assert(!url->text[0]);
+    puts("PASS fx-modkeys NetSurf page: Ctrl+A/C/X/V/Z, unsupported chords, both sides, chrome focus handoff and release");
+}
 /* The caret of a field and the focus come back with the tab. */
 static void tab_focus_checks(void)
 {
@@ -1417,6 +1470,7 @@ static void exercise(void)
     assert(s->current.back && s->current.map);
     s->connection.transport.send=send_fixture;
     ciuki_browser_active=s;ciuki_chrome_init(s);
+    if(getenv("CIUKI_MODKEYS_ONLY")) { modkeys_page_checks();goto done; }
     /* QEMU 2026-10-25 (typed http address: NO_FETCH_HANDLER): with a page
      * shown, the production fetcher table still serves http and https, and
      * the patch 0013 description names the matching slot as accepting. */
@@ -1512,9 +1566,11 @@ static void exercise(void)
     /* End-to-end core navigation from the bar, completed by the event loop. */
     shortcut(0x26);text("data:text/html,<title>Bar navigation</title><p>Ciuki</p>");press_key(DU_KEY_ENTER);
     log_checks();
+done:
     free(s->current.back);free(s->current.map);s->current.back=s->current.map=NULL;
     active=false;surface=NULL;ciuki_browser_active=NULL;
-    puts("NetSurf frontend: real chrome wheel/modal Unicode, idle DAMAGE, press/drag cancellation passed");fflush(stdout);
+    puts(getenv("CIUKI_MODKEYS_ONLY") ? "NetSurf frontend: focused modifier editing passed" :
+         "NetSurf frontend: real chrome wheel/modal Unicode, idle DAMAGE, press/drag cancellation passed");fflush(stdout);
 }
 bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *event,int timeout)
 {
@@ -1522,6 +1578,9 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *event,int timeout)
     if(!finished && window_list && browser_window_get_content(window_list->bw) &&
        content_get_status(browser_window_get_content(window_list->bw))==CONTENT_STATUS_DONE) {
         running=true;exercise();running=false;finished=true;
+    }
+    if(finished && getenv("CIUKI_MODKEYS_ONLY")) {
+        event->type=NSFB_EVENT_CONTROL;event->value.controlcode=NSFB_CONTROL_QUIT;return true;
     }
     if(finished && window_list && browser_window_get_content(window_list->bw) &&
        content_get_status(browser_window_get_content(window_list->bw))==CONTENT_STATUS_DONE &&
@@ -1534,4 +1593,4 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *event,int timeout)
     return __real_nsfb_event(fb,event,timeout);
 }
 int main(int argc,char **argv)
-{ int result=netsurf_entry(argc,argv);assert(finished && navigation_done);return result; }
+{ int result=netsurf_entry(argc,argv);assert(finished && (getenv("CIUKI_MODKEYS_ONLY") || navigation_done));return result; }

@@ -151,6 +151,10 @@ int main(int argc, char **argv)
     open_wizard();
     assert(du_get(&ui, 10)->disabled && !strcmp(du_get(&ui, 11)->text, "&Next >"));
     snap("wizard-welcome");
+    at_key(&ui,DU_KEY_LCTRL,1);
+    next();assert(ui.keys[DU_KEY_LCTRL] && (ui.modifiers&DU_CTRL));
+    at_key(&ui,DU_KEY_LCTRL,0);
+    click(10); /* Back to the welcome page before the existing wizard checks. */
     next(); assert(s.program_count == 5 && !strcmp(s.programs[0].label, "Calculator") && !strcmp(s.programs[2].label, "Registry Editor"));
     next(); warned("Select a program");                        /* nothing chosen */
     assert(s.wiz.page == WP_PROGRAM);

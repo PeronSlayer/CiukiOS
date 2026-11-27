@@ -176,7 +176,8 @@ static const struct display_mode_provider indexed_modes={
     NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank};
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
 { (void)fb; return is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
-const struct display_driver *display_driver_bound(void) { return 0; } /* fx-t30-dosvga: no bound driver here */
+static const struct display_driver *fixture_bound_driver;
+const struct display_driver *display_driver_bound(void) { return fixture_bound_driver; }
 int display_driver_mode_bind(const struct fb_device *fb,const struct display_mode_provider **out)
 { *out=display_driver_modes(fb); return 0; }
 static void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
@@ -575,6 +576,7 @@ void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped &
 
 static void fixture(void)
 {
+    fixture_bound_driver = NULL;
     monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
     free(aperture); free(window); aperture = window = 0;
     free(bank_aperture);bank_aperture=NULL;

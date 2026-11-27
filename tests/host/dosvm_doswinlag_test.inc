@@ -11,7 +11,9 @@ static void accreg_shell_wait(void)
 static void test_doswinlag(void)
 {
     /* An EXEC return between batch lines followed by a device HLT or
-     * cooperative yield must not close the DOS Box as a finished program. */
+     * cooperative yield must not close the DOS Box as a finished program.
+     * DOSVM_IDLE_16 through idle_wait is the blocking BIOS keyboard read;
+     * the count of empty peeks is not an input wait (dosvm_pmwvesa_test.inc). */
     for(unsigned reason=0;reason<DOSVM_IDLE_REASONS;reason++) {
         struct dosvm *batch=idle_test_vm();v86_start();batch->monitor.pic[0].imr=255;
         batch->launch_armed=batch->launch_exec=batch->launch_returned=true;

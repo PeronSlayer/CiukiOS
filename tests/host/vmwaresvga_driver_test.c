@@ -8,6 +8,8 @@
 #include <stdarg.h>
 #include "vmwaresvga_fixture.h"
 #include "../../src/kernel/drivers/video/vmwaresvga/driver.c"
+#include "../../src/kernel/drivers/video/vmwaresvga/module.c"
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 /* The 2D lifecycle fixture does not exercise the independent 3D owner
  * (tests/host/vmwaresvga3d_owner_test.c does). */
@@ -96,6 +98,13 @@ void *vmm_reserve_mmio(uint32_t size)
 }
 void *vmm_replace_mmio(void *win,uint32_t capacity,uint32_t phys,uint32_t size)
 { CHECK(win==fake.fifo && capacity>=size && phys==0xe8000000 && size==sizeof(fake.fifo)); return win; }
+static unsigned window_releases, owner_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *win,uint32_t capacity)
+{ CHECK(win==fake.fifo || win==vram_va); window_releases++; window_released_bytes+=capacity; }
+void vmsvga3d_module_release(void) { owner_releases++; }   /* vmwaresvga3d_owner.c: its own fixture */
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int vmsvga3d_probe_join(void) { joins3d++; return 0; }
 void vmm_revoke_mmio(void *win,uint32_t bytes)
 {
     if (win==vram_va) { CHECK(bytes==g_boot.display.vram_bytes); wc_revokes++; return; }
@@ -550,11 +559,42 @@ static void gallium_owner(void)
     puts("PASS VMware 3D owner hand-over: preflight selects the complete stack, begin/end (VRAM claim, WC alias, "
          "FIFO lend) in order, refusals hold nothing, lost module quarantines, stop asks the 3D owner first");
 }
+/* fx-kmod K2: VMSVGA.CKM. Nominated from the manifest alone, bound by the fake load, started on the
+ * SVGA II model, refused an unload while a 3D client is open, stopped with no claim or alias, exit
+ * returns the FIFO window (and the 3D owner's), and a reload works. */
+static const struct kfam_meta metas[]={KFAM_META(vmwaresvga_driver)};
+static void module_lifecycle(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    display_driver_unbind(); setup(false); memset(&gal,0,sizeof(gal));
+    vram_window=0; vram_capacity=vram_bytes_mapped=0; vram_claim=-1; vram_alias=0;   /* a fresh load */
+    window_releases=0; window_released_bytes=0; owner_releases=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&fake.fb);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==1);
+    CHECK(!strcmp(stub->id,"vmwaresvga") && !kfam_enters && !claim_count && !fake.writes && !fake.packets);
+    const struct accel_ops *ops=activate();
+    CHECK(ops==&owner_ops && fifo_window && ports.fifo);
+    kfam_clients3d=1; CHECK(!strcmp(kfam_query(),"busy_3d")); kfam_clients3d=0; CHECK(!kfam_query());
+    unsigned joins_before=joins3d;
+    vmwaresvga_module_exit(); CHECK(!window_releases && owner_releases==1);   /* live: the FIFO window stays */
+    CHECK(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    CHECK(!ops->stop(ops->ctx) && !ports.fifo && live_claims()==0);
+    CHECK(!window_releases);
+    vmwaresvga_module_exit();
+    CHECK(window_releases==1); CHECK(window_released_bytes==sizeof(fake.fifo)); CHECK(!fifo_window); CHECK(!fifo_capacity);
+    vmwaresvga_module_exit(); CHECK(window_releases==1);
+    fake.writes=0; fake.packets=0; probes=0;
+    ops=activate();                                                           /* reload: reserved again */
+    CHECK(ops && fifo_window && !ops->stop(ops->ctx));
+    vmwaresvga_module_exit(); CHECK(window_releases==2);
+    display_driver_unbind(); CHECK(!display_driver_bound() && kfam_enters==kfam_leaves);
+}
 int main(void)
 {
+    kfam_load(&ckm_module,metas,1,NULL,0);
     CHECK(vmwaresvga_driver.render3d->status==R3D_UNQUALIFIED && vmwaresvga_driver.render3d->backend()==vmsvga3d_backend());
     CHECK(!strcmp(vmwaresvga_driver.attempt_files[1],"accel-3d-vmwaresvga-15ad-%04x.cfg"));
-    lifecycle(); preflight_record(); refusal(); failures(); charged_loss(); gallium_owner();
+    lifecycle(); preflight_record(); refusal(); failures(); charged_loss(); gallium_owner(); module_lifecycle();
     CHECK(stops3d); /* every runtime stop first stops the 3D owner */
     puts("vmwaresvga registry/lifecycle: PASS (identity, claims, markers, DDX owner, transport sharing, quarantine)");
     return 0;

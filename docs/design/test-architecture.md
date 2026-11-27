@@ -312,6 +312,26 @@ owner's unchanged trial limit. See [the research and record contract](../validat
   why the untitled-focus rule could not work: Installer VISE creates each
   DialogBox page hidden and untitled, titles it in WM_INITDIALOG and shows
   it afterwards, so the focus record of a page carried no title.
+- **Keys go to identified programs** (fx-endsession round 2,
+  `docs/validation/fx-endsession.md`). The runner follows the Win32
+  processes of the boot from the kernel's `[win32] start pid= exe=` and
+  `[win32] exit pid=` records and their windows from the desktop's `window
+  pid=` records. A wizard with `programs` (an earlier step's name) presses
+  only while the focused window belongs to a process started since that
+  step and still running: the installer and what it started, never the
+  Welcome window or another program; each logged press names the pid and
+  image. A `close_programs` step is the user's housekeeping before Shut
+  Down: while one of those processes has a shown or minimized window it
+  brings a window of theirs forward (Alt held, Tab once, then twice, and so
+  on) and presses Alt+F4 until the process exits; it passes when nothing of
+  theirs is open (`quiet` seconds without a new start, or `grace` seconds
+  for processes that never show a window, listed as `left_running`), and
+  fails naming the image and the window in front. Every case that runs an
+  installer and then shuts down has this step before its shutdown steps,
+  which stay as they were (Windows 98 cancels a shutdown that a program
+  refuses; the case, not the check, deals with the open program). The step
+  is recorded and not required: a program that could not be closed is judged
+  by the required shutdown steps.
 - **Program output records are whole lines only when written by one
   `write()`**: the kernel publishes every console write as its own
   `[console] ` line, and newlib's unbuffered `stderr` (opened `__SRW|__SNBF`,

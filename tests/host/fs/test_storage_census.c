@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production worker scheduling, with the sparse geometry and command-cost
  * oracle shared with the FAT budget fixture. No image or simulated boot. */
 #define main fat_budget_fixture_main

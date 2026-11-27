@@ -70,7 +70,7 @@ def kernel_object():
     undefined = sorted(l.split()[-1] for l in subprocess.run(['llvm-nm', '-u', str(combined)], capture_output=True,
                        text=True, check=True).stdout.splitlines() if l.strip())
     assert exported and all(n.startswith('nv_mesa_') for n in exported), exported
-    allowed = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp', 'strncpy',
+    allowed = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp',
                '__stack_chk_fail', '__stack_chk_guard'}
     assert set(undefined) <= allowed, sorted(set(undefined) - allowed)
     print(f'i686 kernel object: {len(objs)} units, exports {exported}, needs only {undefined} PASS', flush=True)

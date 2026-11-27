@@ -586,6 +586,7 @@ int ldrm_register_shrinker(struct shrinker *s, const char *name)
 void ldrm_unregister_shrinker(struct shrinker *s)
 {
     if (s->list.next) list_del_init(&s->list);
+    ldrm_callback_wait(s);
 }
 
 struct shrink_args { unsigned long pages, freed; };
@@ -598,10 +599,14 @@ static int shrink_all(void *arg)
     list_for_each_entry(s, &mem.shrinkers, list) {
         struct shrink_control sc = { .gfp_mask = GFP_KERNEL };
         if (a->freed >= a->pages) break;
+        struct ldrm_callback cb; ldrm_callback_begin(&cb,s,(uintptr_t)s->count_objects);
         unsigned long count = s->count_objects(s, &sc);
+        ldrm_callback_end(&cb);
         if (!count || count == SHRINK_EMPTY) continue;
         sc.nr_to_scan = min(count, a->pages - a->freed);
+        ldrm_callback_begin(&cb,s,(uintptr_t)s->scan_objects);
         unsigned long got = s->scan_objects(s, &sc);
+        ldrm_callback_end(&cb);
         if (got != SHRINK_STOP) a->freed += got;
     }
     return 0;
@@ -767,7 +772,10 @@ static int user_invalidate(void *arg)
     mm->seq_ciuki++;
     struct mmu_interval_notifier *s, *n;
     list_for_each_entry_safe(s, n, &mm->notifiers_ciuki, link_ciuki)
-        if (s->start < range.end && s->last >= range.start) s->ops->invalidate(s, &range, mm->seq_ciuki);
+        if (s->start < range.end && s->last >= range.start) {
+            struct ldrm_callback cb; ldrm_callback_begin(&cb,s,(uintptr_t)s->ops->invalidate);
+            s->ops->invalidate(s, &range, mm->seq_ciuki); ldrm_callback_end(&cb);
+        }
     mm->seq_ciuki++;
     ldrm.task.flags = flags;
     return 0;
@@ -880,3 +888,23 @@ int drm_prime_sg_to_dma_addr_array(struct sg_table *sgt, dma_addr_t *addrs, int 
     }
     return 0;
 }
+
+unsigned linuxdrm_memory_references(uint32_t lo,uint32_t hi)
+{
+    ready();unsigned n=0;unsigned long fl=ldrm_irq_save();
+    const struct shrinker *s;
+    list_for_each_entry(s,&mem.shrinkers,list)
+        n+=ldrm_reference(s,lo,hi)+ldrm_reference(s->name,lo,hi)+
+            ldrm_reference((const void *)s->count_objects,lo,hi)+ldrm_reference((const void *)s->scan_objects,lo,hi);
+    const struct mm_struct *mm;
+    list_for_each_entry(mm,&user_mms,link_ciuki) {
+        const struct mmu_interval_notifier *it;
+        list_for_each_entry(it,&mm->notifiers_ciuki,link_ciuki)
+            n+=ldrm_reference(it,lo,hi)+ldrm_reference(it->ops,lo,hi)+
+                (it->ops ? ldrm_reference((const void *)it->ops->invalidate,lo,hi) : 0);
+    }
+    if(mem.sink) n+=ldrm_reference(mem.sink,lo,hi)+ldrm_reference((const void *)mem.sink->insert,lo,hi);
+    ldrm_irq_restore(fl);return n;
+}
+bool ldrm_memory_callbacks_pending(void)
+{ ready();return !list_empty(&mem.shrinkers) || !list_empty(&user_mms); }

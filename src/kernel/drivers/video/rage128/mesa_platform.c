@@ -623,3 +623,10 @@ int r128_mesa_display_master(int enabled)
 void r128_mesa_owner_detach(struct render3d_service *s,void *ctx) {
     (void)ctx;if(platform.service==s && !platform.reserved && !platform.cce)platform.service=NULL;
 }
+/* fx-kmod K2 (KM10.5): RAGE128.CKM's exit returns the Mesa platform's aperture window once the heap is released. */
+void rage128_mesa_module_release(void)
+{
+    if (platform.linear || platform.claim>=0) return;
+    if (platform.window) vmm_release_mmio(platform.window,platform.capacity);
+    platform.window=NULL; platform.capacity=0;
+}

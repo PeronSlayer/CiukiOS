@@ -49,7 +49,8 @@ extern const struct drm_driver nv_mesa_drm_driver;
  * render3d service detached. The family loader serializes both calls with
  * every attach/probe/OPEN/stop. Retained resources veto unload even when
  * the Linux port itself has already unloaded cleanly. fini releases only
- * this sub-owner's reserved MMIO cookie; nv2d and nv61 have their own exits. */
+ * this sub-owner's retired AGP binding and reserved MMIO cookie; nv2d and
+ * nv61 have their own exits. */
 int nv2d_mesa_unload_ready(void);
 int nv2d_mesa_fini(void);
 struct vfs;

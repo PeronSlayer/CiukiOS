@@ -55,8 +55,13 @@ static void click(struct desk_box b)
 {
     assert(b.w > 0 && b.h > 0);
     int x = b.x + b.w / 2, y = b.y + b.h / 2;
-    struct ciuki_input_event move = {.type = CIUKI_INPUT_MOTION, .value = x - d.mouse_x, .value2 = y - d.mouse_y};
+    /* This helper names a screen point; raw relative deltas now pass through
+     * session pointer ballistics and do not name pixel distances. */
+    struct ciuki_input_event move = {.type = CIUKI_INPUT_ABSOLUTE,
+        .value = (int32_t)(((int64_t)x * 65535 + d.width - 2) / (d.width - 1)),
+        .value2 = (int32_t)(((int64_t)y * 65535 + d.height - 2) / (d.height - 1))};
     desk_input(&d, &move);
+    assert(d.mouse_x == x && d.mouse_y == y);
     struct ciuki_input_event e = {.type = CIUKI_INPUT_BUTTON, .code = CIUKI_BUTTON_LEFT, .value = 1};
     desk_input(&d, &e); e.value = 0; desk_input(&d, &e);
 }

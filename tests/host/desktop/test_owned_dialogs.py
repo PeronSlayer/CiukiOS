@@ -24,6 +24,9 @@ import zlib
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -34,7 +37,7 @@ def load(name, path):
 
 DESKTOP = [f"apps/desktop/{n}.c" for n in ("protocol", "client", "input", "compositor", "theme", "shell", "autoplay",
                                            "autoplay_content", "settings", "power_policy", "settings_io", "wallpaper",
-                                           "keymap", "folder", "image", "sounds")] + ["apps/files/model.c", "apps/files/transfer.c"]
+                                           "keymap", "folder", "image", "sounds", "access")] + ["apps/files/model.c", "apps/files/transfer.c"]
 CONTROL = ["apps/control/app.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
            "apps/systools/devctl.c", "apps/systools/profiles.c", "src/kernel/lib/sha256.c", "sdk/libfont/font.c",
            "apps/libdeskui/text_ttf.c"]
@@ -56,11 +59,18 @@ def write_png(path, width, height, xrgb):
 
 class OwnedDialogTests(unittest.TestCase):
     def test_owned_dialog_windows_end_to_end(self):
+        self.run_fixture()
+
+    def test_modifier_state_across_owned_windows(self):
+        self.run_fixture(modkeys=True)
+
+    def run_fixture(self, modkeys=False):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="owned-dialogs-", dir=parent) as temp:
             folder = Path(temp)
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
+            if modkeys: env["CIUKI_MODKEYS_ONLY"] = "1"
             icons = load("owned_icon_assets", ROOT / "tests/host/desktop/icon_assets.py")
             ft = load("owned_freetype", ROOT / "sdk/freetype/build.py")
             common = ["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
@@ -68,7 +78,7 @@ class OwnedDialogTests(unittest.TestCase):
                       "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                       "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"),
                       "-I", str(ROOT / "src/kernel/include"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                      *icons.defines(), *ft.includes()]
+                      *icons.defines(), *CONTROL_INCLUDES, *ft.includes()]
             units = [*DESKTOP, *CONTROL, *TOOLKIT, "tests/host/desktop/owned_dialogs_test.c"]
 
             def compile_unit(index_source):
@@ -90,6 +100,9 @@ class OwnedDialogTests(unittest.TestCase):
             print(result.stdout, end="")
             if os.environ.get("CIUKI_OWNED_STDERR"): print(result.stderr, end="")
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            if modkeys:
+                self.assertIn("PASS fx-modkeys owned windows", result.stdout)
+                return
             for line in ("PASS message box", "PASS property sheet", "PASS minimise/restore", "PASS caption buttons",
                          "PASS modeless Find", "PASS help pop-up", "PASS Win32 owned windows",
                          "PASS nested chain and owner close", "PASS three levels", "PASS fx-nestdlg five owned levels", "PASS fx-nestdlg round 2 glue", "PASS menu outside the owner",

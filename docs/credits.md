@@ -260,8 +260,8 @@ The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/xf86-video-ati-6.14.6` (host-tested Radeon DDX, not yet in the image),
 `third_party/linux-sis900`, `third_party/mesa-21.3.9`,
 `third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`; the
-GeForce FX to 7 stack, not in the image until its kernel switch
-(`NOUVEAU61_LINK`), keeps `third_party/linux-nouveau-6.1.100` and
+GeForce FX to 7 stack, retained while `NOUVEAU61_LINK` is False pending accelerated
+X.Org nouveau DDX 2D (owner decision 2026-11-25), keeps `third_party/linux-nouveau-6.1.100` and
 `third_party/xf86-video-nouveau-1.0.1`, and its libdrm_nouveau subset is in
 `third_party/libdrm-2.4.110` beside the Radeon surface allocator. Its About
 row and image notices come with that switch (`scripts/build_kernel.py`

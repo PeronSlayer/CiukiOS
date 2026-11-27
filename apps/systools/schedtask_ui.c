@@ -4,6 +4,7 @@
  * six caller controls), the folder stays the single owner of the task list.
  * SPDX-License-Identifier: MIT */
 #include "schedtask_ui.h"
+#include "../libdeskui/internal.h"
 #include "sysui.h"
 #include "catalog.h"
 #include <errno.h>
@@ -162,7 +163,7 @@ static struct du_widget *add(struct stui *s, enum du_kind k, int id, int x, int 
 static void reset(struct stui *s, int menus)
 {
     struct du_ui *u = s->ui;
-    du_menu_close(u); du_release(u);
+    du_menu_close(u); du_pointer_release(u);
     u->count = 0; u->focus = u->capture = u->hover = -1; u->last_click_widget = -1;
     u->menus = menus ? s->menus : NULL; u->menu_count = menus ? 3 : 0;
     u->dirty = 1;

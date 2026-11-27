@@ -251,21 +251,21 @@ static int release_heap(void)
 }
 static bool token(void)
 {
-    for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i=0;i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned first=i;
-        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
-            g_boot.options[i]!='\t' && g_boot.options[i]!='\n' && g_boot.options[i]!='\r') i++;
-        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) return true;
-        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] && bootinfo_get()->options[i]!=' ' &&
+            bootinfo_get()->options[i]!='\t' && bootinfo_get()->options[i]!='\n' && bootinfo_get()->options[i]!='\r') i++;
+        if (i-first==8 && !memcmp(bootinfo_get()->options+first,"3d=probe",8)) return true;
+        if (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     return false;
 }
 static bool safe(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || first>UINT32_MAX-bytes ||
-        (first<g_boot.kernel_end && (uint64_t)first+bytes>g_boot.kernel_start)) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *m=&g_boot.e820[i];
+        (first<bootinfo_get()->kernel_end && (uint64_t)first+bytes>bootinfo_get()->kernel_start)) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *m=&bootinfo_get()->e820[i];
         if (m->type==CBI_E820_RAM && first<m->base+m->length && (uint64_t)first+bytes>m->base) return false;
     }
     return true;
@@ -277,7 +277,7 @@ static int plan(const struct uc_engine *engine,const struct fb_device *fb,uint32
     if (inventory.truncated) return -ENOMEM;
     struct render3d_extent reserved[64];
     unsigned count=0;
-    uint32_t end=measured<g_boot.display.vram_bytes ? measured : g_boot.display.vram_bytes;
+    uint32_t end=measured<bootinfo_get()->display.vram_bytes ? measured : bootinfo_get()->display.vram_bytes;
     if (end<65536 || fb->phys>UINT32_MAX-end || !safe(fb->phys,end)) return -EINVAL;
     uint32_t scanout=render3d_scanout_bytes(fb);
     if (scanout>=end) return -ENOMEM;
@@ -294,7 +294,7 @@ static int plan(const struct uc_engine *engine,const struct fb_device *fb,uint32
     }
     /* The current mode's attachments plus both probe mip chains must fit;
      * the planner returns the whole largest free run, not only that need. */
-    return uc3d_heap_candidate(measured,g_boot.display.vram_bytes,reserved,count,
+    return uc3d_heap_candidate(measured,bootinfo_get()->display.vram_bytes,reserved,count,
         attachments(fb->width,fb->height)+UC3D_PROBE_POOL,heap);
 }
 static int claim_heap(const struct fb_device *fb,struct render3d_extent heap)
@@ -343,7 +343,7 @@ static bool same_layout(const struct pci_func *pci,const struct fb_device *fb,ui
 {
     return layout_key.valid && pci && layout_key.vendor==pci->vendor && layout_key.id==pci->device &&
         layout_key.revision==pci->revision && layout_key.lfb==fb->phys && layout_key.measured==measured &&
-        layout_key.vram==g_boot.display.vram_bytes;
+        layout_key.vram==bootinfo_get()->display.vram_bytes;
 }
 static void return_heap(void *ctx);
 static int reserve_heap(void *ctx);
@@ -404,7 +404,7 @@ static void qualification(void)
     if (!e) {
         bool same=same_layout(pci,fb,pending_measured);
         klog("[3d] probe driver=unichrome phase=armed pci=%04x:%04x revision=%u measured=%u firmware=%u heap_first=%u heap_bytes=%u cached=%u marker=durable",
-            pci->vendor,pci->device,pci->revision,pending_measured,g_boot.display.vram_bytes,heap.first,heap.bytes,same);
+            pci->vendor,pci->device,pci->revision,pending_measured,bootinfo_get()->display.vram_bytes,heap.first,heap.bytes,same);
         if (same) {
             /* Cached raster evidence: a fresh Q1 minimum in this generation,
              * bounded like the Savage revalidation. */
@@ -473,7 +473,7 @@ static void qualification(void)
                 if (!budget_reason && !device->lost) {
                     layout_key.vendor=pci->vendor; layout_key.id=pci->device; layout_key.revision=pci->revision;
                     layout_key.lfb=fb->phys; layout_key.measured=pending_measured;
-                    layout_key.vram=g_boot.display.vram_bytes; layout_key.generation++;
+                    layout_key.vram=bootinfo_get()->display.vram_bytes; layout_key.generation++;
                     layout_key.valid=true;
                 }
             }
@@ -579,6 +579,7 @@ static void return_heap(void *ctx)
         device->download_pixels-runtime_download_pixels,device->uploads-runtime_uploads,
         device->upload_pixels-runtime_upload_pixels,device->upload_skips-runtime_upload_skips,e);
 }
+static void probe_exit_request(void);
 int uc3d_owner_stop(struct uc_engine *engine)
 {
     if (!device || device->engine!=engine) return 0;
@@ -632,6 +633,7 @@ int uc3d_owner_stop(struct uc_engine *engine)
     int err=release_heap();
     if (err || retained) layout_key.valid=false;
     if (!err && retained) device->lost=true;   /* 3D off for the boot, as a loss */
+    if (!err) probe_exit_request();   /* fx-kmod K2: a settled stop ends a worker still waiting for its frame */
     return err;
 }
 extern bool fbdev_render3d_mode_refused(uint32_t) __attribute__((weak));
@@ -724,12 +726,47 @@ int uc3d_owner_attach(struct render3d_service *s,const struct render3d_host *hos
     render3d_init(s,host,generation,uc3d_backend(),device,device->heap);
     device->consumer=s; return 0;
 }
-static bool probe_ready(void *ctx) { (void)ctx; return desktop_ready; }
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): the
+ * worker waited for ever for the desktop's first frame, so a task in module
+ * text outlived the owner's stop. The settled stop now asks it to leave (a
+ * store and a wake: the stop runs under the presenter and never waits), as
+ * Linux kthread_stop sets the should-stop flag and wakes the thread
+ * (kernel/kthread.c v6.12). The worker takes the request only while it
+ * still waits (one exchange decides); a run that began is bounded by the
+ * probe budget. A desktop frame (the owner started again: mode change,
+ * recovery) withdraws a request not taken yet, so those behave as before.
+ * The zombie is reaped by reap_probe (the next display notification, or
+ * uc3d_probe_join from the module's exit). */
+enum { UC_PROBE_WAITING, UC_PROBE_EXIT, UC_PROBE_STOPPED, UC_PROBE_RUNNING };
+static unsigned probe_phase_word;
+static bool probe_ready(void *ctx)
+{ (void)ctx; return desktop_ready || __atomic_load_n(&probe_phase_word,__ATOMIC_ACQUIRE)==UC_PROBE_EXIT; }
+static void probe_exit_request(void)
+{
+    unsigned waiting=UC_PROBE_WAITING;
+    if (probe_task && __atomic_compare_exchange_n(&probe_phase_word,&waiting,UC_PROBE_EXIT,false,
+            __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) kwait_wake_all(&probe_wait);
+}
 static void probe_main(void *ctx)
 {
     (void)ctx;
-    (void)kwait_wait_until(&probe_wait,probe_ready,0,UINT64_MAX);
-    qualification();
+    for (;;) {
+        (void)kwait_wait_until(&probe_wait,probe_ready,0,UINT64_MAX);
+        unsigned phase=UC_PROBE_EXIT;
+        if (__atomic_compare_exchange_n(&probe_phase_word,&phase,UC_PROBE_STOPPED,false,__ATOMIC_ACQ_REL,
+                __ATOMIC_ACQUIRE)) {
+            klog("[3d] probe driver=unichrome result=blocked reason=stopped error=%d marker=unarmed",-ECANCELED);
+            break;
+        }
+        /* One exchange decides against a concurrent request; a withdrawn
+         * request (no frame yet) waits again. */
+        phase=UC_PROBE_WAITING;
+        if (desktop_ready && __atomic_compare_exchange_n(&probe_phase_word,&phase,UC_PROBE_RUNNING,false,
+                __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+            qualification();
+            break;
+        }
+    }
     __atomic_store_n(&probe_finished,true,__ATOMIC_RELEASE);
 }
 /* A task cannot reap itself; a later display notification on another task
@@ -739,11 +776,13 @@ static void reap_probe(void)
     if (!__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE)) return;
     struct task *t=__atomic_exchange_n(&probe_task,(struct task *)0,__ATOMIC_ACQ_REL);
     if (!t) return;
-    if (t!=g_current && t->state==T_ZOMBIE) { task_reap(t); return; }
+    if (t!=task_current() && t->state==T_ZOMBIE) { task_reap(t); return; }
     __atomic_store_n(&probe_task,t,__ATOMIC_RELEASE); /* still exiting */
 }
 void uc3d_desktop_presented(uint32_t generation)
 {
+    unsigned exit=UC_PROBE_EXIT;   /* fx-kmod K2: the owner runs again (above) */
+    (void)__atomic_compare_exchange_n(&probe_phase_word,&exit,UC_PROBE_WAITING,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     desktop_generation=generation;
     reap_probe();
     if (!probe_task || desktop_ready) return;
@@ -768,8 +807,36 @@ void uc3d_boot_diagnostic(struct uc_engine *engine,const struct fb_device *fb,st
     desktop_ready=desktop_generation==fb->generation;
     kwait_init(&probe_wait);
     probe_finished=false;
+    __atomic_store_n(&probe_phase_word,UC_PROBE_WAITING,__ATOMIC_RELEASE);
     probe_task=task_create_kernel("unichrome-3d-probe",probe_main,0,P_IDLE);
     if (!probe_task) { klog("[3d] probe driver=unichrome result=blocked reason=worker_memory error=%d",-ENOMEM); return; }
     klog("[3d] probe driver=unichrome phase=queued elapsed_us=0 budget_us=%u after=desktop_frame priority=idle",UC3D_PROBE_TOTAL_US);
     task_start(probe_task);
+}
+/* fx-kmod K2 (KM10.5): UNICHROM.CKM's exit returns the 3D owner's UMA heap window once its claim
+ * is released, and the 3D device record the first qualification took (kpages_alloc, kept for this
+ * load: a reload starts with a fresh .bss and would take another). */
+void unichrome3d_module_release(void)
+{
+    if (mapping || heap_claim>=0) return;
+    if (window) vmm_release_mmio(window,capacity);
+    window=0; capacity=0;
+    if (device) kpages_free(device,sizeof(*device));
+    device=0;
+}
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.5 step 9):
+ * the join of the probe worker for the family module's exit, which may
+ * sleep (never under the presenter): the worker is asked to leave a wait,
+ * awaited and reaped. 0, or -ETIMEDOUT with the task kept, which the
+ * unload's task scan then finds. */
+int uc3d_probe_join(void);
+int uc3d_probe_join(void)
+{
+    probe_exit_request();
+    for (unsigned waited=0;;waited++) {
+        reap_probe();
+        if (!probe_task) return 0;
+        if (waited>=1000u) return -ETIMEDOUT;
+        task_sleep_ms(1);
+    }
 }

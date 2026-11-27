@@ -2966,6 +2966,25 @@ forcing another hash. STATUS adds `CIUKI_DOSVM_SHELL_READY` (32), an output flag
 for the blocked shell with empty key queues; the native typist uses it before
 each command line.
 
+fx-pmwvesa (2026-11-27) defines "blocked": the shell (no EXEC record
+outstanding, no DPMI client) waits for keyboard input when DOS announces it
+with INT 28h, or when it blocks in the BIOS keyboard read (INT 16h 00h/10h).
+RBIL 61, INT 28h (https://fd.lod.bz/rbil/interrup/dos_kernel/28.html): "This
+interrupt is invoked each time one of the DOS character input functions loops
+while waiting for input"; the FreeDOS kernel issues it only for functions
+01h-0Ch (`kernel/chario.c` `read_char_sft_dev`), and FreeCOM reads its prompt
+with INT 21h AX=0700h (`lib/cgetch.c`). The announced wait ends at the next
+INT 21h call above 0Ch and at an EXEC boundary. HLT, INT 2Fh/1680h and the
+monitor's count of empty INT 16h 01h/11h peeks are scheduling hints (Windows
+98's idle sensitivity is a scheduling setting too, Resource Kit chapter 27):
+they neither start nor end the wait. The peek count in particular is reached
+between two lines of a batch, because with BREAK ON the FreeDOS kernel peeks
+the console at the entry of every INT 21h call (`kernel/inthndlr.c`,
+`kernel/break.c`). `CIUKI_DOSVM_PROGRAM_RETURNED` with `SHELL_READY` therefore
+means that the armed command, a batch included, has finished: Windows 98
+closes the window "after the batch file has finished" (Resource Kit chapter
+25, Close on exit). Record: `docs/validation/fx-pmwvesa.md`.
+
 CLOSE requests ordinary guest keyboard quit input while a program is running
 and returns EBUSY, retaining the VM. The client declines the desktop close
 request and continues forwarding input. Idle shell and stopped VM close use the

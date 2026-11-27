@@ -88,8 +88,25 @@ static struct ttm_tt *create(void)
     if (ttm) { ttm->pages[0] = &pages[0]; ttm->pages[1] = NULL; }
     return ttm;
 }
+/* Independent libc oracle for the private Linux string service, including
+ * exact-length copies, zero padding and destination guards. */
+extern char *libc_strncpy(char *, const char *, size_t) __asm__("strncpy");
+static void string_service(void)
+{
+    char src[11], actual[12], expected[12];
+    for (unsigned len = 0; len <= 10; len++) {
+        memset(src, 'N', sizeof(src)); src[len] = 0;
+        for (unsigned n = 0; n <= 10; n++) {
+            memset(actual, 0x5a, sizeof(actual)); memset(expected, 0x5a, sizeof(expected));
+            CHECK(ciuki_nv_strncpy(actual+1, src, n) == actual+1);
+            CHECK(libc_strncpy(expected+1, src, n) == expected+1);
+            CHECK(!memcmp(actual, expected, sizeof(actual)));
+        }
+    }
+}
 int main(int argc, char **argv)
 {
+    string_service();
     port.io = &io; port.dev = &dev; dev.driver = &driver;
     port.cfg.mmio_cookie = 0x10000000;
     priv.mmio = (void *)port.cfg.mmio_cookie; priv.dev = &dev; priv.chipset = 0x18;

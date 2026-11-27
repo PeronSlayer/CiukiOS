@@ -13,6 +13,13 @@ static struct sis_chip chip;
 #define CIUKI_SIS_HOST 1
 #include "../../src/kernel/drivers/video/sis/register.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/sis/module.c"
+#include "kmod_family_fixture.h"
+static unsigned sis3d_releases;
+void sis3d_module_release(void) { sis3d_releases++; }   /* sis3d_owner.c is not part of this model */
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int sis3d_probe_join(void) { joins3d++; return 0; }
 const struct render3d_backend *sis3d_backend(void) { return 0; }
 void sis3d_bind_vfs(struct vfs *v) { (void)v; }
 void sis3d_boot_diagnostic(struct sis_engine *s,const struct fb_device *fb) { (void)s; (void)fb; }
@@ -80,6 +87,9 @@ void *vmm_reserve_mmio(uint32_t size)
 { CHECK(!presenter); return size==SIS_MMIO_BYTES ? (void *)chip.mmio : size==65536 ? chip.vga : chip.vram; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t size)
 { CHECK(!presenter && window && size<=capacity && phys); maps++; return mapping_failure ? 0 : window; }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *window,uint32_t capacity)
+{ CHECK(window && (capacity==SIS_MMIO_BYTES || capacity==65536 || capacity==SIS_TEST_VRAM)); window_releases++; window_released_bytes+=capacity; }
 void vmm_revoke_mmio(void *p,uint32_t size) { CHECK((!presenter || (!engine.active && engine.cpu_safe)) && p && size); revokes++; }
 const struct fb_device *fbdev_get(void) { return &display; }
 unsigned fbdev_native_capabilities(void) { return sis_capabilities(&engine); }
@@ -239,8 +249,41 @@ static void failures_test(void)
     CHECK(ddx_pci_write(0,0,0,0,0xa0,32,0xf5000000)==-EPERM);
     cleanup(); finish();
 }
+/* fx-kmod K2: SIS.CKM (two providers). The stub of the device's generation is nominated from the
+ * manifest alone, the fake load binds the real provider, the claims and aliases of map_resources
+ * are returned by cleanup (stop), exit gives the three windows back once, and a reload works. */
+static const struct kfam_meta metas[]={KFAM_META(sis300_driver),KFAM_META(sis315_driver)};
+static void module_scenario(uint16_t device)
+{
+    const struct display_driver *want=device==0x300 ? &sis300_driver : &sis315_driver;
+    display_driver_unbind(); setup(device,32); window_releases=0; window_released_bytes=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&display);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !strcmp(stub->id,want->id));
+    CHECK(display_driver_stub_provider(stub)==(device==0x300 ? 0 : 1) && !kfam_enters && !claims && !maps);
+    CHECK(display_driver_bind(&display)==want);
+    CHECK(!attempt_begin(&volume_fs) && map_resources() && claims==6 && maps==3);
+    kfam_clients3d=1; CHECK(!strcmp(kfam_query(),"busy_3d")); kfam_clients3d=0; CHECK(!kfam_query());
+    unsigned joins_before=joins3d;
+    sis_module_exit(); CHECK(!window_releases);     /* live: the 2D windows stay */
+    CHECK(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    cleanup(); CHECK(!registers && !cursor_mapping && !vga_mapping && reg_claim<0 && port_claim<0 && scratch_claim<0 &&
+                     color_claim<0 && mono_claim<0 && vga_claim<0 && mio_claim<0);
+    for(unsigned i=1;i<resource_count;i++) CHECK(resources[i].state==RS_RELEASED);
+    CHECK(!window_releases);
+    sis3d_releases=0; sis_module_exit();
+    CHECK(window_releases==3 && window_released_bytes==SIS_MMIO_BYTES+65536+SIS_TEST_VRAM && sis3d_releases==1);
+    CHECK(!reg_window && !cursor_window && !vga_window);
+    sis_module_exit(); CHECK(window_releases==3);                     /* nothing left to give back */
+    unsigned first=maps; CHECK(map_resources() && maps==first+3); cleanup();   /* reload: windows reserved again */
+    sis_module_exit(); CHECK(window_releases==6);
+    display_driver_unbind(); CHECK(!display_driver_bound() && kfam_enters==kfam_leaves);
+    finish();
+}
 int main(void)
 {
+    kfam_load(&ckm_module,metas,2,NULL,0);
+    kfam_declarations(&ckm_module,0,&metas[0]); kfam_declarations(&ckm_module,1,&metas[1]);
+    module_scenario(0x300); module_scenario(0x325);
     failures_test(); scenario(0x300,16); scenario(0x300,32); scenario(0x325,16); scenario(0x325,32);
     fprintf(stderr,"SiS production DDX glue: %u checks, %u failures\n",checks,failures);
     return failures!=0;
