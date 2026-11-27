@@ -2,6 +2,7 @@
 #ifndef CIUKI_XDDX_HELPERS_H
 #define CIUKI_XDDX_HELPERS_H
 #include <stdbool.h>
+#include "../../../../include/ciuki/ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stddef.h>
 #include <stdint.h>
 /* X server timing input. The mode catalogue supplies resolved CRTC timings;
@@ -31,6 +32,6 @@ int xddx_option_clock(const struct xddx_option *, unsigned, const char *, unsign
 int xddx_option_bool(const struct xddx_option *, unsigned, const char *, bool *);
 int xddx_option_int(const struct xddx_option *, unsigned, const char *, unsigned *);
 /* Checked standard timings; EDID detailed timings take precedence. */
-int xddx_resolve_mode(unsigned width, unsigned height, const uint8_t edid[128], struct xddx_crtc_mode *);
-void xddx_vga_mode(const struct xddx_crtc_mode *, unsigned bpp, unsigned pitch, struct xddx_vga *);
+CKM_EXPORT int xddx_resolve_mode(unsigned width, unsigned height, const uint8_t edid[128], struct xddx_crtc_mode *);
+CKM_EXPORT void xddx_vga_mode(const struct xddx_crtc_mode *, unsigned bpp, unsigned pitch, struct xddx_vga *);
 #endif

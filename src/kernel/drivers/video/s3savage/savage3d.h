@@ -418,6 +418,11 @@ int savage3d_fullsize_probe(struct savage3d_device *, struct render3d_service *)
 void savage3d_bind_vfs(struct vfs *);
 void savage3d_boot_diagnostic(struct savage2d *, const struct fb_device *);
 void savage3d_desktop_presented(uint32_t);
+/* fx-kmod K2: s3savage_driver.qualification_report (display_driver.h): the
+ * background qualification as bounded copies; called under the binding's
+ * entry, never by name from built-in code. */
+struct display_3d_report;
+void savage3d_qualification_report(struct display_3d_report *);
 /* fx-q3cpu round 8: the shadow=1 status area's fallback edit of
  * display3d.cfg (shadow one notch down, 1 -> auto, the other keys kept);
  * owner.c calls it weakly. */

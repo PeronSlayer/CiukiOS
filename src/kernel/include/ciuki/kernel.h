@@ -29,8 +29,8 @@ CKM_EXPORT void *memset(void *d, int c, size_t n);
 CKM_EXPORT int memcmp(const void *a, const void *b, size_t n);
 CKM_EXPORT size_t strlen(const char *s);
 CKM_EXPORT int strncmp(const char *a, const char *b, size_t n);
-int ksnprintf(char *buf, size_t size, const char *fmt, ...);
-int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
+CKM_EXPORT int ksnprintf(char *buf, size_t size, const char *fmt, ...);
+CKM_EXPORT int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
 uint32_t fnv1a32(const void *data, size_t len, uint32_t seed);
 
 /* boot info (copied, validated). Built-in code reads g_boot; modules read it
@@ -39,7 +39,11 @@ uint32_t fnv1a32(const void *data, size_t len, uint32_t seed);
  * DDX glue reads the kernel image range, the E820 map and the VRAM size, as
  * the built-in display registry's owns() does). */
 extern struct ciuki_boot_info g_boot;
+#if __STDC_HOSTED__   /* fx-kmod K2: hosted fixtures define g_boot (see ktime_ticks) */
+static inline const struct ciuki_boot_info *bootinfo_get(void) { return &g_boot; }
+#else
 CKM_EXPORT const struct ciuki_boot_info *bootinfo_get(void);
+#endif
 int bootinfo_validate(const struct ciuki_boot_info *bi, const char **why);
 
 /* output sinks */
@@ -101,7 +105,7 @@ bool console_quiet(void);
 void console_wake(void);                  /* quiet boot failure: draw from history */
 void console_pin_page(const char *);      /* pinned text until panic/reboot; caller retains storage */
 CKM_EXPORT void klog(const char *fmt, ...);          /* serial + screen, plain log line */
-void klog_periodic(const char *fmt, ...); /* same sinks, disk runtime ring only */
+CKM_EXPORT void klog_periodic(const char *fmt, ...); /* same sinks, disk runtime ring only */
 void klog_wire(const char *fmt, ...);     /* periodic, serial wire and screen only (fx-accdos) */
 void klog_diag(const char *fmt, ...);     /* DIAG_VERBOSE, droppable disk record */
 void kputs_raw(const char *s);            /* panic-safe output */
@@ -112,13 +116,35 @@ __attribute__((noreturn)) void panic(const char *fmt, ...);
 __attribute__((noreturn)) void panic_frame(struct trap_frame *tf, const char *why);
 
 /* time */
-CKM_EXPORT extern volatile uint64_t g_ticks;         /* PIT ticks, nominal 1000 Hz */
+extern volatile uint64_t g_ticks;         /* PIT ticks, nominal 1000 Hz */
 void pit_init(void);
 uint32_t ticks_lo(void);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM4: "a read-only accessor is
+ * preferred" to a mutable data export). An i686 read of a 64-bit word is two
+ * loads, and the PIT interrupt between them tears it; the accessors read the
+ * words until the high half is stable (ktime_read_u64). Modules import the
+ * accessors, never the data. Hosted builds (the x86-64 host tests, which
+ * model one thread and define the data themselves) read the data inline. */
+static inline uint64_t ktime_read_u64(const volatile uint64_t *v)
+{
+    const volatile uint32_t *w = (const volatile uint32_t *)v;
+    uint32_t hi, lo;
+    do { hi = w[1]; lo = w[0]; } while (hi != w[1]);
+    return (uint64_t)hi << 32 | lo;
+}
+#if __STDC_HOSTED__
+static inline uint64_t ktime_ticks(void) { return g_ticks; }
+#else
+CKM_EXPORT uint64_t ktime_ticks(void);    /* g_ticks, read whole */
+#endif
 
 /* cpu features */
 extern bool g_cpu_fxsr, g_cpu_sse, g_cpu_pse, g_cpu_pge, g_cpu_tsc;
-CKM_EXPORT extern bool g_cpu_tsc;     /* reviewed mutable data export (KM4) */
+#if __STDC_HOSTED__
+static inline bool cpu_tsc_available(void) { return g_cpu_tsc; }
+#else
+CKM_EXPORT bool cpu_tsc_available(void);  /* g_cpu_tsc (fx-kmod K2 accessor) */
+#endif
 extern bool g_cpu_vme;
 extern char g_cpu_vendor[13];
 extern uint32_t g_cpu_signature;

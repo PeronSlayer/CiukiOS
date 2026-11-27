@@ -24,6 +24,9 @@ sys.dont_write_bytecode = True
 # F2-81: intentional two-bar shell/theme changes; docs/design/desktop-shell.md.
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 # The desktop shell's units (apps/desktop/build_desktop.py SHELL, without the stb decoder) and the toolkit
 # primitives it draws with: every host build of the production desktop links them.
 SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c")] + \
@@ -475,7 +478,7 @@ class DesktopTests(unittest.TestCase):
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *icons.defines(),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "src/kernel/include"),
                             "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
+                            *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
             c = load("control_portrait", ROOT / "apps/desktop/convert_portrait.py")
             (folder / "portrait.xrgb").write_bytes(c.convert(ROOT / "assets/brand/ciuki-logo.png"))
             renders = folder / "renders"
@@ -521,7 +524,7 @@ class DesktopTests(unittest.TestCase):
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *icons.defines(),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "src/kernel/include"),
                             "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
+                            *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
             c = load("control_modes_portrait", ROOT / "apps/desktop/convert_portrait.py")
             (folder / "portrait.xrgb").write_bytes(c.convert(ROOT / "assets/brand/ciuki-logo.png"))
             renders = folder / "renders"; renders.mkdir()
@@ -560,7 +563,7 @@ class DesktopTests(unittest.TestCase):
                             '-DCP_THUMB_DIR="thumbnails"', "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *icons.defines(),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "src/kernel/include"),
                             "-I", str(ROOT / "tests/host/desktop"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
+                            *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
             image = load("control_async_image", ROOT / "scripts/build_image.py")
             image.wallpaper_thumbnail_payloads(folder / "thumbnails")
             portrait = load("control_async_portrait", ROOT / "apps/desktop/convert_portrait.py")
@@ -648,13 +651,13 @@ class DesktopTests(unittest.TestCase):
             object_flags = [arg for arg in compile_command if not arg.startswith("-Wl,")]
             for target, flags in ((launcher_object, []), (broker_object, ["-DDESK_BROWSER_BROKER_TEST"])):
                 subprocess.run([*object_flags, "-D_GNU_SOURCE", *flags,
-                                "-I", str(ROOT / "sdk/win32/include"),
+                                *CONTROL_INCLUDES,
                                 "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                                 "-c", str(launcher_source), "-o", str(target)], check=True, env=env)
             sources = [launcher_object if p == launcher_source else p for p in sources]
             broker_inputs = [broker_object if p == launcher_object else p for p in sources]
             subprocess.run([*compile_command, "-DDESK_BROWSER_BROKER_TEST",
-                            "-I", str(ROOT / "sdk/win32/include"),
+                            *CONTROL_INCLUDES,
                             "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                             *(str(p) for p in broker_inputs + broker_sources), "-pthread", "-o", str(broker_binary)],
                            check=True, env=env)
@@ -670,7 +673,7 @@ class DesktopTests(unittest.TestCase):
                 *(ROOT/'apps/desktop'/f'{name}.c' for name in ('client','protocol','input','compositor','theme','win32_restart')),
                 *SHELL_SOURCES,
                 *(ROOT/'apps/libdeskui'/f'{name}.c' for name in ('icons','icon_map','iconx','fileicon'))]
-            subprocess.run([*compile_command,'-I',str(ROOT/'sdk/win32/include'),
+            subprocess.run([*compile_command,*CONTROL_INCLUDES,
                             *(str(p) for p in storage_sources),'-pthread','-o',str(storage_binary)],check=True,env=env)
             storage=subprocess.run([str(storage_binary)],check=True,capture_output=True,text=True,env=env,timeout=30)
             self.assertIn('PASS fx-deskstall broker:',storage.stdout)
@@ -679,6 +682,13 @@ class DesktopTests(unittest.TestCase):
                            check=True, env=env)
             subprocess.run([str(binary), "--program-icons"], check=True, env=env)
             subprocess.run([str(binary), "--power-capacity"], check=True, env=env)
+            # fx-endsession: the end-of-session state machine alone (G3, the T23 rounds, fx-endsession)
+            endsession = subprocess.run([str(binary), "--end-session"], env=env, capture_output=True, text=True, timeout=300)
+            self.assertEqual(endsession.returncode, 0, endsession.stdout + endsession.stderr)
+            for name in ("refusal:", "hidden window:", "undeliverable:", "unattended:", "unattended questions:", "attended:",
+                         "AutoEndTasks:", "AutoEndTasks questions:", "HungAppTimeout:", "AutoEndTasks refusal:", "AutoEndTasks power stage:"):
+                self.assertIn("PASS fx-endsession " + name, endsession.stdout)
+            print(endsession.stdout, end="")
             subprocess.run([str(binary), "--native-cwd"], check=True, env=env)
             subprocess.run([str(binary), "--files-computer"], check=True, env=env)
             subprocess.run([str(binary), "--music-midi"], check=True, env=env)

@@ -2985,6 +2985,53 @@ means that the armed command, a batch included, has finished: Windows 98
 closes the window "after the batch file has finished" (Resource Kit chapter
 25, Close on exit). Record: `docs/validation/fx-pmwvesa.md`.
 
+fx-batchpause (2026-11-27) narrows "blocked" for a shell that announces its
+state. DOS's announcement cannot tell the shell's prompt from a key wait
+inside the command it runs: PAUSE, a (Y/N) question and the prompt are the
+same character input call (FreeCOM `lib/cgetch.c` `cgetchar`: INT 21h
+AX=0700h for all three) with the same INT 28h, so the armed command of a
+batch "finished" at its first PAUSE after a program. The session shell, the
+CiukiDOS FreeCOM fork (`third_party/freedos/unified/ciuki/patches/0003-freecom-shell-state.patch`,
+`shell/batch.c` `ciukiShellState`), calls the monitor at three points:
+
+| Register | Value |
+| --- | --- |
+| INT 2Fh AX, BX, CX | C149h, 4853h ("SH"), 0002h (the CIUKISH startup query is CX=0001h) |
+| DH | 00h a command line was taken and runs; 01h the shell waits for an interactive command line; 02h a batch file started or ended |
+| DL | batch files in progress (CALL nesting), 255 at most |
+| Return | AX=0000h, nothing else changes; no guest memory is read or written |
+
+The prompt announcement brackets the interactive read
+(`shell/command.c` `process_input`, around `readcommand`); the batch
+announcement follows `batch()` and the removal of a batch file's context in
+`exit_batch()` (a FOR context is not a batch file). The monitor keeps the
+announcements of the session shell only: with an EXEC record or a DPMI
+client outstanding the caller is somebody's child and describes itself
+(`dosvm.c` `dosvm_shell_state`). From the first announcement on
+(`shell.aware`):
+
+- `CIUKI_DOSVM_SHELL_READY`, the close of a window without the "still
+  running" request and the retirement of the audio devices require the
+  announced prompt as the wait in progress. A key wait of the shell inside a
+  batch, or of one of its own commands, is a running command.
+- `CIUKI_DOSVM_LAUNCH_FAILED` is decided at the prompt after the armed command
+  line: no batch file, no EXEC and no frame. A key wait before that (PAUSE
+  before the batch's first program, a program that reads before it draws)
+  sets `CIUKI_DOSVM_VIDEO_READY` instead: the DOS Box must show the screen
+  that asks.
+- A batch file that ran no program reports `CIUKI_DOSVM_PROGRAM_RETURNED` at
+  that prompt (no EXEC record exists to return; `exit_status` is not valid).
+
+A shell that never announces (the pinned FreeCOM release binary of the
+conformance reference, any other COMMAND.COM) keeps the fx-pmwvesa rule
+unchanged. No flag, record layout or syscall number changes. Windows 98's own
+shell announcement, the close-awareness calls of INT 2Fh AX=168Fh (RBIL 61,
+https://fd.lod.bz/rbil/interrup/windows/2f168fdh00.html: "enable or disable
+the system menu Close command for an application"), answers a different
+question (may the window be closed without a warning) and is not implemented:
+no program is told that it runs under Windows by this call.
+Record: `docs/validation/fx-batchpause.md`.
+
 CLOSE requests ordinary guest keyboard quit input while a program is running
 and returns EBUSY, retaining the VM. The client declines the desktop close
 request and continues forwarding input. Idle shell and stopped VM close use the

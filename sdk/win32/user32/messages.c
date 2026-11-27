@@ -854,7 +854,7 @@ found:
     BOOL down = out->message == WM_KEYDOWN || out->message == WM_SYSKEYDOWN;
     UINT code=((DWORD)out->lParam>>16)&255;
     if ((DWORD)out->lParam&(1u<<24)) code|=0x100;
-    u32_key_state(t->keys,vk,code,down,!!((DWORD)out->lParam&(1u<<30)));
+    u32_key_state(t->input->keys,vk,code,down,!!((DWORD)out->lParam&(1u<<30)));
 
   }
   if ((flags & PM_REMOVE) && hardware) {

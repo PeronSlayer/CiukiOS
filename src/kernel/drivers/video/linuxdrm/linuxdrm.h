@@ -268,6 +268,12 @@ struct linuxdrm_owner {
      * owner whose register BARs are larger than vram_first (nouveau: BAR0,
      * the NV40 RAMIN BAR) names its aperture only. */
     uint32_t client_bars;
+    /* Thread operations, including deferred hotplug and lastclose. An
+     * outer operation excludes CPU console drawing before upstream entry
+     * and republishes the pinned view afterwards. Never called by IRQs. */
+    int (*operation_begin)(void *);
+    void (*operation_end)(void *, int error);
+    void *operation_ctx;
 };
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2
@@ -436,6 +442,13 @@ uint32_t linuxdrm_ioctl_out(const struct linuxdrm_device *, uint32_t cmd, uint32
  * bind (a library unit's module_init) and for host tests. Returns fn's
  * result, or -EIO/-ETIMEDOUT when it was unwound (BUG, hung wait). */
 int linuxdrm_call(int (*fn)(void *), void *arg);
+/* fx-i915 round 11 (listed for fx-gpuplat): linuxdrm_call for an in-kernel
+ * DRM client (upstream drm_client.c: a drm_file on dev->filelist_internal,
+ * whose requests are the ioctl functions called in the kernel with that
+ * file, as drm_client_buffer_create calls drm_mode_create_dumb). `user`
+ * serves the user pointers those functions read and write during fn (a
+ * kernel client's name kernel memory); it is in force for fn only. */
+int linuxdrm_call_user(int (*fn)(void *), void *arg, const struct linuxdrm_user *user);
 /* Polled progress: the owner's step, due timers, irq work and work items.
  * Nonzero (-EIO) once the device is quarantined. */
 int linuxdrm_poll(struct linuxdrm_device *);
@@ -460,6 +473,13 @@ int linuxdrm_quarantined(const struct linuxdrm_device *);
  * reason kept. */
 int linuxdrm_quarantine_by_owner(struct linuxdrm_device *, const char *reason);
 int linuxdrm_owner_lost(const struct linuxdrm_device *);
+/* Owner-only reversible exclusion. Rejected client operations retain their
+ * files/VMAs and may be retried after release; owner calls can still resume.
+ * Success synchronously revokes existing client PTEs through platform.unmap;
+ * live mappings without that hook refuse the hold with -EOPNOTSUPP. */
+int linuxdrm_device_hold(struct linuxdrm_device *);
+int linuxdrm_device_release(struct linuxdrm_device *);
+int linuxdrm_device_held(const struct linuxdrm_device *);
 /* Round 3 (doc 4.7): the interrupt callback of the device's line (the
  * platform's chain member calls it with interrupts disabled). Runs the
  * module's handler (request_irq/request_threaded_irq) in an interrupt
@@ -619,4 +639,7 @@ struct linuxdrm_vsync {
     int (*engines_idle)(void *ctx);
 };
 int linuxdrm_vsync(const struct linuxdrm_vsync *, uint32_t range, uint32_t word, unsigned timeout_ms);
+/* Module unload's shared-layer retained-reference scan (KM10.7). */
+unsigned linuxdrm_layer_references(uint32_t lo, uint32_t hi);
+
 #endif

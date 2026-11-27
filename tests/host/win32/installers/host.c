@@ -286,6 +286,9 @@ static void command_module(const char *command,char *out,size_t cap){
 BOOL W32API CreateProcessA(const char *exe,char *command,SECURITY_ATTRIBUTES *ps,SECURITY_ATTRIBUTES *ts,BOOL inherit,DWORD flags,void *env,const char *cwd,struct shell_startup *s,struct shell_process *p){
   (void)ps;(void)ts;(void)inherit;(void)flags;(void)env;
   assert(s->size==sizeof(*s));assert(command && !strstr(command,"/bin/sh"));
+  /* The real kernel32 rejects an empty lpCurrentDirectory before spawning.
+   * ShellExecute must normalize its optional empty directory itself. */
+  if(cwd && !*cwd){error=3;return 0;}
   char module[260];if(!exe){DWORD kept=error;command_module(command,module,sizeof(module));error=kept;exe=module;}   /* probes leave the last error */
   if(host_spawn_failures){host_spawn_failures--;error=host_spawn_error;return 0;}
   host_last_environment[0]=0;

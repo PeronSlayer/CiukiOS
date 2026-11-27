@@ -89,6 +89,43 @@ Two things made that happen.
 
 ## Sources
 
+### Round 2 source check and decision (2026-11-27)
+
+The lead's Round 2 directive accepts `small_backoff: 16` and requires the
+keyboard-driven Total Annihilation case to expect exactly `0000000d`, as
+Windows 98 does for that run. The existing measurement and explanation are
+in `docs/validation/fx-inst-engines.md` (Total Annihilation) and
+`tests/host/win32/installers/census.py` (`EXIT_OK`). This round does not
+claim a new Windows 98 measurement.
+
+Microsoft's [CWinApp::ExitInstance documentation](https://learn.microsoft.com/en-us/cpp/mfc/reference/cwinapp-class?view=msvc-170#exitinstance)
+identifies its return value as the application's exit code. Microsoft's
+MFC implementation, read as primary authored source in a source mirror,
+shows [AfxWinMain](https://github.com/adzm/atlmfc/blob/master/src/mfc/winmain.cpp)
+calling `ExitInstance` when `InitInstance` returns FALSE (the dialog-based
+application path), and [CWinApp::ExitInstance](https://github.com/adzm/atlmfc/blob/master/src/mfc/appcore.cpp)
+returning the current message's `wParam`. [The message pump](https://github.com/adzm/atlmfc/blob/master/src/mfc/thrdcore.cpp)
+stores the retrieved message as the current message. Microsoft defines
+[`VK_RETURN` as 0x0D](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes).
+These support the existing explanation of exit 13 after Enter; the modern
+source mirror corroborates the mechanism, while the lead's decision and
+the existing census record establish this installer's expected value.
+
+Decision: make this case's completion required, remove its known-failure
+annotation, require normal exit with exactly `0000000d`, and reject every
+other exit code or a crash. Other families retain their existing exit
+expectations. Preserve process-family keyboard targeting from fx-endsession
+alongside backoff, and keep one `record_path`-based start expression for
+each case. Storage barriers remain unchanged by the lead's decision; the
+owner's storage question is outside Round 2.
+
+The local Resource Kit chapter 10, `wrkc10_7.htm` (long-name aliases) and
+`wrkc10_9.htm` (write-behind caching), was re-read at
+`/home/peronslayer/Desktop/CiukiOS/build/rskt`. No filesystem algorithm is
+changed in this round.
+
+### Round 1 sources
+
 | Topic | Source | What it says | Decision |
 | --- | --- | --- | --- |
 | Start record | `docs/design/execution-abi.md`, "Protected serial/boot-log formats"; `src/kernel/proc/win32/diagnostics.c` `diag_path` | the path is escaped: every byte other than `A-Z a-z 0-9 . _ - / \ :` is `_` | the record is the contract; the generated expression uses the recorded spelling (`record_path`), still anchored on the whole file name |
@@ -201,7 +238,8 @@ Commands, exit codes and the before/after runs are in
   returned to the installer: two presses and about 18 host seconds, no
   failure. The refusal follows the documented rule; the stimulus is the
   harness's.
-* Total Annihilation's setup returns 13 after Enter on its last dialog
+* Round 1 observation, superseded by the Round 2 decision above:
+  Total Annihilation's setup returns 13 after Enter on its last dialog
   (`docs/validation/fx-inst-engines.md`: MFC returns the last pumped
   message's `wParam`, the key-up of `VK_RETURN`). The census accepts 0 and 13
   (`census.py` `EXIT_OK`); the acceptance case waits for exit code 0 and its
@@ -216,8 +254,9 @@ scope caps):
 1. `scripts/test/acceptance.sh --suite acc-installers --case acc-installer-vendor-ta`:
    expected `installer-start` (line `exe=D:\Total_Annihilation.exe`),
    `installer-ui`, the wizard's Enter on the licence and on the install
-   dialog, files under the chosen directory (`copied`); `installer-exit` is
-   the known failure with code `0000000d` unless the lead decides otherwise.
+  dialog, files under the chosen directory (`copied`); Round 2 requires
+  `installer-exit` to pass on normal exit code `0000000d`, with no
+  known-failure annotation.
 2. `scripts/test/acceptance.sh --suite acc-installers --case acc-installer-wise32`:
    expected a shorter copy phase (the `file-cost-window` records give
    `chain_steps` and `tx` to compare with 2.9 million and 299 s), presses on
@@ -233,8 +272,8 @@ scope caps):
   metadata step of a create, write, time/attribute change and rename is made
   durable before the next. Windows 98 answers such calls from its
   write-behind cache (Resource Kit quotation above). This is the storage
-  contract's choice, not an installer defect, and needs the lead's decision
-  before anyone changes it.
+  contract's choice. Round 2 leaves it unchanged; the owner's storage
+  question remains outside this lane.
 * A same-directory rename whose new name needs more long-name slots than the
   old one still falls back to the replace path (a second lookup and alias
   pass): six directory passes per `MoveFile` in the host run where three

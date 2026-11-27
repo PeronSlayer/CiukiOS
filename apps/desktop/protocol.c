@@ -457,8 +457,11 @@ static int v3_parse(const struct ciuki_message *m, int client,
         else { p->values[0]=desk_get32(b); p->values[1]=desk_get32(b+4); if (desk_get32(b+8)) return 0; }
         expected=n; break;
     case DESK_V3_FOREGROUND:   /* fx-xprocwin round 2 (protocol.h) */
-        if (n!=(client ? 16u : 12u) || m->fd_count || p->window_id || p->generation || !p->request) return 0;
+        if (n!=(client ? 16u : 12u) || m->fd_count || p->window_id || p->generation) return 0;
         p->index=desk_get32(b); p->values[0]=desk_get32(b+4); p->flags=desk_get32(b+8); p->values[1]=client ? desk_get32(b+12) : 0;
+        /* A one-way menu-mode notice has no reply; queries and every
+         * other foreground operation still require a request token. */
+        if (!p->request && (!client || p->index!=DESK_FG_MENU)) return 0;
         if (client ? (!p->index || p->index>DESK_FG_MENU || (p->index!=DESK_FG_SET_TIMEOUT && p->index!=DESK_FG_SET_FLASH && p->flags) ||
                       (p->flags&~1u) || (p->index!=DESK_FG_FOR && p->index!=DESK_FG_MENU && p->values[1]) ||
                       (p->index==DESK_FG_MENU && p->values[0]>1))

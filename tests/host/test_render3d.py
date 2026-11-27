@@ -479,8 +479,15 @@ class RenderTests(unittest.TestCase):
         new += ['src/kernel/core/'+n for n in ('render3d_transport.c','display_present.c','display.c')]
         new += ['src/kernel/proc/win32/'+n for n in ('syscall.c','records.c')]
         objects=[]
+        # fx-kmod K2: the shared X server's units (xddx/build.py server_sources:
+        # xserver.c, server.c, ...) build only with the server recipe's flags and
+        # include paths (scripts/build_kernel.py xddx_server_objects);
+        # tests/host/test_xddx.py SharedServerTests compiles them so.
+        server_units={Path(p).resolve() for p in
+                      runpy.run_path(str(ROOT/'src/kernel/drivers/video/xddx/build.py'))['server_sources']()}
         for rel in sorted(set(changed+new)):
             if not rel.startswith('src/kernel/') or not rel.endswith('.c') or not (ROOT/rel).is_file(): continue
+            if (ROOT/rel).resolve() in server_units: continue
             # fx-powerdisp: src/kernel/acpi/*.c build only with the ACPICA
             # recipe flags (scripts/build_kernel.py); tests/host/acpi/
             # compile_target.py compiles every one of them with those flags.

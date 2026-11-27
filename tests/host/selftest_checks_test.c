@@ -390,7 +390,20 @@ const struct ata_device *ata_inventory_get(unsigned ch, unsigned unit)
 static struct fb_device saved_fb;
 static struct biosvm_video_state vbe_state;
 static bool frame_pending;
-static const struct display_driver savage = { .id = "s3savage", .name = "S3 SuperSavage" };
+/* fx-kmod K2 (KM10.7.1 "Convert"): the bound provider's qualification
+ * report operation; the self-test reaches it only under a binding entry. */
+static void fake_qualification_report(struct display_3d_report *out);
+static const struct display_driver savage = { .id = "s3savage", .name = "S3 SuperSavage",
+                                              .qualification_report = fake_qualification_report };
+static unsigned entries_live, entries_taken, entries_refused;
+static bool entry_refuse;
+bool display_driver_enter(struct display_binding_ref *token)
+{
+    if (entry_refuse) { entries_refused++; return false; }
+    *token = (struct display_binding_ref){1, 1}; entries_live++; entries_taken++; return true;
+}
+void display_driver_leave(const struct display_binding_ref *token)
+{ CHECK(token->index == 1 && entries_live); entries_live--; }
 static struct pci_func savage_pci = { .vendor = 0x5333, .device = 0x8c2e };
 const struct fb_device *fbdev_get(void) { return &fb; }
 const struct display_driver *display_driver_bound(void) { return t23 ? &savage : 0; }
@@ -492,25 +505,50 @@ void display_driver_info(struct ciuki_display_engine_info *info)
 }
 bool display_accel_disabled(const char **reason) { (void)reason; return engine_disabled; }
 static bool r3d_unreadable;
-void render3d_qualification_report(struct render3d_qualification_report *out)
+/* The strings stand for the module's rodata: the operation copies them
+ * (display_report_text) and a test poisons them after the call. */
+static char module_result[16], module_reason[40], module_marker[16], module_phase[5][24];
+static unsigned report_calls;
+/* After the call the "module" strings are overwritten (an unloaded module's
+ * rodata): every record the self-test prints later must come from its copy. */
+static void poison_module_strings(void)
 {
-    memset(out, 0, sizeof(*out));
+    memset(module_result, 'X', sizeof(module_result) - 1); memset(module_reason, 'X', sizeof(module_reason) - 1);
+    memset(module_marker, 'X', sizeof(module_marker) - 1);
+    for (unsigned i = 0; i < 5; i++) memset(module_phase[i], 'X', sizeof(module_phase[i]) - 1);
+}
+static void fake_qualification_report(struct display_3d_report *out)
+{
+    CHECK(entries_live == 1);            /* KM10.3: only between display_driver_enter and _leave */
+    report_calls++;
     out->present = t23;                  /* the T23's adapter has the qualified backend */
     if (!t23 || no_3d) return;           /* no_3d: the 2D activation never scheduled it */
     if (r3d_unreadable) {
         /* fx-accellost: a refusal before the first 3D write names the register. */
-        *out = (struct render3d_qualification_report){ .present = true, .scheduled = true, .finished = true, .error = -ENXIO,
-            .result = "blocked", .reason = "state_unreadable", .marker = "clear", .failed_phase = 1,
-            .expected = 0x00048584u, .actual = 0xffffffffu };
+        *out = (struct display_3d_report){ .present = true, .scheduled = true, .finished = true, .error = -ENXIO,
+            .failed_phase = 1, .expected = 0x00048584u, .actual = 0xffffffffu };
+        strcpy(module_result, "blocked"); strcpy(module_reason, "state_unreadable"); strcpy(module_marker, "clear");
+        display_report_text(out->result, sizeof(out->result), module_result);
+        display_report_text(out->reason, sizeof(out->reason), module_reason);
+        display_report_text(out->marker, sizeof(out->marker), module_marker);
+        poison_module_strings();
         return;
     }
-    *out = (struct render3d_qualification_report){ .present = true, .scheduled = true, .finished = true, .qualified = true, .fullsize = true,
-        .perspective = true, .depth24 = true, .color565 = true, .result = "qualified",
-        .reason = "pixel_depth_copy_guards_restore", .marker = "clear", .elapsed_us = 2400000, .packets = 3100,
+    *out = (struct display_3d_report){ .present = true, .scheduled = true, .finished = true, .qualified = true, .fullsize = true,
+        .perspective = true, .depth24 = true, .color565 = true, .elapsed_us = 2400000, .packets = 3100,
         .triangles = 1800, .copies = 12, .heap_bytes = 4194304, .required = 3145728, .free_vram = 5242880,
         .largest_vram = 4194304, .texture_bytes = 1048576, .phase_count = 5 };
+    strcpy(module_result, "qualified"); strcpy(module_reason, "pixel_depth_copy_guards_restore"); strcpy(module_marker, "clear");
+    display_report_text(out->result, sizeof(out->result), module_result);
+    display_report_text(out->reason, sizeof(out->reason), module_reason);
+    display_report_text(out->marker, sizeof(out->marker), module_marker);
     static const char *const names[] = { "prepare", "marker_begin", "pixel", "depth", "marker_clear" };
-    for (unsigned i = 0; i < 5; i++) { out->phases[i].name = names[i]; out->phases[i].us = 1000 * (i + 1); }
+    for (unsigned i = 0; i < 5; i++) {
+        strcpy(module_phase[i], names[i]);
+        display_report_text(out->phases[i].name, sizeof(out->phases[i].name), module_phase[i]);
+        out->phases[i].us = 1000 * (i + 1);
+    }
+    poison_module_strings();
 }
 int w32_render3d_selftest(struct render3d_selftest *out, uint32_t timeout_ms)
 {
@@ -1167,6 +1205,31 @@ static void test_nic_ids(void)
     puts("fx-gap61 network.adapters: PCI vendor/device/subsystem/revision and driver of each network controller");
 }
 
+/* fx-kmod K2 (KM10.3, KM10.7.1 "Convert"): the 3D check reads the report
+ * through the bound provider's operation, inside one binding entry; a
+ * refused entry (the binding is stopping) reads as no 3D backend and calls
+ * no module code. The runs above balanced every entry and printed copies
+ * (the module strings were poisoned after each call). */
+static void test_report3d_entry(void)
+{
+    const struct selftest_check *c3 = 0;
+    for (unsigned i = 0; i < selftest_phase2_count && !c3; i++)
+        if (!strcmp(selftest_phase2[i].id, "display.3d_qualification")) c3 = &selftest_phase2[i];
+    for (unsigned i = 0; i < selftest_phase1_count && !c3; i++)
+        if (!strcmp(selftest_phase1[i].id, "display.3d_qualification")) c3 = &selftest_phase1[i];
+    CHECK(c3 && report_calls && entries_taken >= report_calls && !entries_live);
+    machine(true); no_3d = false; r3d_unreadable = false;
+    unsigned calls = report_calls, refused = entries_refused;
+    struct selftest_result r = {0};
+    entry_refuse = true;
+    c3->run(0, c3, g_ticks + 60000, &r);
+    entry_refuse = false;
+    CHECK(r.status == SELFTEST_SKIP && strstr(r.figures, "no_3d_backend"));
+    CHECK(report_calls == calls && entries_refused > refused && !entries_live);
+    printf("PASS kmod report3d: the qualification report is the provider operation, read under a binding entry "
+           "(%u calls, %u entries, balanced); copies printed after the module strings were poisoned; a refused "
+           "entry reads no_3d_backend with no module call\n", report_calls, entries_taken);
+}
 int main(int argc, char **argv)
 {
     test_kdf_timing();
@@ -1179,6 +1242,7 @@ int main(int argc, char **argv)
     test_basics_dos();
     test_dos_restoration();
     run_trial(argc > 1 ? argv[1] : 0);
+    test_report3d_entry();
     printf("selftest checks: 0 failures\n");
     return 0;
 }

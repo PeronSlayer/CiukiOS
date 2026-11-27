@@ -392,9 +392,10 @@ int main(int argc, char **argv)
     hold(DU_KEY_LSHIFT, 1); key(DU_KEY_TAB); hold(DU_KEY_LSHIFT, 0); assert(du_focused(&u) == 2);
     hold(DU_KEY_LCTRL, 1); input(CIUKI_INPUT_MOTION, 0, 20, 40); input(CIUKI_INPUT_BUTTON, 1, 1, 0);
     assert(u.modifiers == DU_CTRL && u.capture == 0 && button->pressed);
-    du_window_focus(&u, 0); assert(!u.modifiers && u.capture == -1 && !button->pressed && !u.buttons);
+    du_window_focus(&u, 0); assert(u.modifiers == DU_CTRL && u.capture == -1 && !button->pressed && !u.buttons);
     assert(last()->type == DU_EV_FOCUS && last()->index == 0);
     du_window_focus(&u, 1);
+    hold(DU_KEY_LCTRL, 0); assert(!u.modifiers);
     hold(DU_KEY_LSHIFT, 1); input(CIUKI_INPUT_RESYNC, 0, 0, 0); assert(!u.modifiers && !u.keys[DU_KEY_LSHIFT]);
 
     /* Menus: mouse, keyboard, mnemonics, accelerators, disabled items. */

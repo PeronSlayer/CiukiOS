@@ -74,7 +74,7 @@ bool kmod_plat_admit(unsigned class_id, const char *provider, const struct kmod_
     /* The same policy the subsystem runs for a built-in driver, with the
      * stub's provider ID (KM8): class, then device (hwprofiles.cfg
      * disabled=1, driver=-, driver=<other> keep the module unloaded). */
-    if (class_id == CKM_DISPLAY && !system_admit(CIUKI_DEVICE_ACCELERATOR_ID, provider)) return false;
+    if ((class_id == CKM_DISPLAY || class_id == CKM_ADDIN) && !system_admit(CIUKI_DEVICE_ACCELERATOR_ID, provider)) return false;
     if (d->kind == KMOD_DEVICE_PCI && !system_admit(system_pci_id(d->bus, d->dev, d->fn), provider)) return false;
     return true;
 }

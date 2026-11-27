@@ -166,6 +166,7 @@ static int page_programs(void *ctx,int next){(void)ctx;if(next)page_next++;else 
 static int reordered_programs(void *ctx,struct desk_uninstall_entry *out,unsigned cap)
 {
     int n=installed_programs(ctx,out,cap);strcpy(out[0].key,"game/2");strcpy(out[1].key,"native/desktop");
+    if(page_variant==2)return 1;
     if(page_variant){struct desk_uninstall_entry r=out[0];out[0]=out[1];out[1]=r;}out[0].inventory_more=program_overflow;out[1].inventory_more=0;return n;
 }
 static int remove_program(void *ctx,const struct desk_uninstall_entry *r)
@@ -279,6 +280,12 @@ static void programs_page(void)
     a.host.program_install=install_program;a.host.programs_changed=programs_changed;
     cp_open(&a,CP_UNINSTALL);assert(a.uninstall_count==2 && du_get(&u,982)->column_count==4);
     assert(!strcmp(a.uninstall_items[0].text[1],"1.9") && !strcmp(a.uninstall_items[0].text[2],"id Software"));
+    assert(du_get(&u,983)->disabled && !du_get(&u,982)->selection_active);
+    setting_click(983);assert(!du_dialog_id(&u) && !program_removes);
+    struct du_event no_selection={.type=DU_EV_ACTIVATE,.id=983};setting_event(&no_selection);
+    assert(!du_dialog_id(&u) && !program_removes);
+    struct du_event first={.type=DU_EV_SELECT,.id=982,.index=0};setting_event(&first);
+    assert(!du_get(&u,983)->disabled && du_get(&u,982)->selection_active);
     setting_click(983);
     assert(!program_removes && du_dialog_id(&u)==987 && u.dialog.cancel==1);
     assert(strstr(u.dialog.text,"DOOM") && strstr(u.dialog.text,"cannot be restored without reinstalling the system"));
@@ -297,6 +304,13 @@ static void programs_page(void)
     struct du_event preserve={.type=DU_EV_SELECT,.id=982,.index=0};setting_event(&preserve);
     page_variant=1;cp_open(&a,CP_UNINSTALL);
     assert(a.uninstall_selected==1 && !strcmp(a.uninstall[a.uninstall_selected].key,"game/2") && !du_get(&u,983)->disabled);
+    assert(du_get(&u,982)->selection_active && du_get(&u,982)->active==1);
+    struct du_event clear={.type=DU_EV_SELECT,.id=982,.index=-1};setting_event(&clear);
+    assert(du_get(&u,983)->disabled && !du_get(&u,982)->selection_active);
+    setting_click(983);assert(!du_dialog_id(&u));
+    setting_event(&preserve); /* The other program disappears on the next refresh. */
+    page_variant=2;cp_open(&a,CP_UNINSTALL);
+    assert(a.uninstall_selected==CP_PROGRAM_MAX && du_get(&u,983)->disabled && !du_get(&u,982)->selection_active);
     setting_click(990);assert(page_next==1);setting_click(989);assert(page_first==1);
     page_variant=0;
     program_overflow=0;
@@ -305,6 +319,8 @@ static void programs_page(void)
     attach(CP_HOME);
     a.host.uninstall_list=installed_programs;a.host.program_remove=remove_program;a.host.self_admin=standard_user;
     cp_open(&a,CP_UNINSTALL);
+    assert(du_get(&u,983)->disabled && !du_get(&u,982)->selection_active);
+    struct du_event locked_select={.type=DU_EV_SELECT,.id=982,.index=0};setting_event(&locked_select);
     assert(a.machine_locked && du_get(&u,983)->disabled && !strcmp(du_get(&u,985)->text,"You must be an administrator to change this setting."));
     unsigned removes=program_removes; setting_click(983); assert(!du_dialog_id(&u) && program_removes==removes);
     cp_detach(&a);du_release(&u);
@@ -331,6 +347,7 @@ static void programs_page(void)
     a.host.dos_programs_state=dos_busy_state;
     cp_open(&a,CP_UNINSTALL);
     assert(!strcmp(du_get(&u,985)->text,"Close every DOS window to list the programs installed in your DOS Box."));
+    struct du_event async_select={.type=DU_EV_SELECT,.id=982,.index=0};setting_event(&async_select);
     unsigned removes_before=program_removes,changes_before=program_changes;
     setting_click(983);assert(du_dialog_id(&u)==987 && strstr(u.dialog.text,"removed for every user") && strstr(u.dialog.text,"Saved games are kept"));
     struct du_rect go=du_dialog_button(&u,0);at_click(&u,go.x+go.w/2,go.y+go.h/2);
@@ -1020,7 +1037,19 @@ static void internet_page(void)
     assert(!internet_allowed(&internet_saved,"deny.example",INTERNET_CONTENT));
     assert(!internet_allowed(&internet_saved,"elsewhere.example",INTERNET_FORM));
     assert(internet_allowed(&internet_saved,"workstation",INTERNET_FORM));
-    cp_detach(&a);puts("PASS G26 Internet Properties: page/catalog, home/proxy/cache Apply, invalid values preserve saved settings");
+    setting_click(1723);
+    du_set_text(du_get(&u,1841),"https://config.example/proxy.pac");typed(1841);
+    du_set_text(du_get(&u,1842),"ISP");typed(1842);du_get(&u,1843)->value=1;typed(1843);
+    setting_click(1704);assert(!strcmp(internet_saved.pac_url,"https://config.example/proxy.pac") && internet_saved.auto_dial && !strcmp(internet_saved.dial_entry,"ISP"));
+    du_set_text(du_get(&u,1841),"http://user:secret@config.example/pac");typed(1841);setting_click(1704);
+    assert(!strcmp(internet_saved.pac_url,"https://config.example/proxy.pac"));
+    du_set_text(du_get(&u,1841),internet_saved.pac_url);typed(1841);
+    du_get(&u,1844)->value=1;typed(1844);setting_click(1704);assert(internet_saved.work_offline);
+    setting_click(1720);setting_click(1845);assert(u.dialog.id==18900);
+    u.dialog.items[4].value=3;du_set_text(&u.dialog.items[6],"/Documents/BrowserCache");du_set_text(&u.dialog.items[8],"8");
+    assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);setting_click(1704);
+    assert(internet_saved.cache_check==3 && internet_saved.cache_mb==8 && !strcmp(internet_saved.cache_folder,"/Documents/BrowserCache"));
+    cp_detach(&a);puts("PASS Internet Properties: home/proxy/cache, PAC credential rejection, automatic DUN entry, offline mode, cache folder/recheck/quota Apply");
 }
 /* fx-bc-nw5: the remaining IE 5 Internet Options: Use Default/Blank, Colors,
  * Fonts, Languages, Accessibility, Security Reset levels and Logon, LAN

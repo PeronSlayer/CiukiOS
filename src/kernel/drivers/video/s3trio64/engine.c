@@ -99,3 +99,12 @@ static const struct display_match matches[]={
     {0x5333,0x8811,3,255},{0x5333,0x8814,3,255},{0x5333,0x8901,3,255}
 };
 S3_ADAPTER(s3trio64_driver,"s3trio64","S3 Trio64",s3trio64_backend,matches);
+/* fx-kmod K2 (KM3, KM10.5, section 11): S3.CKM's exit returns the MMIO windows both
+ * providers reserved once per load (Trio64: s3_module_release; ViRGE: its own). Aliases
+ * were revoked by the settled stops; unsettled stops never reach exit (QUARANTINED). */
+extern void s3virge_module_release(void);
+void s3legacy_module_exit(void)
+{
+    s3trio64_driver_release_windows();
+    s3virge_module_release();
+}

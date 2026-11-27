@@ -73,3 +73,5 @@ of a vendored file changes):
   members it reads, and `sdk/gallium/i915.c` answers them as a system
   without PCI access (`pci_system_init` fails, so upstream reports no
   mappable aperture and the helper uses its 64 MiB minimum, 373-374).
+
+fx-viadrm Round 2 adds xf86drmMode.h unchanged from the same pinned archive for OpenChrome via_dri.c declarations.

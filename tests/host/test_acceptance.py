@@ -1617,6 +1617,34 @@ class SessionTests(Base):
         self.assertGreater(s.state[1]['wizard_wait']['blocked']['screen not still'], 100)
         self.assertEqual(s.state[1]['wizard_wait']['still_max_s'], 0.0)
 
+    def test_ta_keyboard_run_requires_its_windows98_exit_code(self):
+        """Round 2: dialog MFC returns the final Enter's wParam, VK_RETURN.
+        Only this case expects 13; a different code or a crash still fails."""
+        import installer_cases
+        suite = {c['id']: c for c in installer_cases.build()['cases']}
+        ta = suite['acc-installer-vendor-ta']
+        start = next(s for s in ta['steps'] if s.get('name') == 'installer-start')
+        finish = next(s for s in ta['steps'] if s.get('name') == 'installer-exit')
+        self.assertTrue(finish.get('required', True))
+        self.assertNotIn('known_failure', finish)
+        self.assertIn('CWinApp::ExitInstance', finish['note'])
+        self.assertIn('https://', finish['note'])
+        for record, passed in (
+                ('exit pid=12 code=0000000d reason=normal ', True),
+                ('exit pid=12 code=00000000 reason=normal ', False),
+                ('exit pid=12 code=00000001 reason=normal ', False),
+                ('exit pid=12 code=0000000e reason=normal ', False),
+                ('crash pid=12 code=0000000d ', False)):
+            with self.subTest(record=record):
+                s, qmp = self.session(case(steps=[start, {k: v for k, v in finish.items() if k != 'wizard'}]))
+                drive(s, qmp, until=10, lines=[
+                    (0.0, r'[win32] start pid=12 exe=D:\Total_Annihilation.exe pe=3468ec9a:01493000 shims= tick_ms=1'),
+                    (1.0, '[win32] ' + record)])
+                self.assertEqual(s.done, passed, s.state)
+                self.assertEqual(bool(s.failed), not passed, s.state)
+        wise = next(s for s in suite['acc-installer-wise32']['steps'] if s.get('name') == 'installer-exit')
+        self.assertEqual(wise['wait'], r'^\[win32\] exit pid=<<inst>> code=00000000 reason=normal ')
+
     PROGRESS_START = '[win32] start pid=12 exe=D:\\Python-2.2.exe pe=3905ad98:00007000 shims= tick_ms=45077'
     PROGRESS_EXIT = '[win32] exit pid=12 code=00000000 reason=normal peak_commit=1 peak_handles=1 threads=1'
 

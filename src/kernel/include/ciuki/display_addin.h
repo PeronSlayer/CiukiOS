@@ -15,16 +15,30 @@
 #define CIUKI_DISPLAY_ADDIN_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <ciuki/ckm_export.h>
+#include <ciuki/display_driver.h>
 struct process;
 struct proc_thread;
+struct pci_func;
 struct ciuki_w32_render3d_args;
-struct display_addin {
+struct CKM_SCHEMA(CKM_ADDIN) display_addin {
     const char *id;                 /* short ASCII id, the binding's log tag */
+    const char *name;
+    const char *attempt_files[3];
+    uint32_t attempt_3d_mask;
+    uint32_t framebuffer_bar;
+    const struct display_match *matches CKM_COUNTED_BY(match_count);
+    uint32_t match_count;
     /* The CIUKI_R3D_DRM token of the board's private client protocol
      * (abi.h): requests with it go to `call`, never to the display service. */
     uint32_t token;
-    /* Identity and resource claim at boot; not called in safe mode. */
-    void (*boot)(void);
+    /* Identity and resources for this candidate. Rejecting it retains no
+     * resource; exit also cleans a failed bind. Never called in Safe Mode. */
+    int (*bind)(const struct pci_func *);
+    /* No side effects on refusal. Core fences/drains entries before stop.
+     * stop returns the relay, proves idle and withdraws all resources. */
+    int (*query)(const char **reason);
+    int (*stop)(void);
     /* One request in the calling thread, after the generic argument checks;
      * sets args->result/error and returns 0 as w32_render3d_call does. */
     uint32_t (*call)(struct proc_thread *, struct ciuki_w32_render3d_args *);

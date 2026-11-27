@@ -13,6 +13,9 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class AccountTests(unittest.TestCase):
+    def test_network_logon_boundary(self):
+        self.run_case("network-logon")
+
     def test_registry_cache_publication(self):
         self.run_case('cache-publication')
     @classmethod

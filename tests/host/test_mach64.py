@@ -17,7 +17,12 @@ class Mach64Tests(unittest.TestCase):
                 code = (ROOT / 'src/kernel/core/hardware_check.c').read_text()
                 first = code.index('static void accelerator_compare(')
                 last = code.index('\nstatic void audio_check(', first)
-                (Path(tmp) / 'display_check_page.inc').write_text(code[first:last])
+                # fx-kmod K2: the page calls the registry's entry points through the weak
+                # declarations at the top of hardware_check.c; the extract keeps them.
+                weak = [line for line in code.splitlines() if line.startswith('#pragma weak ') and
+                        line.split()[2] in ('display_driver_enter', 'display_driver_leave',
+                                            'display_driver_is_stub', 'fbdev_accel_stub_load')]
+                (Path(tmp) / 'display_check_page.inc').write_text('\n'.join(weak) + '\n' + code[first:last])
             sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',

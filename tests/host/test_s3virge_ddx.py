@@ -209,8 +209,14 @@ class S3VirgeDdx(unittest.TestCase):
         self.assertNotIn('.render3d', driver.replace('/* .render3d stays NULL', ''))
         for device in ('0x5631', '0x883d', '0x8a01', '0x8a10', '0x8c01', '0x8c03', '0x8904', '0x8a13'):
             self.assertIn(device, driver)
+        # fx-kmod K2: the registry keeps the stable ID as a manifest stub; the provider is
+        # S3.CKM's (s3legacy/module.c), never named by built-in code.
         registry = (VIDEO / 'registry.c').read_text()
-        self.assertIn('&s3virge_driver', registry)
+        self.assertIn('{"s3virge"}', registry)
+        self.assertNotIn('&s3virge_driver', registry)
+        module = (VIDEO / 's3legacy/module.c').read_text()
+        self.assertIn('.ops = &s3virge_driver', module)
+        self.assertIn('.id = "s3virge"', module)
         runner = (ROOT / 'scripts/test/host_kernel_tests.sh').read_text()
         self.assertIn('test_s3virge_ddx.py', runner)
         self.assertNotIn('test_virge3d.py', runner)

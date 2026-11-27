@@ -18,6 +18,18 @@ for tool in clang ar python3 mkfs.fat fsck.fat mcopy mmd mdir mtype mdel nm nasm
     if ! command -v "$tool" >/dev/null; then printf 'MISSING TOOL: %s\n' "$tool"; missing=1; fi
 done
 # The full and focused runs use the identical production storage group.
+group_w32alias() {
+# fx-instwin32: MoveFile of ~GLHnnnn.TMP to a long name (the Wise installer's
+# pattern, Python 2.2's Doc\lib) reads a constant number of directory passes;
+# the 8.3 aliases are the same lowest free numeric tails.
+python3 -B tests/host/fs/w32alias.py
+}
+if [[ ${1:-} == --w32alias ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group w32alias group_w32alias
+    host_summary filesystem-w32alias
+    exit
+fi
 group_storage() {
 clang -DFS_HOST -DIS5HL_MEDIA_TEST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -794,12 +806,6 @@ group_w32bigfind() {
 python3 -B tests/host/fs/w32bigfind.py
 }
 host_run_group w32bigfind group_w32bigfind
-group_w32alias() {
-# fx-instwin32: MoveFile of ~GLHnnnn.TMP to a long name (the Wise installer's
-# pattern, Python 2.2's Doc\lib) reads a constant number of directory passes;
-# the 8.3 aliases are the same lowest free numeric tails.
-python3 -B tests/host/fs/w32alias.py
-}
 host_run_group w32alias group_w32alias
 group_q3io() {
 # fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
@@ -923,6 +929,7 @@ clang -DFS_HOST -DF182_AFTER -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -W
     src/kernel/lib/fmt.c src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/fs/mount.c \
     -Wl,--wrap=cache_read_ahead,--wrap=cache_write -o build/host/fs/test_fairness
 build/host/fs/test_fairness
+rm build/host/fs/test_fairness
 
 }
 host_run_group fairness group_fairness
@@ -934,6 +941,7 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     src/kernel/fs/fat.c src/kernel/fs/path.c tests/host/fs/test_mount_budget.c \
     -o build/host/fs/test_mount_budget
 build/host/fs/test_mount_budget
+rm build/host/fs/test_mount_budget
 
 }
 host_run_group capacity group_capacity
@@ -951,6 +959,7 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     src/kernel/fs/fat.c src/kernel/fs/path.c tests/host/fs/test_throughput.c \
     -o build/host/fs/test_throughput
 build/host/fs/test_throughput
+rm build/host/fs/test_throughput
 
 }
 host_run_group throughput group_throughput
@@ -962,13 +971,15 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -Dmain=ata_fixture_main -std=c17 \
     -Isrc/kernel/include -c tests/host/ata_test.c -o build/host/fs/ata_dma_fixture.o
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -DATA_DMA_THROUGHPUT -std=c17 \
     -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -pthread \
-    -Isrc/kernel/include -Isrc/kernel/fs build/host/fs/ata_dma_fixture.o \
+    -Isrc/kernel/include -Isrc/kernel/fs -Itests/host/ata_amd_linux \
+    build/host/fs/ata_dma_fixture.o tests/host/ata_amd_oracle.c \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/fat.c src/kernel/fs/path.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
     src/kernel/fs/iso9660.c src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c src/kernel/fs/mount.c \
     src/kernel/core/bootlog.c src/kernel/probes/fat_probes.c src/kernel/lib/sha256.c src/kernel/lib/fmt.c \
     tests/host/fs/test_throughput.c tests/host/entropy/unavailable_stub.c -o build/host/fs/test_throughput_dma
 build/host/fs/test_throughput_dma
+rm build/host/fs/test_throughput_dma build/host/fs/ata_dma_fixture.o
 
 }
 host_run_group throughput-dma group_throughput_dma

@@ -20,6 +20,12 @@
 /* Host/older configurations may omit the recorder; the kernel links f0-25's
  * RAM producer. Only its validated descriptor admits raw disk writes. */
 #pragma weak blackbox_capture
+/* The registry's entry calls are weak for the host fixtures that build this
+ * file without drivers/video/registry.c (fx-kmod, as fbdev.c). */
+#pragma weak display_driver_enter
+#pragma weak display_driver_leave
+#pragma weak display_driver_is_stub
+#pragma weak fbdev_accel_stub_load
 void hardware_check_cache(struct storage *, struct hw_check_result *);
 int hardware_check_ata(struct storage *, struct hw_check_result *);
 int hardware_check_repair(struct storage *, struct hw_check_result *);
@@ -213,7 +219,30 @@ static void accelerator_compare(struct vfs *vfs,uint64_t until,struct hw_check_r
         tested&15u,!!(tested&DISPLAY_CHECK_CURSOR),e);
     page_line(0,out->detail);
 }
+static void accelerator_sweep(uint64_t until,struct hw_check_result *out);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.3; the K1 display lane's
+ * "changes needed"): this check calls provider code (check_begin, selftest,
+ * attempt_end) on the hardware-check task, without the presenter. Such an
+ * unlocked path enters the bound module's binding first and leaves it when
+ * the whole check has returned, as Linux brackets a section "that should
+ * not be entered after the device has been unplugged" with drm_dev_enter
+ * and drm_dev_exit (drivers/gpu/drm/drm_drv.c v6.12). An unbind requested
+ * meanwhile waits for the entry (KM10.4 step 2) and is refused with
+ * drain_timeout, which leaves the device as it was. A binding that is
+ * already stopping refuses the entry: the check is skipped. A built-in
+ * driver, a stub or no driver enters with nothing counted. */
 static void accelerator_check(uint64_t until,struct hw_check_result *out)
+{
+    struct display_binding_ref token={0,0};
+    if (display_driver_enter && !display_driver_enter(&token)) {
+        out->status=HW_SKIP;
+        ksnprintf(out->detail,sizeof(out->detail),"Display driver module is unloading");
+        return;
+    }
+    accelerator_sweep(until,out);
+    if (display_driver_leave) display_driver_leave(&token);
+}
+static void accelerator_sweep(uint64_t until,struct hw_check_result *out)
 {
     const struct fb_device original=*fbdev_get();
     const char *reason;
@@ -226,6 +255,22 @@ static void accelerator_check(uint64_t until,struct hw_check_result *out)
         out->status=HW_FAIL;
         ksnprintf(out->detail,sizeof(out->detail),"Storage unavailable: error=%d",-ENOMEM);
         return;
+    }
+    /* fx-kmod K2 (KM11 "Hardware check ... keep today's choices"): the
+     * nominated driver is a module stub until its module loads, and a stub
+     * has none of the provider's hooks (selftest, check_begin). It is loaded
+     * here, inside its keyed attempt (fbdev_accel_stub_load), and the sweep
+     * reads the loaded provider's hooks, as it read the built-in driver's. */
+    if (display_driver_is_stub && display_driver_is_stub(driver)) {
+        int e=fbdev_accel_stub_load ? fbdev_accel_stub_load(&storage->vfs) : -EOPNOTSUPP;
+        const struct display_driver *loaded=e ? 0 : display_driver_bind(&original);
+        if (!loaded || display_driver_is_stub(loaded)) {
+            out->status=e==-EIO ? HW_FAIL : HW_SKIP;
+            ksnprintf(out->detail,sizeof(out->detail),"Display driver module not loaded: error=%d",e ? e : -ENODEV);
+            page_line(0,out->detail);
+            return;
+        }
+        driver=loaded;
     }
     if (!driver->selftest) {
         accelerator_compare(&storage->vfs,until,out);

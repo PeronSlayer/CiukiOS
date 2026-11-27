@@ -13,6 +13,10 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 static int boot_flags(void *ctx, uint32_t *flags)
 {
@@ -102,6 +106,38 @@ static int scan_schedule(void *ctx)
         return -errno;
     return 0;
 }
+static struct {
+    atomic_int state;
+    uint32_t uid,session;
+    uint64_t attempt;
+    int result;
+} network_job;
+static void *network_bind_work(void *unused)
+{
+    (void)unused;
+    struct ciuki_network_logon q={.version=1,.size=sizeof(q),.operation=CIUKI_NETWORK_LOGON_BIND,
+        .uid=network_job.uid,.session=network_job.session,.attempt_lo=(uint32_t)network_job.attempt,
+        .attempt_hi=(uint32_t)(network_job.attempt>>32)};
+    int fd=open("/dev/net",O_RDONLY),e=fd<0 ? -errno : 0;
+    if(!e && ciuki_devctl(fd,NET_LOGON_CONTROL,&q,sizeof(q)))e=-errno;
+    if(fd>=0)close(fd);
+    network_job.result=e;atomic_store_explicit(&network_job.state,2,memory_order_release);return NULL;
+}
+static int network_bind(void *ctx,uint32_t uid,uint32_t session,uint64_t attempt)
+{
+    (void)ctx;
+    int state=atomic_load_explicit(&network_job.state,memory_order_acquire);
+    if(state==2) {
+        int e=network_job.session==session && network_job.attempt==attempt ? network_job.result : -EAGAIN;
+        atomic_store(&network_job.state,0);return e;
+    }
+    if(state)return -EAGAIN;
+    network_job.uid=uid;network_job.session=session;network_job.attempt=attempt;
+    atomic_store(&network_job.state,1);
+    pthread_t thread;pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+    int e=pthread_create(&thread,&attr,network_bind_work,NULL);pthread_attr_destroy(&attr);
+    if(e){atomic_store(&network_job.state,0);return -e;}return -EAGAIN;
+}
 const struct lgn_sys lgn_sys_ciuki={NULL,lgn_ciuki_security,lgn_ciuki_send,lgn_ciuki_recv,lgn_ciuki_close,lgn_ciuki_wait,
                                     lgn_ciuki_now,boot_flags,power,pids,log_line,resumes,power_query,recovery_blocked,netbios_preload,volume_readonly,
-                                    scan,scan_schedule};
+                                    scan,scan_schedule,network_bind};

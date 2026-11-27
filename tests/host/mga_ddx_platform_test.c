@@ -42,6 +42,9 @@ void *vmm_replace_mmio(void *p,uint32_t cap,uint32_t phys,uint32_t n){(void)phys
 void *vmm_replace_framebuffer(void *p,uint32_t cap,uint32_t phys,uint32_t n){assert(p==chip.fb && cap==DOS_VBE_LEGACY_BYTES && n==cap && phys==0xe0000000);return fail_frame_map?0:p;}
 bool vmm_cache_alias_ok(uint32_t p,uint32_t n,uint32_t flags){(void)flags;return p==0xe0000000 && n==DOS_VBE_LEGACY_BYTES;}
 void vmm_revoke_mmio(void *p,uint32_t n){assert(p && n);revokes++;}
+/* fx-kmod K2 (KM10.5): MATROX.CKM's exit returns the glue's windows (matrox_ddx_module_release). */
+static unsigned window_releases;
+void vmm_release_mmio(void *p,uint32_t n){assert(p && n);window_releases++;}
 int udelay(uint32_t us){chip.time+=us;return 0;}
 void kpreempt_point(void){}
 static uint32_t io_read(void *ctx,unsigned r){return readreg(ctx,r,32);}
@@ -450,5 +453,17 @@ int main(void)
         for(unsigned i=1;i<=claim_count;i++)assert(resources[i].state==RS_RELEASED || !resources[i].generation);
         matrox_ddx_modes.complete(true);assert(!matrox_ddx_modes.lease_dac_bits());
     }
+    /* fx-kmod K2 (KM10.5): MATROX.CKM's exit. The framebuffer claim this fixture lent at line 113 is
+     * still QUIESCING (borrowed): the release keeps every window. The display class then takes the
+     * claim back (fbdev_change_commit releases the old QUIESCING claim and claims the new frame), and
+     * the exit gives each of the four windows back once, although frame_claim still names the old
+     * handle (the borrowed handle is not the module's claim). */
+    matrox_ddx_module_release();
+    assert(!window_releases && vga_window && mode_regs_window && mode_cursor_window && linear_window);
+    resources[0].state=RS_RELEASED;
+    assert(frame_claim==0);
+    matrox_ddx_module_release();
+    assert(window_releases==4 && !vga_window && !mode_regs_window && !mode_cursor_window && !linear_window);
+    matrox_ddx_module_release();assert(window_releases==4);
     free(next_fb);free(chip.fb);puts("MGA platform: leases, DOS/Win32 publication, rebinding, original desktop restore and WARP return PASS");return 0;
 }

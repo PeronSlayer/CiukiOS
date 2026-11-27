@@ -422,7 +422,8 @@ void task_sleep_ms(uint32_t ms) {
     if (busy_sleeps && !--busy_sleeps) busy = false;
 }
 static unsigned workers_created, workers_started;
-struct task *task_create_kernel(const char *n, void (*fn)(void *), void *a, enum task_prio p) { assert(!strcmp(n, "display-watchdog") && fn && !a && p == P_NORMAL); workers_created++; return &timer; }
+static bool worker_create_failure;
+struct task *task_create_kernel(const char *n, void (*fn)(void *), void *a, enum task_prio p) { assert(!strcmp(n, "display-watchdog") && fn && !a && p == P_NORMAL); workers_created++; return worker_create_failure ? NULL : &timer; }
 void task_start(struct task *t) { assert(t == &timer); workers_started++; }
 struct process *proc_current(void) { return current; }
 struct process *proc_find(uint32_t pid) { return pid==desktop.pid ? &desktop : pid==other.pid ? &other : 0; }
@@ -496,6 +497,8 @@ int biosvm_video_fullscreen_end(uint16_t mode,uint8_t info[256]) {
     if (fs_end_failure) return -EIO;
     mode_info(mode,info); if (firmware_banked) banked_reply(info); return 0;
 }
+int biosvm_video_handoff_finish(uint16_t mode)
+{ uint8_t info[256]; return biosvm_video_fullscreen_end(mode,info); }
 uint32_t supervisor_desktop_pid(void) { return 2; }
 /* sec-k04: display.c asks the retained subject (security_device.h). The
  * fixture models the k01 interim desktop: one interactive session, no roles. */
@@ -575,6 +578,9 @@ void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped &
 
 static void fixture(void)
 {
+    kms_provider=0; kms_fullscreen=false;
+    power_kms=false;
+    kms_changing=kms_locked=kms_drawing=kms_view=kms_blocked=kms_firmware=false;
     monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
     free(aperture); free(window); aperture = window = 0;
     free(bank_aperture);bank_aperture=NULL;

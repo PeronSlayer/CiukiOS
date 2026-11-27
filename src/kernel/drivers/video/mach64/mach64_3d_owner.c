@@ -46,11 +46,11 @@ static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
 static bool safe_extent(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *m=&g_boot.e820[i];
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *m=&bootinfo_get()->e820[i];
         if (m->type==CBI_E820_RAM && first<m->base+m->length && (uint64_t)first+bytes>m->base) return false;
     }
-    return !(first<g_boot.kernel_end && (uint64_t)first+bytes>g_boot.kernel_start);
+    return !(first<bootinfo_get()->kernel_end && (uint64_t)first+bytes>bootinfo_get()->kernel_start);
 }
 /* Registry snapshot first: every live MMIO reservation (quarantine too) is
  * excluded page-wise; a truncated inventory leaves no free page. */
@@ -111,7 +111,19 @@ static void retire_lost(const char *when)
     int e=render3d_lease_retire(&claim,&claim_generation,"mach64-3d",release_proof);
     klog("[3d] stop driver=mach64 state=%s when=%s claim=%d error=%d",e ? "lost-retained" : "lost-released",when,claim,e);
 }
+static int mach64_3d_owner_stop_run(struct m64_engine *engine);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
+ * stop that settled (0) asks the queued qualification worker to leave
+ * (render3d_probe_worker.h bg_exit_request: a store and a wake, no wait;
+ * this runs under the presenter). A refusal keeps the worker queued. The
+ * task is joined outside the presenter (bg_join, the display class's stop). */
 int mach64_3d_owner_stop(struct m64_engine *engine)
+{
+    int e=mach64_3d_owner_stop_run(engine);
+    if (!e) (void)bg_exit_request();
+    return e;
+}
+static int mach64_3d_owner_stop_run(struct m64_engine *engine)
 {
     if (bg.control.active) return -EBUSY;
     if (!device || device->engine!=engine) return 0;
@@ -260,12 +272,12 @@ static void fullsize_diagnostic(struct render3d_service **scratch)
 }
 static bool token(void)
 {
-    for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i=0;i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned first=i;
-        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
-               g_boot.options[i]!='\r' && g_boot.options[i]!='\n' && g_boot.options[i]!='\t') i++;
-        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) return true;
-        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] && bootinfo_get()->options[i]!=' ' &&
+               bootinfo_get()->options[i]!='\r' && bootinfo_get()->options[i]!='\n' && bootinfo_get()->options[i]!='\t') i++;
+        if (i-first==8 && !memcmp(bootinfo_get()->options+first,"3d=probe",8)) return true;
+        if (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     return false;
 }
@@ -306,7 +318,7 @@ static void qualification(void *arg)
     klog("[3d] probe phase=identity driver=mach64 pci=%04x:%04x revision=%u bar0=%08x bar2=%08x command=%04x active=%u quarantine=%u vram=%u mem_cntl=%08x firmware_vram=%u",
         pci ? pci->vendor : 0,pci ? pci->device : 0,pci ? pci->revision : 0,
         pci ? pci->bar[0] : 0,pci ? pci->bar[2] : 0,pci ? pci->command : 0,
-        engine->active,engine->quarantined,engine->vram_bytes,engine->mem_cntl,g_boot.display.vram_bytes);
+        engine->active,engine->quarantined,engine->vram_bytes,engine->mem_cntl,bootinfo_get()->display.vram_bytes);
     uint32_t minimum=0,full=0;
     struct render3d_extent heap={0};
     const char *reason="mode_heap";
@@ -439,3 +451,21 @@ void mach64_3d_boot_diagnostic(struct m64_engine *engine,const struct fb_device 
     pending_engine=engine; pending_fb=*fb;
     reported=bg_queue("mach64",fb->generation,qualification,0,engine->io.now,engine->io.ctx);
 }
+/* fx-kmod K2 (KM10.5): MACH64.CKM's exit returns the 3D owner's heap window once its claim is
+ * released, and the 3D device record the first qualification took (kpages_alloc in
+ * qualification(), kept for this load: a reload starts with a fresh .bss and would take another). */
+void mach64_3d_module_release(void)
+{
+    if (heap_map || claim>=0) return;
+    if (heap_window) vmm_release_mmio(heap_window,heap_capacity);
+    heap_window=0; heap_capacity=0;
+    if (device) kpages_free(device,sizeof(*device));
+    device=0;
+}
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.5 step 9):
+ * the join of the qualification worker for the family module's exit, which
+ * may sleep (never under the presenter): the worker is asked to leave if it
+ * still waits, awaited and reaped (render3d_probe_worker.h bg_join). 0, or
+ * -ETIMEDOUT with the task kept, which the unload's task scan then finds. */
+int mach64_3d_probe_join(void);
+int mach64_3d_probe_join(void) { return bg_join(1000); }

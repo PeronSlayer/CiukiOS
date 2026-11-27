@@ -2126,7 +2126,10 @@ static void offscreen_map(const struct fb_device *d)
     bool wc = mtrr_framebuffer_extend(d->phys, (uint32_t)extent);
     uint32_t need = PAGE_ALIGN_UP((uint32_t)bytes + ((uint32_t)phys & (PAGE_SIZE - 1u)));
     if (wc && offscreen_capacity < need) {
-        offscreen_window = vmm_reserve_mmio(need);   /* bump-allocated VA: reserved again only to grow */
+        /* Reserved again only to grow. fx-kmod K2 (KM10.5): the smaller window goes back first
+         * (offscreen_unmap revoked its alias above), so SAVAGE.CKM's exit returns the only one. */
+        if (offscreen_window) vmm_release_mmio(offscreen_window, offscreen_capacity);
+        offscreen_window = vmm_reserve_mmio(need);
         offscreen_capacity = offscreen_window ? need : 0;
     }
     if (wc && offscreen_window)
@@ -2137,7 +2140,7 @@ static void offscreen_map(const struct fb_device *d)
 }
 static uint32_t cursor_phys;
 static uint8_t *cursor_mapping;
-static void *register_window, *cursor_window;
+static void *register_window, *cursor_window, *mmio_window, *scratch_window;
 static uint64_t last_log, recorded_ops;
 /* Bounded diagnostics, emitted once per activation without a verbosity gate. */
 #define INIT_RECORDS 40u
@@ -2152,9 +2155,9 @@ static bool init_failure_fresh;
 static uint64_t hw_now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks * 1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks() * 1000;
     uint64_t cycles = ktime_cycles();
-    return cycles / g_tsc_per_ms * 1000 + cycles % g_tsc_per_ms * 1000 / g_tsc_per_ms;
+    return cycles / ktime_tsc_per_ms() * 1000 + cycles % ktime_tsc_per_ms() * 1000 / ktime_tsc_per_ms();
 }
 static uint64_t (*activation_now)(void *) = hw_now;
 static void *activation_ctx;
@@ -2300,8 +2303,8 @@ static int hw_delay(void *ctx, uint32_t us)
 static void hw_drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static void record(void)
 {
-    if (probing || !(g_boot.flags & CBI_F_DIAG_VERBOSE)) return;
-    uint64_t elapsed = g_ticks - last_log;
+    if (probing || !(bootinfo_get()->flags & CBI_F_DIAG_VERBOSE)) return;
+    uint64_t elapsed = ktime_ticks() - last_log;
     uint64_t delta = engine.operations >= recorded_ops ? engine.operations - recorded_ops : 0;
     uint64_t rate = elapsed ? delta * 1000 / elapsed : 0;
     /* fx-q3cpu round 7, appended: area=1 while X's frame-buffer status area
@@ -2313,7 +2316,7 @@ static void record(void)
         engine.operations, rate, elapsed, engine.idle_waits, engine.fallbacks, engine.quarantined, engine.status, engine.status_logged,
         engine.marked,   /* fx-deskmotion2: copies queued with a marker (copy_mark) */
         engine.area_on ? 1u : 0u, engine.ddx_shadow_ops, engine.ddx_shadow_reads, engine.ddx_tags, engine.ddx_status_reads);
-    last_log = g_ticks; recorded_ops = engine.operations;
+    last_log = ktime_ticks(); recorded_ops = engine.operations;
 }
 const struct accel_ops *savage2d_fallback_ops(void)
 {
@@ -2484,11 +2487,11 @@ static bool safe_extent(uint32_t base, uint32_t size)
 {
     if (base < 0x100000 || size > UINT32_MAX - base) return false;
     uint64_t end = (uint64_t)base + size;
-    for (unsigned i = 0; i < g_boot.e820_count; i++) {
-        const struct ciuki_e820 *e = &g_boot.e820[i];
+    for (unsigned i = 0; i < bootinfo_get()->e820_count; i++) {
+        const struct ciuki_e820 *e = &bootinfo_get()->e820[i];
         if (e->type == CBI_E820_RAM && base < e->base + e->length && end > e->base) return false;
     }
-    return !(base < g_boot.kernel_end && end > g_boot.kernel_start);
+    return !(base < bootinfo_get()->kernel_end && end > bootinfo_get()->kernel_start);
 }
 static bool cursor_idle(int handle, gen_t generation)
 {
@@ -2780,6 +2783,16 @@ static int runtime_stop(void *ctx)
         if (err) { stop_failure("port-release",err,port_claim,port_generation); hw_fault(0); engine.quarantined = true; return err; }
         port_claim = -1;
     }
+    /* fx-kmod K2 (docs/design/kernel-modules.md KM10.6 step 9, KM10.7.1):
+     * the lockup reporter was registered with the register lease (start,
+     * below) and goes with it. The stop path itself withdraws it, so a
+     * binding that ends never relies only on the display class's clear; a
+     * stop that failed above keeps it (the engine's retained state is still
+     * this module's, and the module stays loaded). hangdiag reads the pointer
+     * once per dump, and the kernel is uniprocessor: after this store no
+     * dump can enter hang_report (the Linux analogue: a notifier is
+     * unregistered before its module text goes, kernel/notifier.c v6.12). */
+    if (hangdiag_display_reporter) hangdiag_display_reporter(0);
     return 0;
 }
 /* Private migration mapping; generic storage and filename policy live in the
@@ -2836,7 +2849,7 @@ static int attempt_marker(struct vfs *vfs, bool clear, bool *previous)
 }
 int savage2d_check_begin(struct vfs *vfs, bool *retained)
 {
-    if (!(g_boot.flags & CBI_F_HW_CHECK) || !retained) return -EPERM;
+    if (!(bootinfo_get()->flags & CBI_F_HW_CHECK) || !retained) return -EPERM;
     if (engine.quarantined || engine.active) return -EIO;
     *retained=false;
     /* H is an explicit diagnostic with a disjoint VRAM target. A previous
@@ -3021,7 +3034,7 @@ void savage2d_record(void)
      * faulted has released its pin and drawing claim (EBUSY: next record). */
     if (recover_pending && fbdev_accel_recover("render3d_fault") != -EBUSY)
         recover_pending = false;
-    if (!initializing && reg_claim >= 0 && g_ticks - last_log >= 1000) record();
+    if (!initializing && reg_claim >= 0 && ktime_ticks() - last_log >= 1000) record();
 }
 /* Safe mode never reaches the activation code. */
 void savage2d_summary_safe_mode(void) { summary(false, "safe_mode"); }
@@ -3050,12 +3063,12 @@ static const char *eligibility(const struct fb_device *d, const struct pci_func 
 {
     /* BOOT.CFG is bounded by the loader and preserved in boot-info. Exact
      * space/CR/LF-delimited tokens only; no ABI flag or registry I/O needed. */
-    for (unsigned i = 0; i < sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i = 0; i < sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned start = i;
-        while (i < sizeof(g_boot.options) && g_boot.options[i] &&
-               g_boot.options[i] != ' ' && g_boot.options[i] != '\r' && g_boot.options[i] != '\n') i++;
-        if (i - start == 7 && !memcmp(g_boot.options + start, "accel=0", 7)) return "boot_disabled";
-        if (i < sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i < sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] &&
+               bootinfo_get()->options[i] != ' ' && bootinfo_get()->options[i] != '\r' && bootinfo_get()->options[i] != '\n') i++;
+        if (i - start == 7 && !memcmp(bootinfo_get()->options + start, "accel=0", 7)) return "boot_disabled";
+        if (i < sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     if (engine.quarantined || attempt_blocked)
         return engine.reason ? engine.reason : "attempt_blocked";
@@ -3076,14 +3089,14 @@ static const char *eligibility(const struct fb_device *d, const struct pci_func 
         (base & (SAVAGE_MMIO_BYTES-1u)) || base > UINT32_MAX-delta ||
         (gpu->bar[fb_bar] & ~15u) != d->phys ||
         !safe_extent(base+delta,SAVAGE_MMIO_BYTES) ||
-        !safe_extent(d->phys,d->size) || !g_boot.display.vram_bytes ||
-        d->size > g_boot.display.vram_bytes || d->size > UINT32_MAX-d->phys ||
+        !safe_extent(d->phys,d->size) || !bootinfo_get()->display.vram_bytes ||
+        d->size > bootinfo_get()->display.vram_bytes || d->size > UINT32_MAX-d->phys ||
         (d->phys < (uint64_t)base+delta+SAVAGE_MMIO_BYTES &&
          (uint64_t)d->phys+d->size > base+delta)) return "invalid_aperture";
     if(early_chip(chip) || chip==SAVAGE_2000) {
         uint32_t cob;
-        if (g_boot.display.tag != CBI_DISPLAY_TAG ||
-            !savage2d_cob_span(d,g_boot.display.vram_bytes,&cob) ||
+        if (bootinfo_get()->display.tag != CBI_DISPLAY_TAG ||
+            !savage2d_cob_span(d,bootinfo_get()->display.vram_bytes,&cob) ||
             !safe_extent(d->phys+cob,SAVAGE_COB_BYTES)) return "cob_unavailable";
     }
     /* No side effects for unsupported geometry. */
@@ -3148,7 +3161,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
     attempt_persisted = false;
     klog("[accel] savage probe pci=%04x:%04x cmd=%04x bar0=%08x bar1=%08x lfb=%08x vram=%u",
         gpu->vendor, gpu->device, gpu->command, gpu->bar[0], gpu->bar[1], d->phys,
-        g_boot.display.tag == CBI_DISPLAY_TAG ? g_boot.display.vram_bytes : 0);
+        bootinfo_get()->display.tag == CBI_DISPLAY_TAG ? bootinfo_get()->display.vram_bytes : 0);
     if (port_claim < 0) {
         port_claim = registry_claim(RES_PORT, CIUKI_VGA_COLOR_FIRST, CIUKI_VGA_COLOR_END, "savage-vga", false);
         if (port_claim < 0) { attempt_blocked = true; return decline("port_claim_failed"); }
@@ -3172,7 +3185,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
             hw_fault(0); engine.quarantined = true; return decline("register_map_failed");
         }
     }
-    uint32_t vram = g_boot.display.tag == CBI_DISPLAY_TAG ? g_boot.display.vram_bytes : 0;
+    uint32_t vram = bootinfo_get()->display.tag == CBI_DISPLAY_TAG ? bootinfo_get()->display.vram_bytes : 0;
     enum savage_chip chip = savage2d_chip(gpu->device);
     uint32_t cob = 0, layout_vram = 0;
     {
@@ -3681,14 +3694,14 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
     struct savage_sweep_result *out)
 {
     *out=(struct savage_sweep_result){.first=-1,.restored=true};
-    if (!(g_boot.flags&CBI_F_HW_CHECK)) return out->error=-EPERM;
+    if (!(bootinfo_get()->flags&CBI_F_HW_CHECK)) return out->error=-EPERM;
     const struct fb_device *d=fbdev_get(); const struct pci_func *gpu=0;
     if (eligibility(d,&gpu)) return out->error=-ENODEV;
     enum savage_chip chip=savage2d_chip(gpu->device);
     /* This configuration sweep diagnoses the qualified T23/Savage4 recipes.
      * Other families use DM9's generic native-versus-software check. */
     if (chip != SAVAGE_4 && chip != SAVAGE_SUPER) return out->error=-EOPNOTSUPP;
-    uint32_t vram=g_boot.display.tag==CBI_DISPLAY_TAG ? g_boot.display.vram_bytes : 0;
+    uint32_t vram=bootinfo_get()->display.tag==CBI_DISPLAY_TAG ? bootinfo_get()->display.vram_bytes : 0;
     if (d->size>UINT32_MAX-(PAGE_SIZE-1u)) return out->error=-ENOSPC;
     uint32_t offset=PAGE_ALIGN_UP(d->size); /* tile and mapping alignment */
     if (d->pitch>8192 || vram>32*1024*1024u || offset>vram || SAVAGE_SWEEP_BYTES>vram-offset ||
@@ -3704,7 +3717,6 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
         generations[i]=registry_get(claims[i])->generation;
         if (registry_activate(claims[i],generations[i])) { e=-EIO; out->restored=false; }
     } else e=-EBUSY;
-    static void *mmio_window,*scratch_window;
     uint8_t *scratch=0;
     if (!e) {
         if (!mmio_window) mmio_window=vmm_reserve_mmio(SAVAGE_MMIO_BYTES);
@@ -3781,4 +3793,21 @@ static int hang_report(char *out, size_t cap, bool live)
     return ksnprintf(out, cap, "driver=savage status_reg=%05x status=%08x fifo_used=%u event=%08x idle=%u",
         s->status_reg, status, status & s->fifo_mask, event,
         status != UINT32_MAX && s->idle_mask && (status & s->idle_mask) == s->idle_value);
+}
+/* fx-kmod K2 (KM3, KM10.5, section 11): SAVAGE.CKM's exit returns the kernel MMIO windows the
+ * 2D owner reserved once per load: the register and cursor windows of start(), the write-combined
+ * off-screen alias, and the two windows of the self-test sweep. The settled stop revoked every
+ * alias and released the claims (register_idle, release_access); an unsettled stop keeps the
+ * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
+void savage2d_module_release(void)
+{
+    if (registers || cursor_mapping || offscreen_alias || reg_claim >= 0 || cursor_claim >= 0 ||
+        port_claim >= 0 || offscreen_claim >= 0 || cob_claim >= 0) return;
+    if (register_window) vmm_release_mmio(register_window, SAVAGE_MMIO_BYTES);
+    if (cursor_window) vmm_release_mmio(cursor_window, PAGE_SIZE);
+    if (mmio_window) vmm_release_mmio(mmio_window, SAVAGE_MMIO_BYTES);
+    if (scratch_window) vmm_release_mmio(scratch_window, SAVAGE_SWEEP_BYTES);
+    if (offscreen_window) vmm_release_mmio(offscreen_window, offscreen_capacity);
+    register_window = cursor_window = mmio_window = scratch_window = offscreen_window = 0;
+    offscreen_capacity = 0;
 }

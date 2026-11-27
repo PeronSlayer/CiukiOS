@@ -201,6 +201,7 @@ struct u32_thread *u32_thread_for(DWORD id) {
   for (UINT i = 0; i < U32_THREADS; i++)
     if (!threads[i].id) {
       threads[i].id = id;
+      threads[i].input = &threads[i].own_input;
       threads[i].cursor = (HCURSOR)(uintptr_t)32512u;
       return &threads[i];
     }
@@ -214,6 +215,72 @@ struct u32_thread *u32_existing_thread(DWORD id) {
 }
 /* fx-wormsmouse round 3: this process's thread slot I (0..U32_THREADS-1), or 0 when unused. */
 struct u32_thread *u32_thread_slot(UINT i) { return i<U32_THREADS && threads[i].id ? &threads[i] : 0; }
+/* Input attachment is a graph: removing A-B must preserve an A-C-B path.
+ * State lives in a member's embedded record; rebuild before a member exits. */
+static uint8_t input_edges[U32_THREADS][U32_THREADS];
+BOOL u32_input_attached(DWORD a, DWORD b) {
+  if(!a || !b)return 0;
+  struct u32_thread *x = u32_existing_thread(a), *y = u32_existing_thread(b);
+  return x && y && x->input == y->input;
+}
+static void input_rebuild(struct u32_input_state *a, struct u32_input_state *b) {
+  struct u32_input_state state[U32_THREADS];
+  uint8_t visited[U32_THREADS] = {0};
+  for (UINT i=0;i<U32_THREADS;i++)
+    if (threads[i].id) {
+      state[i] = *threads[i].input;
+      if (threads[i].input==a || threads[i].input==b) w32_fill(state[i].keys,0,sizeof(state[i].keys));
+    }
+  for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id && !visited[i]) {
+    UINT members[U32_THREADS], count=1;
+    members[0]=i; visited[i]=1;
+    for (UINT j=0;j<count;j++) for (UINT k=0;k<U32_THREADS;k++)
+      if (threads[k].id && !visited[k] && input_edges[members[j]][k]) {
+        visited[k]=1; members[count++]=k;
+      }
+    threads[i].own_input=state[i];
+    struct u32_input_state *shared=&threads[i].own_input;
+    for (UINT j=0;j<count;j++) threads[members[j]].input=shared;
+  }
+  /* All memberships must be published before pruning a split component. */
+  for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id) {
+    struct u32_input_state *shared=threads[i].input;
+    struct u32_window *f=u32_window(shared->focus), *active=u32_window(shared->active);
+    if (!f || !u32_input_attached(f->tid, threads[i].id)) shared->focus=0;
+    if (!active || !u32_input_attached(active->tid, threads[i].id)) shared->active=0;
+    struct u32_window *background=u32_window(shared->active_background);
+    if (!background || !u32_input_attached(background->tid,threads[i].id))shared->active_background=0;
+  }
+}
+BOOL W32API AttachThreadInput(DWORD from, DWORD to, BOOL attach) {
+  U32_GUARD;
+  struct u32_thread *a=u32_existing_thread(from), *b=u32_existing_thread(to);
+  if (!from || from==to || !a || !b) return 0;
+  UINT x=(UINT)(a-threads), y=(UINT)(b-threads);
+  if (attach) {
+    if (input_edges[x][y]==255) return 0;
+    struct u32_input_state merged=*b->input;
+    if (!merged.focus) merged.focus=a->input->focus;
+    if (!merged.active) {
+      merged.active=a->input->active;
+      merged.active_background=a->input->active_background;
+    }
+    *a->input=*b->input=merged;
+    input_edges[x][y]++; input_edges[y][x]++;
+  } else {
+    if (!input_edges[x][y]) return 0;
+    input_edges[x][y]--; input_edges[y][x]--;
+  }
+  input_rebuild(a->input,b->input);
+  return 1;
+}
+void u32_input_detach(DWORD id) {
+  struct u32_thread *t=u32_existing_thread(id);
+  if (!t) return;
+  UINT x=(UINT)(t-threads);
+  for (UINT i=0;i<U32_THREADS;i++) input_edges[x][i]=input_edges[i][x]=0;
+  input_rebuild(t->input,0);
+}
 void u32_keyboard_reset(void) {
   for (UINT i=0;i<U32_THREADS;i++) {
     threads[i].keyboard_layout=0;threads[i].dead_accent=0;threads[i].dead_layout=0;
@@ -846,7 +913,7 @@ void u32_settings(void) {
 void u32_clear_thread_input(void) {
   for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id) {
     threads[i].dead_accent=0;
-    w32_fill(threads[i].keys,0,256);threads[i].text_count=0;
+    w32_fill(threads[i].input->keys,0,256);threads[i].text_count=0;
     threads[i].key_window=0;threads[i].key_lparam=0;threads[i].key_typed=0;
     u32_key_clear(&threads[i]);
   }
@@ -894,6 +961,7 @@ static void cleanup_thread(DWORD tid, UINT mode) {
         u32_free(f);
       }
       u32_key_clear(t);
+      u32_input_detach(t->id);
       w32_fill(t, 0, sizeof(*t));
     }
   }
