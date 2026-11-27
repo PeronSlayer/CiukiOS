@@ -1482,15 +1482,23 @@ static int grow_directory(struct fat_volume *v, uint32_t dir) {
     }
     return corrupt(v,"chain_cycle",c);
 }
+/* fx-instwin32: the search reads the directory through one walk (a FAT
+ * decode per cluster and a sector read per 16 slots, as a lookup does)
+ * instead of a chain walk from the first cluster and a sector read for
+ * every slot: creating or renaming a file in Python 2.2's Doc\lib (1,900
+ * slots in 15 clusters) decoded 13,000 links and read 1,900 sectors to find
+ * its free slots. The walk only reads; whatever grows or settles the
+ * directory under it drops its buffered sector first. */
 static int slots(struct fat_volume *v, uint32_t dir, unsigned need, uint32_t *start) {
     uint32_t run=0, first_zero=0; bool end=false;
     uint64_t limit=dir || v->type==32 ? (uint64_t)v->clusters*v->spc*16 : v->root_entries;
     if (limit>UINT32_MAX) limit=UINT32_MAX;
+    struct dir_walk w; walk_begin(&w,v,dir,0);
     for (uint32_t i=0;(uint64_t)i<limit;i++) {
-        uint8_t b[32]; int e=dir_read(v,dir,i,b);
-        if (e==-FS_ENOENT) { if ((e=grow_directory(v,dir))) return e; if ((e=dir_read(v,dir,i,b))) return e; }
+        uint8_t b[32]; int e=walk_read(v,&w,dir,i,b);
+        if (e==-FS_ENOENT) { w.buffered=false; if ((e=grow_directory(v,dir))) return e; if ((e=walk_read(v,&w,dir,i,b))) return e; }
         else if (e) return e;
-        if (!b[0] && !(i%((uint32_t)v->spc*16)) && (e=settle_directory_growth(v,dir,i))) return e;
+        if (!b[0] && !(i%((uint32_t)v->spc*16))) { w.buffered=false; if ((e=settle_directory_growth(v,dir,i))) return e; }
         if (!b[0] && !end) { end=true; first_zero=i; }
         if (end || b[0]==0xe5) {
             if (!run) *start=i;
@@ -1520,13 +1528,60 @@ static bool short_ok(uint16_t c) {
     if (c<=32 || c=='.' || c=='"' || c=='*' || c=='+' || c==',' || c=='/' || c==':' || c==';' || c=='<' || c=='=' || c=='>' || c=='?' || c=='[' || c=='\\' || c==']' || c=='|') return false;
     return true;
 }
-static __attribute__((noinline)) int alias_exists(struct fat_volume *v, uint32_t dir, const uint8_t alias[11], const struct fat_entry *ignore) {
-    uint8_t b[32]; memcpy(b,alias,11); b[12]=0; char text[40]; int e=alias_decode(b,text); if (e) return e;
-    struct fat_entry *entry=&v->alias_scratch; uint32_t i=0, settled;
+/* fx-instwin32: the numeric tail of an alias (Microsoft FAT specification
+ * 1.03, "The Numeric-Tail Generation Algorithm": "~n" with n from 1 to
+ * 999999 behind the basis, which gives up a character for every digit that
+ * no longer fits in eight; Windows 98 Resource Kit, chapter 10, "Long File
+ * Name Support in Windows 98": "If the alias name already exists, the
+ * algorithm will generate a unique value for n"). The name chosen is the
+ * same as before, the preferred tail when it is free and else the lowest
+ * free one, but the directory is read once for a whole window of tails
+ * instead of once for each candidate: the installer that renames its k-th
+ * module-*.html no longer scans the folder k times (acc-installer-wise32:
+ * 33,282 scans for 2,182 files, up to a second in one MoveFile). */
+static void alias_tail(const uint8_t basis[11], unsigned b, unsigned tail, uint8_t alias[11]) {
+    char digits[6]; unsigned k=0,t=tail; do { digits[k++]=(char)('0'+t%10); t/=10; } while (t);
+    memcpy(alias,basis,11); unsigned keep=b; if (keep>7-k) keep=7-k;
+    memset(alias+keep,' ',8-keep); alias[keep++]='~';
+    while (k) alias[keep++]=(uint8_t)digits[--k];
+}
+static int alias_text(const uint8_t alias[11], char text[40]) {
+    uint8_t b[13]; memcpy(b,alias,11); b[11]=b[12]=0; return alias_decode(b,text);
+}
+struct alias_search {
+    const uint8_t *basis; unsigned b; /* the basis and the length of its name part */
+    const char *plain;                /* the basis without a tail; null after the first pass */
+    unsigned hint, low;               /* preferred tail (0: none); first tail of the window */
+    bool plain_used, hint_used;
+};
+/* Every "~digits" that ends the name part of text is a tail the rule may
+ * have formed. It counts when the candidate of that tail is this name, by
+ * the comparison a candidate was always tested with; a "~1" inside the basis
+ * or behind another basis therefore never does. */
+static void alias_mark(struct fat_volume *v, struct alias_search *s, const char *text) {
+    for (const char *p=text;*p;p++) {
+        if (*p!='~' || p[1]<'1' || p[1]>'9') continue;
+        unsigned tail=0,k=1;
+        while (k<8 && p[k]>='0' && p[k]<='9') tail=tail*10+(unsigned)(p[k++]-'0');
+        if (k>7 || (p[k] && p[k]!='.')) continue;
+        bool window=tail>=s->low && tail-s->low<FAT_ALIAS_WINDOW;
+        if (!window && tail!=s->hint) continue;
+        uint8_t alias[11]; char candidate[40];
+        alias_tail(s->basis,s->b,tail,alias);
+        if (alias_text(alias,candidate) || !path_equal(candidate,text)) continue;
+        if (tail==s->hint) s->hint_used=true;
+        if (window) v->alias_tails[(tail-s->low)/8]|=(uint8_t)(1u<<((tail-s->low)%8));
+    }
+}
+static __attribute__((noinline)) int alias_pass(struct fat_volume *v, uint32_t dir, const struct fat_entry *ignore, struct alias_search *s) {
+    struct fat_entry *entry=&v->alias_scratch; uint32_t i=0, settled; int e;
     struct dir_walk w; walk_begin(&w,v,dir,0);
+    memset(v->alias_tails,0,sizeof(v->alias_tails));
     while (!(e=next_entry(v,dir,&i,entry,false,&w,&settled))) {
         if (ignore && entry->index==ignore->index && dir==ignore->parent) continue;
-        if (path_equal(text,entry->alias) || path_equal(text,entry->name)) return 1;
+        if (s->plain && (path_equal(s->plain,entry->alias) || path_equal(s->plain,entry->name))) s->plain_used=true;
+        alias_mark(v,s,entry->alias);
+        if (strncmp(entry->name,entry->alias,sizeof(entry->alias))) alias_mark(v,s,entry->name);
     }
     return e==-FS_ENOENT ? 0 : e;
 }
@@ -1561,17 +1616,18 @@ int fat_alias_basis(const uint16_t *u,unsigned n,uint8_t basis[11]) {
 static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11], const struct fat_entry *ignore, unsigned hint) {
     uint8_t basis[11]; int lossy=fat_alias_basis(u,n,basis); if (lossy<0) return lossy;
     unsigned b=8; while (b && basis[b-1]==' ') b--;
-    memcpy(alias,basis,11);
-    int e=alias_exists(v,dir,alias,ignore); if (e<0) return e;
-    if (!lossy && !e) return 0;
-    for (unsigned attempt=0;attempt<=999999;attempt++) {
-        unsigned tail=attempt ? attempt : hint;
-        if (!tail || tail>999999 || (attempt && tail==hint)) continue;
-        char digits[6]; unsigned k=0,t=tail; do { digits[k++]=(char)('0'+t%10); t/=10; } while (t);
-        memcpy(alias,basis,11); unsigned keep=b; if (keep>7-k) keep=7-k;
-        memset(alias+keep,' ',8-keep); alias[keep++]='~';
-        while (k) alias[keep++]=(uint8_t)digits[--k];
-        e=alias_exists(v,dir,alias,ignore); if (e<0) return e; if (!e) return 0;
+    char plain[40]; int e=alias_text(basis,plain); if (e) return e;
+    struct alias_search s={.basis=basis,.b=b,.plain=plain,.hint=hint<=999999 ? hint : 0,.low=1};
+    for (;s.low<=999999;s.low+=FAT_ALIAS_WINDOW) {
+        if ((e=alias_pass(v,dir,ignore,&s))) return e;
+        if (s.plain) {
+            /* The first pass also settles the basis itself and the preferred tail. */
+            if (!lossy && !s.plain_used) { memcpy(alias,basis,11); return 0; }
+            if (s.hint && !s.hint_used) { alias_tail(basis,b,s.hint,alias); return 0; }
+            s.plain=0; s.hint=0;
+        }
+        for (unsigned k=0;k<FAT_ALIAS_WINDOW && s.low+k<=999999;k++)
+            if (!(v->alias_tails[k/8]&(1u<<(k%8)))) { alias_tail(basis,b,s.low+k,alias); return 0; }
     }
     return -FS_ENOSPC;
 }

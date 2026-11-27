@@ -116,10 +116,21 @@ def run_steps(command):
     ]
 
 
+def record_path(path):
+    """The spelling of a path in the kernel's protected `[win32] start` record.
+
+    docs/design/execution-abi.md ("Title paths retain drive/separators;
+    nonidentifier bytes are escaped as underscores") and its writer,
+    src/kernel/proc/win32/diagnostics.c diag_path: every byte other than
+    A-Z a-z 0-9 . _ - / \\ : is written as `_`, so `Total Annihilation.exe`
+    is recorded as `Total_Annihilation.exe` (fx-instwin32: the case waited 300 s
+    for a spelling with the space, which the record never has)."""
+    keep = b'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/\\:'
+    return ''.join(chr(b) if b in keep else '_' for b in path.encode('utf-8'))
+
+
 def start_step(entry, since=None):
-    # diagnostics.c:diag_path makes exe= one safe token. This affects only
-    # serial matching; Run still receives the original Joliet long name.
-    name = re.escape(re.sub(r'[^a-zA-Z0-9._/\\:-]', '_', entry))
+    name = re.escape(record_path(entry))
     return {'name': 'installer-start', 'check': 'started', 'timeout': 300,
             'wait': r'^\[win32\] start pid=(?P<inst>\d+) exe=[^\n]*?(?i:%s) ' % name,
             'fail': [r'^\[user \d+\] \[desktop\] message icon=error ', r'^\[user \d+\] \[launch\] name='],
@@ -157,9 +168,15 @@ def shutdown_steps():
 
 
 def wizard(max_presses=40):
+    # fx-instwin32: a copy phase shows a progress window whose bar is a small change, so the wizard pressed Enter on
+    # it every focus_stable (12 s) and Python 2.2's 2,182 files (acc-installer-wise32) used 32 of the 40 presses
+    # before the final page. small_backoff spaces the presses a window does not answer: 12, 12, 12, 24, 48, 96 and
+    # then 192 s apart, so a progress window that lasts the whole 1200 guest seconds of the step (3,000 host seconds
+    # at the 0.4 guest/host rate of that run) takes 21 presses and the pages before it keep theirs. The number of
+    # presses and the awaited exit record stay as they were.
     # fx-endsession round 2: `programs` limits Enter to windows of the installer's own processes.
     return {'focus': FOCUS, 'programs': FAMILY, 'press_when': PRESS, 'keys': ['ret'], 'then': 'ret', 'idle': 4, 'max': max_presses,
-            'close_when': CLOSE, 'close_keys': ['alt+f4'], 'max_closes': 3, 'start_after': 3}
+            'close_when': CLOSE, 'close_keys': ['alt+f4'], 'max_closes': 3, 'start_after': 3, 'small_backoff': 16}
 
 
 def completed_step(floor, lanes, timeout=1200, with_wizard=True):
@@ -218,7 +235,22 @@ def local_case(name, family):
              'note': 'choose Yes (Inno 2) or I accept the agreement (Inno 3/4/5), as shown by the saved screen'},
         ]
     completed = completed_step(floor, lanes)
-    if name == 'ghost-studio':
+    if name == 'vendor-ta':
+        # fx-instwin32 round 2: the keyboard-driven Windows 98 run returns
+        # VK_RETURN, not zero. Require that precise normal exit, not an xfail.
+        completed.update(
+            wait=r'^\[win32\] exit pid=<<inst>> code=0000000d reason=normal ',
+            fail=[r'^\[win32\] exit pid=<<inst>> code=(?!0000000d )', r'^\[win32\] crash pid=<<inst>> '],
+            required=True,
+            note=('Windows 98 keyboard-driven Total Annihilation setup returns 0000000d: the dialog-based MFC '
+                  'application returns the last pumped message\'s wParam (VK_RETURN) through CWinApp::ExitInstance '
+                  'and AfxWinMain; docs/validation/fx-inst-engines.md and docs/validation/fx-instwin32.md, Round 2. '
+                  'Microsoft MFC source: https://github.com/adzm/atlmfc/blob/master/src/mfc/appcore.cpp and '
+                  'https://github.com/adzm/atlmfc/blob/master/src/mfc/winmain.cpp; VK_RETURN=0x0D: '
+                  'https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes. '
+                  'Only this normal exit completes the keyboard run; copied files are checked separately.'))
+        completed.pop('known_failure', None)
+    elif name == 'ghost-studio':
         # The existing H1 fixture (census.ANSWERS): language, welcome,
         # readme, Tab to Yes I agree, Space, then ordinary Next/Finish.
         # Splash/unpacking windows cannot consume these page answers.

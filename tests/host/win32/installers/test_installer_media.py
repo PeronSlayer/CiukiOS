@@ -196,7 +196,15 @@ class SuiteTests(unittest.TestCase):
                         self.assertNotIn('ui', case['items']['9'])
                         continue
                     required = steps[step].get('required', True)
-                    self.assertEqual(required, floor >= census_stages.rank(stage))
+                    # fx-instwin32 Round 2: the lead requires TA's keyboard
+                    # exit 13 now. Keep the historical census floor until a
+                    # new measurement; its case must no longer be an xfail.
+                    keyboard_ta = case['id'] == 'acc-installer-vendor-ta' and stage == 'completed'
+                    self.assertEqual(required, keyboard_ta or floor >= census_stages.rank(stage))
+                    if keyboard_ta:
+                        self.assertNotIn('known_failure', steps[step])
+                        self.assertEqual(steps[step]['wait'],
+                                         r'^\[win32\] exit pid=<<inst>> code=0000000d reason=normal ')
                     if not required:
                         self.assertEqual(steps[step]['known_failure']['directive'], family['advances'][0])
             self.assertEqual(case['disk'].get('required', True), floor >= census_stages.rank('copied'))

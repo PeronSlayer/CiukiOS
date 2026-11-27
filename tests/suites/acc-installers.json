@@ -3567,7 +3567,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      },
      "note": "reach the license page through the ordinary wizard"
     },
@@ -3610,7 +3611,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -3872,7 +3874,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      },
      "note": "reach the license page through the ordinary wizard"
     },
@@ -3915,7 +3918,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -4177,7 +4181,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      },
      "note": "reach the license page through the ordinary wizard"
     },
@@ -4220,7 +4225,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -4482,7 +4488,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      },
      "note": "reach the license page through the ordinary wizard"
     },
@@ -4525,7 +4532,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -4792,7 +4800,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -5059,7 +5068,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -5331,7 +5341,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -5591,7 +5602,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -5862,7 +5874,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -6122,7 +6135,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -6410,7 +6424,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -6682,7 +6697,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -6954,7 +6970,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -7226,7 +7243,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -7498,7 +7516,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -7770,7 +7789,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -8042,7 +8062,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -8314,7 +8335,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -8586,7 +8608,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -8858,7 +8881,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -9130,7 +9154,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -9398,7 +9423,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -9644,16 +9670,13 @@
      "name": "installer-exit",
      "check": "completed",
      "timeout": 1200,
-     "wait": "^\\[win32\\] exit pid=<<inst>> code=00000000 reason=normal ",
+     "wait": "^\\[win32\\] exit pid=<<inst>> code=0000000d reason=normal ",
      "fail": [
-      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] exit pid=<<inst>> code=(?!0000000d )",
       "^\\[win32\\] crash pid=<<inst>> "
      ],
-     "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
-     "required": false,
-     "known_failure": {
-      "directive": "fx-inst-engines"
-     },
+     "note": "Windows 98 keyboard-driven Total Annihilation setup returns 0000000d: the dialog-based MFC application returns the last pumped message's wParam (VK_RETURN) through CWinApp::ExitInstance and AfxWinMain; docs/validation/fx-inst-engines.md and docs/validation/fx-instwin32.md, Round 2. Microsoft MFC source: https://github.com/adzm/atlmfc/blob/master/src/mfc/appcore.cpp and https://github.com/adzm/atlmfc/blob/master/src/mfc/winmain.cpp; VK_RETURN=0x0D: https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes. Only this normal exit completes the keyboard run; copied files are checked separately.",
+     "required": true,
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
       "programs": "installer-start",
@@ -9669,7 +9692,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -9940,7 +9964,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -10212,7 +10237,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -10484,7 +10510,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -10752,7 +10779,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -11023,7 +11051,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -11295,7 +11324,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -11583,7 +11613,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -11858,7 +11889,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -12138,7 +12170,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -12410,7 +12443,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
@@ -12677,7 +12711,8 @@
        "alt+f4"
       ],
       "max_closes": 3,
-      "start_after": 3
+      "start_after": 3,
+      "small_backoff": 16
      }
     },
     {
