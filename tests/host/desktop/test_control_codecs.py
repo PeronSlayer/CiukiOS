@@ -10,6 +10,9 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[3]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 
 def load(name,path):
     spec=importlib.util.spec_from_file_location(name,path)
@@ -40,9 +43,9 @@ class ControlCodecs(unittest.TestCase):
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         '-include',str(ROOT/'tests/host/desktop/replay_base.h'),*icons.defines(),
                         '-I',str(ROOT/'apps/control'),'-I',str(ROOT/'tests/host/desktop'),
-                        '-I',str(ROOT/'src/kernel/include'),'-I',str(ROOT/'sdk/win32/include'),
+                        '-I',str(ROOT/'src/kernel/include'),*CONTROL_INCLUDES,
                         '-I',str(ROOT/'sdk/win32/codecs'),
-                        '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),*ft.includes(),
+                        '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),*CONTROL_INCLUDES, *ft.includes(),
                         *[str(ROOT/p) for p in sources],str(library),'-pthread','-lm','-o',str(binary)],check=True)
         result=subprocess.run([binary,frames],capture_output=True,text=True,env=os.environ,timeout=30)
         hashes={}
