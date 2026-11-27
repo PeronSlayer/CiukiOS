@@ -43,6 +43,11 @@ struct nv_mesa_owner {
     int (*session_begin)(void *);
     int (*session_end)(void *, int success);
     void (*checked)(void *, int result);
+    /* Native display retains the device. A borrowed client owns only a
+     * fresh drawable/file; return_device drains it without restoring KMS.
+     * NULL for the ordinary independently loaded rendering lifetime. */
+    int (*borrow)(void *, struct nv_mesa_config *, struct nv_mesa **);
+    int (*return_device)(void *, struct nv_mesa *);
 };
 extern const struct drm_driver nv_mesa_drm_driver;
 /* K2 sub-owner teardown, after provider entries have been drained and the

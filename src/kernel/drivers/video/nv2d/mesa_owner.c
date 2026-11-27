@@ -21,6 +21,7 @@ struct client {
     struct nv_mesa *nv;
     struct nv_mesa_config config;
     bool checked, admitted;
+    bool borrowed;
 };
 
 static void quarantine(struct client *c)
@@ -73,13 +74,17 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
         s->host.free(s->host.ctx, c);
         return cancel ? cancel : e;
     }
-    e = o->begin(o->ctx, &c->config);
+    if (o->borrow) {
+        e = o->return_device ? o->borrow(o->ctx, &c->config, &c->nv) : -EOPNOTSUPP;
+        if (!e) c->borrowed = true;
+    } else e = o->begin(o->ctx, &c->config);
     if (e) {
         unsection(o);
+        if (e == -EIO) quarantine(c);
         if (o->session_end) (void)o->session_end(o->ctx, 0);
         s->host.free(s->host.ctx, c); return e;
     }
-    e = nv_mesa_create(o->io, &c->config, &c->nv);
+    if (!c->borrowed) e = nv_mesa_create(o->io, &c->config, &c->nv);
     unsection(o);
     if (e) {
         int cleanup = o->end(o->ctx, e == -EIO);
@@ -99,6 +104,15 @@ static int close_device(void *ctx)
     if (c->service->busy || c->service->queued) return -EBUSY;
     int e = section(c->owner);
     if (e) return e; /* refused: the port stays loaded, untouched */
+    if (c->borrowed) {
+        e = c->owner->return_device(c->owner->ctx, c->nv);
+        unsection(c->owner);
+        if (e) { if (e == -EIO) quarantine(c); return e; }
+        e = c->owner->session_end ? c->owner->session_end(c->owner->ctx, c->admitted) : 0;
+        if (e) { quarantine(c); return e; }
+        c->service->host.free(c->service->host.ctx, c);
+        return 0;
+    }
     int lost = nv_mesa_destroy(c->nv) != 0;
     unsection(c->owner);
     c->nv = NULL;

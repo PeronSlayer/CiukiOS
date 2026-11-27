@@ -3,8 +3,9 @@
 Date: 2026-11-27. Directive: [fx-nvvieux](../directives/fx-nvvieux.md).
 Status: **partial port; K2, AGP, shared ROM/aperture and private IRQ services
 implemented; original v3.3 KMS/output units and private native scanout
-transactions built and host-tested, with pre-scanout lifecycle, native
-provider/console publication and PM publication remaining**.
+transactions, advertised native provider, borrowed GL and console return
+built and host-tested; normal-render pre-claim POST and PM publication
+remain**.
 
 ## Round 10 research decision (2026-11-27)
 
@@ -59,6 +60,96 @@ decoding aperture does not change the VRAM heap or RAM budget.
 
 ## Round 10 implementation
 
+### Native drawable lifetime research (2026-11-27)
+
+Rechecked the upstream [KMS helpers](https://docs.kernel.org/gpu/drm-kms-helpers.html),
+[PCI lifetime](https://docs.kernel.org/PCI/pci.html),
+[PCI PM](https://docs.kernel.org/power/pci.html),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/),
+[libdrm](https://dri.freedesktop.org/libdrm/) and
+[NV4 DMA submission](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html).
+Raw v3.3 nouveau_gem.c/drm_gem.c and archive web retrieval returned cache
+misses; the pinned local v3.3 sources are the implementation reference.
+drm_gem.c:207-241,583-606 releases global names when the last handle goes,
+independently of the BO's surviving kernel references. At this continuation's
+start, device.c created a second device for every GL OPEN and refused every client operation
+while its own KMS transaction exists. That policy cannot serve a native
+framebuffer lease. The implementation decision is to retain one display
+device and its server channel, but create and drain independent drawable
+buffers/client files for each borrowed GL lifetime. The managed front BO
+is named only in the server file; client admission must observe fresh
+submissions/readbacks for each borrow. No earlier successful client may
+qualify a later one. Set/flip/restore/destroy must refuse a live borrow.
+The Resource Kit wrkc25_3.htm:190,330 separates DOS video-memory ownership
+from a normal desktop surface; a native callback fixture does not establish
+the production DOS/console transition.
+
+The production display transaction also returns early for an unchanged
+geometry before considering a native provider. A delegated lease must
+consider provider ownership first: the same pixel tuple can transfer from
+firmware to KMS. Preserve the existing no-op for ordinary desktop requests
+and for delegated requests without a capable provider. A native return
+must run end even when the restored tuple has the same geometry. This
+follows the KMS separation of mode state and framebuffer/driver lifetime;
+test both different-geometry and same-geometry native transactions.
+
+Native begin/end also need the existing global DRM reservation, not only
+the private binding flag: otherwise an IRQ worker can briefly enter the
+shared route's servicing state while end is detaching it, despite refusing
+the private flag without touching hardware. The PCI lifecycle requires
+synchronous interrupt retirement before DMA backing leaves. Export the
+existing synchronous, task-reentrant w32_render3d_locked service to family
+modules and run native begin/end through it. This reuses the serialization
+already used by the shared IRQ route and client transport; no new owner
+lock or retained callback is introduced.
+
+### Shared native display/GL verification (2026-11-27)
+
+Sequential host commands used niceness 19, ASAN_OPTIONS=detect_leaks=0 and
+CIUKI_SKIP_H1=1/CIUKI_SKIP_I386=1 under the explicit sandbox instruction.
+Repository sanitizer defaults were not changed. The following checks pass:
+
+- test_nouveau_port.py --mesa and --ubsan --mesa: original ten-chip BO/TTM/
+  scanout lifetimes, two independent drawables, 150 acquisition allocation
+  refusals, release refusal and 20 borrowed-release hang/bus boots; complete
+  Mesa PCI/AGP and 23 native format/depth cases with repeated real triangle
+  admission. The object has 80 units and 19 private exports.
+- test_nv2d.py with CIUKI_DISPLAY_ASAN=1: seven tests, including actual
+  core/display.c/fbdev.c/provider/owner/dispatcher publication, provisional
+  GL, open-client stop and console return at different and identical
+  geometry. test_mesa_lock.Nouveau: both concurrency/mutant tests pass,
+  including native IRQ, current-generation fallback guard and global
+  reservation on begin/end. test_display_modes.py: eight tests pass.
+- test_mesa_nouveau_wgl_kernel.py --mesa and --ubsan --mesa: original port
+  battery and WGL frames/readback/sharing/single-buffer/software fallback
+  pass. Each WGL tier makes 1,504 inline CONTROL calls, zero CONTROL_REF on
+  the 64-bit host; no Windows/PE execution is claimed.
+- host_kernel_tests.sh --abi: 5,092 target/native checks, 124 distinct
+  DEVCTL commands and 127 distinct desktop opcodes. The optional -m32 probe
+  is sandbox-denied (-31); target/native fallback passes. API-reference
+  generation and --check pass without a generated diff. No public ABI/SDK
+  header changed.
+- test_hwledger.py: 16 tests pass. Regeneration preserves complete evidence
+  and unknown arrays and is byte-idempotent (114 families, 874 ID entries,
+  eight evidence entries). All 130 vendor files and three adapted-source
+  hashes still match the original pinned Linux archive.
+
+host_kmod_tests.sh --skip-h1 completed 72 groups: 71 passed, one packaging
+failure. The new RGB555 check referenced unexported g_boot; it was corrected
+to bootinfo_get. A fresh test_kmod_unbind_links.py rerun passes four tests
+with one optional canonical NV61 comparison skipped. Its fresh NVIDIA.CKM
+is 763,896 bytes, 131 RO/four RW pages, one provider, 232 IDs and 97
+versioned imports. All new private seams and the global DRM import are
+asserted; nm finds no duplicate external definitions against shared DRM.
+The actual C loader passes 24 checks and refuses six metadata mutations.
+Native/display suites pass after the accessor correction. The unrelated
+rendering groups were not repeated: no new zero-failure full-kmod invocation
+is claimed. Full outside-sandbox LSan/H1/i386 and canonical integration
+remain the lead's checks. Exact commands/results are in the worktree's
+build/codex/nvvieux-report.md continuation. The remaining implementation
+items are ordinary-render pre-claim POST and bound-device PM/sensor/
+backlight/ACPI publication; packed DOS routing still uses firmware.
+
 ### Quiesced native owner and POST ordering research (2026-11-27)
 
 Rechecked the upstream [PCI lifecycle](https://docs.kernel.org/PCI/pci.html),
@@ -106,17 +197,23 @@ offer or a new exact fbdev generation already quiesced/revoked by its
 change; a live or uncertain framebuffer claim cannot authorize a remap.
 BOs stay pinned until mapping return and verified display restoration.
 
-The provider is built and exercised through its production callbacks but
-is not yet advertised in nv2d_driver. Inspection of core/display.c:1739-1782
-shows packed DOS tuples select firmware unless bios_modes is true (this
-provider implements native KMS, not the firmware VBE handler). Win32
-present leases can publish a native framebuffer, but the current Mesa
-owner requires an nv2d acceleration pin and rejects active KMS scanout
-(mesa/device.c control/swap/present; fbdev.c render3d_enter). Advertising
-the provider before implementing a borrowed native GL device, drawable
-buffer configuration, admission and presenter/stop lifetime would regress
-fullscreen hardware GL. Those are implementation gaps in this lane;
-no board/tester approval or optional flag is introduced to hide them.
+The following continuation advertises the provider after adding a borrowed
+native GL device, independent drawable buffers/client files, fresh per-client
+admission evidence and synchronous presenter/stop lifetime. Native creation
+defers drawable allocations until GL OPEN. The actual display.c/fbdev.c
+fixture covers publication, provisional GL, closure during stop and console
+return with fresh framebuffer generations, at different and identical
+geometry. It caught the need to unpin DMA by the allocation's stored pin
+generation rather than the display's later generation. Original-driver
+fixtures separately cover actual native BO/TTM rendering and allocation/
+hang/bus containment. The front target is named only in the server file;
+set/flip/map reclaim/restore/destroy refuse a live borrow. The routed IRQ
+worker takes the native lifetime reservation and presenter without a GL
+consumer; rearm/readback remain inside that section, and transient contention
+retries with the source masked after dropping the DRM reservation. Packed
+DOS tuples still select firmware unless bios_modes is true; this provider
+implements native KMS, not the firmware VBE handler. Normal-render pre-claim
+POST and PM publication remain code work; no board/tester gate applies.
 
 The registry probe's included production source now renames the new
 partition entry. The same compilation exposed its existing missing rename

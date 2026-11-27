@@ -19,9 +19,10 @@ int nv2d_mesa_native_end(void);
 int nv2d_mesa_native_publish(uint32_t offset, uint32_t bytes);
 int nv2d_mesa_native_reclaim(void);
 bool nv2d_mesa_native_ready(const struct fb_device *);
-/* Built and tested, not yet advertised in nv2d_driver: the current render
- * owner excludes active KMS scanout and requires an nv2d acceleration pin.
- * Bind only after sharing the native device/presenter lifetime with GL;
- * otherwise selecting a native present lease regresses hardware GL. */
+const struct accel_ops *nv2d_mesa_native_accel(const struct fb_device *);
+bool nv2d_mesa_native_matches(const struct fb_device *);
+const struct accel_ops *nv2d_mesa_native_guard(void);
+/* Shared native display/GL lifetime. Indexed/legacy modes retain the
+ * provider's software refusal and the display service's firmware path. */
 extern const struct display_mode_provider nv2d_native_modes;
 #endif

@@ -31,14 +31,28 @@
 
 static struct nvgm gpu;
 #include "nouveau_agp_model.h"
-static int use_agp, agp_fault, master;
+static int use_agp, agp_fault, master, native_display;
+static unsigned hsync_samples;
 static int t_master(void *ctx, int enabled) { (void)ctx; master = enabled; return 0; }
 static long live_allocs;
 static void *t_alloc(void *c, size_t n) { (void)c; void *p = malloc(n); if (p) live_allocs++; return p; }
 static void t_free(void *c, void *p) { (void)c; if (p) { live_allocs--; free(p); } }
-static uint32_t t_read(void *c, uint32_t o) { (void)c; return nvgm_read(&gpu, o); }
+static uint32_t t_read(void *c, uint32_t o)
+{
+    (void)c;
+    if (native_display && o == 0x6013da) return ++hsync_samples & 1u;
+    if (native_display && (o == 0x680608 || o == 0x682608 || o == 0x680670))
+        return nvgm_read(&gpu, o) | (1u << 28);
+    return nvgm_read(&gpu, o);
+}
 static void t_write(void *c, uint32_t o, uint32_t v) { (void)c; nvgm_write(&gpu, o, v); }
-static uint8_t t_read8(void *c, uint32_t o) { (void)c; return nvgm_read8(&gpu, o); }
+static uint8_t t_read8(void *c, uint32_t o)
+{
+    (void)c;
+    if (native_display && (o == 0x6013da || o == 0x6013ba)) return ++hsync_samples & 1u;
+    if (native_display && o == 0x6013c2) return 0x10;
+    return nvgm_read8(&gpu, o);
+}
 static void t_write8(void *c, uint32_t o, uint8_t v) { (void)c; nvgm_write8(&gpu, o, v); }
 static uint64_t t_now(void *c) { (void)c; return gpu.now_ns; }
 static void t_delay(void *c, unsigned us) { (void)c; gpu.now_ns += (uint64_t)us * 1000u; }
@@ -202,10 +216,18 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
     struct nv_mesa_config cfg = {.pci_device = (uint16_t)chip->device, .bar0 = 0xd0000000u, .bar1 = NVGM_BAR1,
         .bar1_bytes = vram, .vram_bytes = vram, .irq = 11, .mmio_cookie = (uintptr_t)cookie,
         .heap = gpu.vram + (2u << 20), .heap_first = 2u << 20, .heap_bytes = vram - (3u << 20),
-        .ram_budget = 32u << 20, .width = w, .height = h, .cpp = cpp, .zcpp = zcpp, .scanout_pitch = 1024};
+        .ram_budget = 32u << 20, .width = w, .height = h, .cpp = cpp, .zcpp = zcpp, .scanout_pitch = 1024,
+        .display_only=native_display};
     struct nv_mesa *nv = NULL;
     int e = nv_mesa_create(&effective, &cfg, &nv);
     if (e) { fprintf(stderr, "%s: create %d\n", chip->name, e); abort(); }
+    struct nv_mesa_scanout scanout;
+    if (native_display) {
+        assert(!nv_mesa_kms_set(nv, 0, 640, 480, cpp, &scanout));
+        assert(!nv_mesa_kms_cpu(nv, 0, &scanout));
+        struct nv_mesa_config drawable = {.width=w,.height=h,.cpp=cpp,.zcpp=zcpp};
+        assert(!nv_mesa_drawable_acquire(nv, &drawable));
+    }
     int stencil = zbits == 24;
     kernel_swaps = refused = 0;
     struct kernel_device d = {.nv = nv, .info = {.version = CIUKI_DRM_VERSION,
@@ -333,6 +355,26 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
     cm_device_close(device);
     nv_mesa_get_stats(nv, &st);
     assert(st.channels == 2); /* the client's channel is freed; kernel's and server's remain */
+    if (native_display) {
+        assert(!nv_mesa_present(nv));
+        /* A new borrow must run the disposable checker again; the native
+         * port, saved mode, server channel and published front survive. */
+        assert(!nv_mesa_drawable_release(nv));
+        struct nv_mesa_config drawable = {.width=w,.height=h,.cpp=cpp,.zcpp=zcpp};
+        assert(!nv_mesa_drawable_acquire(nv, &drawable));
+        int32_t premature=0;
+        struct { struct cm_nouveau_wire w; int32_t result; } wire={
+            {CM_NOUVEAU_WIRE_VERSION,CM_NOUVEAU_ADMISSION,sizeof(int32_t),0},premature};
+        assert(nv_mesa_wire(nv,CM_NOUVEAU_ADMISSION,&wire,sizeof(wire))==-EINVAL);
+        struct cm_device *again=cm_device_open(kernel_exchange,&d,&request);
+        assert(again);
+        gpu.raster_enabled=1;
+        struct cm_context *fresh=cm_device_context(again,NULL,1,bits==32?8:0,stencil?8:0);
+        assert(fresh && !cm_nouveau_admission_triangle(fresh,w,h));
+        cm_destroy(fresh);cm_device_close(again);
+        assert(!nv_mesa_drawable_release(nv));
+        assert(!nv_mesa_kms_cpu(nv,1,&scanout) && !nv_mesa_kms_restore(nv));
+    }
     assert(!nv_mesa_destroy(nv));
     assert(!live_allocs && !gpu.pages_live && !master);
     if (use_agp) model_agp_fini();
@@ -342,6 +384,7 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
 
 int main(int argc, char **argv)
 {
+    native_display = argc > 1 && !strcmp(argv[1], "--native");
     use_agp = argc > 1 && !strncmp(argv[1], "--agp", 5);
     agp_fault = argc > 1 ? (!strcmp(argv[1], "--agp-hang") ? 1 : !strcmp(argv[1], "--agp-bus") ? 2 : 0) : 0;
     if (agp_fault) {
@@ -351,7 +394,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) { run(&chips[i], 32, 0, 160, 120); run(&chips[i], 16, 0, 160, 120); }
     run(&chips[0], 32, 16, 160, 120); run(&chips[2], 32, 16, 160, 120); run(&chips[7], 32, 16, 160, 120);
-    if (use_agp) return 0;
+    if (use_agp || native_display) return 0;
     const unsigned tiny_chips[] = {0, 3, 7};
     for (unsigned i = 0; i < 3; i++) {
         run(&chips[tiny_chips[i]], 32, 0, 1, 1);

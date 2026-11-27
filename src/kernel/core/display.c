@@ -636,14 +636,15 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     const struct fb_device *f=fbdev_get();
     /* Firmware mode numbers can alias one scanout layout. In particular a
      * lease of the boot layout must work even when firmware is unavailable. */
-    if (m->width==f->width && m->height==f->height && m->bpp==f->bpp && m->pitch==f->pitch && requested_refresh==current_refresh_request)
+    bool same_layout=m->width==f->width && m->height==f->height && m->bpp==f->bpp && m->pitch==f->pitch && requested_refresh==current_refresh_request;
+    if (same_layout && !delegated && !present_provider)
         return refuse(id, 0);
     const struct display_mode_provider *provider=present_provider;
     bool returning=provider!=0;
     if (returning && id!=present_previous.mode_id) return refuse(id,-EBUSY);
     if (!returning && delegated && !requested_refresh) {
         int binding=display_driver_mode_bind(f,&provider);
-        if (binding) return refuse(id,binding);
+        if (binding) return refuse(id,same_layout ? 0 : binding);
         /* fx-ddraw8b: an 8-bpp lease goes to a provider only through its own
          * lease_prepare (separately qualified, DAC loads during the lease);
          * every other provider leaves it to the video BIOS (fx-ddraw8). */
@@ -656,6 +657,9 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
             else if (ready) return refuse(id,ready);
         }
     }
+    /* An unchanged tuple can still hand firmware ownership to KMS (or
+     * return it). Only a lease without such a provider remains a no-op. */
+    if (same_layout && !provider) return refuse(id,0);
     if (display_worker_start()) return refuse(id, -ENOMEM);
     /* fx-q3vise: which path set the mode, in one durable record before the
      * mode record. biosvm_video_switch (INT 10h 4F02/4F01/4F03) records

@@ -48,6 +48,7 @@ _Alignas(4096) static unsigned char physical_ram[10u*1024u*1024u];
 #define V2P(p) ((uint32_t)((unsigned char *)(p)-physical_ram)+0x100000u)
 #define P2V(p) ((void *)(physical_ram+((p)-0x100000u)))
 static uint16_t pci_command=2;
+struct ciuki_boot_info g_boot;
 static int fail_disable, fail_create, fail_destroy, fail_swap, fail_heap, fail_unpin;
 static int rom_result, rom_retained, aperture_retained;
 void klog(const char *fmt,...) { (void)fmt; }
@@ -98,6 +99,7 @@ static unsigned next_pfn;
 static unsigned heap_claims,heap_releases,port_live;
 static bool heap_live;
 static unsigned native_granted, native_generation=3;
+static unsigned native_drm_depth;
 static uint32_t native_connector=13, native_connection=1;
 static int native_set_error, native_restore_error;
 static bool native_transaction;
@@ -156,7 +158,7 @@ bool nv2d_mesa_native_ready(const struct fb_device *f)
 { return !native_granted && engine_model.active && f->present; }
 int nv2d_mesa_native_begin(struct nv2d_mesa_view *v)
 {
-    assert(!native_granted && !engine_model.active && !engine_model.lent && !heap_live);
+    assert(native_drm_depth && !native_granted && !engine_model.active && !engine_model.lent && !heap_live);
     *v=(struct nv2d_mesa_view){.engine=&engine_model,.fb=engine_model.fb,.bar0=0xfd000000u,
         .bar1=0xe0000000u,.bar1_bytes=VRAM,.vram_bytes=VRAM,.device=0x0110};
     native_granted=1;return 0;
@@ -164,7 +166,7 @@ int nv2d_mesa_native_begin(struct nv2d_mesa_view *v)
 int nv2d_mesa_native_heap(uint32_t first,uint32_t bytes) {
     assert(native_granted==1 && !heap_live && first && bytes);native_granted=2;return 0;
 }
-int nv2d_mesa_native_end(void) { assert(native_granted && !heap_live && !port_live);native_granted=0;return 0; }
+int nv2d_mesa_native_end(void) { assert(native_drm_depth && native_granted && !heap_live && !port_live);native_granted=0;return 0; }
 int nv2d_mesa_native_publish(uint32_t offset,uint32_t bytes)
 { assert(native_granted==2 && native_cpu_external && !native_exported && offset==(2u<<20) && bytes);native_exported=true;return 0; }
 int nv2d_mesa_native_reclaim(void)
@@ -245,7 +247,7 @@ void pmm_free_owned(uint32_t phys,enum mm_owner owner) { (void)owner;pmm_free(ph
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags) { (void)phys;(void)bytes;(void)flags;return true; }
 static unsigned held_pins;
 int mm_pin(struct mm_pin *p) { p->ticket=++held_pins;return 0; }
-int mm_unpin(struct mm_pin *p,uint32_t generation) { (void)generation;if (fail_unpin) return -EBUSY;p->ticket=0;held_pins--;return 0; }
+int mm_unpin(struct mm_pin *p,uint32_t generation) { assert(generation==p->generation);if (fail_unpin) return -EBUSY;p->ticket=0;held_pins--;return 0; }
 static char cookie[16];
 static unsigned cookie_reserves,cookie_releases;
 void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;cookie_reserves++;return cookie; }
@@ -262,6 +264,9 @@ int fbdev_render3d_enter(uint32_t generation) {
     pthread_mutex_lock(&presenter);holder=me;sections_entered++;return 0;
 }
 void fbdev_render3d_leave(void) { assert(holder==me);holder=0;pthread_mutex_unlock(&presenter); }
+static unsigned native_reservations;
+int w32_render3d_locked(int (*fn)(void *),void *arg)
+{ native_reservations++;native_drm_depth++;int e=fn(arg);native_drm_depth--;return e; }
 
 /* ---- the Linux v3.3 nouveau port (mesa/port.c), modelled through its io ---- */
 struct nv_mesa { const struct nv_mesa_io *io; uint32_t sequence; };
@@ -288,6 +293,21 @@ int nv_mesa_destroy(struct nv_mesa *m) {
     m->io->free(m->io->ctx,m);assert(port_live);port_live--;return 0;
 }
 int nv_mesa_unload_ready(void) { return port_live ? -EBUSY : 0; }
+static bool drawable_borrowed;
+static unsigned drawable_acquires, drawable_returns;
+int nv_mesa_drawable_acquire(struct nv_mesa *m, struct nv_mesa_config *c)
+{
+    assert(m==native.nv && native_exported && native_cpu_external && holder==me);
+    assert(!drawable_borrowed && c->cpp==native.scanout.cpp);
+    c->scanout_pitch=native.scanout.pitch;c->scanout_offset=0;
+    drawable_borrowed=true;drawable_acquires++;return 0;
+}
+int nv_mesa_drawable_release(struct nv_mesa *m)
+{
+    assert(m==native.nv && drawable_borrowed && holder==me);
+    drawable_borrowed=false;drawable_returns++;return 0;
+}
+int nv_mesa_idle(struct nv_mesa *m) { return m->io->read(m->io->ctx,0x100u)==UINT32_MAX ? -EIO : 0; }
 static int submit(struct nv_mesa *m,uint32_t word) {
     /* A pushbuf through the port's channel: the DMA put, then the fence. */
     m->io->write(m->io->ctx,PFIFO_PUSH0,0x11u|(word<<8));
@@ -359,6 +379,7 @@ static void *desktop(void *arg) { (void)arg;me=1;for(unsigned i=0;i<ITERATIONS;i
 static struct render3d_service *service;
 static bool alive(uint32_t pid,uint32_t token,uint32_t generation) { (void)pid;(void)token;(void)generation;return true; }
 static struct fb_device fb;
+const struct fb_device *fbdev_get(void) { return &fb; }
 static struct ciuki_w32_render3d_args base={.action=CIUKI_R3D_DRM,.width=64,.height=64,.format=32,.levels=24,.generation=GEN,.token=4};
 static int dispatch(unsigned kind,void *data,uint32_t bytes) {
     struct ciuki_w32_render3d_args a=base;a.kind=kind;a.format=0;a.resource=kind==CIUKI_DRM_CONTROL?5u:0;a.bytes=bytes;
@@ -790,6 +811,11 @@ static void rom_platform(bool lost) {
     fbdev_render3d_leave();free(buffer);
     if(!lost)teardown();
 }
+static int native_irq_model(void *ctx)
+{
+    assert(ctx==&native && holder==me && platform.binding);
+    write_model(NULL,0x100,0);return 1;
+}
 static void native_platform(const char *scenario)
 {
     model_init();
@@ -822,13 +848,66 @@ static void native_platform(const char *scenario)
         assert(!native_write(10,"y",1) && lfb.mapped[10]=='y');
         assert(!native_set(0x114) && native.scanout.width==800);
         assert(nv2d_mesa_unload_ready()==-EBUSY);
-        if (!strcmp(scenario,"native_publish") || !strcmp(scenario,"native_reclaim")) {
+        if (!strcmp(scenario,"native_publish") || !strcmp(scenario,"native_reclaim") ||
+            !strcmp(scenario,"native_irq") || !strncmp(scenario,"native_gl",9)) {
             struct fb_device published;
             assert(!native_publish(&published) && native.published && native_exported && native_cpu_external);
             assert(published.phys==0xe0200000u && published.pitch==1600 && published.bpp==16);
             assert(published.size>=800u*600u*2u && !(published.size&4095u));
             assert(native_write(0,"x",1)==-EBUSY && native_lfb(&lfb)==-EBUSY && native_set(0x111)==-ENODEV);
             if (!strcmp(scenario,"native_reclaim")) native_reclaim_error=-EIO;
+            if (!strcmp(scenario,"native_irq")) {
+                native_transaction=false;
+                fb=published;fb.present=true;fb.generation=GEN+1;engine_model.fb=fb;
+                assert(nv2d_mesa_native_guard() && platform.owner.generation==GEN+1);
+                assert(!platform.consumer);
+                platform.irq_attached=true;platform.irq_service=native_irq_model;platform.irq_context=&native;
+                unsigned before=accesses;
+                platform.binding=true;assert(irq_service(NULL)==-EAGAIN && platform.binding && accesses==before);
+                platform.binding=false;refuse=1;assert(irq_service(NULL)==-EAGAIN && accesses==before);
+                refuse=0;assert(irq_service(NULL)==1 && !platform.binding && !unlocked && presenter_free());
+                platform.irq_attached=false;platform.irq_service=NULL;platform.irq_context=NULL;
+                native_transaction=true;fb.present=false;
+            }
+            if (!strncmp(scenario,"native_gl",9)) {
+                native_transaction=false;
+                fb=published;fb.present=true;fb.generation=GEN+1;
+                engine_model.fb=fb;
+                const struct accel_ops *ops=nv2d_mesa_native_accel(&fb);
+                assert(ops && ops->cpu_ready(NULL) && !ops->capabilities(NULL));
+                for (unsigned attempt=0; attempt<2; attempt++) {
+                    service=calloc(1,sizeof(*service));assert(service);
+                    struct render3d_host h={.alloc=host_alloc,.free=host_free,.now_us=host_now};
+                    assert(!render3d_nouveau_backend()->attach(service,&h,GEN+1));
+                    assert(native_end()==-EBUSY); /* never unmap underneath a GL consumer */
+                    struct ciuki_w32_render3d_args a=base;
+                    a.generation=GEN+1;a.format=16;a.context=0;a.kind=CIUKI_DRM_OPEN;
+                    struct ciuki_drm_info info;a.bytes=sizeof(info);
+                    refuse=!strcmp(scenario,"native_gl_refused") && !attempt;
+                    if (refuse) {
+                        assert(drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true)==-EBUSY);
+                        assert(!drawable_acquires && !platform.failed && platform.attempt);
+                        refuse=0;
+                    }
+                    assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true));
+                    base=a;assert(drawable_borrowed && native.nv && port_live==1 && !engine_model.lent);
+                    assert(dispatch(CIUKI_DRM_PRESENT,NULL,0)==-EACCES && !platform.qualified);
+                    assert(!admission(0) && platform.qualified);
+                    assert(!dispatch(CIUKI_DRM_PRESENT,NULL,0));
+                    if (!strcmp(scenario,"native_gl_stop") && attempt==1) {
+                        assert(!fbdev_render3d_enter(GEN+1));
+                        assert(!ops->stop(NULL) && !platform.consumer && !drawable_borrowed);
+                        fbdev_render3d_leave();
+                    } else {
+                        assert(!drm_close_service(service) && !drawable_borrowed && platform.loaded);
+                        assert(!render3d_close(service) && !platform.consumer);
+                    }
+                    free(service);service=NULL;
+                    assert(marker_live && marker_begins==1 && !marker_ends && port_live==1 && heap_live);
+                }
+                assert(drawable_acquires==2 && drawable_returns==2 && !unlocked && !overlaps && !restarts);
+                native_transaction=true;fb.present=false;
+            }
         }
         if (!strcmp(scenario,"native_restore")) native_restore_error=-EIO;
         e=native_end();
@@ -846,6 +925,7 @@ static void native_platform(const char *scenario)
         free(heap_model);
     }
     native_transaction=false;
+    assert(native_reservations>=2); /* native begin/end use the IRQ/DRM reservation */
 }
 int main(int argc,char **argv) {
     assert(argc==2);

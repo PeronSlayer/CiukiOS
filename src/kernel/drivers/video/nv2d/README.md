@@ -1,7 +1,8 @@
 # NVIDIA TNT through GeForce6 native 2D port
 
 Registry id: `nv2d`; display name: `NVIDIA TNT-GeForce6`.
-VBE owns modes. NV4–NV2x PIO activation is enabled under f2-104 amendment 1;
+NV04-NV2x also has the native v3.3 KMS present-lease provider described
+below; other modes retain VBE. NV4–NV2x PIO activation is enabled under f2-104 amendment 1;
 DM9 must pass before operations are published. NV30/FX and NV40/GeForce6
 use the separate local-VRAM pushbuffer in `engine.c` and `dma_hw.c`.
 f2-105 amendment 1 approves this transport: `ring_transport_reviewed=true`
@@ -12,8 +13,8 @@ See the [transport contracts](../../../../../docs/design/video-driver-families.m
 
 FILL, overlapping COPY, SYNC, 8x8 PATTERN, scratch-row WRITE and the legacy
 32x32 cursor are provided through part A. Part C commands have no hook/ABI allocation on this branch. The semantic
-contract in the lead checkout remains input to that later integration. No native modes, offscreen row lease, host
-DMA, GART, PCI command write, interrupt or public packet interface is added.
+contract in the lead checkout remains input to that later integration. These 2D transport units add no public packet interface. The NV04-NV2x
+nouveau platform separately supplies native modes, DMA, AGP and routed IRQs.
 
 Exact donor chipset IDs nominate candidates. Explicit 00f bridge aliases
 require read-only BAR0+1800 identification; Mac-only and GeForce7 IDs refuse.
@@ -57,9 +58,20 @@ client is open (DOS full screen, a Win32 lease) runs the port's owner stop
 is closed, the port unloaded, the engines given back and proven stopped;
 3D needs a fresh qualification in the new mode. The port's VRAM heap claim
 lives from its load to its unload (18.2). The descriptor's
-backend is DRM-only and attaches only after the hardware probe of the
-self-test check `display.3d_qualification` passed in this boot; without it
-(and on NV3x+) the paragraph below holds.
+backend is DRM-only: OPEN is provisional until its original channel/fence
+bring-up and disposable Mesa triangle pass. A self-test probe is diagnostic
+and is never an admission prerequisite.
+
+`mesa_native.h` exposes the native present-lease provider in `nv2d_driver`.
+It performs POST after revoking the previous framebuffer and before heap/TTM
+ownership. One KMS device/server survives borrowed GL clients, each with
+fresh DRI2 buffers/client file and rendered admission evidence. The pinned
+front is named only by the server; release drains before dropping handles.
+Synchronous presenter sync/stop covers native CPU drawing, routed IRQs and
+console return, including identical-layout leases. Native creation defers
+unused GL drawable allocations. Normal-render OPEN under the old VBE
+owner still needs its pre-claim POST transaction; native DOS and PM sensor/
+backlight publication remain incomplete. See docs/validation/fx-nvvieux.md.
 
 NV30-NV4x/G7x boards go to the Linux v6.1.100 nouveau module in
 `nouveau61/` (`docs/design/f7-family-nvidia-nv30.md`), probed by
@@ -85,12 +97,11 @@ given to the module for the GPU only (design 22.2); nv2d's window is
 unchanged.
 
 
-This family explicitly selects software 3D. The inspected nouveau_vieux and
-Linux sources require channel/PGRAPH context machinery beyond this 2D PIO
-owner; a complete PIO 3D lifecycle and restoration recipe is not established.
-There is no 3D provider or boot probe, including with `3d=probe`; native/GL
-hardware caps remain zero. Existing 2D qualification is independent. See the
-[source evidence and remaining gates](../../../../../docs/design/f7-family-nvidia-nv04-nv20.md).
+The historical software-only policy is superseded. The NV04-NV2x provider
+uses original nouveau channels/PGRAPH contexts and automatic functional
+admission; a board or tester is not an approval prerequisite. Existing 2D
+qualification stays independent. See the
+[current implementation and remaining work](../../../../../docs/design/f7-family-nvidia-nv04-nv20.md).
 
 ## Provenance and credits
 

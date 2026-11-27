@@ -53,6 +53,10 @@ static const struct nv2d_nv61_operations nv61_hosted = {
 void nv2d_mesa_bind_vfs(struct vfs *) __attribute__((weak));
 void nv2d_mesa_maintain(void) __attribute__((weak));
 int nv2d_mesa_unload_ready(void) __attribute__((weak));
+const struct accel_ops *nv2d_mesa_native_accel(const struct fb_device *) __attribute__((weak));
+bool nv2d_mesa_native_matches(const struct fb_device *) __attribute__((weak));
+const struct accel_ops *nv2d_mesa_native_guard(void) __attribute__((weak));
+extern const struct display_mode_provider nv2d_native_modes __attribute__((weak));
 #else
 void nv2d_mesa_bind_vfs(struct vfs *);
 void nv2d_mesa_maintain(void);
@@ -159,9 +163,16 @@ static bool owns(const struct fb_device *f)
 static bool eligible(const struct fb_device *f)
 {
     const char *reason;
-    if (native_grant) declined="native_scanout";
-    else if (display_accel_disabled(&reason)) declined=reason;
+    if (display_accel_disabled(&reason)) declined=reason;
     else if (blocked || engine.quarantined) declined="session_quarantined";
+    else if (native_grant) {
+#if __STDC_HOSTED__
+        if (nv2d_mesa_native_matches && nv2d_mesa_native_matches(f)) return true;
+#else
+        if (nv2d_mesa_native_matches(f)) return true;
+#endif
+        declined="native_scanout";
+    }
     else if (!owns(f)) declined="ownership_or_format";
     else if (!transport_reviewed) declined="transport_review_required";
     else {
@@ -263,6 +274,14 @@ static int activate_probe(void *ctx)
 static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
 {
     (void)vfs;
+    if (native_grant) {
+        if (!persisted || !eligible(f)) return NULL;
+#if __STDC_HOSTED__
+        return nv2d_mesa_native_accel ? nv2d_mesa_native_accel(f) : NULL;
+#else
+        return nv2d_mesa_native_accel(f);
+#endif
+    }
     /* Enforce policy even if a caller bypassed eligibility/marker hooks. */
     if (!persisted || !eligible(f) || f->width<16 || f->height<16 || engine.active ||
         (engine.touched && !engine.cpu_safe)) return NULL;
@@ -473,6 +492,13 @@ int nv2d_mesa_heap_release(void)
 
 static const struct accel_ops *fallback(void)
 {
+    if (native_grant) {
+#if __STDC_HOSTED__
+        return nv2d_mesa_native_guard ? nv2d_mesa_native_guard() : NULL;
+#else
+        return nv2d_mesa_native_guard();
+#endif
+    }
     if (!engine.touched) return NULL;
     /* Failure retains this nonwaiting guard. No reset is an idle proof. */
     if (nv2d_idle(&engine)) engine.cpu_safe=false;
@@ -846,6 +872,7 @@ void nv2d_module_exit(void)
 }
 const struct display_driver nv2d_driver={
     .render3d=&render_family,
+    .modes=&nv2d_native_modes,
     .id="nv2d",.attempt_files={"nv2d%04x.cfg","accel-3d-nvvieux-10de-%04x.cfg"},.attempt_3d_mask=2u,
     .name="NVIDIA TNT-GeForce6",.matches=nv2d_matches,
     .match_count=ARRAY_SIZE(nv2d_matches),.framebuffer_bar=1,.probe=probe,.eligible=eligible,

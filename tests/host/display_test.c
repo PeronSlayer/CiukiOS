@@ -174,8 +174,9 @@ static int indexed_vblank(void)
 static const struct display_mode_provider indexed_modes={
     indexed_supported,savage_display_prepare,indexed_begin,savage_display_write,savage_display_end,savage_display_complete,
     NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank};
+static const struct display_mode_provider *provider_override;
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
-{ (void)fb; return is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
+{ (void)fb; return provider_override ? provider_override : is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
 static const struct display_driver *fixture_bound_driver;
 const struct display_driver *display_driver_bound(void) { return fixture_bound_driver; }
 int display_driver_mode_bind(const struct fb_device *fb,const struct display_mode_provider **out)
@@ -382,8 +383,9 @@ void *vmm_replace_framebuffer(void *p, uint32_t cap, uint32_t phys, uint32_t byt
     if (p==firmware_window) { assert(cap==DOS_VBE_BYTES && bytes==g_boot.display.vram_bytes && phys==0xE0000000); event(7); return p; }
     assert(p == window && cap == window_size && (uint64_t)bytes + (phys & 4095) <= cap); event(7); return window + (phys & 4095);
 }
+static bool (*cache_alias_hook)(uint32_t,uint32_t,uint32_t);
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
-{ assert(phys==0xE0000000 && bytes==g_boot.display.vram_bytes); return flags==(PTE_PCD|PTE_PWT); }
+{ if(cache_alias_hook)return cache_alias_hook(phys,bytes,flags);assert(phys==0xE0000000 && bytes==g_boot.display.vram_bytes); return flags==(PTE_PCD|PTE_PWT); }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline)
@@ -576,6 +578,7 @@ void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped &
 
 static void fixture(void)
 {
+    provider_override=NULL;cache_alias_hook=NULL;
     fixture_bound_driver = NULL;
     monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
     free(aperture); free(window); aperture = window = 0;

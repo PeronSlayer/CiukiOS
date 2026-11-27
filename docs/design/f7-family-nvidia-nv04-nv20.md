@@ -110,17 +110,37 @@ restoration before freeing BOs/heap/DMA backing. An active/uncertain fbdev
 claim refuses reacquisition and retains backing. Destroy also refuses
 while the external framebuffer lease owns the detached CPU mapping.
 
-This provider is built and host-tested but **not advertised** in
-`nv2d_driver`. The current Mesa render owner excludes active KMS scanout
-and fbdev requires an accelerator pin for its 3D presenter section.
-Advertising this provider before implementing their shared native lifetime
-would regress fullscreen hardware GL to software. The next integration
-must borrow/release the native device for GL, configure its drawable
-buffers independently, preserve rendered admission and supply the native
-accelerator/presenter stop lifetime. Then bind the provider and test it
-through core/display.c and actual fbdev/console generation changes.
-This is an implementation gap; it adds no board/tester admission gate.
-Normal-render pre-claim POST and PM publication also remain.
+The provider is advertised in `nv2d_driver` after the shared native display/GL
+lifetime and actual core/display.c + fbdev transaction fixtures were added.
+The original KMS instance and server channel survive each GL client; a
+borrow creates independent DRI2 names/buffers and a client file, names the
+exact pinned front only in the server, and drains before releasing it.
+Native creation defers drawable allocations so unused desktop-sized GL
+buffers cannot exhaust a small card before its scanout is created. Rendered
+admission remains client-bound and requires fresh submissions/readbacks for
+each borrow. Set/flip/CPU-map reclaim/restore/destroy refuse a live borrow.
+The native synchronous presenter supplies sync/stop and an idle-only CPU
+ready proof while CPU 2D drawing uses fbdev. Stop closes the borrowed GL
+client before fbdev revokes its alias; end then restores/unloads the device.
+The allocation's DMA-pin generation remains independent of the framebuffer
+and is used for unpin. The routed IRQ worker takes the owner reservation
+and presenter even without a GL consumer; transient contention keeps the
+line masked and retries after releasing the shared DRM reservation.
+Native begin/end share that existing synchronous task-reentrant reservation
+through a versioned module import, so detach cannot race entry to the
+shared IRQ service. The fallback guard also stamps the current published
+framebuffer generation when 2D activation is refused; this preserves IRQ
+and CPU synchronization without granting rendered admission.
+
+Delegated display leases consider the provider before the unchanged-layout
+shortcut: firmware-to-KMS adoption and return are ownership changes even
+with identical geometry. Ordinary desktop no-ops and delegated requests
+without a provider keep the existing behavior. RGB555 inventory entries
+refuse the current RGB565-only native 16-bit output. Packed DOS modes still
+select firmware in core/display.c; the integrated evidence covers Win32
+present lease/console return, not a native DOS mode handler. Normal-render
+pre-claim POST and PM publication remain implementation work, with no
+board/tester gate.
 
 Round 2 adds five unmodified PM units (`nouveau_pm`, `nouveau_volt`,
 `nouveau_perf`, `nouveau_temp`, `nv04_pm`), including boot clock discovery and

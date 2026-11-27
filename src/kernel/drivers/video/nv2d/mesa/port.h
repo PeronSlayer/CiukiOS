@@ -86,4 +86,7 @@ int ciuki_nv_scanout_set(struct ciuki_nv_port *, uint32_t, uint32_t, uint32_t, u
 int ciuki_nv_scanout_flip(struct ciuki_nv_port *, unsigned, struct nv_mesa_scanout *);
 int ciuki_nv_scanout_restore(struct ciuki_nv_port *);
 int ciuki_nv_scanout_cpu(struct ciuki_nv_port *, bool acquire, struct nv_mesa_scanout *);
+int ciuki_nv_scanout_drain(struct ciuki_nv_port *);
+int ciuki_nv_scanout_target(struct ciuki_nv_port *, struct drm_file *, uint32_t *,
+                            struct nv_mesa_scanout *);
 #endif

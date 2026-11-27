@@ -64,6 +64,8 @@ struct nv_mesa {
     u32 suffix0, suffix1;
     int accel_ready;
     int loaded;
+    bool borrowed;
+    uint64_t admission_pushbufs, admission_reads;
 };
 
 /* The failed device retains its objects/pages for the remainder of the boot.
@@ -472,15 +474,11 @@ static int server_copy(struct nv_mesa *nv, u32 src, u32 src_pitch, u32 dst, u32 
     return server_submit(nv, w, n, handles, 2, rel, 2);
 }
 
-static int server_open(struct nv_mesa *nv)
+static int drawable_open(struct nv_mesa *nv)
 {
-    struct drm_device *dev = nv->port.dev;
     const struct nv_mesa_config *c = &nv->port.cfg;
-    struct drm_nouveau_channel_alloc chan = {.fb_ctxdma_handle = NV_DMA_FB, .tt_ctxdma_handle = NV_DMA_TT};
     struct drm_gem_flink flink;
     int ret;
-    nv->server = file_open(dev, 1);
-    if (!nv->server) return -ENOMEM;
     for (unsigned i = 0; i < 3; i++) {
         u32 cpp = i == 2 ? c->zcpp : c->cpp;
         nv->dri2_pitch[i] = ALIGN(c->width * cpp, 64u);
@@ -492,9 +490,39 @@ static int server_open(struct nv_mesa *nv)
         if (ret) return ret;
         if (flink.name != CM_NOUVEAU_NAME_FRONT + i) return -EEXIST;
     }
-    /* The scanout is the owner's low reservation; the server names it. */
-    if (!nv->port.reserve_low || c->scanout_offset + c->scanout_pitch * c->height > c->heap_first) return -ENOSPC;
-    if ((ret = drm_gem_handle_create(nv->server, nv->port.reserve_low->gem, &nv->scanout_handle))) return ret;
+    return 0;
+}
+
+static void drawable_drop(struct nv_mesa *nv)
+{
+    file_close(nv->port.dev, nv->client);
+    nv->client = NULL;
+    for (unsigned i = 0; i < 3; i++) {
+        if (nv->dri2_handle[i]) drm_gem_handle_delete(nv->server, nv->dri2_handle[i]);
+        nv->dri2_handle[i] = 0;
+        unreserve(&nv->dri2[i]);
+        nv->dri2_pitch[i] = 0;
+    }
+    if (nv->scanout_handle) drm_gem_handle_delete(nv->server, nv->scanout_handle);
+    nv->scanout_handle = 0;
+}
+
+static int server_open(struct nv_mesa *nv)
+{
+    struct drm_device *dev = nv->port.dev;
+    const struct nv_mesa_config *c = &nv->port.cfg;
+    struct drm_nouveau_channel_alloc chan = {.fb_ctxdma_handle = NV_DMA_FB, .tt_ctxdma_handle = NV_DMA_TT};
+    nv->server = file_open(dev, 1);
+    if (!nv->server) return -ENOMEM;
+    int ret = 0;
+    if (!c->display_only) {
+        ret = drawable_open(nv);
+        if (ret) return ret;
+        /* The ordinary scanout is the owner's low reservation. Native KMS
+         * names its exact front BO only when a drawable borrows it. */
+        if (!nv->port.reserve_low || c->scanout_offset + c->scanout_pitch * c->height > c->heap_first) return -ENOSPC;
+        if ((ret = drm_gem_handle_create(nv->server, nv->port.reserve_low->gem, &nv->scanout_handle))) return ret;
+    }
     if ((ret = server_bo(nv, SERVER_PUSH_BYTES, &nv->push_handle, &nv->push))) return ret;
     if ((ret = server_ioctl(nv, DRM_NOUVEAU_CHANNEL_ALLOC, &chan))) return ret;
     nv->server_channel = chan.channel;
@@ -514,13 +542,13 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
 {
     if (!out) return -EINVAL;
     *out = NULL;
-    if (quarantined_nv) return -EIO;
+    if (quarantined_nv || (active_nv && active_nv->port.lost)) return -EIO;
     if (active_nv) return -EBUSY;
     if (!io || !cfg || !io->alloc || !io->free || !io->read || !io->write || !io->read8 || !io->write8 ||
         !io->now_ns || !io->dma_alloc || !io->dma_free || (!cfg->heap && !io->heap_acquire) || !cfg->mmio_cookie || !cfg->bar0 ||
         !cfg->bar1 || !cfg->width || !cfg->height || (cfg->cpp != 2 && cfg->cpp != 4) ||
         (cfg->zcpp != 2 && cfg->zcpp != 4) || (cfg->scanout_pitch & 63) || (cfg->scanout_offset & 63) ||
-        cfg->scanout_pitch > 0xffff || cfg->width > 2048 || cfg->height > 2048 || cfg->width * cfg->cpp > cfg->scanout_pitch)
+        cfg->display_only>1 || cfg->scanout_pitch > 0xffff || cfg->width > 2048 || cfg->height > 2048 || cfg->width * cfg->cpp > cfg->scanout_pitch)
         return -EINVAL;
     if ((io->irq_attach || io->irq_detach || io->irq_status) &&
         (!io->irq_attach || !io->irq_detach || !io->irq_status)) return -EINVAL;
@@ -562,7 +590,7 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
         if (!ret) {
             nv->loaded = 1;
             ret = server_open(nv);
-            if (!ret) {
+            if (!ret && !cfg->display_only) {
                 nv->client = file_open(p->dev, 0);
                 if (!nv->client) ret = -ENOMEM;
             }
@@ -612,6 +640,8 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
     p->stats.vram_bytes = (u32)dev_priv->vram_size;
     p->stats.fb_available = (u32)dev_priv->fb_available_size;
     p->stats.gart_bytes = (u32)dev_priv->gart_info.aper_size;
+    nv->admission_pushbufs = p->stats.pushbufs;
+    nv->admission_reads = p->stats.bo_reads;
     ciuki_nv_run_work(0);
     ciuki_nv_leave();
     *out = nv;
@@ -621,6 +651,8 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
 int nv_mesa_destroy(struct nv_mesa *nv)
 {
     if (!nv) return 0;
+    if (nv->port.lost) { quarantined_nv = nv; return -EIO; }
+    if (nv->borrowed) return -EBUSY;
     struct ciuki_nv_port *p = &nv->port;
     const struct nv_mesa_io *io = p->io;
     ciuki_nv_enter(p);
@@ -678,12 +710,85 @@ int nv_mesa_destroy(struct nv_mesa *nv)
     return lost ? -EIO : 0;
 }
 
+int nv_mesa_drawable_acquire(struct nv_mesa *nv, struct nv_mesa_config *cfg)
+{
+    if (!nv || !cfg || !nv->loaded || !nv->port.scanout) return -ENODEV;
+    struct ciuki_nv_port *p = &nv->port;
+    if (p->lost) return -EIO;
+    if (nv->borrowed) return -EBUSY;
+    if (!cfg->width || !cfg->height || cfg->width > 2048 || cfg->height > 2048 ||
+        (cfg->cpp != 2 && cfg->cpp != 4) || (cfg->zcpp != 2 && cfg->zcpp != 4)) return -EINVAL;
+    /* Refuse a client left from normal rendering. Only an empty initial
+     * file, or the NULL file of a previously released borrow, is eligible. */
+    if (nv->client) {
+        struct nouveau_fpriv *priv = nouveau_fpriv(nv->client);
+        if (priv && !list_empty(&priv->channels)) return -EBUSY;
+        for (int i = 0; i < nv->client->object_idr.size; i++)
+            if (nv->client->object_idr.slot[i]) return -EBUSY;
+    }
+    ciuki_nv_enter(p);
+    struct nv_mesa_scanout target;
+    u32 handle = 0;
+    int ret = ciuki_nv_scanout_target(p, nv->server, &handle, &target);
+    if (!ret && (cfg->cpp != target.cpp || cfg->width > target.width || cfg->height > target.height))
+        ret = -EOPNOTSUPP;
+    if (!ret) ret = ciuki_nv_scanout_drain(p);
+    if (!ret) {
+        drawable_drop(nv);
+        p->cfg.width = cfg->width; p->cfg.height = cfg->height;
+        p->cfg.cpp = cfg->cpp; p->cfg.zcpp = cfg->zcpp;
+        p->cfg.scanout_pitch = target.pitch;
+        p->cfg.scanout_offset = 0; /* handle already addresses the native BO */
+        nv->scanout_handle = handle; handle = 0;
+        ret = drawable_open(nv);
+        if (!ret) {
+            nv->client = file_open(p->dev, 0);
+            if (!nv->client) ret = -ENOMEM;
+        }
+        if (!ret) {
+            nv->borrowed = true;
+            nv->admission_pushbufs = p->stats.pushbufs;
+            nv->admission_reads = p->stats.bo_reads;
+            *cfg = p->cfg;
+        } else if (!p->lost) drawable_drop(nv); /* retain everything on an unproved GPU fault */
+    }
+    if (handle && !p->lost) drm_gem_handle_delete(nv->server, handle);
+    ciuki_nv_leave();
+    return p->lost ? -EIO : ret;
+}
+
+int nv_mesa_idle(struct nv_mesa *nv)
+{
+    if (!nv || !nv->loaded) return -ENODEV;
+    if (nv->port.lost) return -EIO;
+    ciuki_nv_enter(&nv->port);
+    int ret = ciuki_nv_scanout_drain(&nv->port);
+    ciuki_nv_leave();
+    return ret;
+}
+
+int nv_mesa_drawable_release(struct nv_mesa *nv)
+{
+    if (!nv || !nv->loaded || !nv->borrowed) return -EINVAL;
+    struct ciuki_nv_port *p = &nv->port;
+    if (p->lost) return -EIO;
+    ciuki_nv_enter(p);
+    int ret = ciuki_nv_scanout_drain(p);
+    if (!ret) {
+        drawable_drop(nv);
+        ciuki_nv_flush_work();
+        nv->borrowed = false;
+    }
+    ciuki_nv_leave();
+    return p->lost ? -EIO : ret;
+}
+
 int nv_mesa_control(struct nv_mesa *nv, uint32_t command, void *payload, uint32_t bytes)
 {
     struct ciuki_nv_port *p = &nv->port;
     int ret;
     if (p->lost) return -EIO;
-    if (p->scanout) return -EBUSY; /* the native display lease excludes the client */
+    if (!nv->client || (p->scanout && !nv->borrowed)) return -EBUSY;
     if (!payload && bytes) return -EINVAL;
     ciuki_nv_enter(p);
     switch (command) {
@@ -696,7 +801,8 @@ int nv_mesa_control(struct nv_mesa *nv, uint32_t command, void *payload, uint32_
         /* Only the original kernel and display-server channels remain. The
          * client result cannot replace kernel-observed submissions, reads
          * or cleanup. A negative result needs no hardware evidence. */
-        ret = result > 0 || (!result && (st.channels != 2 || st.pushbufs < 2 || st.bo_reads < 2)) ? -EINVAL : 0;
+        ret = result > 0 || (!result && (st.channels != 2 || st.pushbufs - nv->admission_pushbufs < 2 ||
+              st.bo_reads - nv->admission_reads < 2)) ? -EINVAL : 0;
         break;
     }
     case DRM_NOUVEAU_GEM_PUSHBUF:
@@ -786,7 +892,7 @@ int nv_mesa_control_ref(struct nv_mesa *nv, uint32_t command, void *argument, ui
     struct ciuki_nv_port *p = &nv->port;
     int ret;
     if (p->lost) return -EIO;
-    if (p->scanout) return -EBUSY;
+    if (!nv->client || (p->scanout && !nv->borrowed)) return -EBUSY;
     ciuki_nv_enter(p);
     p->user = user;
     if (command == DRM_NOUVEAU_GEM_PUSHBUF) {
@@ -841,7 +947,7 @@ int nv_mesa_wire(struct nv_mesa *nv, uint32_t command, void *record, uint32_t by
 int nv_mesa_swap(struct nv_mesa *nv)
 {
     if (nv->port.lost) return -EIO;
-    if (nv->port.scanout) return -EBUSY;
+    if (!nv->client || (nv->port.scanout && !nv->borrowed)) return -EBUSY;
     ciuki_nv_enter(&nv->port);
     int ret = nv->accel_ready ? server_copy(nv, nv->dri2_handle[1], nv->dri2_pitch[1], nv->dri2_handle[0], 0,
                                             nv->dri2_pitch[0]) : -ENODEV;
@@ -854,6 +960,7 @@ int nv_mesa_kms_set(struct nv_mesa *nv, uint32_t output, uint32_t width, uint32_
                    uint32_t cpp, struct nv_mesa_scanout *out)
 {
     if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
+    if (nv->borrowed) return -EBUSY;
     if (nv->port.lost) return -EIO;
     if (nv->client) {
         struct nouveau_fpriv *priv = nouveau_fpriv(nv->client);
@@ -870,6 +977,7 @@ int nv_mesa_kms_set(struct nv_mesa *nv, uint32_t output, uint32_t width, uint32_
 int nv_mesa_kms_flip(struct nv_mesa *nv, unsigned buffer, struct nv_mesa_scanout *out)
 {
     if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
+    if (nv->borrowed) return -EBUSY;
     ciuki_nv_enter(&nv->port);
     int ret = ciuki_nv_scanout_flip(&nv->port, buffer, out);
     ciuki_nv_leave();
@@ -879,6 +987,7 @@ int nv_mesa_kms_flip(struct nv_mesa *nv, unsigned buffer, struct nv_mesa_scanout
 int nv_mesa_kms_restore(struct nv_mesa *nv)
 {
     if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
+    if (nv->borrowed) return -EBUSY;
     ciuki_nv_enter(&nv->port);
     int ret = ciuki_nv_scanout_restore(&nv->port);
     ciuki_nv_leave();
@@ -888,6 +997,7 @@ int nv_mesa_kms_restore(struct nv_mesa *nv)
 int nv_mesa_kms_cpu(struct nv_mesa *nv, int acquire, struct nv_mesa_scanout *out)
 {
     if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
+    if (nv->borrowed) return -EBUSY;
     if (acquire!=0 && acquire!=1) return -EINVAL;
     ciuki_nv_enter(&nv->port);
     int ret=ciuki_nv_scanout_cpu(&nv->port,acquire!=0,out);
@@ -898,7 +1008,7 @@ int nv_mesa_kms_cpu(struct nv_mesa *nv, int acquire, struct nv_mesa_scanout *out
 int nv_mesa_present(struct nv_mesa *nv)
 {
     if (nv->port.lost) return -EIO;
-    if (nv->port.scanout) return -EBUSY;
+    if (!nv->client || (nv->port.scanout && !nv->borrowed)) return -EBUSY;
     ciuki_nv_enter(&nv->port);
     const struct nv_mesa_config *c = &nv->port.cfg;
     int ret = nv->accel_ready ? server_copy(nv, nv->dri2_handle[0], nv->dri2_pitch[0], nv->scanout_handle,

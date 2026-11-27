@@ -101,7 +101,8 @@ class Nouveau(Family, unittest.TestCase):
                  'probe_teardown', 'probe_dma', 'open_cleanup', 'close_heap', 'close_unpin',
                  'admission', 'admission_fail', 'admission_missing', 'marker_store', 'marker_previous',
                  'marker_deferred', 'marker_deferred_fail', 'marker_end', 'marker_cancel', 'agp', 'agp_map_refused', 'agp_retained',
-                 'rom', 'rom_lost', 'native', 'native_load', 'native_nomode', 'native_restore', 'native_publish', 'native_reclaim')
+                 'rom', 'rom_lost', 'native', 'native_load', 'native_nomode', 'native_restore', 'native_publish', 'native_reclaim',
+                 'native_gl', 'native_gl_stop', 'native_gl_refused', 'native_irq')
     # fx-nv30 round 6 (the DOS hand-off, design f7-family-nvidia-nv30.md
     # 18.1): one safeguard of mesa_platform.c taken out of a scratch copy;
     # the named scenario must fail.

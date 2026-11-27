@@ -395,7 +395,7 @@ static void run(const struct chip *chip)
         .bar1_bytes = vram, .vram_bytes = vram, .irq = 11, .mmio_cookie = (uintptr_t)cookie, .heap = gpu.vram + (2u << 20),
         .heap_first = 2u << 20, .heap_bytes = vram - (3u << 20), .ram_budget = 32u << 20,
         .width = w, .height = h, .cpp = cpp, .zcpp = 4, .scanout_offset = 0, .scanout_pitch = pitch,
-        .debug = kms_fail_point != 0};
+        .debug = kms_fail_point != 0,.display_only=scanout_test};
     /* The scanout holds the desktop: the port must never write it except
      * through PRESENT. */
     for (uint32_t i = 0; i < (2u << 20); i++) gpu.vram[i] = (uint8_t)(i * 7 + 3);
@@ -503,7 +503,55 @@ static void run(const struct chip *chip)
         assert(nv_mesa_kms_set(nv,scanout_output,640,480,4,&frame)==-EBUSY);
         assert(nv_mesa_kms_flip(nv,1,&frame)==-EBUSY && nv_mesa_kms_restore(nv)==-EBUSY);
         assert(nv_mesa_destroy(nv)==-EBUSY && nv_mesa_unload_ready()==-EBUSY);
-        assert(!nv_mesa_kms_cpu(nv,1,&frame) && !memcmp(&frame,&guard,sizeof(frame)));
+        /* Reuse the actual KMS device, including its published CPU-map
+         * detachment, for two independent drawable lifetimes. */
+        for (unsigned borrow = 0; borrow < 2; borrow++) {
+            struct nv_mesa_config draw = {.width = 64 + borrow * 32, .height = 48, .cpp = 4, .zcpp = 4};
+            assert(nv_mesa_drawable_acquire(nv, &draw) == -EOPNOTSUPP);
+            draw.cpp = 2;
+            assert(!nv_mesa_drawable_acquire(nv, &draw));
+            assert(draw.scanout_offset == 0 && draw.scanout_pitch == guard.pitch && draw.heap == cfg.heap);
+            assert(nv_mesa_drawable_acquire(nv, &draw) == -EBUSY);
+            assert(nv_mesa_kms_cpu(nv, 1, &frame) == -EBUSY);
+            assert(nv_mesa_kms_set(nv, scanout_output, 640, 480, 2, &frame) == -EBUSY);
+            assert(nv_mesa_kms_flip(nv, 1, &frame) == -EBUSY && nv_mesa_kms_restore(nv) == -EBUSY);
+            assert(nv_mesa_destroy(nv) == -EBUSY);
+            int32_t result = 0;
+            assert(control(nv, CM_NOUVEAU_ADMISSION, &result, sizeof(result)) == -EINVAL);
+            struct drm_gem_open op = {.name = CM_NOUVEAU_NAME_BACK};
+            assert(!control(nv, CM_NOUVEAU_GEM_OPEN, &op, sizeof(op)));
+            uint8_t row[192], readback[192];
+            memset(row, 0x31 + borrow, sizeof(row));
+            for (unsigned y = 0; y < draw.height; y++)
+                bo_io(nv, op.handle, y * draw.width * 2, row, draw.width * 2, 1);
+            assert(!nv_mesa_swap(nv) && !nv_mesa_present(nv));
+            for (unsigned y = 0; y < draw.height; y++) {
+                assert(!memcmp(gpu.vram + guard.offset[guard.front] + y * guard.pitch, row, draw.width * 2));
+                bo_io(nv, op.handle, y * draw.width * 2, readback, draw.width * 2, 0);
+                assert(!memcmp(row, readback, draw.width * 2));
+            }
+            assert(!control(nv, CM_NOUVEAU_ADMISSION, &result, sizeof(result)));
+            /* Leave the imported BO handle open: release owns its cleanup. */
+            if (!borrow) {
+                scanout_fail_point=1;scanout_allocations=0;scanout_injected=0;scanout_active=1;
+                int release=nv_mesa_drawable_release(nv);
+                scanout_active=0;
+                assert(scanout_injected && release==-ENOMEM && bus_master);
+                assert(nv_mesa_kms_cpu(nv,1,&frame)==-EBUSY && nv_mesa_destroy(nv)==-EBUSY);
+                scanout_fail_point=0;
+            }
+            assert(!nv_mesa_drawable_release(nv));
+            assert(nv_mesa_drawable_release(nv) == -EINVAL);
+            assert(nv_mesa_present(nv) == -EBUSY && nv_mesa_swap(nv) == -EBUSY);
+            nv_mesa_get_stats(nv, &st);
+            assert(st.channels == 2 && bus_master && nv_mesa_unload_ready() == -EBUSY);
+        }
+        assert(!nv_mesa_kms_cpu(nv,1,&frame));
+        assert(frame.pixels[0] == guard.pixels[0] && frame.pixels[1] == guard.pixels[1] &&
+               frame.offset[0] == guard.offset[0] && frame.offset[1] == guard.offset[1] &&
+               frame.pitch == guard.pitch && frame.width == guard.width && frame.height == guard.height &&
+               frame.cpp == guard.cpp && frame.front == guard.front && frame.connector_id == guard.connector_id &&
+               frame.hotplug_generation >= guard.hotplug_generation);
         assert(!nv_mesa_kms_restore(nv) && !nv_mesa_kms_restore(nv));
         assert(nv_mesa_kms_flip(nv, 0, &frame) == -ENODEV);
         if (scanout_oom) {
@@ -532,6 +580,28 @@ static void run(const struct chip *chip)
             }
             printf("%s: native initial/replacement scanout %u allocation refusals, %u optional recoveries, restore/retry PASS\n",
                    chip->name, refused, recovered);
+            assert(!nv_mesa_kms_set(nv, 0, 640, 480, 2, &frame));
+            assert(!nv_mesa_kms_cpu(nv, 0, &frame));
+            unsigned drawable_refusals=0;
+            for (scanout_fail_point=1; scanout_fail_point<512; scanout_fail_point++) {
+                struct nv_mesa_config draw={.width=96,.height=48,.cpp=2,.zcpp=4};
+                scanout_allocations=0;scanout_injected=0;scanout_active=1;
+                int acquired=nv_mesa_drawable_acquire(nv,&draw);
+                scanout_active=0;
+                if (acquired) {
+                    if (acquired==-EIO) fprintf(stderr,"drawable OOM %s at %u: %s\n",chip->name,scanout_fail_point,fault_record);
+                    assert(scanout_injected && acquired<0 && acquired!=-EIO);
+                    drawable_refusals++;
+                    assert(!nv_mesa_drawable_acquire(nv,&draw));
+                }
+                bool injected=scanout_injected;
+                assert(!nv_mesa_drawable_release(nv));
+                assert(!nv_mesa_poll(nv) && bus_master);
+                if (!injected) break;
+            }
+            assert(scanout_fail_point<512 && drawable_refusals);
+            assert(!nv_mesa_kms_cpu(nv,1,&frame) && !nv_mesa_kms_restore(nv));
+            printf("%s: native drawable %u allocation refusals, retained display/server, retry/release PASS\n",chip->name,drawable_refusals);
         }
         assert(!nv_mesa_destroy(nv));
         assert(!live_allocs && !gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
@@ -787,7 +857,8 @@ static void refusals(void)
  * its DMA backing, rooted by the port, and refuses all future use. */
 static void fault_case(const struct chip *chip, const char *kind)
 {
-    bool scanout_fault = !strncmp(kind, "scanout-", 8);
+    bool borrow_fault = !strncmp(kind, "borrow-", 7);
+    bool scanout_fault = borrow_fault || !strncmp(kind, "scanout-", 8);
     if (scanout_fault) scanout_test = 1;
     bool irq_fault = !strncmp(kind, "irq-", 4);
     if (irq_fault) routed = 1;
@@ -844,6 +915,20 @@ static void fault_case(const struct chip *chip, const char *kind)
     if (scanout_fault) {
         struct nv_mesa_scanout frame, saved;
         assert(!nv_mesa_kms_set(nv, 0, 640, 480, 4, &frame));
+        if (borrow_fault) {
+            assert(!nv_mesa_kms_cpu(nv,0,&frame));
+            struct nv_mesa_config draw={.width=64,.height=64,.cpp=4,.zcpp=4};
+            assert(!nv_mesa_drawable_acquire(nv,&draw));
+            if (!strcmp(kind,"borrow-bus")) gpu.bus_fault=1;
+            else gpu.hung=1;
+            assert(nv_mesa_drawable_release(nv)==-EIO && !bus_master && fault_record[0]);
+            long allocations=live_allocs;
+            assert(nv_mesa_drawable_release(nv)==-EIO && nv_mesa_destroy(nv)==-EIO);
+            assert(nv_mesa_create(&io,&cfg,&next)==-EIO && !next && live_allocs==allocations);
+            assert(nv_mesa_unload_ready()==-EBUSY && gpu.pages_live);
+            printf("%s %s: borrowed release fault, DMA off, native/client/BO backing retained, retry/unload refused PASS\n",chip->name,kind);
+            return;
+        }
         saved = frame;
         if (flip_oom_point) {
             scanout_fail_point = flip_oom_point; scanout_allocations = 0;

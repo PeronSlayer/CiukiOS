@@ -97,6 +97,8 @@ unsigned kwork_cancel_matching(kwork_fn fn, void *arg)
 { if (queued_fn==fn && queued_arg==arg) { queued_fn=NULL; return 1; } return 0; }
 int w32_render3d_locked(int (*fn)(void *), void *arg)
 { reservations++; return fn(arg); }
+static unsigned retry_sleeps;
+void task_sleep_ms(uint32_t ms) { assert(ms==1);retry_sleeps++; }
 bool irq_chain_thread_hold(unsigned irq, const char *owner, uint32_t token)
 { assert(irq==member_irq && !strcmp(owner,member_owner) && token && !held_token); holds++; held_token=token; return true; }
 bool irq_chain_thread_complete(unsigned irq, const char *owner, uint32_t token, bool recognized)
@@ -321,6 +323,20 @@ int main(void)
     assert(linuxdrm_kernel_irq_personality_status(&private_context) == -ENOMEM);
     assert(!linuxdrm_kernel_irq_personality_unbind(&private_context) && !held_token);
     queue_refused = false;
+    personality_answer = -EAGAIN;
+    assert(!linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality));
+    assert(line() && queued_fn && held_token);
+    fn=queued_fn;arg=queued_arg;queued_fn=NULL;fn(arg);
+    assert(queued_fn && held_token && retry_sleeps==1 && !linuxdrm_kernel_irq_personality_status(&private_context));
+    personality_answer = 1;
+    fn=queued_fn;arg=queued_arg;queued_fn=NULL;fn(arg);
+    assert(!queued_fn && !held_token && !linuxdrm_kernel_irq_personality_status(&private_context));
+    personality_answer = -EAGAIN;
+    assert(line() && queued_fn);
+    fn=queued_fn;arg=queued_arg;queued_fn=NULL;fn(arg);
+    assert(queued_fn && held_token && retry_sleeps==2);
+    assert(!linuxdrm_kernel_irq_personality_unbind(&private_context) && !queued_fn && !held_token);
+    fn(arg); /* stale retry cannot run after synchronous detach */
     bound = (struct linuxdrm_device *)&bound_device;
     printf("private DRM IRQ personality: serialized service, source coalescing, retained detach, stale wakes, fault/queue containment, K2 scanner PASS\n");
     linuxdrm_kernel_irq_hooks(&p, &pci, "radeon_kms");

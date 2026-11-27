@@ -25,7 +25,7 @@ struct ciuki_nv_scanout {
 /* No scanout, BO mapping or pin may leave while a submitted flip still
  * refers to it. Linux's channel idle uses the original bounded fence wait;
  * the wrapper marks timeouts lost and disables bus mastering. */
-static int drain(struct ciuki_nv_port *p)
+int ciuki_nv_scanout_drain(struct ciuki_nv_port *p)
 {
     struct drm_nouveau_private *priv = p->dev->dev_private;
     for (int i = 0; i < priv->engine.fifo.channels && !p->lost; i++) {
@@ -109,6 +109,19 @@ static void describe(struct ciuki_nv_port *p, struct ciuki_nv_scanout *s, struct
     out->crtc_id = s->crtc->base.id;
     out->connector_id = s->connector->base.id;
     out->hotplug_generation = p->dev->hotplug_generation;
+}
+
+/* A server handle retains the exact pinned front, independently of fbdev's
+ * CPU mapping. It is never exposed as a client flink name. The caller must
+ * drain and delete this handle before any modeset/flip/restore. */
+int ciuki_nv_scanout_target(struct ciuki_nv_port *p, struct drm_file *file,
+                            uint32_t *handle, struct nv_mesa_scanout *out)
+{
+    struct ciuki_nv_scanout *s = p->scanout;
+    if (!s || !s->external || s->retained || p->lost) return -EBUSY;
+    int ret = drm_gem_handle_create(file, s->fb[s->front]->nvbo->gem, handle);
+    if (!ret) describe(p, s, out);
+    return ret;
 }
 
 static int verify_start(struct ciuki_nv_port *p, struct drm_crtc *crtc, u32 offset)
@@ -237,7 +250,7 @@ int ciuki_nv_scanout_set(struct ciuki_nv_port *p, u32 output, u32 width, u32 hei
     if (!ret && old && old->connector != s->connector) ret = -EBUSY;
     if (!ret) ret = make_fb(p, s, 0, width, height, cpp);
     if (!ret) ret = make_fb(p, s, 1, width, height, cpp);
-    if (!ret) ret = drain(p);
+    if (!ret) ret = ciuki_nv_scanout_drain(p);
     /* A wait may service the original hotplug poll. A changed connector
      * snapshot is a retry/refusal, before hardware mutation, not a GPU
      * fault. The owner can re-probe and select the new monitor's timing. */
@@ -274,14 +287,14 @@ int ciuki_nv_scanout_flip(struct ciuki_nv_port *p, unsigned buffer, struct nv_me
     struct ciuki_nv_scanout *s = p->scanout;
     if (!s) return -ENODEV;
     if (s->external) return -EBUSY;
-    int ret = drain(p);
+    int ret = ciuki_nv_scanout_drain(p);
     if (!ret && s->front != buffer) {
         mutex_lock(&p->dev->mode_config.mutex);
         ret = s->crtc->funcs->page_flip(s->crtc, &s->fb[buffer]->base, NULL);
         mutex_unlock(&p->dev->mode_config.mutex);
         bool submitted = !ret;
         if (!p->lost) {
-            int idle = drain(p);
+            int idle = ciuki_nv_scanout_drain(p);
             if (idle) { ciuki_nv_fail(p, "scanout_flip_drain"); return -EIO; }
             int check = verify_start(p, s->crtc, s->fb[submitted ? buffer : s->front]->nvbo->bo.offset);
             if (check) return check;
@@ -298,7 +311,7 @@ int ciuki_nv_scanout_restore(struct ciuki_nv_port *p)
     struct ciuki_nv_scanout *s = p->scanout;
     if (!s) return 0;
     if (s->external) return -EBUSY;
-    int ret = drain(p);
+    int ret = ciuki_nv_scanout_drain(p);
     mutex_lock(&p->dev->mode_config.mutex);
     if (!ret) ret = original_display(p, s->crtc);
     mutex_unlock(&p->dev->mode_config.mutex);
@@ -313,7 +326,7 @@ int ciuki_nv_scanout_cpu(struct ciuki_nv_port *p, bool acquire, struct nv_mesa_s
     if (p->lost) return -EIO;
     struct ciuki_nv_scanout *s=p->scanout;
     if (!s || !out || s->external==!acquire) return -EINVAL;
-    int ret=drain(p);
+    int ret=ciuki_nv_scanout_drain(p);
     if (ret) return ret;
     if (!acquire) {
         describe(p,s,out);

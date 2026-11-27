@@ -9,7 +9,9 @@
  * and run the original nouveau_load/nouveau_card_init on the owner's
  * registers; then it opens two DRM files with the drm_open semantics: the
  * display server's (the DRI2 buffers, the 2D channel for SWAP and PRESENT)
- * and the client's. Every client request then runs the original ioctl
+ * and the client's. Native display-only creation retains just the server
+ * and channel; drawable acquire/release adds/drains a client and its DRI2
+ * buffers without reloading the device or restoring KMS. Every client request then runs the original ioctl
  * handler (nouveau_ioctls[], drm_gem_*_ioctl). nv_mesa_destroy closes both
  * files and unloads the modules (nouveau_unload/nouveau_card_takedown,
  * ttm_exit). The display owner (nv2d) must have handed PFIFO, PGRAPH and
@@ -108,6 +110,8 @@ struct nv_mesa_config {
     uint32_t width, height, cpp, zcpp;
     uint32_t scanout_offset, scanout_pitch;
     uint32_t debug;
+    /* KMS server only: defer drawable BOs/client file until a GL borrow. */
+    uint32_t display_only;
 };
 
 struct nv_mesa_stats {
@@ -161,6 +165,15 @@ int nv_mesa_create(const struct nv_mesa_io *, const struct nv_mesa_config *, str
 /* Closes both files, unloads the modules and frees every allocation. A
  * failure leaves the adapter quarantined (the GPU may still own pages). */
 int nv_mesa_destroy(struct nv_mesa *);
+/* One GL client may borrow a published native device. Original KMS/server
+ * state stays alive; each acquire creates fresh DRI2 names and a client
+ * file. release proves all channels idle before dropping any client/BO
+ * reference. Neither entry restores the mode nor destroys the device.
+ * All are private, serialized by the same owner/presenter as CONTROL. */
+int nv_mesa_drawable_acquire(struct nv_mesa *, struct nv_mesa_config *);
+int nv_mesa_drawable_release(struct nv_mesa *);
+/* Checked fence drain for the native presenter's sync/stop. */
+int nv_mesa_idle(struct nv_mesa *);
 /* K2 unload query, serialized with all other port operations: -EBUSY for
  * a live instance or any quarantine retained for the boot, zero otherwise.
  * The owner must also drain presenter/provider entries and its own leases. */

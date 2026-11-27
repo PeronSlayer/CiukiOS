@@ -43,6 +43,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/registry.h>
 #include <ciuki/work.h>
+#include <ciuki/task.h>
 #include "../render3d.h"
 #include "linuxdrm.h"
 #include "irq_kernel.h"
@@ -77,6 +78,7 @@ static int lk_thread_locked(void *arg)
         lk.servicing = true;
         int e = lk.personality.service(lk.personality.ctx);
         lk.servicing = false;
+        if (e == -EAGAIN) return e; /* owner transition; keep the held line */
         if (e < 0) {
             lk.personality_error = e; /* Keep the line held/masked until detach. */
             return e;
@@ -90,6 +92,17 @@ static int lk_thread_locked(void *arg)
 static void lk_thread_worker(void *arg)
 {
     int e = w32_render3d_locked(lk_thread_locked, arg);
+    if (e == -EAGAIN) {
+        /* A personality's presenter may be held by a mode transition or a
+         * CPU writer. Retry in task context after releasing the DRM lock;
+         * no spinning with that lock, and no IRQ rearm before service.
+         * Detach cancels the token, including across this sleep. */
+        task_sleep_ms(1);
+        if (lk.attached && !lk.uninstalled && lk.thread_pending &&
+            lk.thread_token == (uint32_t)(uintptr_t)arg && !kwork_queue(lk_thread_worker, arg))
+            lk.personality_error = -ENOMEM;
+        return;
+    }
     if (e < 0 && lk.personality.pending && lk.thread_pending && lk.thread_token == (uint32_t)(uintptr_t)arg)
         lk.personality_error = e;
 }

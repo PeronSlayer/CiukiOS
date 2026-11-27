@@ -160,7 +160,7 @@ def main():
     for chip in range(10):
         for fault in ('init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom', 'irq-detach', 'irq-queue', 'irq-bus',
                       'irq-unhandled', 'aperture-map', 'aperture-unmap',
-                      'scanout-hang', 'scanout-bus', 'scanout-start', 'scanout-restore'):
+                      'scanout-hang', 'scanout-bus', 'scanout-start', 'scanout-restore', 'borrow-hang', 'borrow-bus'):
             subprocess.run([str(binary), '--fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
         for point in range(1, 9):
             subprocess.run([str(binary), '--flip-oom', str(chip), str(point)], check=True, cwd=ROOT, env=ENV)
@@ -178,6 +178,7 @@ def main():
                         '-o', str(e2e)], check=True)
         subprocess.run([str(e2e)], check=True, cwd=ROOT, env=ENV)
         subprocess.run([str(e2e), '--agp'], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(e2e), '--native'], check=True, cwd=ROOT, env=ENV)
         for chip in range(10):
             for fault in ('--agp-hang', '--agp-bus'):
                 subprocess.run([str(e2e), fault, str(chip)], check=True, cwd=ROOT, env=ENV)
