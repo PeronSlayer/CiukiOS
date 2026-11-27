@@ -1011,3 +1011,57 @@ that poll. This extends the already accepted snapshot handoff; it creates no
 new broker capability or guest executable eligibility. The native provider
 fixture uses authored NE bytes inside an authored MSZIP cabinet, not a working
 Unidrv/PostScript driver or independent period peer.
+
+## Round 2 continuation: shared connection preparation
+
+Research rechecked on 2026-11-27: Resource Kit chapter 11,
+`wrkc11_1.htm` lines 173-285 (read-only local text), Microsoft-authored
+[Q203604](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/203/604.HTM),
+[Installing a Printer](https://techshelps.github.io/MSDN/DNWIN95/HTML/S65E6.HTM)
+and Microsoft's [Point and Print introduction](https://learn.microsoft.com/en-us/windows-hardware/drivers/print/introduction-to-point-and-print).
+The first two distinguish files/model discovery, copying, driver registration
+and printer creation. Decision: replace the wizard's unconditional assumption
+that no server driver exists with actual read-only discovery; sharing a
+preparation controller must not turn a successful copy into an installed queue.
+
+`pp_connect` retains the exact queue, copied source callback table and metadata.
+It serializes discovery, displayed-metadata confirmation, native source or
+explicit INF/media copying, and immutable package handoff. Each discovery/retry
+invalidates previous consent and advances a ticket; stale answers cannot copy
+or take a later package. Model-only discovery requires the exact model on the
+selected INF. Automatic SMB probing tries spoolss first, falling back to RAP
+only on missing/unsupported service (`ENOENT`, `ENOSYS`, `EOPNOTSUPP`), never on
+access denial, malformed data, timeout or other transport errors. Every retry
+rediscovers and requires consent again. No password/mapping mutation occurs.
+
+Only cancellation may run concurrently with the worker; the owner joins it
+before viewing or destroying state. Cancellation is permanent, including while
+awaiting consent and after copying. Each work operation enforces monotonic
+time and the accepted work budget; UI think time is excluded. The retained
+source poll checks the initiating session; late results and handoffs check it
+again. Temporary files belong to the existing staging pipeline. The controller
+owns a successful immutable package until transfer or destruction.
+
+The Printers adapter snapshots its kernel-reported interactive credential and
+rechecks it and ACTIVE session state during work; Guest credentials/groups
+are refused. Window close/session shutdown cancels and drains the worker.
+Every window attempt gets a fresh, single-use dialog ID as well as the core's
+revision ticket, so replies from a previous controller instance cannot consent
+to a new one. Discovery and copying bypass all queue initialization/writes.
+Native copying uses strong nonblocking entropy and the caller's profile Temp;
+it never falls back to a machine-wide temporary directory. A successful copy
+is disposed with an unsupported-driver result until the real broker/DDI is
+available; it cannot create a Text/native fallback queue.
+
+This is a preparation interface, with no Installed state or registry/queue/
+store mutation callback. Its UI confirmation authorizes user-mode copying
+only, and is not a privileged broker consent receipt. The eventual broker
+must bind its own kernel-authenticated subject, session, operation and bytes,
+and revalidate signing/DDI support before a serialized printer commit. No
+Keep/Replace, period-settings import, NetWare provider, Authenticode verifier
+or original printer DDI is supplied by this controller. Its actual discovery
+uses existing redirector credentials; the wizard's entered-password/source
+retry interactions and Have Disk dialog are still unconnected. A source
+control that reports access denial must not silently probe another protocol
+or change shared credentials/mappings. Cross-window duplicate coalescing and
+installed-driver conflict resolution remain part of the common installer.

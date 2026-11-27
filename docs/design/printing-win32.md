@@ -13,8 +13,10 @@ validation against an explicit host export oracle. Round 8 connects sealed
 staging to complete immutable package snapshots and manifest revalidation,
 without reopening checked files during graph inspection. The same handoff now
 accepts explicitly bound native INF/layout/media inputs, including source
-cabinets. These components do not
-install or execute downloaded files. The printer DDI, registry installation and Win32/native dispatch
+cabinets. A common user-mode preparation controller now owns discovery,
+displayed-metadata consent, native copy/media snapshots and cancellation; the
+Printers wizard uses it for actual discovery and copy confirmation. These
+components do not install or execute downloaded files. The printer DDI, registry installation and Win32/native dispatch
 through an installed vendor driver remain open. The native-driver boundary
 below still describes the connected runtime.
 

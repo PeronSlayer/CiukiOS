@@ -21,8 +21,13 @@ host binding and original printer DDI qualification remain open.
 Round 8 connects sealed local staging to owned complete-package snapshots,
 rechecks metadata/source binding and every file/manifest hash, and builds the
 inspection graph from those retained bytes. It grants no installation rights.
-Installation, driver hosting, NetWare and UI/controller integration remain open; the runtime exclusions
-below still apply. Component tests do not establish P1-P8 acceptance.
+The shared preparation controller now binds discovery, confirmation and native
+copy/media snapshots to revision tickets and cancellation. The real Printers
+worker performs discovery instead of assuming the server has no driver, then
+asks before copying. It creates no printer: protected installation, supported
+driver hosting, NetWare and the remaining wizard source/password/Keep/Replace
+flow remain open. The runtime exclusions below still apply. Component tests
+do not establish P1-P8 acceptance.
 
 ## fx-bc review fixes
 

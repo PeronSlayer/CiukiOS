@@ -20,6 +20,7 @@
 #include "../../../apps/libprint/pointprint_inf.h"
 #include "../../../apps/libprint/pointprint_package.h"
 #include "../../../apps/libprint/pointprint_store.h"
+#include "../../../apps/libprint/pointprint_connect.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 
@@ -187,6 +188,110 @@ static int source_native_poll(void *unused)
     if(source_package_stage && source_package_stage->sealed && ++source_package_polls>=source_package_stop)
         return -ECANCELED;
     return client->subject->live ? 0 : -EACCES;
+}
+struct connect_fixture { struct pp_connect *connect; unsigned calls, ticks; int error, cancel, positive, clock; };
+static uint64_t connect_now(void *v)
+{
+    struct connect_fixture *f=v;f->ticks++;
+    if(f->clock==1)return UINT64_MAX;
+    if(f->clock==2)return 1000-f->ticks;
+    if(f->clock==3)return f->ticks>1 ? 1000+PP_WORK_MS : 1000;
+    return source_native_now(NULL);
+}
+static int connect_poll(void *v)
+{ struct connect_fixture *f=v;return f->positive ? 1 : source_native_poll(NULL); }
+static int connect_control(void *v,unsigned op,void *record,unsigned bytes)
+{
+    struct connect_fixture *f=v;f->calls++;
+    if(f->cancel)pp_connect_cancel(f->connect);
+    if(op==NET_PRINT_DISCOVER){
+        struct ciuki_print_discovery *q=record;
+        if(q->kind==CIUKI_PRINT_DISCOVERY_NT && f->error)return f->error;
+        if(q->kind==CIUKI_PRINT_DISCOVERY_WIN98){
+            /* Authored result to isolate AUTO selection, separate from the
+             * suite's actual RAP byte peer and native descriptor provider. */
+            q->result=CIUKI_PRINT_DISCOVERY_FILES;q->count=1;
+            strcpy(q->model,"Authored Printer");strcpy(q->environment,PP_ENVIRONMENT);
+            strcpy(q->source,"\\\\server\\PRINTER$");strcpy(q->driver,"authored.drv");
+            strcpy(q->config,"authored.drv");strcpy(q->data,"authored.drv");
+            strcpy(q->datatype,"RAW");strcpy(q->files[0],"authored.drv");return 0;
+        }
+    }
+    return source_native_control(NULL,op,record,bytes);
+}
+static void connect_cases(const struct pp_native_ops *native,struct pp_stage *stage)
+{
+    struct pp_connect *c=NULL;struct pp_connect_view *view=calloc(1,sizeof(*view));CHECK(view);
+    struct pp_package *package=NULL;struct pp_binary_info info;
+    const char *bad[]={"", "\\", "server\\LASER", "\\\\server", "\\\\server\\", "\\\\.\\LASER",
+        "\\\\server\\..", "\\\\server\\LASER\\other", "\\\\server\\LA%SER", "\\\\ser/ver\\LASER"};
+    for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++){
+        c=(void *)1;CHECK(pp_connect_open(bad[i],PP_CONNECT_AUTO,native,&c)==-EINVAL && !c);
+    }
+    CHECK(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,native,&c));
+    CHECK(!pp_connect_view(c,view) && view->state==PP_CONNECT_SELECTED && !view->ticket);
+    CHECK(pp_connect_copy(c,0,stage)==-ESTALE);
+    CHECK(!pp_connect_discover(c));CHECK(!pp_connect_view(c,view));uint64_t ticket=view->ticket;
+    CHECK(view->state==PP_CONNECT_CONFIRM && !strcmp(view->metadata.model,"Authored Printer"));
+    CHECK(pp_connect_copy(c,ticket,stage)==-EINVAL);
+    CHECK(pp_connect_confirm(c,ticket+1,1)==-ESTALE);
+    CHECK(pp_connect_confirm(c,ticket,2)==-EINVAL);
+    CHECK(!pp_connect_confirm(c,ticket,1));
+    CHECK(pp_connect_confirm(c,ticket,1)==-EINVAL);
+    CHECK(!pp_connect_copy(c,ticket,stage) && !stage->owned);
+    CHECK(!pp_connect_view(c,view) && view->state==PP_CONNECT_PACKAGE);
+    CHECK(pp_connect_package(c,ticket+1,&package)==-ESTALE && !package);
+    CHECK(!pp_connect_package(c,ticket,&package) && package);
+    CHECK(!pp_package_binary(package,0,&info) && info.kind==PP_BINARY_NE);pp_package_close(package);
+    CHECK(pp_connect_package(c,ticket,&package)==-EINVAL && !package);
+    CHECK(!pp_connect_discover(c));CHECK(!pp_connect_view(c,view) && view->ticket==ticket+1);
+    CHECK(pp_connect_confirm(c,ticket,1)==-ESTALE);
+    CHECK(!pp_connect_confirm(c,view->ticket,0));CHECK(!pp_connect_view(c,view) && view->state==PP_CONNECT_CANCELLED);
+    CHECK(pp_connect_discover(c)==-ECANCELED);pp_connect_close(c);
+
+    /* A completed package still belongs to the initiating live session. */
+    CHECK(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,native,&c));CHECK(!pp_connect_discover(c));
+    CHECK(!pp_connect_view(c,view));CHECK(!pp_connect_confirm(c,view->ticket,1));
+    CHECK(!pp_connect_copy(c,view->ticket,stage));client->subject->live=false;
+    CHECK(pp_connect_package(c,view->ticket,&package)==-EACCES && !package);
+    CHECK(!pp_connect_view(c,view) && view->state==PP_CONNECT_FAILED);client->subject->live=true;pp_connect_close(c);
+
+    /* Cancellation while blocked, stale confirmation, timeout, no auth/error
+     * fallback, positive callback refusal, and copied callback table. */
+    static const int errors[]={-ENOENT,-ENOSYS,-EOPNOTSUPP,-EACCES,-EPROTO,-ETIMEDOUT,-EIO};
+    for(unsigned i=0;i<sizeof(errors)/sizeof(errors[0]);i++){
+        struct connect_fixture f={.error=errors[i]};
+        struct pp_native_ops ops={&f,connect_now,connect_poll,connect_control,source_native_close};
+        CHECK(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_AUTO,&ops,&c));f.connect=c;
+        ops.control=NULL; /* retained table is independent of its caller */
+        int actual=pp_connect_discover(c);CHECK(!pp_connect_view(c,view));
+        if(i<3){CHECK(!actual && f.calls==2 && view->state==PP_CONNECT_CONFIRM && view->metadata.peer==PP_WIN98);}
+        else {CHECK(actual==errors[i] && f.calls==1 && view->state==PP_CONNECT_FAILED && !view->metadata.count);}
+        pp_connect_close(c);
+    }
+    struct connect_fixture f={.cancel=1};
+    struct pp_native_ops ops={&f,connect_now,connect_poll,connect_control,source_native_close};
+    CHECK(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_AUTO,&ops,&c));f.connect=c;
+    CHECK(pp_connect_discover(c)==-ECANCELED && f.calls==1);
+    CHECK(!pp_connect_view(c,view) && view->state==PP_CONNECT_CANCELLED && !view->metadata.count);pp_connect_close(c);
+    f=(struct connect_fixture){.positive=1};
+    CHECK(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_AUTO,&ops,&c));
+    CHECK(pp_connect_discover(c)==-EPROTO && !f.calls);pp_connect_close(c);
+    for(int clock=1;clock<=3;clock++){
+        f=(struct connect_fixture){.clock=clock};
+        CHECK(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_AUTO,&ops,&c));
+        CHECK(pp_connect_discover(c)==-ETIMEDOUT && !f.calls);pp_connect_close(c);
+    }
+    for(unsigned stop=1;stop<=5;stop++){
+        CHECK(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,native,&c));CHECK(!pp_connect_discover(c));
+        CHECK(!pp_connect_view(c,view));CHECK(!pp_connect_confirm(c,view->ticket,1));
+        source_package_stage=stage;source_package_polls=0;source_package_stop=stop;
+        CHECK(pp_connect_copy(c,view->ticket,stage)==-ECANCELED);
+        CHECK(!stage->owned && !pp_connect_view(c,view) && view->state==PP_CONNECT_CANCELLED);
+        source_package_stage=NULL;pp_connect_close(c);
+    }
+    free(view);CHECK(source_connections==source_disconnects+1);
+    puts("PASS shared preparation: real native descriptors/NE snapshot, consent tickets, fresh retry, AUTO NT/RAP, no auth fallback, callback snapshot, copy cancellation and late logoff");
 }
 static void source_request(struct ciuki_print_source *q,unsigned op,int fd)
 {
@@ -377,6 +482,7 @@ int main(int argc,char **argv)
     CHECK(!rmdir(store_dir) && !rmdir(store_root));
     puts("PASS native package persistence: private source descriptors, retained NE bytes, portable store generation, readback/reuse, no fabricated host support");
     pp_package_close(package);
+    connect_cases(&native,stage);
     for(unsigned i=0;i<5;i++) {
         static const int faults[]={4,7,13,6,12},errors[]={-ETIMEDOUT,-EOPNOTSUPP,-ESTALE,-EACCES,-ECANCELED};source_fault=faults[i];
         int actual=pp_native_package(metadata,"\\\\server\\LASER",&native,stage,&package);
@@ -454,6 +560,21 @@ int main(int argc,char **argv)
         "\\\\server\\print$\\win40\\0",&native,stage,&package)==-EINVAL);
     CHECK(!package && stage->owned);pp_stage_abort(stage);
     puts("PASS native media package: INF-bound CAB through real source fds, retained NE bytes, stage disposal, cancel/logoff and no fabricated DDI support");
+    struct pp_connect *media_connect=NULL;struct pp_connect_view *media_view=calloc(1,sizeof(*media_view));CHECK(media_view);
+    source_fault=13;
+    CHECK(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&native,&media_connect));
+    CHECK(!pp_connect_discover(media_connect) && !pp_connect_view(media_connect,media_view));
+    CHECK(media_view->state==PP_CONNECT_CONFIRM && !media_view->metadata.count);
+    CHECK(!pp_connect_confirm(media_connect,media_view->ticket,1));
+    CHECK(!pp_connect_view(media_connect,media_view) && media_view->state==PP_CONNECT_SOURCE);
+    CHECK(pp_connect_copy(media_connect,media_view->ticket,stage)==-EINVAL);
+    source_fault=0;
+    CHECK(!pp_connect_media(media_connect,media_view->ticket,&selected_cab,NULL,
+        "\\\\server\\print$\\win40\\0",stage));
+    CHECK(!stage->owned && !pp_connect_package(media_connect,media_view->ticket,&package));
+    CHECK(!pp_package_binary(package,0,&binary_info) && binary_info.kind==PP_BINARY_NE);
+    pp_package_close(package);pp_connect_close(media_connect);free(media_view);
+    puts("PASS shared model-only preparation: exact discovered model, explicit INF/CAB source, real native media and owned NE snapshot");
     source_media_cab=false;source_media=false;source_fault=0;CHECK(!rmdir(temp));
     free(metadata);free(manifest);free(stage);
     /* A driver reference on another server never borrows origin credentials. */

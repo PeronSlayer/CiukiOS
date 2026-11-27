@@ -3,6 +3,9 @@
 #include "../libprint/dialog.h"
 #include "../libprint/provider.h"
 #include "../libprint/details.h"
+#include "../libprint/pointprint_connect.h"
+#include "../libprint/pointprint_package.h"
+#include "../libprint/pointprint_stage.h"
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/job.h"
 #include "../accessories/acc.h"
@@ -17,12 +20,14 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <limits.h>
 #include "l10n.h"
 
 enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT,
-       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL };
+       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY };
 /* Modal dialogs of this window (libprint/dialog.c uses 31000..31002). */
-enum { CONNECT_DIALOG=33100,CAPTURE_DIALOG };
+enum { CONNECT_DIALOG=33100,CAPTURE_DIALOG,POINT_CONFIRM };
 /* fx-netprint. Windows 98 connects a network printer when it is added
  * (WNetAddConnection2, RESOURCETYPE_PRINT) and asks for its password;
  * the kernel redirector keeps that connection and its password for this
@@ -77,6 +82,14 @@ struct printers {
     char pages[CP_JOBS][24],sizes[CP_JOBS][24],submitted[CP_JOBS][32];
     int command,error,wizard,network,notice,capture_port,capture_new;
     int local_driver_selected;
+    struct pp_connect *point;
+    struct pp_connect_view point_view;
+    struct pp_native_ops point_ops;
+    unsigned point_sequence;
+    int point_dialog;
+#if defined(__i386__)
+    struct ciuki_credential point_subject;
+#endif
     char password[128];
     unsigned capture[3],loaded_capture[3];
     char port_labels[CP_PRINTERS][CP_PATH+24];
@@ -94,6 +107,63 @@ struct printers {
     char shortcut[FM_PATH];
     int (*dispatch)(struct printers *,const char *);
 };
+static uint64_t point_now(void *v)
+{
+    (void)v;struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t) || t.tv_sec<0)return UINT64_MAX;
+    return (uint64_t)t.tv_sec*1000u+(unsigned)t.tv_nsec/1000000u;
+}
+static int point_live(void *v)
+{
+    (void)v;
+#if defined(__i386__)
+    extern int ciuki_security_self(struct ciuki_credential *);
+    extern int ciuki_security_session(uint32_t,uint32_t *);
+    struct printers *a=v;struct ciuki_credential current={0};uint32_t state=0;
+    if(ciuki_security_self(&current) || ciuki_security_session(a->point_subject.session_id,&state))return -errno;
+    if(state!=CIUKI_SECURITY_SESSION_ACTIVE || memcmp(&current,&a->point_subject,sizeof(current)))return -EACCES;
+#endif
+    return 0;
+}
+static int point_open(struct printers *a,const char *target)
+{
+    pp_connect_close(a->point);a->point=NULL;a->point_dialog=0;
+    if(a->point_sequence>=(unsigned)(INT_MAX-POINT_CONFIRM))return -EOVERFLOW;
+    unsigned sequence=++a->point_sequence;
+    if(!a->point_ops.now || a->point_ops.now==point_now){
+#if defined(__i386__)
+        extern int ciuki_security_self(struct ciuki_credential *);
+        if(ciuki_security_self(&a->point_subject))return -errno;
+        if(!a->point_subject.session_id || !(a->point_subject.flags&CIUKI_CRED_INTERACTIVE) ||
+           a->point_subject.uid==CIUKI_UID_GUEST || a->point_subject.uid==CIUKI_UID_SYSTEM ||
+           a->point_subject.uid==CIUKI_UID_INVALID || a->point_subject.primary_gid==CIUKI_GID_GUESTS ||
+           a->point_subject.group_count>CIUKI_SECURITY_GROUP_MAX)return -EACCES;
+        for(unsigned i=0;i<a->point_subject.group_count;i++)
+            if(a->point_subject.groups[i]==CIUKI_GID_GUESTS)return -EACCES;
+#endif
+        a->point_ops=(struct pp_native_ops){a,point_now,point_live,NULL,NULL};
+    }
+    int e=pp_connect_open(target,PP_CONNECT_AUTO,&a->point_ops,&a->point);
+    if(!e)a->point_dialog=POINT_CONFIRM+(int)sequence;
+    return e;
+}
+static int point_copy(struct printers *a)
+{
+    /* No global Temp fallback: use the initiating profile's existing Temp. */
+    const char *root=profile_root_path(),*temp=profile_temp();
+    if(!root || strncmp(temp,root,strlen(root)) || temp[strlen(root)]!='/')return -EACCES;
+    uint8_t nonce[16];
+#if defined(__i386__)
+    extern int getentropy(void *,size_t);
+    if(getentropy(nonce,sizeof(nonce)))return -errno;
+#else
+    (void)nonce;return -EOPNOTSUPP;
+#endif
+    struct pp_stage *stage=calloc(1,sizeof(*stage));if(!stage)return -ENOMEM;
+    int e=pp_stage_init(stage,temp,nonce);
+    if(!e)e=pp_connect_copy(a->point,a->point_view.ticket,stage);
+    free(stage);return e;
+}
 static void message(struct du_window *,const struct desk_packet *,void *);
 static int launch_handler(struct printers *a,const char *path)
 {
@@ -191,6 +261,10 @@ static int print_file(struct printers *a,const char *path)
 static void background(void *v)
 {
     struct printers *a=v;int e=0;
+    if(a->command==POINT_DISCOVER || a->command==POINT_COPY){
+        e=a->command==POINT_DISCOVER ? pp_connect_discover(a->point) : point_copy(a);
+        a->error=e<0 ? -e : e;return;
+    }
     if(cp_init(a->root))e=-1;
     if(!e)switch(a->command){
     case DEFAULT:e=cp_set_default(a->root,a->selected);break;
@@ -341,6 +415,7 @@ static void wizard_kind(struct printers *a)
 }
 static void wizard(struct printers *a,int show)
 {
+    pp_connect_close(a->point);a->point=NULL;a->point_dialog=0;
     a->wizard=show;
     du_get(&a->ui,SHORTCUT)->hidden=show;
     a->ui.menu_count=show?0:4;
@@ -386,6 +461,23 @@ static void printer_properties(struct printers *a)
 static void event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct printers *a=v;
+    if(e->type==DU_EV_ACTIVATE && e->id==BACK && a->work.started &&
+       (a->command==POINT_DISCOVER || a->command==POINT_COPY)){
+        pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Cancelling printer setup..."));return;
+    }
+    if(e->type==DU_EV_DIALOG && a->point_dialog && e->id==a->point_dialog){
+        if(a->work.started || !a->point)return;
+        a->point_dialog=0; /* one answer, bound to this window's attempt */
+        if(!a->network || a->local_driver_selected || strcmp(a->point_view.target,du_get(u,PORT)->text)){
+            pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("The printer selection changed. Choose Finish to try again."));return;
+        }
+        int r=pp_connect_confirm(a->point,a->point_view.ticket,e->index==0);
+        if(r || e->index!=0){du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;}
+        if(!a->point_view.metadata.count){
+            du_set_text(du_get(u,STATUS),_("Select a driver for this printer from your installation media."));return;
+        }
+        schedule(a,POINT_COPY);return;
+    }
     if(e->type==DU_EV_DIALOG && (e->id==CONNECT_DIALOG || e->id==CAPTURE_DIALOG)){
         if(e->index!=0){if(e->id==CONNECT_DIALOG)wipe(a->password,sizeof(a->password));return;}
         const char *text=e->text?e->text:"";
@@ -437,7 +529,13 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         unsigned count=e->id==KIND ? 2u : 3u;
         if(e->index>=0 && (unsigned)e->index<count) {
             if(e->id==KIND) { a->network=e->index;wizard_kind(a); }
-            else { a->driver=(unsigned)e->index;a->local_driver_selected=1; }
+            else {
+                a->driver=(unsigned)e->index;a->local_driver_selected=1;
+                if(a->point){
+                    pp_connect_cancel(a->point);
+                    du_set_text(du_get(u,STATUS),_("The selected printer driver will be used."));
+                }
+            }
             du_invalidate(u,(struct du_rect){0,0,660,430});
         }
         return;
@@ -462,14 +560,12 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         const char *name=du_get(u,NAME)->text,*port=du_get(u,PORT)->text;
         if(!*name || strlen(name)>=sizeof(a->name) || !cp_port_valid(port)){du_set_text(du_get(u,STATUS),_("Enter a printer name and an absolute port/file path or a UNC printer name."));return;}
         if(a->network && !cp_port_network(port)){du_set_text(du_get(u,STATUS),_("Enter the network path of the printer, for example \\\\server\\printer."));return;}
-        /* Point and Print's missing-driver branch. Windows 9x's PRINTER$
-         * supplies Windows drivers; none of those binaries is a native
-         * CiukiOS renderer. Never claim an automatic driver installation. */
+        /* Shared network entry uses real discovery before any driver copy.
+         * An explicit native renderer selection keeps its existing path. */
         if(a->network && !a->local_driver_selected){
-            du_message(u,33102,_("Add Printer"),
-                _("The server does not provide a compatible printer driver. Select a driver from the list on this computer."),
-                DU_DLG_ICON_WARNING,NULL,0,0,0);
-            du_focus(u,DRIVER);return;
+            int r=point_open(a,port);
+            if(r){du_set_text(du_get(u,STATUS),ciuki_strerror(-r));return;}
+            schedule(a,POINT_DISCOVER);return;
         }
         const char *password=du_get(u,PASSWORD)->text;
         if(strlen(password)>=sizeof(a->password)){du_set_text(du_get(u,STATUS),_("The password is too long."));return;}
@@ -488,6 +584,28 @@ static void idle(void *v)
 {
     struct printers *a=v;
     if(du_job_ready(&a->work)){
+        if(a->command==POINT_DISCOVER || a->command==POINT_COPY){
+            int command=a->command;du_job_finish(&a->work);
+            int r=pp_connect_view(a->point,&a->point_view);
+            if(!r && a->point_view.state==PP_CONNECT_CANCELLED){
+                du_set_text(du_get(&a->ui,STATUS),_("Printer setup cancelled."));
+            }else if(a->error || r){
+                char text[256];snprintf(text,sizeof(text),_("Cannot set up the network printer: %s. No printer was added."),ciuki_strerror(a->error ? a->error : -r));
+                du_set_text(du_get(&a->ui,STATUS),text);
+            }else if(command==POINT_DISCOVER){
+                char text[768];const char *buttons[]={_("Continue"),_("Cancel")};
+                snprintf(text,sizeof(text),_("Printer: %s\nDriver: %s\nContinue setting up this printer?"),a->point_view.target,a->point_view.metadata.model);
+                du_message(&a->ui,a->point_dialog,_("Add Printer"),text,DU_DLG_ICON_QUESTION,buttons,2,1,1);
+            }else{
+                /* Copying is not installation. Keep all machine/queue state
+                 * unchanged until the real broker and printer DDI exist. */
+                pp_connect_close(a->point);a->point=NULL;
+                du_set_text(du_get(&a->ui,STATUS),_("This printer driver is not supported. No printer was added."));
+            }
+            a->command=0;controls_sync(a);
+            if(a->close_pending){a->close_pending=0;du_window_close(&a->window);}
+            return;
+        }
         du_job_finish(&a->work);memcpy(a->capture,a->loaded_capture,sizeof(a->capture));a->config=a->loaded_config;a->offline_mask=a->loaded_offline_mask;a->count=a->loaded_count;memcpy(a->jobs,a->loaded_jobs,a->count*sizeof(a->jobs[0]));memcpy(a->details,a->loaded_details,a->count*sizeof(a->details[0]));refresh(a);
         if(a->requested_properties){
             a->requested_properties=0;
@@ -531,12 +649,14 @@ static void message(struct du_window *w,const struct desk_packet *p,void *v)
 static int close_request(struct du_window *w,void *v)
 {
     (void)w;struct printers *a=v;
+    pp_connect_cancel(a->point);
     if(a->work.started || a->handlers){a->close_pending=1;du_set_text(du_get(&a->ui,STATUS),_("Wait for the current printer operation to finish."));return 0;}
     return 1;
 }
 static int query_end_session(struct du_window *w,uint32_t flags,void *v)
 {
     (void)w;(void)flags;struct printers *a=v;
+    pp_connect_cancel(a->point);
     if(a->work.started || a->handlers){du_set_text(du_get(&a->ui,STATUS),_("Wait for the current printer operation to finish."));return DU_SESSION_VETO;}
     return DU_SESSION_AGREE;
 }
@@ -635,5 +755,5 @@ int main(int argc,char **argv)
     setup(a);a->window.message=message;a->window.close_request=close_request;a->window.query_end_session=query_end_session;a->window.user=a;
     du_window_accept_files(&a->window,1);
     wizard(a,0); printer_add_requested(a); du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
-    int r=du_run(&a->window,idle,a);du_job_finish(&a->work);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return r<0;
+    int r=du_run(&a->window,idle,a);pp_connect_cancel(a->point);du_job_finish(&a->work);pp_connect_close(a->point);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return r<0;
 }

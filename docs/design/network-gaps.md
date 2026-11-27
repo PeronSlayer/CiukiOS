@@ -19,7 +19,10 @@ bounded dependency/forwarder resolution against a host-export oracle; production
 host binding and original printer DDI qualification remain open.
 Round 8 binds complete immutable package snapshots to retained metadata/source
 plans and manifests, with a concrete sealed-staging reader and owned-image graph.
-Installation, driver execution, NetWare and end-to-end acceptance remain open; the compatibility
+The shared preparation controller now binds discovery/confirmation, native
+copy/media snapshots, retries and cancellation; the Printers worker uses real
+discovery instead of an unconditional missing-driver message. Installation,
+driver execution, NetWare and end-to-end acceptance remain open; the compatibility
 item is not complete or qualified.
 
 ## Interactive domain logon: accepted Round 2 plan

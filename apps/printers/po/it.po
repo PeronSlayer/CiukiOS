@@ -14,6 +14,10 @@ msgid "Cannot start print queue worker."
 msgstr "Impossibile avviare il processo della coda di stampa."
 
 #: apps/printers/main.c
+msgid "Working..."
+msgstr "Operazione in corso..."
+
+#: apps/printers/main.c
 msgid " (Default)"
 msgstr " (predefinita)"
 
@@ -62,6 +66,22 @@ msgid "My Printer"
 msgstr "La mia stampante"
 
 #: apps/printers/main.c
+msgid "Cancelling printer setup..."
+msgstr "Annullamento dell’installazione della stampante..."
+
+#: apps/printers/main.c
+msgid "The printer selection changed. Choose Finish to try again."
+msgstr "La stampante selezionata è cambiata. Scegliere Fine per riprovare."
+
+#: apps/printers/main.c
+msgid "Printer setup cancelled."
+msgstr "Installazione della stampante annullata."
+
+#: apps/printers/main.c
+msgid "Select a driver for this printer from your installation media."
+msgstr "Selezionare un driver per questa stampante dal supporto di installazione."
+
+#: apps/printers/main.c
 msgid "The password is too long."
 msgstr "La password è troppo lunga."
 
@@ -84,6 +104,10 @@ msgstr "Impossibile leggere i documenti rilasciati (massimo 128)."
 #: apps/printers/main.c
 msgid "Drop files only; folders and unreadable paths cannot be printed."
 msgstr "Rilasciare solo file; non è possibile stampare cartelle e percorsi illeggibili."
+
+#: apps/printers/main.c
+msgid "The selected printer driver will be used."
+msgstr "Verrà utilizzato il driver di stampante selezionato."
 
 #: apps/printers/main.c
 msgid "Connect applies to network printers (\\\\server\\printer)."
@@ -121,6 +145,32 @@ msgstr "Immettere un nome di stampante e un percorso assoluto di porta/file oppu
 #: apps/printers/main.c
 msgid "Enter the network path of the printer, for example \\\\server\\printer."
 msgstr "Immettere il percorso di rete della stampante, ad esempio \\\\server\\stampante."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot set up the network printer: %s. No printer was added."
+msgstr "Impossibile installare la stampante di rete: %s. Nessuna stampante è stata aggiunta."
+
+#: apps/printers/main.c
+msgid "Continue"
+msgstr "Continua"
+
+#: apps/printers/main.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/printers/main.c
+#, c-format
+msgid "Printer: %s\nDriver: %s\nContinue setting up this printer?"
+msgstr "Stampante: %s\nDriver: %s\nContinuare l’installazione di questa stampante?"
+
+#: apps/printers/main.c
+msgid "Add Printer"
+msgstr "Aggiungi stampante"
+
+#: apps/printers/main.c
+msgid "This printer driver is not supported. No printer was added."
+msgstr "Questo driver di stampante non è supportato. Nessuna stampante è stata aggiunta."
 
 #: apps/printers/main.c
 msgid "The selected printer is no longer available."
@@ -332,10 +382,6 @@ msgid "Finish"
 msgstr "Fine"
 
 #: apps/printers/main.c
-msgid "Cancel"
-msgstr "Annulla"
-
-#: apps/printers/main.c
 msgid "Add Printer: choose a local port, file or UNC network printer."
 msgstr "Aggiungi stampante: scegliere una porta locale, un file o una stampante di rete UNC."
 
@@ -402,15 +448,3 @@ msgstr "Stampa non riuscita"
 #: apps/printers/spool_notify.c
 msgid "Open Printer"
 msgstr "Apri stampante"
-
-#: apps/printers/main.c
-msgid "Working..."
-msgstr "Operazione in corso..."
-
-#: apps/printers/main.c
-msgid "Add Printer"
-msgstr "Aggiungi stampante"
-
-#: apps/printers/main.c
-msgid "The server does not provide a compatible printer driver. Select a driver from the list on this computer."
-msgstr "Il server non fornisce un driver di stampante compatibile. Selezionare un driver dall’elenco disponibile sul computer."

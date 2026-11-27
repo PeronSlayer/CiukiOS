@@ -21,6 +21,26 @@ static int fake_connect(const char *target,const char *password)
     snprintf(connected_target,sizeof(connected_target),"%s",target);snprintf(connected_password,sizeof(connected_password),"%s",password);
     if(connect_result){errno=connect_result;return -1;}return 0;
 }
+static int point_failure=-EOPNOTSUPP,point_calls;
+static uint64_t fake_point_now(void *v){(void)v;return 1000;}
+static int fake_point_poll(void *v){(void)v;return 0;}
+static int fake_point_close(void *v,int fd){(void)v;(void)fd;assert(0);return -EBADF;}
+static int fake_point_control(void *v,unsigned op,void *data,unsigned bytes)
+{
+    (void)v;point_calls++;assert(op==NET_PRINT_DISCOVER && bytes==sizeof(struct ciuki_print_discovery));
+    if(point_failure)return point_failure;
+    struct ciuki_print_discovery *q=data;
+    q->result=CIUKI_PRINT_DISCOVERY_FILES;q->count=1;
+    strcpy(q->model,"Authored Laser Printer");strcpy(q->environment,PP_ENVIRONMENT);
+    strcpy(q->source,"\\\\server\\print$\\win40\\0");strcpy(q->driver,"authored.drv");
+    strcpy(q->config,"authored.drv");strcpy(q->data,"authored.drv");
+    strcpy(q->datatype,"RAW");strcpy(q->files[0],"authored.drv");return 0;
+}
+static void point_finish(struct printers *a)
+{
+    while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
+    idle(a);assert(!a->work.started);
+}
 static uint32_t registry_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 { size_t size=0;uint32_t e=wr_dispatch(&registry,42,in,n,out,cap,&size);*used=(uint32_t)size;return e; }
 static struct ciuki_message launched;
@@ -228,9 +248,32 @@ int main(void)
     du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"/dev/lpt0");e.id=FINISH;event(&a->ui,&e,a);
     assert(a->wizard && !a->work.started && strstr(du_get(&a->ui,STATUS)->text,"network path"));
     du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");du_set_text(du_get(&a->ui,PASSWORD),"secret");du_get(&a->ui,CAPTURE_NEW)->value=1;frame(a,"printers-add-network");
+    a->point_ops=(struct pp_native_ops){NULL,fake_point_now,fake_point_poll,fake_point_control,fake_point_close};
+    struct cp_config before_point=a->config;
     e.id=FINISH;event(&a->ui,&e,a);
-    assert(a->wizard&&!a->work.started&&a->ui.dialog.kind==DU_DLG_MESSAGE&&strstr(a->ui.dialog.text,"compatible printer driver"));
-    frame(a,"printers-point-print-missing-driver");du_dialog_close(&a->ui);
+    assert(a->wizard && a->work.started);point_finish(a);
+    assert(point_calls==2 && a->wizard && !a->ui.dialog.kind && strstr(du_get(&a->ui,STATUS)->text,"No printer was added"));
+    assert(!memcmp(&a->config,&before_point,sizeof(before_point)));
+    frame(a,"printers-point-print-discovery-error");
+    /* The same wizard reached by --network now displays real discovered
+     * metadata, defers copying until consent and cancels without queue edits. */
+    point_failure=0;e.id=FINISH;event(&a->ui,&e,a);point_finish(a);
+    assert(a->ui.dialog.kind==DU_DLG_MESSAGE && strstr(a->ui.dialog.text,"Authored Laser Printer"));
+    assert(a->point_view.state==PP_CONNECT_CONFIRM && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    frame(a,"printers-point-print-confirm");
+    du_dialog_close(&a->ui);
+    struct du_event decline={.type=DU_EV_DIALOG,.id=a->point_dialog,.index=1};event(&a->ui,&decline,a);
+    assert(!a->work.started && strstr(du_get(&a->ui,STATUS)->text,"cancelled"));
+    e.id=FINISH;event(&a->ui,&e,a);e.id=BACK;event(&a->ui,&e,a);point_finish(a);
+    assert(a->point_view.state==PP_CONNECT_CANCELLED && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    /* An edited target invalidates a displayed confirmation. */
+    e.id=FINISH;event(&a->ui,&e,a);point_finish(a);du_dialog_close(&a->ui);
+    decline.index=0;event(&a->ui,&decline,a); /* old window attempt cannot consent */
+    assert(!a->work.started && a->point_view.state==PP_CONNECT_CONFIRM && a->point_dialog!=decline.id);
+    decline.id=a->point_dialog;
+    du_set_text(du_get(&a->ui,PORT),"\\\\OTHER\\LASER");decline.index=0;event(&a->ui,&decline,a);
+    assert(!a->work.started && strstr(du_get(&a->ui,STATUS)->text,"selection changed"));
+    du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");
     e=(struct du_event){.type=DU_EV_SELECT,.id=DRIVER,.index=CP_POSTSCRIPT};event(&a->ui,&e,a);
     assert(a->local_driver_selected&&a->driver==CP_POSTSCRIPT);
     du_combo_set(du_get(&a->ui,DRIVER),a->driver_items,3,CP_POSTSCRIPT);du_combo_drop(&a->ui,du_get(&a->ui,DRIVER),1);

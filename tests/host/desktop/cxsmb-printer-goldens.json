@@ -1,4 +1,5 @@
 {
-  "printers-point-print-missing-driver": "c1fcbdbc046153a38b3b635b0c1bf4f036d531f750039623c886467b04c9a268",
-  "printers-point-print-local-driver": "9bbfb143bcbb52d0df249f58fe331e7f0ec83c1888d9ff2de32913b41b9be55a"
+  "printers-point-print-discovery-error": "f00f49944b033b0be76f34fd9f05c86afee5bf7bf7abf203e7ebc5bf6966e8df",
+  "printers-point-print-confirm": "0cb06ebc17872113f95f3a689d97c38313c10ad6709345a110c7302a23e4c45e",
+  "printers-point-print-local-driver": "3de7b286381acc6fc1e4736608b75a3307e72f6df2b35ab4b8da1616a065437e"
 }

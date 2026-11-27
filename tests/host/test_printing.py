@@ -16,6 +16,9 @@ class PrintingTests(unittest.TestCase):
             sources = ["tests/host/desktop/printers_test.c" if ui else "tests/host/printing_test.c", "apps/libprint/print.c"]
             if ui:
                 sources += ["apps/files/model.c", "apps/libprint/render.c", "apps/libprint/dialog.c", "apps/accessories/acc.c", "apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c"]
+                sources += ["apps/libprint/pointprint_connect.c", "apps/libprint/pointprint_native.c",
+                            "apps/libprint/pointprint.c", "apps/libprint/pointprint_package.c",
+                            "apps/libprint/pointprint_binary.c", "sdk/pe/pe.c", "sdk/win16/ne/ne.c", "src/kernel/lib/sha256.c"]
                 sources += ["apps/libdeskui/" + s + ".c" for s in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")]
                 sources += ["apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/desktop/protocol.c"]
                 sources += ["apps/w32srv/"+n+".c" for n in ("registry","storage","defaults","directory","protocol","posix_io")]

@@ -1,0 +1,171 @@
+/* Shared wizard/open/drag preparation, no installer. SPDX-License-Identifier: MIT */
+#include "pointprint_connect.h"
+#include "pointprint_package.h"
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct pp_connect {
+    struct pp_native_ops source;
+    struct pp_connect_view view;
+    struct pp_package *package;
+    enum pp_connect_protocol protocol;
+    uint64_t last, end;
+    unsigned cancelled;
+    int model_only, working;
+};
+static int normalized(int e) { return e > 0 ? -EPROTO : e; }
+static int target_valid(const char *s)
+{
+    if (!s || strnlen(s, PP_PATH) == PP_PATH || s[0] != '\\' || s[1] != '\\') return -EINVAL;
+    const char *server=s+2, *queue=strchr(server,'\\');
+    if (!queue || queue==server || queue-server>127 || !queue[1] || strlen(queue+1)>127) return -EINVAL;
+    for (const char *p=server; *p; p++) {
+        unsigned c=(unsigned char)*p;
+        if (p==queue) continue;
+        if (c<33 || c>=127 || strchr("\\/:*?\"<>|%~",(int)c)) return -EINVAL;
+    }
+    size_t n=(size_t)(queue-server);
+    if ((n==1 && server[0]=='.') || (n==2 && server[0]=='.' && server[1]=='.') ||
+        !strcmp(queue+1,".") || !strcmp(queue+1,"..")) return -EINVAL;
+    return 0;
+}
+static uint64_t now(void *v)
+{ struct pp_connect *c=v; return c->source.now(c->source.ctx); }
+static int lifetime(struct pp_connect *c)
+{
+    if (__atomic_load_n(&c->cancelled,__ATOMIC_ACQUIRE)) return -ECANCELED;
+    int e=normalized(c->source.poll(c->source.ctx));
+    if(e==-ECANCELED)__atomic_store_n(&c->cancelled,1,__ATOMIC_RELEASE);
+    if (__atomic_load_n(&c->cancelled,__ATOMIC_ACQUIRE)) return -ECANCELED;
+    return e;
+}
+static int poll(void *v)
+{
+    struct pp_connect *c=v; int e=lifetime(c); uint64_t current=now(c);
+    if (!e && (current<c->last || current>=c->end)) e=-ETIMEDOUT;
+    c->last=current; return e;
+}
+static int control(void *v,unsigned op,void *q,unsigned bytes)
+{
+    struct pp_connect *c=v; int e=poll(c);
+    if (!e) e=normalized(c->source.control(c->source.ctx,op,q,bytes));
+    return e;
+}
+static int source_close(void *v,int fd)
+{ struct pp_connect *c=v; return normalized(c->source.close(c->source.ctx,fd)); }
+static struct pp_native_ops native(struct pp_connect *c)
+{
+    return (struct pp_native_ops){c,now,poll,c->source.control ? control : NULL,
+                                          c->source.close ? source_close : NULL};
+}
+static int begin(struct pp_connect *c)
+{
+    c->working=1; c->last=now(c);
+    if (c->last>UINT64_MAX-PP_WORK_MS) return -ETIMEDOUT;
+    c->end=c->last+PP_WORK_MS; return poll(c);
+}
+static int finish(struct pp_connect *c,int e,enum pp_connect_state state)
+{
+    if (!e) e=poll(c);
+    c->working=0;
+    if (e) {
+        pp_package_close(c->package); c->package=NULL;
+        c->view.error=e;
+        c->view.state=e==-ECANCELED ? PP_CONNECT_CANCELLED : PP_CONNECT_FAILED;
+    } else { c->view.error=0; c->view.state=state; }
+    return e;
+}
+int pp_connect_open(const char *target,enum pp_connect_protocol protocol,
+                     const struct pp_native_ops *source,struct pp_connect **out)
+{
+    if (!out) return -EINVAL; *out=NULL;
+    if (!source || !source->now || !source->poll || (!!source->control!=!!source->close) ||
+        (protocol!=PP_CONNECT_AUTO && protocol!=PP_CONNECT_NT && protocol!=PP_CONNECT_WIN98)) return -EINVAL;
+    int e=target_valid(target); if (e) return e;
+    struct pp_connect *c=calloc(1,sizeof(*c)); if (!c) return -ENOMEM;
+    c->source=*source; c->protocol=protocol; strcpy(c->view.target,target);
+    c->view.state=PP_CONNECT_SELECTED; *out=c; return 0;
+}
+void pp_connect_cancel(struct pp_connect *c)
+{ if (c) __atomic_store_n(&c->cancelled,1,__ATOMIC_RELEASE); }
+void pp_connect_close(struct pp_connect *c)
+{ if (c) { pp_package_close(c->package); free(c); } }
+int pp_connect_view(const struct pp_connect *c,struct pp_connect_view *out)
+{
+    if (!out) return -EINVAL; memset(out,0,sizeof(*out));
+    if (!c) return -EINVAL;
+    if (c->working) return -EBUSY;
+    *out=c->view;
+    if (__atomic_load_n(&c->cancelled,__ATOMIC_ACQUIRE)) {
+        out->state=PP_CONNECT_CANCELLED; out->error=-ECANCELED;
+    }
+    return 0;
+}
+int pp_connect_discover(struct pp_connect *c)
+{
+    if (!c) return -EINVAL;
+    if (c->working) return -EBUSY;
+    if (c->view.ticket==UINT64_MAX) return -EOVERFLOW;
+    c->view.ticket++; c->model_only=0;
+    pp_package_close(c->package); c->package=NULL;
+    memset(&c->view.metadata,0,sizeof(c->view.metadata)); c->view.error=0;
+    c->view.state=PP_CONNECT_DISCOVERING;
+    int e=begin(c); struct pp_native_ops ops=native(c);
+    enum pp_peer peer=c->protocol==PP_CONNECT_WIN98 ? PP_WIN98 : PP_NT;
+    if (!e) e=pp_native_discover(c->view.target,peer,&ops,c->end,&c->view.metadata);
+    if (c->protocol==PP_CONNECT_AUTO && (e==-ENOENT || e==-ENOSYS || e==-EOPNOTSUPP)) {
+        e=poll(c);
+        if (!e) e=pp_native_discover(c->view.target,PP_WIN98,&ops,c->end,&c->view.metadata);
+    }
+    if (e==PP_MODEL_ONLY) { c->model_only=1; e=0; }
+    if (e>0) e=-EPROTO;
+    e=finish(c,e,PP_CONNECT_CONFIRM);
+    if (e) memset(&c->view.metadata,0,sizeof(c->view.metadata));
+    return e;
+}
+static int expected(struct pp_connect *c,uint64_t ticket)
+{
+    if (!c) return -EINVAL;
+    if (c->working) return -EBUSY;
+    if (c->view.ticket!=ticket || !ticket) return -ESTALE;
+    int e=lifetime(c);
+    if(e){
+        pp_package_close(c->package);c->package=NULL;c->view.error=e;
+        c->view.state=e==-ECANCELED ? PP_CONNECT_CANCELLED : PP_CONNECT_FAILED;
+    }
+    return e;
+}
+int pp_connect_confirm(struct pp_connect *c,uint64_t ticket,int allow)
+{
+    int e=expected(c,ticket); if (e) return e;
+    if (c->view.state!=PP_CONNECT_CONFIRM || (allow!=0 && allow!=1)) return -EINVAL;
+    if (!allow) { pp_connect_cancel(c); c->view.state=PP_CONNECT_CANCELLED; c->view.error=-ECANCELED; return 0; }
+    c->view.state=c->model_only ? PP_CONNECT_SOURCE : PP_CONNECT_COPY; return 0;
+}
+int pp_connect_copy(struct pp_connect *c,uint64_t ticket,struct pp_stage *stage)
+{
+    int e=expected(c,ticket); if (e) return e;
+    if (c->view.state!=PP_CONNECT_COPY) return -EINVAL;
+    c->view.state=PP_CONNECT_COPYING; e=begin(c); struct pp_native_ops ops=native(c);
+    if (!e) e=pp_native_package(&c->view.metadata,c->view.target,&ops,stage,&c->package);
+    return finish(c,e,PP_CONNECT_PACKAGE);
+}
+int pp_connect_media(struct pp_connect *c,uint64_t ticket,const struct pp_inf_input *inf,
+                     const struct pp_inf_input *layout,const char *root,struct pp_stage *stage)
+{
+    int e=expected(c,ticket); if (e) return e;
+    if (c->view.state!=PP_CONNECT_COPY && c->view.state!=PP_CONNECT_SOURCE) return -EINVAL;
+    c->view.state=PP_CONNECT_COPYING; e=begin(c); struct pp_native_ops ops=native(c);
+    if (!e) e=pp_native_media_package(inf,layout,c->view.metadata.model,c->view.metadata.peer,
+                                     root,&ops,stage,&c->package);
+    return finish(c,e,PP_CONNECT_PACKAGE);
+}
+int pp_connect_package(struct pp_connect *c,uint64_t ticket,struct pp_package **out)
+{
+    if (!out) return -EINVAL; *out=NULL;
+    int e=expected(c,ticket);
+    if (e) return e;
+    if (c->view.state!=PP_CONNECT_PACKAGE || !c->package) return -EINVAL;
+    *out=c->package; c->package=NULL; return 0;
+}

@@ -563,7 +563,7 @@ class PointPrintTests(unittest.TestCase):
                    'apps/libprint/pointprint_media.c', 'apps/libprint/pointprint_binary.c',
                    'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
                    'apps/libprint/pointprint_package_native.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c',
-                   'apps/libprint/pointprint_store.c',
+                   'apps/libprint/pointprint_store.c', 'apps/libprint/pointprint_connect.c',
                    'src/kernel/lib/sha256.c'] + CAB_SOURCES + [
             'src/kernel/fs/' + n + '.c' for n in (
                 'fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660',
@@ -658,7 +658,7 @@ class PointPrintTests(unittest.TestCase):
                        'apps/libprint/pointprint_media.c', 'apps/libprint/pointprint_binary.c',
                        'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
                        'apps/libprint/pointprint_package_native.c',
-                       'apps/libprint/pointprint_store.c',
+                       'apps/libprint/pointprint_store.c', 'apps/libprint/pointprint_connect.c',
                        'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'apps/files/smb_client.c', *CAB_SOURCES):
             command = ['clang', *flags, '-c', str(ROOT / source), '-o', str(OUT / (Path(source).stem + '.o'))]
             print('COMMAND:', ' '.join(command), flush=True)
@@ -670,11 +670,17 @@ class PointPrintTests(unittest.TestCase):
             defined |= names
             symbols = subprocess.check_output(['llvm-nm', '--extern-only', '--undefined-only', str(obj)], text=True)
             referenced |= {line.split()[-1] for line in symbols.splitlines() if line.strip()}
+        # Compile the real native UI too: its security/entropy/worker binding
+        # is excluded by __i386__ in hosted UI execution. No H1 or image build.
+        command = ['clang', *flags, '-c', str(ROOT / 'apps/printers/main.c'),
+                   '-o', str(OUT / 'printers-main.o')]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
         self.assertTrue({'pp_inf_resolve', 'pp_inf_metadata', 'pp_native_download',
                          'pp_package_open', 'pp_stage_package', 'pp_native_package', 'pp_manifest_check',
                          'pp_store_put', 'pp_store_get', 'pp_store_recover',
                          'pp_cab_open', 'pp_cab_read', 'lzxd_decompress', 'inflate',
-                         'pp_media_describe', 'pp_native_media_package',
+                         'pp_media_describe', 'pp_native_media_package', 'pp_connect_open', 'pp_connect_media',
                          'pp_binary_open', 'pp_binary_export', 'pp_binary_link', 'pe_parse', 'ne_parse'} <= defined)
         self.assertFalse({name for name in referenced if name.startswith(('pp_', 'pe_', 'ne_', 'lzxd_'))} - defined)
 

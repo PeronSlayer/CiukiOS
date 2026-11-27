@@ -21,7 +21,11 @@ the per-file subdirectory; archives never choose local output paths. Repeated
 cabinet opens retain a byte/generation binding for the whole attempt. The
 native INF/media package helper then snapshots the sealed bytes and disposes
 staging with one outer lifetime/work budget. This is not installation.
-NetWare, installation and the runtime controller remain open. The
+The shared preparation controller now connects the Printers worker to actual
+discovery, metadata-bound confirmation and native package copying; retry
+invalidates old consent. It performs no credential/mapping mutation or printer
+publication. NetWare, protected installation and the remaining source/password
+UI flow remain open. The
 existing printer byte transport does not install downloaded drivers.
 
 Round 4 adds the public MPR DLL over the same `/dev/net` session controls,
