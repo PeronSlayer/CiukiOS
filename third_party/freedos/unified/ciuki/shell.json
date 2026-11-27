@@ -1,0 +1,18 @@
+{
+  "base": "freecom-0.85a-sources.zip cdd1702c137037393f14adad64d4c3fe5e87d7381d1260c1be12b74f65d8e087",
+  "changed": {
+    "include/batch.h": "8a0f81ab69ec6fff56ca341e14ad8b3d5aaaa3fa177971b5c8e4261b5fde914a",
+    "shell/batch.c": "2d5a2e4e109729477a0df80143286298929cff62c868eb49c61ff05fa25daae4",
+    "shell/command.c": "a8918a45629d1600b9ed1fb19ae1b92ca5afe7dbaa2f2d3b92971665ad599459",
+    "shell/ver.c": "8a91e2a95115068307fb25f72237681b693cd0efcbafa63e8a0a27c3f1fe4e97"
+  },
+  "date": "Nov 27 2026 00:00:00",
+  "identity": "0.85a - WATCOMC - XMS_Swap - CiukiDOS 1",
+  "license": "GPL-2.0-or-later",
+  "modification": "CiukiDOS shell: FreeCOM 0.85a with patch 0003 (shell state announced to the DOS VM monitor; CiukiDOS revision and fixed build date in VER)",
+  "patch": {
+    "path": "ciuki/patches/0003-freecom-shell-state.patch",
+    "sha256": "ed712d7b600b01b2f7bcb4d0ef6046aa09fe2d56f18b97587459c661113c241b"
+  },
+  "schema": 1
+}

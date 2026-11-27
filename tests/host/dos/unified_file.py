@@ -33,6 +33,7 @@ def module(name, path):
 
 h56 = module("h56_binding", ROOT / "tests/host/dos/unified_binding.py")
 fork, unified, dos, conformance = h56.fork, h56.unified, h56.dos, h56.conformance
+shell = unified.shell_module()   # fx-batchpause: the CiukiDOS shell fork (FreeCOM 0.85a, patch 0003)
 OUT = ROOT / "build/host/dos/h57"
 h56.OUT = OUT
 QUALIFIED = ROOT / "build/unified-dos/fork-qualified.json"
@@ -101,11 +102,26 @@ def builds(artifacts=None):
             record = dict(record, root=str(target), artifact_origin=dict(
                 root=record["root"], record_sha256=unified.sha((source / "build.json").read_bytes())))
             (target / "build.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        # fx-batchpause: the shell fork's two builds beside them (shell-a,
+        # shell-b), adopted the same way: checked against the tracked fork
+        # below (shell.qualified), binaries and records only.
+        for name in ("shell-a", "shell-b"):
+            source, target = artifacts.parent / name, OUT / name
+            record = json.loads((source / "build.json").read_text())
+            target.mkdir(parents=True, exist_ok=True)
+            for _, binary in shell.LANGUAGES:
+                shutil.copyfile(source / binary, target / binary)
+            record = dict(record, root=str(target), artifact_origin=dict(
+                root=record["root"], record_sha256=unified.sha((source / "build.json").read_bytes())))
+            (target / "build.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        shell_first, shell_second = (json.loads((OUT / name / "build.json").read_text()) for name in ("shell-a", "shell-b"))
         print(f"H57 cached artifacts: {artifacts}; pinned sources/binaries verified, original build evidence retained", flush=True)
         a, b, pristine_dir = OUT / a.name, OUT / b.name, OUT / pristine_dir.name
     else:
         first = fork.build_fork(a, mtime=946684800)
         second = fork.build_fork(b, mtime=1609459200)
+        shell_first = shell.build_shell(OUT / "shell-a", mtime=946684800)
+        shell_second = shell.build_shell(OUT / "shell-b", mtime=1609459200)
         pristine = None
     for record in (first, second):
         if record["status"] != "ok":
@@ -118,12 +134,25 @@ def builds(artifacts=None):
           "fork build is not byte-identical across roots and input mtimes")
     print(f"H57 fork: kernel {first['kernel_sha256']} {first['kernel_size']} bytes, CIUKIDF.SYS "
           f"{first['driver_sha256']} {first['driver_size']} bytes; identical across two roots/mtimes", flush=True)
+    for record in (shell_first, shell_second):
+        if record["status"] != "ok":
+            raise SystemExit("H57 shell fork build blocked: " + record.get("error", "?"))
+    try:
+        shells = shell.qualified(shell_first, shell_second)
+    except ValueError as error:
+        shells = {}
+        check(False, f"shell fork build is not byte-identical across roots and input mtimes: {error}")
+    for language, blob in sorted(shells.items()):
+        print(f"H57 shell fork: {language} {unified.sha(blob)} {len(blob)} bytes [{shell.IDENTITY}]; "
+              "identical across two roots/mtimes", flush=True)
     if pristine is None:
         pristine = unified.build(pristine_dir, mtime=946684800)
     if pristine["status"] != "ok":
         raise SystemExit("H57 pristine build blocked: " + pristine.get("error", "?"))
     if not artifacts:
         shutil.rmtree(b / "source")                 # build.json stays for the record
+        for language, _ in shell.LANGUAGES:
+            shutil.rmtree(OUT / "shell-b" / ("source-" + language))
     return a, b, pristine_dir
 
 
@@ -657,16 +686,21 @@ def main():
         print(f"H57 FAIL: {len(failures)} checks failed; first={failures[0]}")
         return 1
     record = dict(first=str(fork_a / "build.json"), second=str(fork_b / "build.json"), cpu_boot="PASS",
-                  ifs="PASS", boots=boots, runtime_acceptance="pending-lead-f3-48-qemu-and-t23")
+                  ifs="PASS", boots=boots, runtime_acceptance="pending-lead-f3-48-qemu-and-t23",
+                  shell_first=str(OUT / "shell-a/build.json"), shell_second=str(OUT / "shell-b/build.json"))
     # Image installation (kernel=unified): the guest files the canonical
     # builder installs come only from this record; read them back here.
-    for tamper in (dict(cpu_boot="FAIL"), dict(ifs=None), dict(second=str(pristine_dir / "build.json"))):
+    # fx-batchpause: a record without the shell fork's two builds, or with one
+    # build named twice, installs nothing.
+    for tamper in (dict(cpu_boot="FAIL"), dict(ifs=None), dict(second=str(pristine_dir / "build.json")),
+                   dict(shell_first=None), dict(shell_second=str(OUT / "shell-a/build.json")),
+                   dict(shell_first=str(fork_a / "build.json"))):
         bad = OUT / "tampered.json"
         bad.write_text(json.dumps(record | tamper))
         try:
             unified.fork_guest_files(bad)
             check(False, f"install: tampered qualification accepted {tamper}")
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, TypeError):
             pass
         bad.unlink()
     QUALIFIED.parent.mkdir(parents=True, exist_ok=True)
@@ -681,9 +715,16 @@ def main():
           "install: kernel=unified guest files are the qualified fork, driver and CONFIG")
     check(installed["/FDAUTO.BAT"] == unified.fork_auto(ref) and installed["/CIUKIEMM.SYS"] == unified.ems_device(),
           "install: FDAUTO.BAT loads SHARE high, the EMMXXXX0 device is installed")
+    english, italian = ((OUT / "shell-a" / name).read_bytes() for _, name in shell.LANGUAGES)
+    check(installed["/COMMAND.COM"] == english and installed[unified.ITALIAN_SHELL_PATH] == italian and
+          identity["shell"]["personality"] == "ciukidos-shell-fork" and
+          identity["shell"]["sha256"] == unified.sha(english) and
+          identity["nls"]["italian_shell"]["sha256"] == unified.sha(italian) and
+          shell.IDENTITY.encode() in english and shell.IDENTITY.encode() in italian,
+          "install: COMMAND.COM and IT\\COMMAND.COM are the qualified CiukiDOS shell fork")
     image = dict(installed, **{"/D48/UNI.JSN": (json.dumps(identity, sort_keys=True, indent=2) + "\n").encode()})
     check(unified.readback(lambda name: image[name], identity, {}), "install: read-back")
-    for path in ("/CIUKIDF.SYS", "/CIUKIEMM.SYS"):
+    for path in ("/CIUKIDF.SYS", "/CIUKIEMM.SYS", "/COMMAND.COM", unified.ITALIAN_SHELL_PATH):
         good = image[path]
         image[path] = bytes([good[0] ^ 1]) + good[1:]
         try:

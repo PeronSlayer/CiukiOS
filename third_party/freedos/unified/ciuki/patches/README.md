@@ -47,3 +47,33 @@ battery (lead-run). A host qualification does not claim behavioural success.
 The original vendor hash and size accompany the raw rebuild's size and Wlink
 section layout. Input mtimes 946684800 and 1609459200 are separate from both
 the fixed release date and the observed host clock.
+
+# Patch 0003: the shell announces its state (FreeCOM 0.85a)
+
+fx-batchpause (2026-11-27). The first change to the pinned FreeCOM 0.85a
+sources (`../../freecom-0.85a-sources.zip`); the rest of f3-58 (branding,
+ported commands) is not part of it. `../shell.json` pins the patch and the
+SHA-256 of its four postimages; `scripts/unified_shell.py` applies it with
+exact context (no offset or fuzz) and builds the shell with upstream's own
+`build.sh wc <language>` and the Open Watcom 1.9 tools of
+`config/openwatcom.json`, once for English and once for Italian.
+
+| File | Change |
+| --- | --- |
+| `include/batch.h` | `CIUKI_SHELL_BUSY` 0, `CIUKI_SHELL_PROMPT` 1, `CIUKI_SHELL_BATCH` 2 and the prototype of `ciukiShellState` |
+| `shell/batch.c` | `ciukiShellState(state)`: INT 2Fh AX=C149h BX=4853h CX=0002h, DH=state, DL=batch files in progress (contexts with a file name, 255 at most). Called at the end of `batch()` (a batch file starts) and in `exit_batch()` after a batch file's context is removed (not for a FOR context) |
+| `shell/command.c` | `process_input()`: `ciukiShellState(CIUKI_SHELL_PROMPT)` before the interactive `readcommand` and `ciukiShellState(CIUKI_SHELL_BUSY)` after it |
+| `shell/ver.c` | `" - CiukiDOS 1"` appended to the version string; the date is the constant `Nov 27 2026 00:00:00` instead of `__DATE__ " " __TIME__` (Open Watcom 1.9 refuses to redefine those macros, as patch 0001 records) |
+
+The call needs no answer and no monitor: multiplex number C1h with BX=4853h
+is served by nobody else and returns with the registers unchanged. The DOS VM
+monitor's side is `src/kernel/vm/dosvm.c` `dosvm_shell_state`
+(`docs/design/execution-abi.md`, fx-batchpause). New code is
+GPL-2.0-or-later (CiukiOS contributors); each changed file carries a dated
+notice of the change. The binary links the Open Watcom 1.9 small-model DOS C
+library (`lib286/dos/clibs.lib`, Sybase Open Watcom Public License 1.0), as
+the release binary links a later Open Watcom runtime.
+
+To change the patch: `python3 scripts/unified_shell.py --checkout
+build/<dir>`, edit, then `--refresh build/<dir>` rewrites the patch,
+`shell.json` and the two `ciuki-shell` ledger rows.
