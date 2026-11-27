@@ -2315,6 +2315,69 @@ static void lease_route_tick_test(void)
     route_error=0; cleanup();
     puts("PASS fx-dinputdirect desktop: route armed for the captured lease holder only, once; revoke takes the kernel's pointer back; refusals not retried");
 }
+/* fx-wormsupd12u: Worms Armageddon (trial upd12u) captures the mouse for its
+ * match window under its topmost front-end frame; its 1024x768 match
+ * releases the 640x480 lease and takes the new mode. The pointer release at
+ * the end of that revoke dropped the capture (DESK_V3_POINTER_STATE without
+ * CAPTURE), the route stayed off ("covered") and a motion reached a
+ * front-end button: crash at wa.exe+69C09. The program's own release keeps
+ * its pointer state; the desktop's revocations still release it. */
+static void lease_flags(int root, unsigned id, unsigned flags);
+static int window_message(unsigned from, unsigned op, unsigned id, unsigned offset, uint32_t value);
+static void wormsupd12u_mode_change_capture(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    struct ciuki_message m; msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE);
+    assert(!desk_v3_receive(&d,root,&m) && d.v3_pointer_window==a+1);
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && !(route_calls[0].flags&CIUKI_INPUT_LEASE_COVER));
+    flush(); unsigned before=fake_sent, revoked=revokes;
+    lease_flags(root,1,0);                       /* the program's own release: the mode changes */
+    assert(!d.v3_lease_state && revokes==revoked+1); flush();
+    printf("TRACE fx-wormsupd12u own release: pointer_window=%d capture=%u state_messages=%d\n",d.v3_pointer_window,
+           d.v3_pointer_window>0 ? d.clients[d.v3_pointer_window-1].v3_pointer&DESK_V3_CAPTURE : 0u,
+           window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    assert(d.v3_pointer_window==a+1 && (d.clients[a].v3_pointer&DESK_V3_CAPTURE));
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);   /* USER keeps its capture */
+    desk_lease_route_tick(&d); assert(route_count==2 && !(route_calls[1].flags&CIUKI_INPUT_LEASE_ARM));
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    desk_lease_route_tick(&d);
+    assert(route_count==3 && (route_calls[2].flags&CIUKI_INPUT_LEASE_ARM) && route_calls[2].holder==42 &&
+           route_calls[2].window==d.clients[a].v3_id);    /* the captor's route again */
+    assert(!strcmp(desk_lease_route_state(&d),"armed"));
+    /* DirectInput's exclusive mouse (USER: CAPTURE|CLIP|RELATIVE|HIDDEN):
+     * the mode change keeps capture, relative and hidden and resets the clip
+     * (Wine's display_mode_changed: ClipCursor(NULL)); the window is told. */
+    msg(&m,DESK_V3_POINTER,20,1,1);
+    desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
+    desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
+    flush(); before=fake_sent;
+    lease_flags(root,1,0); assert(!d.v3_lease_state); flush();
+    printf("TRACE fx-wormsupd12u exclusive mouse after the mode change: window=%d flags=%x\n",d.v3_pointer_window,
+           d.v3_pointer_window>0 ? d.clients[d.v3_pointer_window-1].v3_pointer : 0u);
+    assert(d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==(DESK_V3_CAPTURE|DESK_V3_RELATIVE|DESK_V3_HIDDEN));
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,DESK_V3_CAPTURE|DESK_V3_RELATIVE|DESK_V3_HIDDEN)>=0);
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    /* A ClipCursor alone is reset by the mode change: nothing remains. */
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CLIP);
+    desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
+    flush(); before=fake_sent;
+    lease_flags(root,1,0); assert(!d.v3_lease_state); flush();
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE);
+    assert(!desk_v3_receive(&d,root,&m) && d.v3_pointer_window==a+1);
+    /* The desktop's revocation (Alt+Tab) still releases it. */
+    flush(); before=fake_sent;
+    key(0x38,1); key(0x0f,1); assert(d.v3_lease_state!=1 && !d.v3_pointer_window); flush();
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    key(0x0f,0); key(0x38,0);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0; cleanup();
+    puts("PASS fx-wormsupd12u desktop: the holder's own lease release (a mode change) keeps its capture and its route, resets its clip; Alt+Tab releases it");
+}
 static void mouse_route_settings(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
@@ -5027,6 +5090,6 @@ int main(int argc,char **argv)
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -6552,6 +6552,7 @@ int desk_lease_same_app(const struct desktop *d, int i, uint32_t pid)
     return pid && i>=0 && i<DESK_CLIENTS && d->clients[i].window && !d->clients[i].internal &&
         d->clients[i].pid==pid;
 }
+static void v3_revoke(struct desktop *d);
 /* One lease request path for both envelopes; returns the signed error. */
 static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
 {
@@ -6564,7 +6565,28 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
          * release (CDS(NULL) after the program's DirectDraw window took the
          * mode). Success, never another window's revocation. */
         if (d->v3_lease_state && d->v3_lease_window!=c->window_id) error=0;
-        else if (d->v3_lease_state) { desk_v3_revoke(d); if (d->v3_lease_state) error=d->v3_lease_state==3 ? -EIO : -EBUSY; }
+        else if (d->v3_lease_state) {
+            /* fx-wormsupd12u: Windows 98 leaves a thread's mouse capture
+             * alone when its program changes the display mode: capture ends
+             * with ReleaseCapture, the window's destruction, WM_CANCELMODE
+             * or another thread's activation (Microsoft Learn, SetCapture,
+             * ReleaseCapture, WM_CAPTURECHANGED, WM_CANCELMODE). Worms
+             * Armageddon captures the mouse for its match window (wa.exe
+             * 0x483FBA) and its 1024x768 match releases the 640x480 lease to
+             * take the new mode; the pointer release that ended every revoke
+             * dropped that capture (USER: DESK_V3_POINTER_STATE without
+             * CAPTURE), the route was not armed again ("covered": the
+             * topmost front-end frame lies above the match window) and the
+             * motion reached a front-end button whose hover sound had been
+             * unloaded for the match (trial upd12u, crash at wa.exe+69C09).
+             * The holder's own release while its application keeps the
+             * focus keeps its capture (its clip is reset: v3_pointer_unclip);
+             * every revoke the desktop makes
+             * (Alt+Tab, Ctrl+Esc, another activation, the program's end)
+             * still releases it at its own call site. */
+            d->v3_revoke_keep_pointer=desk_lease_same_app(d,d->focus,c->pid);
+            v3_revoke(d); if (d->v3_lease_state) error=d->v3_lease_state==3 ? -EIO : -EBUSY;
+        }
     }
     else if (d->v3_lease_state==3) error=-EIO; /* terminal recovery, not a prepare retry */
     else if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) error=-EBUSY;
@@ -6622,11 +6644,40 @@ void desk_display_recovery_poll(struct desktop *d)
         if (d->v3_lease_state==3) { d->v3_lease_state=2; d->v3_revoke_after=0; }
     }
 }
+/* fx-wormsupd12u: the holder's own mode change keeps its capture and its
+ * relative, hidden pointer (DirectInput's exclusive mouse) and resets its
+ * cursor clip, as an application's display change does (Wine 10.0
+ * dlls/win32u/sysparams.c display_mode_changed: NtUserClipCursor(NULL) when
+ * an application changed the display settings, capture untouched). The new
+ * state goes to the window (DESK_V3_POINTER_STATE, still with CAPTURE: USER
+ * keeps its capture and forgets its confirmed clip, input.c pointer_wire). */
+static void v3_pointer_unclip(struct desktop *d)
+{
+    if (d->v3_pointer_window<=0) return;
+    int i=d->v3_pointer_window-1; struct desk_client *c=&d->clients[i];
+    if (!(c->v3_pointer&DESK_V3_CLIP)) return;
+    unsigned flags=c->v3_pointer&~(unsigned)DESK_V3_CLIP;
+    if (!(flags&(DESK_V3_CAPTURE|DESK_V3_CLIP))) { desk_v3_pointer_release(d); return; }
+    c->v3_pointer=flags;
+    if (c->version==DESK_V3_VERSION) {
+        struct ciuki_message m; desk_v3_message(&m,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation);
+        desk_put32(m.data+16,flags); desk_queue(d,i,&m);
+    }
+}
+/* fx-wormsupd12u: a revoke the desktop starts releases the pointer state
+ * when it completes; a retry of a revoke in progress (state 2) keeps the
+ * choice its start made (lease_request's own release). */
 void desk_v3_revoke(struct desktop *d)
+{
+    if (d->v3_lease_state!=2) d->v3_revoke_keep_pointer=0;
+    v3_revoke(d);
+}
+static void v3_revoke(struct desktop *d)
 {
     if (!d->v3_lease_state) {
         d->v3_lease_pid=d->v3_lease_window=d->v3_lease_carrier=0;
         memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
+        d->v3_revoke_keep_pointer=0;
         return;
     }
     uint64_t now=d->time_ns ? d->time_ns() : d->now_ns;
@@ -6652,7 +6703,8 @@ void desk_v3_revoke(struct desktop *d)
             /* Invalidate the application's surfaces even if hardware recovery
              * is still pending. Never let it render through the old tuple. */
             if (i>=0) v3_lease_event(d,i,3);
-            desk_v3_pointer_release(d);
+            if (!d->v3_revoke_keep_pointer) desk_v3_pointer_release(d);
+            else v3_pointer_unclip(d);
         }
         int transient=error==-ETIMEDOUT || error==-EAGAIN || error==-EINTR || error==-EBUSY;
         /* fx-q3lease3 (trial log, Half-Life on upd9): Ctrl+Alt+Del revoked
@@ -6699,7 +6751,9 @@ void desk_v3_revoke(struct desktop *d)
         d->v3_restoring=0;d->v3_reactivate_pending=0;
         __atomic_store_n(&d->v3_restore_watchdog_pending,0,__ATOMIC_RELEASE);
     }
-    desk_v3_pointer_release(d); d->cursor_dirty=1; d->scanout_valid=0;
+    if (!d->v3_revoke_keep_pointer) desk_v3_pointer_release(d);
+    else v3_pointer_unclip(d);
+    d->v3_revoke_keep_pointer=0; d->cursor_dirty=1; d->scanout_valid=0;
     desk_accel_reset(d,0); d->cursor_loaded=DESK_CURSOR_COUNT; d->hw_cursor=0;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
 }

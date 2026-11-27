@@ -892,6 +892,10 @@ struct desktop {
     unsigned v3_restoring, v3_restore_reported;
     unsigned v3_revoke_attempts; /* state 2: timed retry; state 3: restore refused */
     unsigned v3_revoke_failures; /* hard failures; preparation refusals do not consume this budget */
+    /* fx-wormsupd12u: the revoke in progress is the holder's own release
+     * while its application keeps the focus (a mode change, RestoreDisplayMode):
+     * its capture, relative and hidden pointer stay with it (client.c). */
+    unsigned v3_revoke_keep_pointer;
     uint64_t v3_revoke_after;
     uint32_t v3_restore_watchdog_ms, v3_restore_watchdog_pending, v3_restore_watchdog_reported;
     void (*v3_lease_poll)(struct desktop *);
