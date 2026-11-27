@@ -4,6 +4,7 @@
 #include "pointprint_media.h"
 #include "pointprint_stage.h"
 #include "pointprint_cab.h"
+#include "pointprint_kwaj.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -42,6 +43,51 @@ static int relative(const char *s)
         if (!end) return 0;
         s=end+1;
     }
+}
+static int has_cab(const char *tag)
+{ size_t n=strlen(tag); return n>=4 && !strcmp(tag+n-4,".cab"); }
+/* The disk table: canonical entries in strictly ascending id, cabinet exactly
+ * disk path + .cab tag, every plan file's disk present and identical. An empty
+ * table is the legacy per-file form. *extra counts disks no file references. */
+static int disks_valid(const struct pp_inf_plan *p, const char *root, unsigned *extra)
+{
+    *extra=0;
+    if (p->disk_count>PP_INF_DISKS) return -EINVAL;
+    for (unsigned i=0;i<p->disk_count;i++) {
+        const struct pp_inf_disk *d=&p->disks[i];
+        if (!d->id || (i && p->disks[i-1].id>=d->id)) return -EINVAL;
+        int e=text(d->description,sizeof(d->description));
+        if (!e) e=name(d->tag,sizeof(d->tag),1);
+        if (!e) e=text(d->disk_path,sizeof(d->disk_path));
+        if (!e) e=relative(d->disk_path);
+        if (!e) e=text(d->cabinet,sizeof(d->cabinet));
+        if (e) return e;
+        if (!*d->description) return -EINVAL;
+        char want[PP_PATH]={0};
+        if (has_cab(d->tag)) {
+            size_t a=strlen(d->disk_path);
+            memcpy(want,d->disk_path,a); if (a) want[a++]='\\';
+            strcpy(want+a,d->tag);
+        }
+        if (strcmp(want,d->cabinet)) return -EINVAL;
+        if (strlen(root)+strlen(d->disk_path)+strlen(d->tag)+2>=PP_PATH) return -ENAMETOOLONG;
+        unsigned used=0;
+        for (unsigned j=0;!used && j<p->count;j++) used=p->files[j].disk==d->id;
+        if (!used) {
+            if (!*d->cabinet) return -EINVAL; /* only cabinet carriers may be unreferenced */
+            (*extra)++;
+        }
+    }
+    if (!p->disk_count) return 0;
+    for (unsigned i=0;i<p->count;i++) {
+        const struct pp_inf_file *f=&p->files[i]; unsigned k=0;
+        for (;k<p->disk_count && p->disks[k].id!=f->disk;k++) {}
+        if (k==p->disk_count) return -EINVAL;
+        const struct pp_inf_disk *d=&p->disks[k];
+        if (strcmp(d->description,f->description) || strcmp(d->tag,f->tag) ||
+            strcmp(d->disk_path,f->disk_path) || strcmp(d->cabinet,f->cabinet)) return -EINVAL;
+    }
+    return 0;
 }
 static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *root,
                     struct pp_metadata *m, uint8_t digest[32])
@@ -108,14 +154,18 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
         unsigned i=0; for (;i<p->count;i++) if (!strcmp(p->catalog,p->files[i].destination)) break;
         if (i==p->count) return -ENOENT;
     }
+    unsigned extra; e=disks_valid(p,root,&extra); if (e) return e;
     uint8_t md[32]; e=pp_metadata_digest(m,md); if (e) return e;
     struct sha256_ctx h; sha256_init(&h);
     unsigned cabinets=0; for (unsigned i=0;i<p->count;i++) if (p->files[i].cabinet[0]) cabinets=1;
     uint8_t zero[32]={0}; unsigned mapped=memcmp(p->media_digest,zero,32)!=0;
-    const char *domain=mapped ? "CiukiOS Point and Print media plan 4" :
+    /* Plan 5 appears only when a cabinet disk exists that no file references, so
+     * every earlier plan keeps its digest. It always carries the root-map slot. */
+    const char *domain=extra ? "CiukiOS Point and Print media plan 5" :
+        mapped ? "CiukiOS Point and Print media plan 4" :
         cabinets ? "CiukiOS Point and Print media plan 3" : "CiukiOS Point and Print media plan 2";
     sha256_update(&h,domain,strlen(domain)); sha256_update(&h,md,32);
-    if (mapped) sha256_update(&h,p->media_digest,32);
+    if (mapped || extra) sha256_update(&h,p->media_digest,32);
     text_hash(&h,p->section); text_hash(&h,p->catalog);
     sha256_update(&h,p->inf_digest,32); sha256_update(&h,p->layout_digest,32);
     sha256_update(&h,registry,32);
@@ -125,8 +175,16 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
         text_hash(&h,f->destination); text_hash(&h,f->source); text_hash(&h,f->subdir);
         number(&h,f->disk); number(&h,f->flags); number(&h,f->declared_bytes);
         text_hash(&h,f->description); text_hash(&h,f->tag);
-        if (cabinets) text_hash(&h,f->cabinet);
-        if (mapped) text_hash(&h,f->disk_path);
+        if (cabinets || extra) text_hash(&h,f->cabinet);
+        if (mapped || extra) text_hash(&h,f->disk_path);
+    }
+    if (extra) {
+        number(&h,p->disk_count);
+        for (unsigned i=0;i<p->disk_count;i++) {
+            const struct pp_inf_disk *d=&p->disks[i];
+            number(&h,d->id); text_hash(&h,d->description); text_hash(&h,d->tag);
+            text_hash(&h,d->disk_path); text_hash(&h,d->cabinet);
+        }
     }
     sha256_final(&h,digest); return 0;
 }
@@ -149,7 +207,7 @@ int pp_media_describe(const struct pp_inf_plan *p, enum pp_peer peer, const char
  * on its own declared disk, else beside the first cabinet. */
 struct part {
     char name[PP_NAME], path[PP_PATH];
-    int file;
+    int file, table; /* declaring plan file / disk-table entry, or -1 */
     uint32_t disk, bytes;
     uint64_t generation;
     uint8_t digest[32], *raw;
@@ -181,6 +239,7 @@ struct media {
     uint64_t generation, last;
     unsigned live, compressed, bits, flags, dictionary, match, remaining;
     uint8_t table[4096], buffer[PP_COPY_BYTES], scratch[PP_COPY_BYTES];
+    uint8_t *kwaj, kwaj_digest[32]; /* expanded KWAJ member and the digest of the bytes it came from */
 };
 static uint64_t now(void *v) { struct media *c=v; return c->ops->now(c->ops->ctx); }
 static int poll(void *v)
@@ -235,6 +294,7 @@ static void reset(struct media *c)
 static int close_source(void *v, uint32_t handle)
 {
     struct media *c=v; if (!c->live || handle!=c->handle) return -EBADF;
+    free(c->kwaj); c->kwaj=NULL;
     c->live=0; return c->ops->close(c->ops->ctx,handle);
 }
 static int cab_poll(void *v) { struct media *c=v; return check(c,c->deadline); }
@@ -246,9 +306,11 @@ static int load_part(struct media *c, struct part *p, uint64_t end, int keep, in
 {
     int e=check(c,end); if (e) return e;
     if (c->live) return -EBUSY;
-    if (p->file>=0 && c->ops->select) {
-        struct pp_inf_file selected=c->plan.files[p->file];
-        e=c->ops->select(c->ops->ctx,&selected,end);
+    if ((p->file>=0 || p->table>=0) && c->ops->select) {
+        struct pp_inf_file selected;
+        if (p->table>=0) e=pp_inf_disk_file(&c->plan,(unsigned)p->table,&selected);
+        else { selected=c->plan.files[p->file]; e=0; }
+        if (!e) e=c->ops->select(c->ops->ctx,&selected,end);
         if (e>0) e=-EPROTO;
         if (!e) e=check(c,end);
         if (e) return e;
@@ -324,8 +386,18 @@ static int parts_verify(struct media *c, const struct pp_inf_file *f, uint64_t e
  * disk and path), else beside the main cabinet; never anywhere else. */
 static int locate(struct media *c, const struct pp_inf_file *f, struct part *p)
 {
-    p->file=-1;
-    for (unsigned i=0;i<c->plan.count;i++) {
+    p->file=p->table=-1;
+    for (unsigned i=0;i<c->plan.disk_count;i++) {
+        const char *cabinet=c->plan.disks[i].cabinet; if (!*cabinet) continue;
+        const char *slash=strrchr(cabinet,'\\');
+        if (strcmp(slash ? slash+1 : cabinet,p->name)) continue;
+        if (p->table>=0) return -EEXIST; /* two disks declare it: never guess */
+        p->table=(int)i;
+    }
+    if (p->table>=0) {
+        strcpy(p->path,c->plan.disks[p->table].cabinet); p->disk=c->plan.disks[p->table].id; return 0;
+    }
+    for (unsigned i=0;!c->plan.disk_count && i<c->plan.count;i++) {
         const char *cabinet=c->plan.files[i].cabinet; if (!*cabinet) continue;
         const char *slash=strrchr(cabinet,'\\');
         if (!strcmp(slash ? slash+1 : cabinet,p->name)) { p->file=(int)i; break; }
@@ -355,7 +427,7 @@ static int set_open(struct media *c, const struct pp_inf_file *f, uint64_t end,
     struct part *parts=c->parts; memset(parts,0,sizeof(c->parts));
     struct part first; memset(&first,0,sizeof(first));
     first.bytes=c->raw_bytes; first.generation=c->generation; memcpy(first.digest,c->raw_digest,32);
-    strcpy(parts[0].name,f->tag); strcpy(parts[0].path,c->main_path); parts[0].file=-1; parts[0].disk=f->disk;
+    strcpy(parts[0].name,f->tag); strcpy(parts[0].path,c->main_path); parts[0].file=parts[0].table=-1; parts[0].disk=f->disk;
     parts[0].bytes=first.bytes; parts[0].generation=first.generation; memcpy(parts[0].digest,first.digest,32);
     unsigned n=1, before=0; int e=close_source(c,c->handle);
     struct pp_cab_link link=*main_link;
@@ -447,6 +519,23 @@ static int cabinet_open(struct media *c, const struct pp_inf_file *f, uint64_t e
     strcpy(c->member,f->source);
     return pp_cab_size(c->cab,c->member,&c->expanded);
 }
+/* A KWAJ member is expanded whole (bounded by PP_FILE_BYTES) from exactly the
+ * bytes hashed here; open_source then requires the held-handle hash to match. */
+static int kwaj_poll(void *v) { struct media *c=v; return check(c,c->deadline); }
+static int kwaj_open(struct media *c, uint64_t end)
+{
+    uint8_t *raw=malloc(c->raw_bytes ? c->raw_bytes : 1); if (!raw) return -ENOMEM;
+    int e=0; uint32_t at=0;
+    while (!e && at<c->raw_bytes) {
+        unsigned n=c->raw_bytes-at; if (n>PP_COPY_BYTES) n=PP_COPY_BYTES;
+        int got=raw_read(c,at,raw+at,n,end);
+        if (got<=0) e=got ? got : -EIO; else at+=(unsigned)got;
+    }
+    if (!e) { struct sha256_ctx h; sha256_init(&h); sha256_update(&h,raw,c->raw_bytes); sha256_final(&h,c->kwaj_digest); }
+    c->deadline=end;
+    if (!e) e=pp_kwaj_expand(raw,c->raw_bytes,PP_FILE_BYTES,c,kwaj_poll,&c->kwaj,&c->expanded);
+    free(raw); return e;
+}
 static int open_source(void *v, const char *dest, uint64_t end, uint32_t *handle,
                        uint32_t *bytes, uint64_t *generation)
 {
@@ -502,7 +591,8 @@ static int open_source(void *v, const char *dest, uint64_t end, uint32_t *handle
     }
     static const uint8_t magic[8]={'S','Z','D','D',0x88,0xf0,0x27,0x33};
     if (!e && c->cabinet) e=cabinet_open(c,f,end);
-    else if (!e && n>=4 && (!memcmp(c->header,"MSCF",4) || !memcmp(c->header,"KWAJ",4))) e=-EOPNOTSUPP;
+    else if (!e && n>=4 && !memcmp(c->header,"KWAJ",4)) e=kwaj_open(c,end);
+    else if (!e && n>=4 && !memcmp(c->header,"MSCF",4)) e=-EOPNOTSUPP;
     else if (!e && n>=4 && !memcmp(c->header,"SZDD",4)) {
         if (n<14 || memcmp(c->header,magic,8)) e=-EPROTO;
         else if (c->header[8]!='A') e=-EOPNOTSUPP;
@@ -517,6 +607,7 @@ static int open_source(void *v, const char *dest, uint64_t end, uint32_t *handle
     if (!e && c->expanded>PP_FILE_BYTES) e=-EFBIG;
     if (!e && f->declared_bytes && f->declared_bytes!=c->expanded) e=-EPROTO;
     if (!e) e=raw_hash(c,end,c->raw_digest);
+    if (!e && c->kwaj && memcmp(c->kwaj_digest,c->raw_digest,32)) e=-ESTALE;
     if (e) { (void)close_source(c,c->handle); return e; }
     *handle=c->handle; *bytes=c->expanded; *generation=c->generation; return 0;
 }
@@ -538,6 +629,12 @@ static int read_source(void *v, uint32_t handle, uint32_t off, void *out, unsign
         int e=check(c,end); if (e) return e;
         int got=pp_cab_read(c->cab,c->member,off,out,n);
         e=check(c,end); return e ? e : got;
+    }
+    if (c->kwaj) {
+        int e=check(c,end); if (e) return e;
+        if (off>c->expanded) return -EINVAL;
+        if (n>c->expanded-off) n=c->expanded-off;
+        memcpy(out,c->kwaj+off,n); return (int)n;
     }
     if (!c->compressed) return raw_read(c,off,out,n,end);
     int e=check(c,end); if (e) return e;
@@ -609,5 +706,5 @@ int pp_media_copy(const struct pp_inf_plan *p, enum pp_peer peer, const char *ro
         if (c->live) { int closed=close_source(c,c->handle); if (!e) e=closed; }
         if (e) { pp_stage_abort(stage); memset(out,0,sizeof(*out)); }
     }
-    pp_cab_close(c->cab); free(c); return e;
+    pp_cab_close(c->cab); free(c->kwaj); free(c); return e;
 }

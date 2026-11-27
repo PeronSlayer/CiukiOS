@@ -22,6 +22,8 @@ class PrintingTests(unittest.TestCase):
                             "apps/libprint/pointprint_binary.c", "sdk/pe/pe.c", "sdk/win16/ne/ne.c", "src/kernel/lib/sha256.c"]
                 sources += ["apps/libprint/pointprint_" + name + ".c" for name in
                             ("local", "inf", "media", "cab", "copy", "stage", "package_stage", "package_native")]
+                sources += ["apps/libprint/pointprint_kwaj.c"] + ["sdk/win32/lz32/mspack/" + name + ".c" for name in
+                            ("kwajd", "lzssd", "mszipd")]
                 sources += ["sdk/win32/lz32/mspack/lzxd.c"] + ["sdk/libzip/" + name + ".c" for name in
                             ("inflate", "inftrees", "inffast", "zutil", "adler32", "crc32")]
                 sources += ["apps/libdeskui/" + s + ".c" for s in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")]

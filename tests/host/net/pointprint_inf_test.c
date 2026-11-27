@@ -12,6 +12,7 @@
 static struct pp_inf_plan plan;
 static struct pp_metadata metadata;
 static struct pp_manifest manifest;
+static struct pp_inf_file manifest_file;
 static struct pp_stage stage;
 static int live;
 static uint64_t now(void *c) { (void)c; return 1; }
@@ -104,6 +105,15 @@ int main(int argc,char **argv)
                 f->disk,f->flags,f->declared_bytes,f->description,f->tag);
             printf("DISK %u|%s\n",f->disk,f->disk_path);
         }
+        printf("TABLE %u\n",plan.disk_count);
+        for (unsigned i=0;i<plan.disk_count;i++) {
+            const struct pp_inf_disk *d=&plan.disks[i];
+            printf("DISKENT %u|%s|%s|%s|%s\n",d->id,d->description,d->tag,d->disk_path,d->cabinet);
+            struct pp_inf_file r; assert(!pp_inf_disk_file(&plan,i,&r));
+            assert(r.disk==d->id && !strcmp(r.tag,d->tag) && !strcmp(r.disk_path,d->disk_path) &&
+                !strcmp(r.subdir,d->disk_path) && !strcmp(r.cabinet,d->cabinet) && !r.source[0] && !r.destination[0]);
+        }
+        assert(pp_inf_disk_file(&plan,plan.disk_count,&manifest_file)==-EINVAL);
         int meta=atoi(argv[5]); memset(&metadata,0xa5,sizeof(metadata));
         e=pp_inf_metadata(&plan,PP_WIN98,"\\\\server\\PRINTER$",&metadata);
         assert(e==meta);

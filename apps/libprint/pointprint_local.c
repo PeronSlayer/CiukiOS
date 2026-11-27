@@ -38,6 +38,10 @@ struct local_media {
     uint8_t media_digest[32];
     uint8_t tag_buffer[4096];
     struct stat opened;
+    /* The latest media-missing ENOENT of the copy phase (never the INF reads). */
+    unsigned recording, need_reason, selected_valid;
+    uint32_t selected_disk, need_disk;
+    char need_file[PP_PATH];
 };
 static int normalized(int e) { return e>0 ? -EPROTO : e; }
 static uint64_t now(void *v)
@@ -122,8 +126,8 @@ static int source_close(void *v,uint32_t fd)
     if (c->fd<0 || fd!=(unsigned)c->fd) return -EBADF;
     int held=c->fd; c->fd=-1; return close(held) ? -errno : 0;
 }
-static int source_open(void *v,const char *relative,uint64_t end,uint32_t *handle,
-                       uint32_t *bytes,uint64_t *generation)
+static int source_open_raw(void *v,const char *relative,uint64_t end,uint32_t *handle,
+                           uint32_t *bytes,uint64_t *generation)
 {
     struct local_media *c=v; if (c->fd>=0) return -EBUSY;
     if (!relative || !*relative || strlen(relative)>=PP_PATH) return -EINVAL;
@@ -181,6 +185,21 @@ static int source_open(void *v,const char *relative,uint64_t end,uint32_t *handl
     if (!e) *handle=(unsigned)c->fd;
     return e;
 }
+static int source_open(void *v,const char *relative,uint64_t end,uint32_t *handle,
+                       uint32_t *bytes,uint64_t *generation)
+{
+    struct local_media *c=v;
+    int e=source_open_raw(v,relative,end,handle,bytes,generation);
+    if (e==-ENOENT && c->recording && c->selected_valid && relative && strnlen(relative,PP_PATH)<PP_PATH) {
+        /* The file sought is the first path tried for the selection, never its
+         * SZDD "_" variant; a declared cabinet (tried last) replaces it. */
+        size_t n=strlen(c->need_file);
+        unsigned variant=c->need_reason==PP_NEED_FILE && c->need_disk==c->selected_disk && n && n==strlen(relative) &&
+            !strncmp(c->need_file,relative,n-1) && relative[n-1]=='_';
+        if (!variant) { c->need_reason=PP_NEED_FILE; c->need_disk=c->selected_disk; strcpy(c->need_file,relative); }
+    }
+    return e;
+}
 static int source_read(void *v,uint32_t fd,uint32_t off,void *p,unsigned n,uint64_t end)
 {
     struct local_media *c=v; if (c->fd<0 || fd!=(unsigned)c->fd) return -EBADF;
@@ -226,14 +245,32 @@ static int bind_disks(struct local_media *c,struct pp_inf_plan *plan)
 {
     if (!c->disk_count) return 0;
     unsigned used[PP_FILES]={0};
+    /* The lowest unmapped file disk is the one to ask for first. */
+    uint32_t missing=0;
+    for (unsigned i=0;i<plan->count;i++) {
+        uint32_t id=plan->files[i].disk; unsigned disk=0;
+        for (;disk<c->disk_count;disk++) if (c->disks[disk].source.disk==id) break;
+        if (disk==c->disk_count && (!missing || id<missing)) missing=id;
+    }
+    if (missing) { c->need_reason=PP_NEED_UNMAPPED; c->need_disk=missing; return -ENOENT; }
     for (unsigned i=0;i<plan->count;i++) {
         const struct pp_inf_file *f=&plan->files[i];
         unsigned disk=0; for (;disk<c->disk_count;disk++) if (c->disks[disk].source.disk==f->disk) break;
-        if (disk==c->disk_count) return -ENOENT;
         used[disk]=1;
         size_t n=strlen(c->disks[disk].source.root);
         if (n+strlen(f->subdir)+strlen(f->source)+2>=PP_PATH ||
             n+strlen(f->disk_path)+strlen(f->tag)+2>=PP_PATH) return -ENAMETOOLONG;
+    }
+    /* A cabinet disk no file references may carry a continuation cabinet: it is
+     * a valid mapping target, and unmapped it is reported when first needed. */
+    for (unsigned i=0;i<plan->disk_count;i++) {
+        const struct pp_inf_disk *d=&plan->disks[i];
+        unsigned disk=0; for (;disk<c->disk_count;disk++) if (c->disks[disk].source.disk==d->id) break;
+        if (disk==c->disk_count) continue;
+        used[disk]=1;
+        size_t n=strlen(c->disks[disk].source.root);
+        if (n+strlen(d->cabinet)+strlen(d->tag)+2>=PP_PATH ||
+            n+strlen(d->disk_path)+strlen(d->tag)+2>=PP_PATH) return -ENAMETOOLONG;
     }
     for (unsigned i=0;i<c->disk_count;i++) if (!used[i]) return -EINVAL;
     memcpy(plan->media_digest,c->media_digest,32); return 0;
@@ -249,7 +286,10 @@ static int tag_check(struct local_media *c,unsigned disk,const struct pp_inf_fil
         size_t n=strlen(f->disk_path); memcpy(path,f->disk_path,n); path[n++]='\\'; strcpy(path+n,f->tag);
         e=source_open(c,path,end,&fd,&bytes,&gen);
     }
-    if (e) return e;
+    if (e) {
+        if (e==-ENOENT && c->recording) { c->need_reason=PP_NEED_TAG; c->need_disk=f->disk; c->need_file[0]=0; }
+        return e;
+    }
     uint8_t digest[32]={0}; uint8_t *buffer=c->tag_buffer;
     if (!c->disks[disk].tagged && bytes>PP_PACKAGE_BYTES-c->tag_total) e=-EFBIG;
     for (unsigned pass=0;!e && pass<2;pass++) {
@@ -287,9 +327,14 @@ static int tag_check(struct local_media *c,unsigned disk,const struct pp_inf_fil
 static int select_disk(void *v,const struct pp_inf_file *f,uint64_t end)
 {
     struct local_media *c=v; if (c->fd>=0) return -EBUSY;
+    c->selected_valid=1; c->selected_disk=f->disk;
+    if (c->recording) { c->need_reason=PP_NEED_NONE; c->need_file[0]=0; }
     if (!c->disk_count) { c->active_fd=c->root_fd; c->active_root=c->root; return check(c,end); }
     unsigned disk=0; for (;disk<c->disk_count;disk++) if (c->disks[disk].source.disk==f->disk) break;
-    if (disk==c->disk_count) return -ENOENT;
+    if (disk==c->disk_count) {
+        if (c->recording) { c->need_reason=PP_NEED_UNMAPPED; c->need_disk=f->disk; }
+        return -ENOENT;
+    }
     c->active_fd=c->disks[disk].fd; c->active_root=c->disks[disk].source.root;
     int e=check(c,end);
     if (!e) e=tag_check(c,disk,f,end);
@@ -313,15 +358,39 @@ static int snapshot(void *v,uint64_t end,struct pp_inf_plan *plan)
     if (!e && memcmp(digest,c->binding,32)) e=-ESTALE;
     for (unsigned disk=0;!e && disk<c->disk_count;disk++) if (c->disks[disk].used) {
         unsigned i=0; for (;i<plan->count;i++) if (plan->files[i].disk==c->disks[disk].source.disk) break;
-        if (i==plan->count) e=-ESTALE;
-        else e=select_disk(c,&plan->files[i],end);
+        if (i<plan->count) { e=select_disk(c,&plan->files[i],end); continue; }
+        unsigned t=0; for (;t<plan->disk_count;t++) if (plan->disks[t].id==c->disks[disk].source.disk) break;
+        struct pp_inf_file *record=calloc(1,sizeof(*record));
+        if (!record) e=-ENOMEM;
+        else if (t==plan->disk_count || pp_inf_disk_file(plan,t,record)) e=-ESTALE;
+        else e=select_disk(c,record,end);
+        free(record);
     }
     free((void *)inf.bytes); free((void *)layout.bytes); return e;
 }
-int pp_local_media_package_disks(const char *inf_path,const char *model,
-                                  const struct pp_local_disk *disks,unsigned count,const struct pp_native_ops *ops,
-                                  struct pp_stage *stage,struct pp_package **out)
+/* Fill the user-facing record from the resolved plan and the live mapping. */
+static void need_fill(struct local_media *c,struct pp_local_need *need)
 {
+    memset(need,0,sizeof(*need));
+    unsigned t=0; for (;t<c->plan.disk_count;t++) if (c->plan.disks[t].id==c->need_disk) break;
+    if (!c->need_reason || t==c->plan.disk_count) return;
+    const struct pp_inf_disk *d=&c->plan.disks[t];
+    need->reason=c->need_reason; need->disk=d->id;
+    memcpy(need->description,d->description,sizeof(need->description));
+    memcpy(need->tag,d->tag,sizeof(need->tag));
+    memcpy(need->disk_path,d->disk_path,sizeof(need->disk_path));
+    memcpy(need->file,c->need_file,sizeof(need->file));
+    const char *root=c->root;
+    for (unsigned i=0;i<c->disk_count;i++) if (c->disks[i].source.disk==d->id) root=c->disks[i].source.root;
+    strcpy(need->root,root);
+    need->disk_count=c->plan.disk_count;
+    for (unsigned i=0;i<c->plan.disk_count;i++) need->disks[i]=c->plan.disks[i].id;
+}
+int pp_local_media_package_need(const char *inf_path,const char *model,
+                                const struct pp_local_disk *disks,unsigned count,const struct pp_native_ops *ops,
+                                struct pp_stage *stage,struct pp_package **out,struct pp_local_need *need)
+{
+    if (need) memset(need,0,sizeof(*need));
     if (!out) return -EINVAL; *out=NULL;
     if (!inf_path || !model || !ops || !ops->now || !ops->poll || !stage || stage->owned) return -EINVAL;
     if (strnlen(inf_path,PP_PATH)==PP_PATH || strnlen(model,128)==128) return -ENAMETOOLONG;
@@ -374,6 +443,7 @@ int pp_local_media_package_disks(const char *inf_path,const char *model,
     if (!e) e=pp_media_describe(&c->plan,PP_LOCAL,c->root,&c->metadata,c->binding);
     const struct pp_media_ops media={c,now,poll,snapshot,source_open,source_read,inspect,source_close,select_disk};
     struct pp_package *package=NULL;
+    c->recording=!e;
     if (!e) e=pp_media_copy(&c->plan,PP_LOCAL,c->root,&media,stage,&c->manifest);
     if (!e) e=pp_stage_package(stage,&c->metadata,c->binding,&c->manifest,c,now,poll,&package);
     if (stage->owned) { pp_stage_abort(stage); if (!e && stage->owned) e=-EIO; }
@@ -382,7 +452,37 @@ int pp_local_media_package_disks(const char *inf_path,const char *model,
     for (unsigned i=0;i<count;i++) if (c->disks[i].fd>=0 && close(c->disks[i].fd) && !e) e=-errno;
     if (!e) e=poll(c);
     if (e) pp_package_close(package); else *out=package;
+    if (need && e==-ENOENT && c->need_reason) need_fill(c,need);
     free(c); return e;
+}
+int pp_local_media_package_disks(const char *inf_path,const char *model,
+                                  const struct pp_local_disk *disks,unsigned count,const struct pp_native_ops *ops,
+                                  struct pp_stage *stage,struct pp_package **out)
+{ return pp_local_media_package_need(inf_path,model,disks,count,ops,stage,out,NULL); }
+int pp_local_need_browse(const struct pp_local_need *need,const char *default_root,const char *new_root,
+                         uint32_t flags,struct pp_local_disk *map,unsigned *count,unsigned cap)
+{
+    if (!need || !map || !count || !new_root || !default_root) return -EINVAL;
+    if (need->reason<PP_NEED_UNMAPPED || need->reason>PP_NEED_FILE || !need->disk ||
+        !need->disk_count || need->disk_count>PP_INF_DISKS || flags&~PP_LOCAL_REMOVABLE) return -EINVAL;
+    if (strnlen(new_root,PP_PATH)==PP_PATH || strnlen(default_root,PP_PATH)==PP_PATH) return -ENAMETOOLONG;
+    if (new_root[0]!='/' || default_root[0]!='/') return -EINVAL;
+    unsigned target=0; for (;target<need->disk_count && need->disks[target]!=need->disk;target++) {}
+    if (target==need->disk_count || *count>cap) return -EINVAL;
+    if (*count) {
+        /* A supplied map keeps its other entries; the browsed disk is replaced or added. */
+        unsigned at=0; for (;at<*count && map[at].disk!=need->disk;at++) {}
+        if (at==*count) { if (*count==cap) return -E2BIG; memset(&map[at],0,sizeof(map[at])); (*count)++; }
+        map[at].disk=need->disk; map[at].flags=flags; strcpy(map[at].root,new_root);
+        return 0;
+    }
+    if (cap<need->disk_count) return -E2BIG;
+    for (unsigned i=0;i<need->disk_count;i++) {
+        memset(&map[i],0,sizeof(map[i])); map[i].disk=need->disks[i];
+        map[i].flags=need->disks[i]==need->disk ? flags : 0;
+        strcpy(map[i].root,need->disks[i]==need->disk ? new_root : default_root);
+    }
+    *count=need->disk_count; return 0;
 }
 int pp_local_media_package(const char *inf_path,const char *model,const struct pp_native_ops *ops,
                             struct pp_stage *stage,struct pp_package **out)

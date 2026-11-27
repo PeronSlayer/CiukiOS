@@ -25,10 +25,10 @@
 #include "l10n.h"
 
 enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT,
-       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY,POINT_MEDIA };
+       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY,POINT_MEDIA,POINT_PASSWORD };
 /* Modal dialogs of this window (libprint/dialog.c uses 31000..31002). */
 enum { CONNECT_DIALOG=33100,CAPTURE_DIALOG,POINT_CONFIRM };
-enum { POINT_ANSWER_CONFIRM,POINT_ANSWER_MEDIA,POINT_ANSWER_RETRY };
+enum { POINT_ANSWER_CONFIRM,POINT_ANSWER_MEDIA,POINT_ANSWER_RETRY,POINT_ANSWER_PASSWORD,POINT_ANSWER_DISK,POINT_ANSWER_BROWSE };
 /* fx-netprint. Windows 98 connects a network printer when it is added
  * (WNetAddConnection2, RESOURCETYPE_PRINT) and asks for its password;
  * the kernel redirector keeps that connection and its password for this
@@ -89,6 +89,9 @@ struct printers {
     unsigned point_sequence;
     int point_dialog,point_answer;
     char point_inf[PP_PATH];
+    int point_password_tried;
+    struct pp_local_disk point_map[PP_INF_DISKS];
+    unsigned point_map_count;
 #if defined(__i386__)
     struct ciuki_credential point_subject;
 #endif
@@ -165,7 +168,8 @@ static int point_copy(struct printers *a)
 {
     struct pp_stage *stage=calloc(1,sizeof(*stage));if(!stage)return -ENOMEM;
     int e=prepare_point_stage(stage);
-    if(!e)e=a->command==POINT_MEDIA ? pp_connect_local_media(a->point,a->point_view.ticket,a->point_inf,stage) :
+    if(!e)e=a->command==POINT_MEDIA ? pp_connect_local_media_disks(a->point,a->point_view.ticket,a->point_inf,
+                                                              a->point_map,a->point_map_count,stage) :
                                     pp_connect_copy(a->point,a->point_view.ticket,stage);
     free(stage);return e;
 }
@@ -266,8 +270,11 @@ static int print_file(struct printers *a,const char *path)
 static void background(void *v)
 {
     struct printers *a=v;int e=0;
-    if(a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA){
-        e=a->command==POINT_DISCOVER ? pp_connect_discover(a->point) : point_copy(a);
+    if(a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA || a->command==POINT_PASSWORD){
+        if(a->command==POINT_PASSWORD){
+            /* The entered password goes only to the initiating session's own connection to the denied share. */
+            e=pp_connect_password(a->point,a->point_view.ticket,"",a->password,0);wipe(a->password,sizeof(a->password));
+        }else e=a->command==POINT_DISCOVER ? pp_connect_discover(a->point) : point_copy(a);
         a->error=e<0 ? -e : e;return;
     }
     if(cp_init(a->root))e=-1;
@@ -469,6 +476,80 @@ static int point_dialog_next(struct printers *a,int answer)
     if(a->point_sequence>=(unsigned)(INT_MAX-POINT_CONFIRM))return -EOVERFLOW;
     a->point_dialog=POINT_CONFIRM+(int)++a->point_sequence;a->point_answer=answer;return 0;
 }
+/* A drive that holds removable media (floppy, optical, USB) keeps the tag-file
+ * check of the Windows 98 "Insert Disk" prompt; anything else is a fixed source. */
+static unsigned point_path_removable(const char *path)
+{
+#if defined(__i386__)
+    if(strncmp(path,"/mnt/",5) || !path[5] || (path[6] && path[6]!='/'))return 0;
+    unsigned drive=(unsigned)((path[5]|0x20)-'a');if(drive>=26)return 0;
+    struct ciuki_media_state st;memset(&st,0,sizeof(st));st.version=CIUKI_MEDIA_VERSION;st.size=sizeof(st);
+    int fd=open("/dev/media",O_RDONLY|O_CLOEXEC);if(fd<0)return 0;
+    int e=ciuki_devctl(fd,MEDIA_GET_STATE,&st,sizeof(st));(void)close(fd);
+    return !e && ((st.removable_mask&(1u<<drive)) || st.type[drive]==CIUKI_MEDIA_FLOPPY ||
+                  st.type[drive]==CIUKI_MEDIA_USB || st.type[drive]==CIUKI_MEDIA_OPTICAL) ? PP_LOCAL_REMOVABLE : 0u;
+#else
+    (void)path;return 0;
+#endif
+}
+static unsigned (*classify_point_path)(const char *)=point_path_removable;
+static void point_password_prompt(struct printers *a)
+{
+    /* "Enter Network Password" for exactly the share that refused access. */
+    char prompt[PP_PATH+96];
+    snprintf(prompt,sizeof(prompt),a->point_view.error==-EACCES && a->point_password_tried ?
+             _("The password for %s was not accepted. Enter the password again:") : _("Enter the password for %s:"),
+             a->point_view.denied);
+    if(point_dialog_next(a,POINT_ANSWER_PASSWORD)){du_set_text(du_get(&a->ui,STATUS),_("Printer setup cancelled."));pp_connect_cancel(a->point);return;}
+    du_input_box(&a->ui,a->point_dialog,_("Enter Network Password"),prompt,"");a->ui.dialog.items[2].secret=1;
+}
+/* Windows 98 SetupAPI "Insert Disk": name the disk (description and tag) or the
+ * file that cannot be found and offer Retry, Browse and Cancel. Skip is not
+ * offered because every listed driver file is required. */
+static void point_disk_prompt(struct printers *a)
+{
+    const struct pp_local_need *n=&a->point_view.need;
+    char text[1024];
+    if(n->reason==PP_NEED_FILE)
+        snprintf(text,sizeof(text),_("The file %s on the disk labeled %s cannot be found. Make sure the disk is inserted, and then click Retry, or click Browse to locate the file."),n->file,n->description);
+    else
+        snprintf(text,sizeof(text),_("Please insert the disk labeled %s, and then click Retry, or click Browse to choose where its files are."),n->description);
+    const char *buttons[]={_("Retry"),_("Browse..."),_("Cancel")};
+    if(point_dialog_next(a,POINT_ANSWER_DISK)){pp_connect_cancel(a->point);return;}
+    du_message(&a->ui,a->point_dialog,_("Add Printer - Insert Disk"),text,DU_DLG_ICON_WARNING,buttons,3,2,2);
+}
+static void point_disk_browse(struct printers *a)
+{
+    const struct pp_local_need *n=&a->point_view.need;
+    char pattern[PP_PATH];
+    const char *base=n->file;for(const char *p=n->file;*p;p++)if(*p=='\\')base=p+1;
+    snprintf(pattern,sizeof(pattern),"%s",*base ? base : n->tag[0] ? n->tag : "*.*");
+    const struct du_file_filter filter={_("The file the installation needs"),pattern};
+    const struct du_file_options options={.flags=DU_FILE_FILE_MUST_EXIST|DU_FILE_PATH_MUST_EXIST|DU_FILE_NO_NEW_FOLDER,
+        .title=_("Locate File"),.folder=a->point_map_count ? profile_root_path() : "/",
+        .filters=&filter,.filter_count=1};
+    int r=point_dialog_next(a,POINT_ANSWER_BROWSE);
+    if(!r)r=du_file_open(&a->ui,a->point_dialog,&options);
+    if(r){a->point_dialog=0;pp_connect_cancel(a->point);du_set_text(du_get(&a->ui,STATUS),ciuki_strerror(-r));}
+}
+/* The chosen file's folder is the disk's root once the sought relative path (or
+ * the disk path and tag) is removed, as the SetupAPI "path to source" is. */
+static int point_disk_root(const struct pp_local_need *n,const char *chosen,char root[PP_PATH])
+{
+    size_t length=strlen(chosen);if(chosen[0]!='/' || length>=PP_PATH)return -EINVAL;
+    char tail[PP_PATH];
+    const char *candidates[2]={n->file,NULL};char alt[PP_PATH];
+    if(n->tag[0]){snprintf(alt,sizeof(alt),"%s%s%s",n->disk_path,n->disk_path[0] ? "\\" : "",n->tag);candidates[1]=alt;}
+    for(unsigned c=0;c<2;c++){
+        if(!candidates[c] || !*candidates[c])continue;
+        size_t k=0;tail[k++]='/';
+        for(const char *p=candidates[c];*p && k<sizeof(tail)-1;p++)tail[k++]=*p=='\\' ? '/' : *p;
+        tail[k]=0;
+        if(k<=length && !strcasecmp(chosen+length-k,tail) && length>k){memcpy(root,chosen,length-k);root[length-k]=0;return 0;}
+    }
+    const char *slash=strrchr(chosen,'/');size_t n2=slash==chosen ? 1u : (size_t)(slash-chosen);
+    memcpy(root,chosen,n2);root[n2]=0;return 0;
+}
 static void point_have_disk(struct printers *a)
 {
     int r=point_dialog_next(a,POINT_ANSWER_MEDIA);
@@ -483,7 +564,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct printers *a=v;
     if(e->type==DU_EV_ACTIVATE && e->id==BACK && a->work.started &&
-       (a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA)){
+       (a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA || a->command==POINT_PASSWORD)){
         pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Cancelling printer setup..."));return;
     }
     if(e->type==DU_EV_DIALOG && a->point_dialog && e->id==a->point_dialog){
@@ -498,7 +579,29 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
             if(path[0]!='/' || strlen(path)>=sizeof(a->point_inf)){
                 du_set_text(du_get(u,STATUS),_("Choose an installation INF on a local disk or mounted installation media."));return;
             }
-            strcpy(a->point_inf,path);schedule(a,POINT_MEDIA);return;
+            strcpy(a->point_inf,path);a->point_map_count=0;schedule(a,POINT_MEDIA);return;
+        }
+        if(a->point_answer==POINT_ANSWER_PASSWORD){
+            const char *text=e->text ? e->text : "";
+            if(e->index!=0){pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;}
+            if(strlen(text)>=sizeof(a->password)){du_set_text(du_get(u,STATUS),_("The password is too long."));pp_connect_cancel(a->point);return;}
+            snprintf(a->password,sizeof(a->password),"%s",text);a->point_password_tried=1;schedule(a,POINT_PASSWORD);return;
+        }
+        if(a->point_answer==POINT_ANSWER_DISK){
+            if(e->index==0){schedule(a,POINT_MEDIA);return;}
+            if(e->index==1){point_disk_browse(a);return;}
+            pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;
+        }
+        if(a->point_answer==POINT_ANSWER_BROWSE){
+            if(e->index!=0){point_disk_prompt(a);return;} /* back to Insert Disk */
+            char root[PP_PATH],folder[PP_PATH];
+            int r=point_disk_root(&a->point_view.need,e->text ? e->text : "",root);
+            snprintf(folder,sizeof(folder),"%s",a->point_inf);char *slash=strrchr(folder,'/');
+            if(slash==folder)folder[1]=0;else if(slash)*slash=0;
+            if(!r)r=pp_local_need_browse(&a->point_view.need,folder,root,classify_point_path(root),
+                                         a->point_map,&a->point_map_count,PP_INF_DISKS);
+            if(r){du_set_text(du_get(u,STATUS),ciuki_strerror(-r));point_disk_prompt(a);return;}
+            schedule(a,POINT_MEDIA);return;
         }
         if(a->point_answer==POINT_ANSWER_RETRY){
             if(e->index==0){schedule(a,POINT_MEDIA);return;}
@@ -618,11 +721,20 @@ static void idle(void *v)
 {
     struct printers *a=v;
     if(du_job_ready(&a->work)){
-        if(a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA){
+        if(a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA || a->command==POINT_PASSWORD){
             int command=a->command;du_job_finish(&a->work);
             int r=pp_connect_view(a->point,&a->point_view);
             if(!r && a->point_view.state==PP_CONNECT_CANCELLED){
                 du_set_text(du_get(&a->ui,STATUS),_("Printer setup cancelled."));
+            }else if(!r && a->point_view.state==PP_CONNECT_PASSWORD){
+                point_password_prompt(a);
+            }else if(!r && command==POINT_PASSWORD && (a->point_view.state==PP_CONNECT_SELECTED || a->point_view.state==PP_CONNECT_COPY)){
+                /* Connected: continue the interrupted step with the consent already given. */
+                a->point_password_tried=0;a->command=0;
+                schedule(a,a->point_view.state==PP_CONNECT_COPY ? POINT_COPY : POINT_DISCOVER);
+                return;
+            }else if(command==POINT_MEDIA && !r && a->point_view.state==PP_CONNECT_SOURCE && a->point_view.need.reason){
+                point_disk_prompt(a);
             }else if(command==POINT_MEDIA && !r && a->point_view.state==PP_CONNECT_SOURCE && a->point_view.error){
                 char text[768];const char *buttons[]={_("Retry"),_("Have Disk..."),_("Cancel")};
                 snprintf(text,sizeof(text),_("Cannot read the driver files from %s: %s. Insert the required media, retry, or choose another installation INF."),

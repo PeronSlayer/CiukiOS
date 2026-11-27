@@ -2,14 +2,15 @@
 #ifndef CIUKI_POINTPRINT_CONNECT_H
 #define CIUKI_POINTPRINT_CONNECT_H
 #include "pointprint_native.h"
+#include "pointprint_local.h"
 struct pp_package;
 struct pp_connect;
-struct pp_local_disk;
 enum pp_connect_protocol { PP_CONNECT_AUTO, PP_CONNECT_NT, PP_CONNECT_WIN98 };
 enum pp_connect_state {
     PP_CONNECT_SELECTED, PP_CONNECT_DISCOVERING, PP_CONNECT_CONFIRM,
     PP_CONNECT_SOURCE, PP_CONNECT_COPY, PP_CONNECT_COPYING,
-    PP_CONNECT_PACKAGE, PP_CONNECT_FAILED, PP_CONNECT_CANCELLED
+    PP_CONNECT_PACKAGE, PP_CONNECT_FAILED, PP_CONNECT_CANCELLED,
+    PP_CONNECT_PASSWORD /* a share refused access: ask for its password */
 };
 struct pp_connect_view {
     enum pp_connect_state state;
@@ -17,6 +18,13 @@ struct pp_connect_view {
     int error;
     char target[PP_PATH];
     struct pp_metadata metadata;
+    /* In SOURCE after a missing-media failure: the "Insert disk" prompt data.
+     * Zero reason means a different source error (see error). */
+    struct pp_local_need need;
+    /* PASSWORD: the exact \\server\share that refused access (never a secret)
+     * and the state the attempt resumes in after a connection succeeds. */
+    char denied[PP_PATH];
+    enum pp_connect_state resume;
 };
 /* One retained initiating-user source per controller; no secrets, privilege,
  * registry, queue or driver-host authority. The source poll must check the
@@ -50,6 +58,24 @@ int pp_connect_local_media(struct pp_connect *, uint64_t ticket, const char *inf
  * Copies the disk map before any session callback; no mount/installation. */
 int pp_connect_local_media_disks(struct pp_connect *, uint64_t ticket, const char *inf_path,
                                  const struct pp_local_disk *, unsigned count, struct pp_stage *);
+/* Source-password flow (Windows 98 "Enter Network Password"): when discovery,
+ * the driver copy or the network media read is refused with EACCES while the
+ * initiating session is still live, the state becomes PASSWORD with
+ * view.denied naming the exact share. The answer connects only that share, in
+ * the initiating session's own mapping store (pp_native_connect_share), keeps
+ * every other mapping and password choice, and returns to view.resume with the
+ * same consent ticket (no repeated consent after a copy was confirmed; discovery
+ * has no consent yet). A refused password stays in PASSWORD; the third refusal
+ * in a row fails the attempt. The controller keeps no password: the caller
+ * erases its buffers. Cancel via pp_connect_cancel. */
+int pp_connect_password(struct pp_connect *, uint64_t ticket, const char *user,
+                        const char *password, unsigned flags);
+/* Interactive disk switching (Windows 98 SetupAPI "Insert Disk"): when a
+ * disk-set attempt stops for missing media, view.need names the disk, tag,
+ * description and sought file. Retry = call pp_connect_local_media_disks again
+ * with the same map; Browse = pp_local_need_browse then call again; Cancel =
+ * pp_connect_cancel. Every attempt re-reads and re-binds the whole source under
+ * the same consent ticket; skipping files is never offered. */
 /* Transfers only an immutable byte/structure snapshot. No signed/usable/
  * installed verdict exists. Late cancellation/lifetime failure discards it. */
 int pp_connect_package(struct pp_connect *, uint64_t ticket, struct pp_package **);

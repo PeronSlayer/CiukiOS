@@ -40,6 +40,49 @@ static int timeout(const struct pp_native_ops *ops,uint64_t deadline,uint32_t *m
     uint64_t now=ops->now(ops->ctx);if(now>=deadline)return -ETIMEDOUT;
     uint64_t left=deadline-now;*ms=left>PP_OPERATION_MS ? PP_OPERATION_MS : (uint32_t)left;return 0;
 }
+static void wipe(void *p,size_t n){volatile unsigned char *v=p;while(n--)*v++=0;}
+static int share_valid(const char *s)
+{
+    if(!s || strnlen(s,PP_PATH)==PP_PATH || s[0]!='\\' || s[1]!='\\')return -EINVAL;
+    const char *server=s+2,*share=strchr(server,'\\');
+    if(!share || share==server || share-server>127 || !share[1] || strlen(share+1)>127 || strchr(share+1,'\\'))return -EINVAL;
+    for(const char *p=server;*p;p++) {
+        unsigned c=(unsigned char)*p;
+        if(p==share)continue;
+        if(c<33 || c>=127 || strchr("\\/:*?\"<>|%~",(int)c))return -EINVAL;
+    }
+    return 0;
+}
+static int share_call(const struct pp_native_ops *ops,uint64_t deadline,struct ciuki_network_mapping *q,
+                      unsigned operation,unsigned flags,const char *resource,const char *user,const char *password)
+{
+    memset(q,0,sizeof(*q));
+    q->version=CIUKI_NETWORK_VERSION;q->size=sizeof(*q);q->operation=operation;q->flags=flags;
+    strcpy(q->target,resource);strcpy(q->user,user);strcpy(q->password,password);
+    uint32_t ms;int e=timeout(ops,deadline,&ms);
+    if(!e)e=control(ops,NET_PROVIDER_CONTROL,q,sizeof(*q));
+    if(!e)e=ops->poll(ops->ctx);
+    if(!e && ops->now(ops->ctx)>=deadline)e=-ETIMEDOUT;
+    return e;
+}
+int pp_native_connect_share(const char *resource,const char *user,const char *password,unsigned flags,
+                            const struct pp_native_ops *ops,uint64_t deadline)
+{
+    if(!resource || !user || !password || !ops || !ops->now || !ops->poll || (!!ops->control!=!!ops->close) ||
+       (flags&~PP_PASSWORD_SAVE))return -EINVAL;
+    int e=share_valid(resource);if(e)return e;
+    struct ciuki_network_mapping *q=calloc(1,sizeof(*q));if(!q)return -ENOMEM;
+    if(strlen(user)>=sizeof(q->user) || strlen(password)>=sizeof(q->password)) {free(q);return -ENAMETOOLONG;}
+    unsigned save=flags&PP_PASSWORD_SAVE ? CIUKI_NETWORK_SAVE_PASSWORD : 0u;
+    e=share_call(ops,deadline,q,CIUKI_NETWORK_MAP,save,resource,user,password);
+    if(e==-EEXIST && *password) {
+        /* A connection made with another password: replace it (device-less only). */
+        e=share_call(ops,deadline,q,CIUKI_NETWORK_DISCONNECT,CIUKI_NETWORK_FORCE,resource,"","");
+        if(e==-ENOENT)e=0;
+        if(!e)e=share_call(ops,deadline,q,CIUKI_NETWORK_MAP,save,resource,user,password);
+    } else if(e==-EEXIST)e=0;
+    wipe(q,sizeof(*q));free(q);return e;
+}
 int pp_native_discover(const char *target,enum pp_peer peer,const struct pp_native_ops *ops,
                        uint64_t deadline,struct pp_metadata *out)
 {

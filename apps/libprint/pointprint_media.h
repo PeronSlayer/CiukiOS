@@ -32,12 +32,14 @@ int pp_media_digest(const struct pp_inf_plan *, enum pp_peer, const char *root, 
  * an immutable package snapshot. Both outputs clear on failure; no IO/trust. */
 int pp_media_describe(const struct pp_inf_plan *, enum pp_peer, const char *root,
                       struct pp_metadata *, uint8_t binding[32]);
-/* Renames/subdirectories, raw files, SZDD A and INF-named source cabinets into
- * new private staging. Only ENOENT permits underscore/cabinet fallback. Cabinets
- * support NONE/MSZIP/standard LZX within the existing bounds; split cabinets,
- * Quantum, KWAJ/other methods are explicit unsupported errors. No archive name
- * selects a destination. Declared sizes never replace actual limits.
- * Rechecks plan, raw held bytes and expanded bytes; zero manifest on failure. */
+/* Renames/subdirectories, raw files, SZDD A, KWAJ (methods 0-4, whole-member
+ * expansion, pointprint_kwaj.h) and INF-named source cabinets into new private
+ * staging. Only ENOENT permits underscore/cabinet fallback. Cabinets support
+ * NONE/MSZIP/standard LZX in linked sets within the existing bounds; Quantum,
+ * the QBasic SZDD variant and other methods are explicit unsupported errors
+ * or raw files. No archive name selects a destination. Declared sizes never
+ * replace actual limits. Rechecks plan, raw held bytes and expanded bytes;
+ * zero manifest on failure. */
 int pp_media_copy(const struct pp_inf_plan *, enum pp_peer, const char *root,
                   const struct pp_media_ops *, struct pp_stage *, struct pp_manifest *);
 #endif

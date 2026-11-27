@@ -29,6 +29,12 @@ struct fixture {
     struct pp_local_disk disks[PP_FILES+1];
     unsigned disk_count;
     const char *tag;
+    /* password-flow scenario peer */
+    unsigned granted,exists,refusals,source_opens,source_denials;
+    char calls[16][24];
+    unsigned call_count;
+    char last_user[128];
+    unsigned last_flags;
 };
 static uint64_t now(void *v) { return ((struct fixture *)v)->clock; }
 static int poll(void *v)
@@ -70,9 +76,42 @@ static int poll(void *v)
     }
     return -(int)f->dead;
 }
+static int password_control(struct fixture *f,unsigned op,void *data,unsigned bytes)
+{
+    if (op==NET_PROVIDER_CONTROL) {
+        assert(bytes==sizeof(struct ciuki_network_mapping));
+        struct ciuki_network_mapping *q=data;
+        assert(q->version==CIUKI_NETWORK_VERSION && q->size==sizeof(*q) && !q->letter && !(q->flags&CIUKI_NETWORK_PRINT));
+        assert(!strcmp(q->target,"\\\\server\\print$") || !strcmp(q->target,"\\\\server\\LASER"));
+        assert(f->call_count<16);
+        if (q->operation==CIUKI_NETWORK_MAP) {
+            snprintf(f->calls[f->call_count++],24,"MAP:%s",q->flags&CIUKI_NETWORK_SAVE_PASSWORD ? "save" : "plain");
+            snprintf(f->last_user,sizeof(f->last_user),"%s",q->user); f->last_flags=q->flags;
+            if (f->exists) return -EEXIST;
+            if (!strcmp(q->password,"good")) { f->granted=1; return 0; }
+            f->refusals++; return -EACCES;
+        }
+        assert(q->operation==CIUKI_NETWORK_DISCONNECT && q->flags==CIUKI_NETWORK_FORCE && !q->password[0]);
+        snprintf(f->calls[f->call_count++],24,"DISCONNECT"); f->exists=0; return 0;
+    }
+    if (op==NET_PRINT_SOURCE) {
+        struct ciuki_print_source *q=data; assert(bytes==sizeof(*q) && q->operation==CIUKI_PRINT_SOURCE_OPEN);
+        f->source_opens++;
+        if (!f->granted) { f->source_denials++; return -EACCES; }
+        return -ENOENT;
+    }
+    assert(op==NET_PRINT_DISCOVER && bytes==sizeof(struct ciuki_print_discovery));
+    if (!f->granted) { f->discoveries++; return -EACCES; }
+    return 1;
+}
 static int control(void *v,unsigned op,void *data,unsigned bytes)
 {
-    struct fixture *f=v; f->discoveries++;
+    struct fixture *f=v;
+    if (!strncmp(f->fault,"password",8)) {
+        int e=password_control(f,op,data,bytes);
+        if (e!=1) return e;
+    }
+    f->discoveries++;
     assert(op==NET_PRINT_DISCOVER && bytes==sizeof(struct ciuki_print_discovery));
     struct ciuki_print_discovery *q=data;
     q->result=CIUKI_PRINT_DISCOVERY_MODEL_ONLY;
@@ -87,7 +126,7 @@ static unsigned descriptors(void)
 }
 int main(int argc,char **argv)
 {
-    assert(argc==7 || argc==8 || argc==9);
+    assert(argc>=7 && argc<=10);
     struct fixture *f=calloc(1,sizeof(*f)); assert(f);
     f->fault=argv[4]; f->original=argv[1]; f->model=argv[2]; f->clock=1000;
     if (argc>=8) {
@@ -100,7 +139,110 @@ int main(int argc,char **argv)
         }
         assert(!fclose(map));
     }
-    if (argc==9) f->tag=argv[8];
+    if (argc>=9) f->tag=argv[8];
+    const char *browse=argc==10 ? argv[9] : NULL;
+    if (!strcmp(f->fault,"browse-api")) {
+        /* Pure answer logic: map completion, replacement, bounds and refusals. */
+        struct pp_local_need n; memset(&n,0,sizeof(n));
+        struct pp_local_disk map[4]; unsigned count=0;
+        assert(pp_local_need_browse(&n,"/d","/n",0,map,&count,4)==-EINVAL); /* no active need */
+        n.reason=PP_NEED_FILE; n.disk=2; n.disk_count=3; n.disks[0]=1; n.disks[1]=2; n.disks[2]=5;
+        assert(pp_local_need_browse(&n,"/d","/n",2,map,&count,4)==-EINVAL);       /* flag */
+        assert(pp_local_need_browse(&n,"/d","rel",0,map,&count,4)==-EINVAL);      /* relative root */
+        assert(pp_local_need_browse(&n,"rel","/n",0,map,&count,4)==-EINVAL);
+        assert(pp_local_need_browse(&n,"/d","/n",0,map,&count,2)==-E2BIG && !count);
+        n.disk=3; assert(pp_local_need_browse(&n,"/d","/n",0,map,&count,4)==-EINVAL); /* not a plan disk */
+        n.disk=2;
+        assert(!pp_local_need_browse(&n,"/d","/n",PP_LOCAL_REMOVABLE,map,&count,4) && count==3);
+        assert(map[0].disk==1 && !map[0].flags && !strcmp(map[0].root,"/d"));
+        assert(map[1].disk==2 && map[1].flags==PP_LOCAL_REMOVABLE && !strcmp(map[1].root,"/n"));
+        assert(map[2].disk==5 && !strcmp(map[2].root,"/d"));
+        assert(!pp_local_need_browse(&n,"/d","/m",0,map,&count,4) && count==3 && !strcmp(map[1].root,"/m") && !map[1].flags);
+        n.disk=5; n.disks[1]=2;
+        count=2; assert(!pp_local_need_browse(&n,"/d","/z",0,map,&count,4) && count==3 && map[2].disk==5); /* added */
+        count=3; n.disk=1; assert(!pp_local_need_browse(&n,"/d","/y",0,map,&count,3) && !strcmp(map[0].root,"/y"));
+        puts("PASS browse api"); free(f); return 0;
+    }
+    if (!strcmp(f->fault,"password-flow")) {
+        /* Source-password flow through the shared controller (peer: this fixture). */
+        struct pp_native_ops ops={f,now,poll,control,source_close};
+        struct pp_connect_view *v=calloc(1,sizeof(*v)); assert(v);
+        struct pp_connect *c=NULL; uint8_t nonce[16]={2};
+        f->armed=1;
+        /* 1. Discovery refused: PASSWORD names the exact share, nothing else is possible. */
+        assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
+        assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v));
+        assert(v->state==PP_CONNECT_PASSWORD && !strcmp(v->denied,"\\\\server\\LASER") &&
+               v->resume==PP_CONNECT_SELECTED && v->error==-EACCES);
+        uint64_t ticket=v->ticket;
+        assert(pp_connect_confirm(c,ticket,1)==-EINVAL && pp_connect_copy(c,ticket,&f->stage)==-EINVAL);
+        assert(pp_connect_password(c,ticket+1,"alice","good",0)==-ESTALE);
+        assert(pp_connect_password(c,ticket,NULL,"x",0)==-EINVAL);
+        /* 2. Two refusals keep asking; the correct one resumes, with the account and save flag. */
+        assert(pp_connect_password(c,ticket,"alice","bad",0)==-EACCES && !pp_connect_view(c,v) && v->state==PP_CONNECT_PASSWORD);
+        assert(pp_connect_password(c,ticket,"alice","worse",PP_PASSWORD_SAVE)==-EACCES && !pp_connect_view(c,v) &&
+               v->state==PP_CONNECT_PASSWORD);
+        assert(!pp_connect_password(c,ticket,"alice","good",PP_PASSWORD_SAVE) && !pp_connect_view(c,v));
+        assert(v->state==PP_CONNECT_SELECTED && !v->denied[0] && !v->error);
+        assert(f->last_flags==CIUKI_NETWORK_SAVE_PASSWORD && !strcmp(f->last_user,"alice") && f->refusals==2);
+        assert(pp_connect_password(c,ticket,"alice","good",0)==-EINVAL); /* not asking any more */
+        assert(!pp_connect_discover(c) && !pp_connect_view(c,v) && v->state==PP_CONNECT_CONFIRM);
+        pp_connect_close(c);
+        /* 3. Third refusal in a row fails the attempt. */
+        f->granted=0; f->refusals=0; c=NULL;
+        assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
+        assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v)); ticket=v->ticket;
+        for (unsigned i=0;i<3;i++) {
+            assert(pp_connect_password(c,ticket,"","bad",0)==-EACCES && !pp_connect_view(c,v));
+            assert(v->state==(i<2 ? PP_CONNECT_PASSWORD : PP_CONNECT_FAILED));
+        }
+        assert(v->error==-EACCES && !v->denied[0] && pp_connect_password(c,ticket,"","good",0)==-EINVAL);
+        pp_connect_close(c);
+        /* 4. A connection made earlier with another password is replaced; without a password it is kept. */
+        f->granted=0; f->call_count=0; f->exists=1; c=NULL;
+        assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
+        assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v)); ticket=v->ticket;
+        assert(!pp_connect_password(c,ticket,"","",0) && f->call_count==1 && !strcmp(f->calls[0],"MAP:plain"));
+        assert(!pp_connect_view(c,v) && v->state==PP_CONNECT_SELECTED);
+        assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v)); ticket=v->ticket;
+        f->call_count=0; f->exists=1; f->granted=0;
+        /* EEXIST then forced disconnect, then a MAP that the (now empty) peer judges. */
+        assert(!pp_connect_password(c,ticket,"bob","good",0) || f->call_count==3);
+        assert(f->call_count==3 && !strcmp(f->calls[0],"MAP:plain") && !strcmp(f->calls[1],"DISCONNECT") &&
+               !strcmp(f->calls[2],"MAP:plain") && f->granted);
+        pp_connect_close(c);
+        /* 5. Logoff/cancel are never a password prompt. */
+        f->granted=0; f->exists=0; f->dead=EACCES; c=NULL;
+        assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
+        assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v) && v->state==PP_CONNECT_FAILED && !v->denied[0]);
+        pp_connect_close(c); f->dead=0; c=NULL;
+        assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
+        assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v) && v->state==PP_CONNECT_PASSWORD); ticket=v->ticket;
+        pp_connect_cancel(c);
+        assert(pp_connect_password(c,ticket,"alice","good",0)==-ECANCELED && !pp_connect_view(c,v) &&
+               v->state==PP_CONNECT_CANCELLED && !f->granted);
+        pp_connect_close(c);
+        /* 6. Network media read: the share root is the denied resource and consent survives. */
+        f->granted=1; c=NULL;
+        assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
+        assert(!pp_connect_discover(c) && !pp_connect_view(c,v)); ticket=v->ticket;
+        assert(!pp_connect_confirm(c,ticket,1) && !pp_connect_view(c,v) && v->state==PP_CONNECT_SOURCE);
+        f->granted=0; f->exists=0; f->call_count=0; f->source_opens=0;
+        static const char inf[]="[Version]\nSignature=\"$Chicago$\"\nClass=Printer\n[Manufacturer]\nAuthored=Models\n"
+            "[Models]\n\"Authored Printer\"=Install\n[Install]\nDriverFile=MODEL.DRV\nDataFile=MODEL.DRV\nConfigFile=MODEL.DRV\n"
+            "CopyFiles=Files\n[Files]\nMODEL.DRV,SOURCE.DLL,,0\n[DestinationDirs]\nDefaultDestDir=11\n"
+            "[SourceDisksFiles]\nSOURCE.DLL=1\n[SourceDisksNames]\n1=\"Authored disk\",,,disk\n";
+        struct pp_inf_input input={inf,sizeof(inf)-1,"printer.inf"};
+        assert(!pp_stage_init(&f->stage,argv[3],nonce));
+        int e=pp_connect_media(c,ticket,&input,NULL,"\\\\server\\print$\\win40\\0",&f->stage);
+        assert(e==-EACCES && !pp_connect_view(c,v) && v->state==PP_CONNECT_PASSWORD &&
+               !strcmp(v->denied,"\\\\server\\print$") && v->resume==PP_CONNECT_SOURCE && f->source_denials==1);
+        assert(!pp_connect_password(c,ticket,"alice","good",0) && !pp_connect_view(c,v) && v->state==PP_CONNECT_SOURCE);
+        e=pp_connect_media(c,ticket,&input,NULL,"\\\\server\\print$\\win40\\0",&f->stage);
+        assert(e==-ENOENT && f->source_opens==2 && !pp_connect_view(c,v) && !v->denied[0]);
+        assert(!f->stage.owned); pp_connect_close(c);
+        printf("PASS source password flow\n"); free(v); free(f); return 0;
+    }
     char selected[PP_PATH]; assert(strlen(argv[1])<sizeof(selected)); strcpy(selected,argv[1]); f->selected=selected;
     struct pp_native_ops ops={f,now,poll,control,source_close};
     uint8_t nonce[16]={1}; assert(!pp_stage_init(&f->stage,argv[3],nonce));
@@ -121,12 +263,32 @@ int main(int argc,char **argv)
         e=pp_connect_local_media_disks(c,ticket,selected,f->disks,f->disk_count,&f->stage);
         if (!strcmp(f->fault,"retry")) {
             assert(e==-ENOENT && !pp_connect_view(c,view) && view->state==PP_CONNECT_SOURCE);
+            assert(view->need.reason==PP_NEED_FILE && view->need.disk==1 && !strncmp(view->need.file,"disk\\source.dll",15));
             char root[PP_PATH],from[PP_PATH+32],to[PP_PATH+32]; strcpy(root,argv[1]);
             char *slash=strrchr(root,'/'); assert(slash); *slash=0;
             snprintf(from,sizeof(from),"%s/disk/saved",root); snprintf(to,sizeof(to),"%s/disk/SOURCE.DLL",root);
             assert(!rename(from,to));
             assert(pp_connect_local_media(c,ticket+1,selected,&f->stage)==-ESTALE);
             e=pp_connect_local_media_disks(c,ticket,selected,f->disks,f->disk_count,&f->stage);
+        }
+        if (!strncmp(f->fault,"prompt",6)) {
+            /* Windows 98 "Insert Disk": the wizard shows view.need, the user answers
+             * Retry (media now present), Browse (another root) or Cancel. */
+            assert(e==-ENOENT && !pp_connect_view(c,view) && view->state==PP_CONNECT_SOURCE);
+            const struct pp_local_need *n=&view->need;
+            assert(n->reason && n->disk && n->disk_count && n->disk_count<=PP_INF_DISKS);
+            printf("NEED:%u:%u:%s:%s:%s:%s\n",n->reason,n->disk,n->description,n->tag,n->disk_path,n->file);
+            if (!strcmp(f->fault,"prompt-retry")) {
+                FILE *tag=fopen(f->tag,"wb"); assert(tag && fputs("Authored disk tag",tag)>=0 && !fclose(tag));
+            } else if (!strcmp(f->fault,"prompt-cancel")) pp_connect_cancel(c);
+            else {
+                char dir[PP_PATH]; strcpy(dir,selected); char *slash=strrchr(dir,'/'); assert(slash); *slash=0;
+                unsigned fixed=!strcmp(f->fault,"prompt-browse-fixed");
+                assert(browse && !pp_local_need_browse(n,dir,browse,fixed ? 0 : PP_LOCAL_REMOVABLE,
+                                                       f->disks,&f->disk_count,PP_FILES+1));
+            }
+            e=pp_connect_local_media_disks(c,ticket,selected,f->disks,f->disk_count,&f->stage);
+            if (!e) assert(!pp_connect_view(c,view) && !view->need.reason);
         }
         p=NULL; if (!e) e=pp_connect_package(c,ticket,&p);
     }
@@ -154,7 +316,8 @@ int main(int argc,char **argv)
             assert(!pp_connect_view(c,view));
             if (f->dead) assert(view->state==((f->dead==ECANCELED) ? PP_CONNECT_CANCELLED : PP_CONNECT_FAILED));
             else if (e==-ETIMEDOUT) assert(view->state==PP_CONNECT_FAILED);
-            else assert(view->state==PP_CONNECT_SOURCE && view->error==e);
+            else if (e==-ECANCELED) assert(view->state==PP_CONNECT_CANCELLED);
+            else { assert(view->state==PP_CONNECT_SOURCE && view->error==e); if (e!=-ENOENT) assert(!view->need.reason); }
         }
     }
     if (!strcmp(f->fault,"foreign")) { assert(f->stage.owned); pp_stage_abort(&f->stage); }

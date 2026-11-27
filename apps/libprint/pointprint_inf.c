@@ -19,6 +19,8 @@ struct csv { char text[PP_INF_TEXT]; char *v[PP_FILES + 1]; unsigned n; };
 struct resolver {
     struct document inf, layout;
     struct pp_inf_plan plan;
+    struct pp_inf_disk disk;
+    struct csv key, value;
     unsigned work;
     unsigned data_path[PP_INF_DEPTH];
 };
@@ -493,6 +495,23 @@ static int install(struct resolver *r, const char *name, unsigned depth)
     }
     return 0;
 }
+/* SourceDisksNames: disk-description,tag-or-cab-file,unused,path. Shared by the
+ * per-file lookup and the table of continuation-cabinet disks. */
+static int disk_fill(const struct csv *c, uint32_t id, struct pp_inf_disk *d)
+{
+    memset(d,0,sizeof(*d)); d->id=id;
+    if (c->n>4 || !*c->v[0] || (c->n>2 && *c->v[2] && strcmp(c->v[2],"0"))) return -EOPNOTSUPP;
+    int e=put(d->description,sizeof(d->description),c->v[0]); if (e) return e;
+    if (c->n>1 && *c->v[1]) { e=basename(c->v[1],d->tag); if (e) return e; }
+    if (c->n>3) { e=relative(c->v[3],d->disk_path); if (e) return e; }
+    size_t a=strlen(d->disk_path), t=strlen(d->tag);
+    if (t>=4 && !strcmp(d->tag+t-4,".cab")) {
+        memcpy(d->cabinet,d->disk_path,a); size_t end=a;
+        if (end) d->cabinet[end++]='\\';
+        memcpy(d->cabinet+end,d->tag,t+1);
+    }
+    return 0;
+}
 static int media(struct resolver *r, struct pp_inf_file *f)
 {
     struct csv c; struct document *d=&r->inf;
@@ -510,21 +529,75 @@ static int media(struct resolver *r, struct pp_inf_file *f)
     e=get(r,d,"SourceDisksNames",disk,&c);
     if (e==-ENOENT && d==&r->inf && r->layout.text) { d=&r->layout; e=get(r,d,"SourceDisksNames",disk,&c); }
     if (e) return e;
-    if (c.n>4 || !*c.v[0] || (c.n>2 && *c.v[2] && strcmp(c.v[2],"0"))) return -EOPNOTSUPP;
-    e=put(f->description,sizeof(f->description),c.v[0]); if (e) return e;
-    if (c.n>1 && *c.v[1]) { e=basename(c.v[1],f->tag); if (e) return e; }
-    char path[256]={0}; if (c.n>3) { e=relative(c.v[3],path); if (e) return e; }
-    strcpy(f->disk_path,path);
-    size_t a=strlen(path), b=strlen(subdir);
-    size_t tag_bytes=strlen(f->tag);
-    if (tag_bytes>=4 && !strcmp(f->tag+tag_bytes-4,".cab")) {
-        memcpy(f->cabinet,path,a); size_t end=a;
-        if (end) f->cabinet[end++]='\\';
-        memcpy(f->cabinet+end,f->tag,tag_bytes+1);
-    }
+    struct pp_inf_disk *dk=&r->disk;
+    e=disk_fill(&c,f->disk,dk); if (e) return e;
+    memcpy(f->description,dk->description,sizeof(f->description));
+    memcpy(f->tag,dk->tag,sizeof(f->tag));
+    memcpy(f->disk_path,dk->disk_path,sizeof(f->disk_path));
+    memcpy(f->cabinet,dk->cabinet,sizeof(f->cabinet));
+    size_t a=strlen(f->disk_path), b=strlen(subdir);
     if (a+b+(a && b ? 1u : 0u)>=sizeof(f->subdir)) return -E2BIG;
-    memcpy(f->subdir,path,a); if (a && b) f->subdir[a++]='\\';
+    memcpy(f->subdir,f->disk_path,a); if (a && b) f->subdir[a++]='\\';
     memcpy(f->subdir+a,subdir,b+1); return 0;
+}
+/* Insert one disk by ascending id. An existing id keeps its first record
+ * (the INF's own entry before the LayoutFile's); *added reports an insertion. */
+static int disk_add(struct resolver *r, const struct pp_inf_disk *d, unsigned *added)
+{
+    struct pp_inf_plan *p=&r->plan; unsigned at=0;
+    *added=0;
+    for (;at<p->disk_count && p->disks[at].id<d->id;at++) {}
+    if (at<p->disk_count && p->disks[at].id==d->id) return 0;
+    if (p->disk_count==PP_INF_DISKS) return -E2BIG;
+    memmove(&p->disks[at+1],&p->disks[at],(p->disk_count-at)*sizeof(p->disks[0]));
+    p->disks[at]=*d; p->disk_count++; *added=1; return 0;
+}
+/* Referenced disks first (from the per-file records), then every other
+ * SourceDisksNames entry that names a cabinet, INF before layout. A malformed
+ * entry nothing references is skipped: it can only matter if a cabinet link
+ * names it, and the media layer then reports the missing continuation. */
+static int disk_table(struct resolver *r)
+{
+    struct pp_inf_plan *p=&r->plan; unsigned added;
+    for (unsigned i=0;i<p->count;i++) {
+        const struct pp_inf_file *f=&p->files[i]; struct pp_inf_disk *d=&r->disk;
+        memset(d,0,sizeof(*d)); d->id=f->disk;
+        memcpy(d->description,f->description,sizeof(d->description));
+        memcpy(d->tag,f->tag,sizeof(d->tag));
+        memcpy(d->disk_path,f->disk_path,sizeof(d->disk_path));
+        memcpy(d->cabinet,f->cabinet,sizeof(d->cabinet));
+        int e=disk_add(r,d,&added); if (e) return e;
+    }
+    struct document *docs[2]={&r->inf,&r->layout};
+    for (unsigned k=0;k<2;k++) {
+        struct document *d=docs[k]; unsigned sec;
+        if (!d->text || section(d,"SourceDisksNames",&sec)) continue;
+        for (unsigned i=d->section[sec].first;i<d->section[sec].end;i++) {
+            int e=charge(r,1); if (e) return e;
+            struct line *l=&d->line[i]; uint32_t id;
+            if (!l->value || fields(r,d,l->key,&r->key) || r->key.n!=1 ||
+                number(r->key.v[0],&id) || !id) continue;
+            if (fields(r,d,l->value,&r->value) || disk_fill(&r->value,id,&r->disk) || !r->disk.cabinet[0]) continue;
+            e=disk_add(r,&r->disk,&added); if (e) return e;
+        }
+    }
+    return 0;
+}
+int pp_inf_disk_file(const struct pp_inf_plan *p, unsigned index, struct pp_inf_file *out)
+{
+    if (!out) return -EINVAL;
+    memset(out,0,sizeof(*out));
+    if (!p || index>=p->disk_count || index>=PP_INF_DISKS) return -EINVAL;
+    const struct pp_inf_disk *d=&p->disks[index];
+    if (!memchr(d->description,0,sizeof(d->description)) || !memchr(d->tag,0,sizeof(d->tag)) ||
+        !memchr(d->disk_path,0,sizeof(d->disk_path)) || !memchr(d->cabinet,0,sizeof(d->cabinet))) return -EINVAL;
+    out->disk=d->id;
+    memcpy(out->description,d->description,sizeof(out->description));
+    memcpy(out->tag,d->tag,sizeof(out->tag));
+    memcpy(out->disk_path,d->disk_path,sizeof(out->disk_path));
+    memcpy(out->subdir,d->disk_path,sizeof(out->disk_path));
+    memcpy(out->cabinet,d->cabinet,sizeof(out->cabinet));
+    return 0;
 }
 static int listed(const struct pp_inf_plan *p, const char *name)
 {
@@ -576,6 +649,7 @@ int pp_inf_resolve(const struct pp_inf_input *inf, const struct pp_inf_input *la
         e=media(r,&r->plan.files[i]); total+=r->plan.files[i].declared_bytes;
         if (!e && total>PP_PACKAGE_BYTES) e=-EFBIG;
     }
+    if (!e) e=disk_table(r);
     uint8_t registry[32];
     if (!e) e=pp_inf_registry_digest(&r->plan,registry);
     if (!e) {

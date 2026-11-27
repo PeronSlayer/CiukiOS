@@ -114,6 +114,29 @@ def inf_cases(test, binary):
     run(BASE, errno.EINVAL, layout=layout)
     # Embedded INF entries take precedence over the supplied layout only for
     # the same file, retaining the matching disk description document.
+    # Plan disk table: referenced disks plus every other cabinet disk (INF before
+    # layout); an unreferenced non-cabinet or malformed entry is not in the plan.
+    tabled = BASE.replace(b'1=%Disk%,,,', b'1=%Disk%,,,\n2="Disk two",DRIVERS2.CAB,0,media\n'
+                          b'3="Floppy three",DISK3.TAG,,three\n4="Bad cab",BAD\\NAME.CAB,,x\n'
+                          b'5="Other cab",DRIVERS5.CAB,,"a\\b"')
+    result = run(tabled)
+    test.assertIn('TABLE 3\n', result)
+    test.assertIn('DISKENT 1|Media, disk; one|||\n', result)
+    test.assertIn('DISKENT 2|Disk two|drivers2.cab|media|media\\drivers2.cab\n', result)
+    test.assertIn('DISKENT 5|Other cab|drivers5.cab|a\\b|a\\b\\drivers5.cab\n', result)
+    test.assertNotIn('DISKENT 3', result)
+    test.assertIn('TABLE 1\nDISKENT 1|Media, disk; one|||\n', run(BASE))
+    layout_tab = layout.replace(b'1=%Disk%,,,', b'1=%Disk%,,,\n2="Layout two",OTHER.CAB\n6="Layout cab",L.CAB,,lay')
+    inf_tab = with_layout.replace(b'[Strings]', b'[SourceDisksNames]\n2="Disk two",DRIVERS2.CAB,0,media\n[Strings]')
+    result = run(inf_tab, layout=layout_tab)
+    test.assertIn('TABLE 3\n', result)
+    test.assertIn('DISKENT 1|Layout media|||\n', result)
+    test.assertIn('DISKENT 2|Disk two|drivers2.cab|media|media\\drivers2.cab\n', result)
+    test.assertIn('DISKENT 6|Layout cab|l.cab|lay|lay\\l.cab\n', result)
+    test.assertNotIn('Layout two', result)
+    for total, expected in ((64, 0), (65, errno.E2BIG)):
+        names = b''.join(f'{i}="d{i}",D{i}.CAB\n'.encode() for i in range(2, total + 1))
+        run(BASE.replace(b'1=%Disk%,,,', b'1=%Disk%,,,\n' + names), expected)
     with_local = with_layout.replace(b'[Strings]', b'[SourceDisksFiles]\nEXTRA.DAT=3\n[SourceDisksNames]\n3="Local media"\n[Strings]')
     test.assertIn('FILE extra.dat|extra.dat||3|0|0|Local media|\n', run(with_local, layout=layout))
     run(with_local.replace(b'EXTRA.DAT=3', b'EXTRA.DAT=%Missing%'), errno.EINVAL, layout=layout)

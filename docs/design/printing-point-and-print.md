@@ -1213,7 +1213,91 @@ is ESTALE and nothing is staged. A missing continuation is ENOENT (Have Disk
 and Retry already treat it as a source error); budget, size and aggregate
 bounds are the existing ones, charged once per distinct cabinet.
 
-Remaining limits: intermediate cabinets that are declared only as an
-unreferenced INF disk on yet another disk are not located (the resolved plan
-carries no disk table; adding one changes the plan digest domains), split
-members across KWAJ/SZDD, interactive disk prompting and Quantum.
+Remaining limits at that point (closed by the next section except KWAJ/SZDD
+split members, which no Windows 98 tool produces, and Quantum): intermediate
+cabinets declared only as an unreferenced INF disk, interactive disk prompting.
+
+## Continuation 15: plan disk table, interactive disk switching, source password, KWAJ
+
+Researched and implemented 2026-11-27 (after `date -Is`). Sources: Resource
+Kit chapter 11 (build/rskt, read-only), whose Setup text gives no disk-prompt or
+cabinet algorithm; Microsoft Learn
+[SetupPromptForDisk](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setuppromptfordiska),
+[SOURCE_MEDIA](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/ns-setupapi-source_media_a)
+and the SPFILENOTIFY_NEEDMEDIA / SPFILENOTIFY_COPYERROR notifications (return
+codes FILEOP_NEWPATH, SKIP, ABORT, RETRY; IDF_NOBROWSE/NOSKIP flags; tag file
+looked up at the drive root of a new path first, then the original path). Those
+pages state a Windows XP minimum, so they are the behavioural contract, not a
+claim about Windows 98's SETUPX text; the English strings are proposed. KWAJ/SZDD:
+libmspack `szdd_kwaj_format.html` and `kwajd.c` (pinned in
+`sdk/win32/lz32/mspack/UPSTREAM.json`); that document says the formats are those
+of the MS-DOS COMPRESS.EXE/EXPAND.EXE. Microsoft's LZInit/LZCopy pages name no
+format list and no Microsoft page found says Windows 98's EXPAND reads KWAJ.
+
+**Plan disk table (owner decision of continuation 14).** `pp_inf_plan.disks[]`
+holds every SourceDisksNames entry (the INF's, then the explicit LayoutFile's,
+first id wins) that a plan file references or that names a `.cab` tag; other
+unreferenced entries, and malformed entries nothing references, are not part of
+the plan (a malformed entry cannot matter unless a cabinet link names it, which
+then reports the missing continuation). At most 64 entries (E2BIG), strictly
+ascending ids, every file's disk present and identical. The media digest domain
+is unchanged (plans 2, 3, 4) unless a cabinet disk exists that no file
+references; then it is `media plan 5`: plan 4's fields with the root-map slot
+and the per-file cabinet and disk path always present, followed by the disk
+count and each disk's id, description, tag, disk path and cabinet. The Python
+oracles serialize it independently (`pointprint_disks_cases.binding`). A link
+name matching two disks' cabinets is EEXIST (never guessed). The mounted-root
+map accepts such a disk as a mapping target; unmapped it is ENOENT when first
+needed. The select callback receives a file-less record of the disk
+(`pp_inf_disk_file`).
+
+**Interactive disk switching.** A source attempt that ends ENOENT because media
+is missing reports `pp_local_need` (reason UNMAPPED, TAG or FILE, disk id,
+description, tag, root, disk path, sought file, and every plan disk id) through
+`pp_local_media_package_need`; the controller keeps it in `view.need` while in
+SOURCE. The sought file is the first path tried, never its SZDD `_` variant; a
+declared cabinet replaces it. The wizard shows Windows 98's "Insert Disk"
+situation with Retry, Browse and Cancel (Skip is not offered: every listed file
+is required, IDF_NOSKIP). Retry repeats the attempt; Browse locates the sought
+file, derives the disk root by removing the relative path (or disk path and
+tag) from the chosen path, classifies it removable through /dev/media, and calls
+`pp_local_need_browse`, which completes an empty map with every plan disk at the
+INF folder. Each answer starts a whole new attempt, which re-reads and re-binds
+the INF, layout, map, tags and files, under the same consent ticket, so no answer
+mixes with an earlier snapshot. This also is the wizard's disk-set collection:
+roots are gathered disk by disk as needed, as Windows does, not up front.
+
+**Source password.** Discovery, the driver copy and the network media read that
+end in EACCES while the initiating session is live move the controller to
+PASSWORD with `view.denied` (the exact `\\server\share`) and `view.resume`.
+`pp_connect_password` connects only that share, device-less, in the initiating
+session's own mapping store (`pp_native_connect_share`: CIUKI_NETWORK_MAP, the
+password list when "save" is chosen, a forced disconnect of an older device-less
+connection to the same share when one exists; lettered mappings are never
+touched), then returns to the interrupted step with the same ticket. A refused
+password stays in PASSWORD; the third refusal in a row fails the attempt. The
+wizard prompt masks the entry, names the share and resumes discovery or the
+copy by itself. The record sent to the redirector is erased; no SYSTEM or
+server-origin credential is used. The prompt asks only for the password (the
+session account is used; a user-name field is a later UI step).
+
+**KWAJ.** `pp_kwaj_expand` expands one KWAJ member in memory through the pinned
+libmspack decoder with a bounded memory system (8 MiB, poll on every read and
+write). Methods 0-4. Beyond libmspack it requires the declared expanded length
+(a truncated LZSS/LZH stream is otherwise undetectable), equal declared and
+actual lengths, only header flag bits 0-5, data not inside the announced header
+fields, and for MSZIP the zero block as the last two bytes. The raw bytes that
+were expanded must hash to the held-handle digest (ESTALE otherwise). The
+QBasic SZDD variant is not read (LZ32 does not read it). Method 3 (LZ+Huffman)
+has no encoder in the independent oracle: its valid streams are decoded only by
+the pinned upstream code, which the lz32 facade already ships.
+
+Evidence: 420 mounted-set calls (12 new: a continuation disk no file references
+with the plan 5 binding oracle, unmapped and unknown disks, tag mutation, the
+prompt answers), 190 local/controller calls (prompt, browse, cancel and the
+password-flow scenarios), 232 media cases (87 new, mostly KWAJ and forged disk
+tables), the KWAJ sanitizer corpus (cancellation at every poll boundary,
+4096+n corruptions per vector), the INF disk-table cases, and the Printers UI
+(password prompt, Insert Disk). The rest of P1 and P3-P8 is unchanged and listed in the report: they need the period
+registry oracle, the NetWare wire schema, the original HP/PostScript packages,
+the Win16 printer DDI host and the kernel broker channel.

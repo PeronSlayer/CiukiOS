@@ -15,6 +15,18 @@ struct pp_native_ops {
     int (*control)(void *,unsigned,void *,unsigned);
     int (*close)(void *,int);
 };
+/* The user's answer to a denied share ("Enter Network Password"): connect the
+ * exact \\server\share device-less with the entered account/password, through
+ * the initiating session's own mapping store (never SYSTEM or another user's
+ * credentials, no raw RPC). PP_PASSWORD_SAVE keeps an accepted password in the
+ * user's Windows 98-style password list. An existing device-less connection to
+ * the same share is replaced (forced disconnect, then connect); lettered drive
+ * mappings are never touched. -EACCES is a refused password/account. The record
+ * sent to the redirector is erased before return; the caller erases its own
+ * buffers. user may be empty (the session's account). */
+#define PP_PASSWORD_SAVE 1u
+int pp_native_connect_share(const char *resource,const char *user,const char *password,unsigned flags,
+                            const struct pp_native_ops *,uint64_t deadline);
 int pp_native_discover(const char *target,enum pp_peer,const struct pp_native_ops *,
                        uint64_t deadline,struct pp_metadata *);
 /* Pins metadata by value, re-discovers before/after copying, reads only its

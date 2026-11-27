@@ -28,9 +28,20 @@ static int fake_point_stage(struct pp_stage *stage)
 static uint64_t fake_point_now(void *v){(void)v;return 1000;}
 static int fake_point_poll(void *v){(void)v;return 0;}
 static int fake_point_close(void *v,int fd){(void)v;(void)fd;assert(0);return -EBADF;}
+static unsigned password_maps;static char password_seen[4][128],password_target[256];
 static int fake_point_control(void *v,unsigned op,void *data,unsigned bytes)
 {
-    (void)v;point_calls++;assert(op==NET_PRINT_DISCOVER && bytes==sizeof(struct ciuki_print_discovery));
+    (void)v;
+    if(op==NET_PROVIDER_CONTROL){
+        /* Source-password flow: only a device-less MAP of the denied share with the entered password. */
+        struct ciuki_network_mapping *q=data;assert(bytes==sizeof(*q) && q->operation==CIUKI_NETWORK_MAP &&
+                                                    !q->letter && !(q->flags&CIUKI_NETWORK_PRINT) && !q->user[0]);
+        assert(password_maps<4);snprintf(password_seen[password_maps++],128,"%s",q->password);
+        snprintf(password_target,sizeof(password_target),"%s",q->target);
+        if(strcmp(q->password,"good"))return -EACCES;
+        point_failure=0;return 0;
+    }
+    point_calls++;assert(op==NET_PRINT_DISCOVER && bytes==sizeof(struct ciuki_print_discovery));
     if(point_failure)return point_failure;
     struct ciuki_print_discovery *q=data;
     q->result=point_model_only ? CIUKI_PRINT_DISCOVERY_MODEL_ONLY : CIUKI_PRINT_DISCOVERY_FILES;q->count=point_model_only ? 0 : 1;
@@ -258,6 +269,33 @@ int main(void)
     assert(point_calls==2 && a->wizard && !a->ui.dialog.kind && strstr(du_get(&a->ui,STATUS)->text,"No printer was added"));
     assert(!memcmp(&a->config,&before_point,sizeof(before_point)));
     frame(a,"printers-point-print-discovery-error");
+    /* Enter Network Password: a refused discovery names the exact share, a wrong
+     * password asks again, the right one resumes discovery and reaches consent. */
+    point_failure=-EACCES;e.id=FINISH;event(&a->ui,&e,a);point_finish(a);
+    assert(a->ui.dialog.kind==DU_DLG_INPUT && a->ui.dialog.items[2].secret && a->point_view.state==PP_CONNECT_PASSWORD &&
+           !strcmp(a->point_view.denied,"\\\\SERVER\\LASER") && strstr(a->ui.dialog.text,"\\\\SERVER\\LASER") &&
+           a->point_answer==POINT_ANSWER_PASSWORD);
+    int password_dialog=a->point_dialog;a->ui.dialog.kind=DU_DLG_NONE;
+    struct du_event pw={.type=DU_EV_DIALOG,.id=password_dialog,.index=0,.text="bad"};
+    event(&a->ui,&pw,a);assert(a->work.started && a->command==POINT_PASSWORD);point_finish(a);
+    assert(a->ui.dialog.kind==DU_DLG_INPUT && a->point_view.state==PP_CONNECT_PASSWORD && !a->password[0] &&
+           strstr(a->ui.dialog.text,"not accepted") && a->point_dialog!=password_dialog);
+    event(&a->ui,&pw,a);assert(!a->work.started); /* the answered dialog is single-use */
+    pw.id=a->point_dialog;a->ui.dialog.kind=DU_DLG_NONE;pw.text="good";event(&a->ui,&pw,a);
+    assert(a->work.started);
+    while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
+    idle(a);assert(a->work.started && a->command==POINT_DISCOVER); /* resumed by itself */
+    point_finish(a);
+    assert(password_maps==2 && !strcmp(password_seen[0],"bad") && !strcmp(password_seen[1],"good") &&
+           !strcmp(password_target,"\\\\SERVER\\LASER") && !a->password[0]);
+    assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_view.state==PP_CONNECT_CONFIRM && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    du_dialog_close(&a->ui);pp_connect_cancel(a->point);
+    /* Cancelling the password dialog ends the attempt without queue changes. */
+    point_failure=-EACCES;e.id=FINISH;event(&a->ui,&e,a);point_finish(a);
+    assert(a->point_view.state==PP_CONNECT_PASSWORD);du_dialog_close(&a->ui);
+    pw=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=1};event(&a->ui,&pw,a);
+    assert(!a->work.started && strstr(du_get(&a->ui,STATUS)->text,"cancelled") && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    puts("PASS Point and Print Enter Network Password: exact denied share, masked prompt, refusal asks again, success resumes discovery, cancel");
     /* The same wizard reached by --network now displays real discovered
      * metadata, defers copying until consent and cancels without queue edits. */
     point_failure=0;e.id=FINISH;event(&a->ui,&e,a);point_finish(a);
@@ -301,6 +339,49 @@ int main(void)
     media_answer.id=a->point_dialog;media_answer.index=0;event(&a->ui,&media_answer,a);assert(a->ui.dialog.kind==DU_DLG_OPEN);
     du_dialog_close(&a->ui);media_answer.id=a->point_dialog;media_answer.index=1;event(&a->ui,&media_answer,a);
     assert(!a->work.started && strstr(du_get(&a->ui,STATUS)->text,"cancelled") && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    /* Insert Disk: the driver file is on another disk. Retry asks again, Cancel in
+     * Browse returns to the prompt, and Browse to the file's folder completes. */
+    {
+        char media_dir[1024],alt[1024],from[1100],to[1100];snprintf(media_dir,sizeof(media_dir),"%s",media_path);
+        *strrchr(media_dir,'/')=0;snprintf(alt,sizeof(alt),"%s",media_dir);*strrchr(alt,'/')=0;strcat(alt,"/alt");
+        char command[2300];snprintf(command,sizeof(command),"mkdir -p '%s/disk' && cp '%s/disk/SOURCE.DLL' '%s/disk/SOURCE.DLL' && mv '%s/disk/SOURCE.DLL' '%s/disk/saved'",
+                                    alt,media_dir,alt,media_dir,media_dir);
+        assert(!system(command));
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=FINISH};event(&a->ui,&e,a);point_finish(a);
+        du_dialog_close(&a->ui);media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=0};event(&a->ui,&media_answer,a);
+        assert(a->ui.dialog.kind==DU_DLG_OPEN);du_dialog_close(&a->ui);
+        media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=0,.text=media_path};event(&a->ui,&media_answer,a);point_finish(a);
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_DISK && a->ui.dialog.cancel==2 &&
+               a->point_view.need.reason==PP_NEED_FILE && strstr(a->ui.dialog.text,"Authored disk") && strstr(a->ui.dialog.text,"disk\\source.dll"));
+        int disk_dialog=a->point_dialog;du_dialog_close(&a->ui);
+        media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=disk_dialog,.index=0};event(&a->ui,&media_answer,a);point_finish(a); /* Retry */
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_DISK && a->point_dialog!=disk_dialog);
+        disk_dialog=a->point_dialog;du_dialog_close(&a->ui);
+        media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=disk_dialog,.index=1};event(&a->ui,&media_answer,a); /* Browse */
+        assert(a->ui.dialog.kind==DU_DLG_OPEN && a->point_answer==POINT_ANSWER_BROWSE && !a->work.started);
+        int browse_dialog=a->point_dialog;du_dialog_close(&a->ui);
+        media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=browse_dialog,.index=1};event(&a->ui,&media_answer,a); /* Cancel Browse */
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_DISK && !a->work.started);
+        disk_dialog=a->point_dialog;du_dialog_close(&a->ui);
+        media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=disk_dialog,.index=1};event(&a->ui,&media_answer,a);
+        browse_dialog=a->point_dialog;du_dialog_close(&a->ui);
+        snprintf(from,sizeof(from),"%s/disk/SOURCE.DLL",alt);snprintf(to,sizeof(to),"%s/disk/saved",media_dir);(void)to;
+        media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=browse_dialog,.index=0,.text=from};
+        event(&a->ui,&media_answer,a);assert(a->work.started && a->point_map_count==1 && a->point_map[0].disk==1 && !a->point_map[0].flags);
+        point_finish(a);
+        assert(!a->point && strstr(du_get(&a->ui,STATUS)->text,"not supported") && !memcmp(&a->config,&before_point,sizeof(before_point)));
+        /* Cancel on the Insert Disk prompt ends the attempt. */
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=FINISH};event(&a->ui,&e,a);point_finish(a);
+        du_dialog_close(&a->ui);media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=0};event(&a->ui,&media_answer,a);
+        du_dialog_close(&a->ui);
+        media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=0,.text=media_path};event(&a->ui,&media_answer,a);
+        assert(a->point_map_count==0);point_finish(a);
+        assert(a->point_answer==POINT_ANSWER_DISK);
+        du_dialog_close(&a->ui);media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=2};event(&a->ui,&media_answer,a);
+        assert(!a->work.started && strstr(du_get(&a->ui,STATUS)->text,"cancelled") && !memcmp(&a->config,&before_point,sizeof(before_point)));
+        snprintf(command,sizeof(command),"mv '%s/disk/saved' '%s/disk/SOURCE.DLL'",media_dir,media_dir);assert(!system(command));
+    }
+    puts("PASS Point and Print Insert Disk: sought file/disk named, Retry, Browse to another folder (cancel returns), Cancel, map by disk");
     point_model_only=0;prepare_point_stage=point_stage;
     puts("PASS Point and Print Have Disk: model-only discovery, real local INF/NE copy, source Retry/selection, stale replies, cancellation and unchanged queue");
     e=(struct du_event){.type=DU_EV_SELECT,.id=DRIVER,.index=CP_POSTSCRIPT};event(&a->ui,&e,a);

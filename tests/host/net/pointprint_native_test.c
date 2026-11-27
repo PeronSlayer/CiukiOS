@@ -266,6 +266,11 @@ static void connect_cases(const struct pp_native_ops *native,struct pp_stage *st
         ops.control=NULL; /* retained table is independent of its caller */
         int actual=pp_connect_discover(c);CHECK(!pp_connect_view(c,view));
         if(i<3){CHECK(!actual && f.calls==2 && view->state==PP_CONNECT_CONFIRM && view->metadata.peer==PP_WIN98);}
+        else if(errors[i]==-EACCES){
+            /* A refusal with the session still live asks for the share's password; no fallback ran. */
+            CHECK(actual==-EACCES && f.calls==1 && view->state==PP_CONNECT_PASSWORD && !view->metadata.count);
+            CHECK(!strcmp(view->denied,"\\\\server\\LASER") && view->resume==PP_CONNECT_SELECTED);
+        }
         else {CHECK(actual==errors[i] && f.calls==1 && view->state==PP_CONNECT_FAILED && !view->metadata.count);}
         pp_connect_close(c);
     }

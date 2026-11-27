@@ -17,7 +17,8 @@ from pointprint_download_peer import download_case
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/pointprint'
-CAB_SOURCES = ['apps/libprint/pointprint_cab.c', 'sdk/win32/lz32/mspack/lzxd.c'] + [
+CAB_SOURCES = ['apps/libprint/pointprint_cab.c', 'sdk/win32/lz32/mspack/lzxd.c', 'apps/libprint/pointprint_kwaj.c',
+               'sdk/win32/lz32/mspack/kwajd.c', 'sdk/win32/lz32/mspack/lzssd.c', 'sdk/win32/lz32/mspack/mszipd.c'] + [
     'sdk/libzip/' + name + '.c' for name in (
         'inflate', 'inftrees', 'inffast', 'zutil', 'adler32', 'crc32')]
 
@@ -531,6 +532,26 @@ class PointPrintTests(unittest.TestCase):
     def test_mounted_disk_sets(self):
         from pointprint_disks_cases import disk_cases
         disk_cases(self, self.local_binary, OUT)
+
+    def test_kwaj_expansion(self):
+        from pointprint_media_cases import kwaj, kwaj_mszip, qbasic_lzss
+        binary = OUT / 'pointprint-kwaj-test'
+        sources = ['tests/host/net/pointprint_kwaj_test.c', 'apps/libprint/pointprint_kwaj.c',
+                   'sdk/win32/lz32/mspack/kwajd.c', 'sdk/win32/lz32/mspack/lzssd.c', 'sdk/win32/lz32/mspack/mszipd.c']
+        command = ['clang', *self.flags, *(str(ROOT / s) for s in sources), '-o', str(binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+        text = (bytes(range(256)) * 300)[:70000]
+        vectors = {'mszip': (kwaj(4, kwaj_mszip(text), len(text)), len(text)),
+                   'lzss': (kwaj(2, qbasic_lzss(list(b'ABCDEFG') + [(4096 - 18, 3)] * 5), 22), 22),
+                   'copy': (kwaj(0, text[:900]), 900), 'xor': (kwaj(1, bytes(b ^ 255 for b in text[:900])), 900)}
+        with tempfile.TemporaryDirectory(prefix='kwaj-', dir=OUT) as tmp:
+            for name, (data, size) in vectors.items():
+                path = Path(tmp) / (name + '.kwj')
+                path.write_bytes(data)
+                result = subprocess.run([str(binary), str(path), str(size)], text=True, capture_output=True, timeout=300)
+                self.assertEqual(result.returncode, 0, (name, result.stdout, result.stderr))
+                self.assertIn('PASS KWAJ expansion', result.stdout)
 
     def test_source_cabinets(self):
         from pointprint_cab_cases import cab_cases

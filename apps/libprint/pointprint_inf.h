@@ -10,6 +10,7 @@
 #define PP_INF_REGS 128u
 #define PP_INF_REG_DATA 512u
 #define PP_INF_REG_TOTAL 16384u
+#define PP_INF_DISKS 64u
 
 enum pp_inf_reg_type { PP_INF_KEY = 0, PP_INF_SZ = 1, PP_INF_BINARY = 3, PP_INF_DWORD = 4 };
 /* HKR only: the future printer class installer supplies the relative root.
@@ -42,6 +43,17 @@ struct pp_inf_file {
     char description[128];
     char tag[PP_NAME];
 };
+/* One SourceDisksNames entry (the INF's, then its explicit LayoutFile's) that a
+ * plan file references or that names a .cab: the only disks that can carry a
+ * file or a continuation cabinet. Sorted by id; every file's disk is present
+ * and identical. Unreferenced non-cabinet entries are not part of a plan. */
+struct pp_inf_disk {
+    uint32_t id;
+    char description[128];
+    char tag[PP_NAME];
+    char disk_path[256];
+    char cabinet[PP_PATH]; /* disk path + .cab tag, empty otherwise */
+};
 struct pp_inf_plan {
     char model[128];
     char section[PP_NAME];
@@ -55,6 +67,8 @@ struct pp_inf_plan {
     uint8_t layout_digest[32];
     uint8_t media_digest[32]; /* provider-owned explicit root map, zero for legacy single root */
     uint32_t count;
+    uint32_t disk_count;
+    struct pp_inf_disk disks[PP_INF_DISKS];
     struct pp_inf_file files[PP_FILES];
     uint32_t registry_count;
     struct pp_inf_reg registry[PP_INF_REGS];
@@ -69,6 +83,10 @@ struct pp_inf_plan {
  * *out is zero on every failure. Allocate this large output off the stack. */
 int pp_inf_resolve(const struct pp_inf_input *, const struct pp_inf_input *layout,
                    const char *model, struct pp_inf_plan *out);
+/* Describe table disk `index` as a file-less selection record (disk, tag,
+ * description, disk path and cabinet; no source/destination) for the media
+ * select callback and prompts. -EINVAL when index is outside the table. */
+int pp_inf_disk_file(const struct pp_inf_plan *, unsigned index, struct pp_inf_file *out);
 /* Validate the supported Version stanza and return its optional canonical
  * LayoutFile basename. Empty means none. No IO, path following or execution. */
 int pp_inf_layout_name(const struct pp_inf_input *, char out[PP_NAME]);

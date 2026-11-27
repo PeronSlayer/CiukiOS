@@ -66,6 +66,58 @@ msgid "My Printer"
 msgstr "La mia stampante"
 
 #: apps/printers/main.c
+#, c-format
+msgid "The password for %s was not accepted. Enter the password again:"
+msgstr "La password per %s non è stata accettata. Immettere di nuovo la password:"
+
+#: apps/printers/main.c
+#, c-format
+msgid "Enter the password for %s:"
+msgstr "Immettere la password per %s:"
+
+#: apps/printers/main.c
+msgid "Printer setup cancelled."
+msgstr "Installazione della stampante annullata."
+
+#: apps/printers/main.c
+msgid "Enter Network Password"
+msgstr "Immissione password di rete"
+
+#: apps/printers/main.c
+#, c-format
+msgid "The file %s on the disk labeled %s cannot be found. Make sure the disk is inserted, and then click Retry, or click Browse to locate the file."
+msgstr "Impossibile trovare il file %s sul disco denominato %s. Verificare che il disco sia inserito e fare clic su Riprova, oppure su Sfoglia per cercare il file."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Please insert the disk labeled %s, and then click Retry, or click Browse to choose where its files are."
+msgstr "Inserire il disco denominato %s e fare clic su Riprova, oppure su Sfoglia per scegliere dove si trovano i file."
+
+#: apps/printers/main.c
+msgid "Retry"
+msgstr "Riprova"
+
+#: apps/printers/main.c
+msgid "Browse..."
+msgstr "Sfoglia..."
+
+#: apps/printers/main.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/printers/main.c
+msgid "Add Printer - Insert Disk"
+msgstr "Aggiungi stampante - Inserire il disco"
+
+#: apps/printers/main.c
+msgid "The file the installation needs"
+msgstr "Il file necessario per l’installazione"
+
+#: apps/printers/main.c
+msgid "Locate File"
+msgstr "Trova file"
+
+#: apps/printers/main.c
 msgid "Printer installation files (*.inf)"
 msgstr "File di installazione della stampante (*.inf)"
 
@@ -82,20 +134,16 @@ msgid "The printer selection changed. Choose Finish to try again."
 msgstr "La stampante selezionata è cambiata. Scegliere Fine per riprovare."
 
 #: apps/printers/main.c
-msgid "Printer setup cancelled."
-msgstr "Installazione della stampante annullata."
-
-#: apps/printers/main.c
 msgid "Choose an installation INF on a local disk or mounted installation media."
 msgstr "Scegliere un file INF di installazione su un disco locale o un supporto di installazione montato."
 
 #: apps/printers/main.c
-msgid "Select a driver for this printer from your installation media."
-msgstr "Selezionare un driver per questa stampante dal supporto di installazione."
-
-#: apps/printers/main.c
 msgid "The password is too long."
 msgstr "La password è troppo lunga."
+
+#: apps/printers/main.c
+msgid "Select a driver for this printer from your installation media."
+msgstr "Selezionare un driver per questa stampante dal supporto di installazione."
 
 #: apps/printers/main.c
 msgid "Type LPT1, LPT2 or LPT3, or leave the port empty to end the capture."
@@ -131,10 +179,6 @@ msgid "Password for %s:"
 msgstr "Password per %s:"
 
 #: apps/printers/main.c
-msgid "Enter Network Password"
-msgstr "Immissione password di rete"
-
-#: apps/printers/main.c
 msgid "Capture Printer Port"
 msgstr "Cattura porta stampante"
 
@@ -159,16 +203,8 @@ msgid "Enter the network path of the printer, for example \\\\server\\printer."
 msgstr "Immettere il percorso di rete della stampante, ad esempio \\\\server\\stampante."
 
 #: apps/printers/main.c
-msgid "Retry"
-msgstr "Riprova"
-
-#: apps/printers/main.c
 msgid "Have Disk..."
 msgstr "Disco driver..."
-
-#: apps/printers/main.c
-msgid "Cancel"
-msgstr "Annulla"
 
 #: apps/printers/main.c
 #, c-format

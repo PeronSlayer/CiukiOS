@@ -15,7 +15,7 @@ def local_cases(test, binary, out):
     payload = bytes(ne())
 
     def run(*, data=None, source=None, fault='ok', error=0, model='Authored Printer',
-            layout=None, configure=None, path=None):
+            layout=None, configure=None, path=None, browse=None, need=None):
         nonlocal cases
         cases += 1
         with tempfile.TemporaryDirectory(prefix='local-media-', dir=out) as tmp:
@@ -31,10 +31,16 @@ def local_cases(test, binary, out):
             if configure:
                 configure(media)
             selected = path(media) if path else inf
-            result = subprocess.run([str(binary), str(selected), model, str(stage), fault,
-                                     str(-error), str(root / 'bytes')], text=True, capture_output=True, timeout=30)
+            command = [str(binary), str(selected), model, str(stage), fault, str(-error), str(root / 'bytes')]
+            if browse:
+                # No disk map: argv[7] is an absent map (empty file), argv[8] a tag path, argv[9] the Browse root.
+                (root / 'map').write_text('')
+                command += [str(root / 'map'), str(root / 'tag'), str(browse(root))]
+            result = subprocess.run(command, text=True, capture_output=True, timeout=30)
             test.assertEqual(result.returncode, 0, (cases, result.stdout, result.stderr))
             test.assertEqual(list(stage.iterdir()), [], (cases, result.stdout))
+            if need:
+                test.assertIn('NEED:' + need + '\n', result.stdout)
             if not error:
                 test.assertEqual((root / 'bytes').read_bytes(), payload)
             else:
@@ -100,4 +106,25 @@ def local_cases(test, binary, out):
             (p / 'disk' / 'SOURCE.DLL').unlink()
             (p / 'disk' / 'Drivers.CAB').write_bytes(cabinet([('SOURCE.DLL', payload, 0)], (method,)))
         run(data=media_inf(tag='drivers.cab'), configure=cab)
+    # Interactive disk switching without a map (single INF directory): a missing
+    # file raises PP_NEED_FILE for disk 1 naming the last path tried; Browse maps
+    # the disk to the chosen folder (the rest of the plan keeps the INF folder).
+    def alt(root):
+        (root / 'alt' / 'disk').mkdir(parents=True)
+        (root / 'alt' / 'disk' / 'SOURCE.DLL').write_bytes(payload)
+        return root / 'alt'
+    gone = lambda p: (p / 'disk' / 'SOURCE.DLL').unlink()
+    run(fault='prompt-browse', configure=gone, browse=alt, need='3:1:Authored disk::disk:disk\\source.dll')
+    run(fault='prompt-browse-fixed', configure=gone, browse=alt, need='3:1:Authored disk::disk:disk\\source.dll')
+    run(fault='prompt-cancel', configure=gone, browse=alt, error=errno.ECANCELED,
+        need='3:1:Authored disk::disk:disk\\source.dll')
+    # Browse to a folder that still lacks the file: the next attempt asks again.
+    run(fault='prompt-browse', configure=gone, browse=lambda r: (r / 'empty').mkdir() or r / 'empty',
+        error=errno.ENOENT, need='3:1:Authored disk::disk:disk\\source.dll')
+    with tempfile.TemporaryDirectory(prefix='password-flow-', dir=out) as tmp:
+        result = subprocess.run([str(binary), '-', 'Authored Printer', tmp, 'password-flow', '0', '-'],
+                                text=True, capture_output=True, timeout=30)
+        test.assertEqual((result.returncode, result.stdout), (0, 'PASS source password flow\n'), result.stderr)
+    result = subprocess.run([str(binary), '-', '-', '-', 'browse-api', '0', '-'], text=True, capture_output=True, timeout=30)
+    test.assertEqual((result.returncode, result.stdout), (0, 'PASS browse api\n'), result.stderr)
     print(f'PASS local/removable media: {cases} real-file calls, {polls} cancellation boundaries, exact model, LayoutFile, case aliases, symlinks/FIFO, raw/SZDD/NONE/MSZIP/LZX and owned NE byte snapshots', flush=True)

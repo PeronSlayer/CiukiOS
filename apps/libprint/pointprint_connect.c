@@ -12,7 +12,7 @@ struct pp_connect {
     struct pp_package *package;
     enum pp_connect_protocol protocol;
     uint64_t last, end;
-    unsigned cancelled;
+    unsigned cancelled, refused;
     int model_only, working;
 };
 static int normalized(int e) { return e > 0 ? -EPROTO : e; }
@@ -77,6 +77,24 @@ static int finish(struct pp_connect *c,int e,enum pp_connect_state state)
     } else { c->view.error=0; c->view.state=state; }
     return e;
 }
+/* \\server\share of a UNC path; empty when it is not one. */
+static void share_root(const char *path,char out[PP_PATH])
+{
+    out[0]=0;
+    if(!path || path[0]!='\\' || path[1]!='\\')return;
+    const char *share=strchr(path+2,'\\'); if(!share || share==path+2)return;
+    const char *end=strchr(share+1,'\\'); size_t n=end ? (size_t)(end-path) : strlen(path);
+    if(n>=PP_PATH || n==(size_t)(share+1-path))return;
+    memcpy(out,path,n); out[n]=0;
+}
+/* A refusal while the session is live asks for a password; logoff/cancel,
+ * timeouts and every other failure keep their ordinary outcome. */
+static void denied(struct pp_connect *c,const char *resource,enum pp_connect_state resume)
+{
+    char root[PP_PATH]; share_root(resource,root);
+    if(c->view.error!=-EACCES || !root[0] || lifetime(c)) return;
+    memcpy(c->view.denied,root,sizeof(root)); c->view.resume=resume; c->view.state=PP_CONNECT_PASSWORD;
+}
 int pp_connect_open(const char *target,enum pp_connect_protocol protocol,
                      const struct pp_native_ops *source,struct pp_connect **out)
 {
@@ -108,7 +126,8 @@ int pp_connect_discover(struct pp_connect *c)
     if (!c) return -EINVAL;
     if (c->working) return -EBUSY;
     if (c->view.ticket==UINT64_MAX) return -EOVERFLOW;
-    c->view.ticket++; c->model_only=0;
+    c->view.ticket++; c->model_only=0; memset(&c->view.need,0,sizeof(c->view.need));
+    c->view.denied[0]=0; c->view.resume=PP_CONNECT_SELECTED; c->refused=0;
     pp_package_close(c->package); c->package=NULL;
     memset(&c->view.metadata,0,sizeof(c->view.metadata)); c->view.error=0;
     c->view.state=PP_CONNECT_DISCOVERING;
@@ -122,7 +141,7 @@ int pp_connect_discover(struct pp_connect *c)
     if (e==PP_MODEL_ONLY) { c->model_only=1; e=0; }
     if (e>0) e=-EPROTO;
     e=finish(c,e,PP_CONNECT_CONFIRM);
-    if (e) memset(&c->view.metadata,0,sizeof(c->view.metadata));
+    if (e) { memset(&c->view.metadata,0,sizeof(c->view.metadata)); denied(c,c->view.target,PP_CONNECT_SELECTED); }
     return e;
 }
 static int expected(struct pp_connect *c,uint64_t ticket)
@@ -150,7 +169,9 @@ int pp_connect_copy(struct pp_connect *c,uint64_t ticket,struct pp_stage *stage)
     if (c->view.state!=PP_CONNECT_COPY) return -EINVAL;
     c->view.state=PP_CONNECT_COPYING; e=begin(c); struct pp_native_ops ops=native(c);
     if (!e) e=pp_native_package(&c->view.metadata,c->view.target,&ops,stage,&c->package);
-    return finish(c,e,PP_CONNECT_PACKAGE);
+    e=finish(c,e,PP_CONNECT_PACKAGE);
+    if (e) denied(c,c->view.metadata.source[0] ? c->view.metadata.source : c->view.target,PP_CONNECT_COPY);
+    return e;
 }
 int pp_connect_media(struct pp_connect *c,uint64_t ticket,const struct pp_inf_input *inf,
                      const struct pp_inf_input *layout,const char *root,struct pp_stage *stage)
@@ -160,7 +181,35 @@ int pp_connect_media(struct pp_connect *c,uint64_t ticket,const struct pp_inf_in
     c->view.state=PP_CONNECT_COPYING; e=begin(c); struct pp_native_ops ops=native(c);
     if (!e) e=pp_native_media_package(inf,layout,c->view.metadata.model,c->view.metadata.peer,
                                      root,&ops,stage,&c->package);
-    return finish(c,e,PP_CONNECT_PACKAGE);
+    e=finish(c,e,PP_CONNECT_PACKAGE);
+    if (e) denied(c,root,PP_CONNECT_SOURCE);
+    return e;
+}
+int pp_connect_password(struct pp_connect *c,uint64_t ticket,const char *user,const char *password,unsigned flags)
+{
+    if (!user || !password) return -EINVAL;
+    int e=expected(c,ticket); if (e) return e;
+    if (c->view.state!=PP_CONNECT_PASSWORD || !c->view.denied[0]) return -EINVAL;
+    char resource[PP_PATH]; strcpy(resource,c->view.denied);
+    enum pp_connect_state resume=c->view.resume;
+    c->working=1; c->last=now(c);
+    e=c->last>UINT64_MAX-PP_OPERATION_MS ? -ETIMEDOUT : 0;
+    if (!e) { c->end=c->last+PP_OPERATION_MS; e=poll(c); }
+    struct pp_native_ops ops=native(c);
+    if (!e) e=pp_native_connect_share(resource,user,password,flags,&ops,c->end);
+    int live=lifetime(c); if (!e && live) e=live;
+    c->working=0;
+    if (!e) {
+        c->refused=0; c->view.error=0; c->view.denied[0]=0; c->view.state=resume;
+    } else if (e==-EACCES && !live) {
+        /* Refused credentials: ask again, up to three times in a row. */
+        c->view.error=e;
+        if (++c->refused>=3) { c->view.state=PP_CONNECT_FAILED; c->view.denied[0]=0; }
+    } else {
+        c->view.error=e; c->view.denied[0]=0;
+        c->view.state=e==-ECANCELED ? PP_CONNECT_CANCELLED : PP_CONNECT_FAILED;
+    }
+    return e;
 }
 int pp_connect_package(struct pp_connect *c,uint64_t ticket,struct pp_package **out)
 {
@@ -184,14 +233,19 @@ int pp_connect_local_media_disks(struct pp_connect *c,uint64_t ticket,const char
     int e=expected(c,ticket); if (e) { free(pinned); return e; }
     if (c->view.state!=PP_CONNECT_COPY && c->view.state!=PP_CONNECT_SOURCE) { free(pinned); return -EINVAL; }
     c->view.state=PP_CONNECT_COPYING; e=begin(c); struct pp_native_ops ops=native(c);
-    if (!e) e=pp_local_media_package_disks(selected,c->view.metadata.model,pinned,count,&ops,stage,&c->package);
+    struct pp_local_need *need=calloc(1,sizeof(*need)); if (!need) e=-ENOMEM;
+    if (!e) e=pp_local_media_package_need(selected,c->view.metadata.model,pinned,count,&ops,stage,&c->package,need);
     free(pinned);
     int source_error=e,live=lifetime(c); if (live) e=live;
     e=finish(c,e,PP_CONNECT_PACKAGE);
+    memset(&c->view.need,0,sizeof(c->view.need));
     /* Source errors can be retried for the same displayed model/consent.
      * Logoff, cancellation and exhausted work never become a media prompt. */
-    if (source_error && !live && e!=-ECANCELED && e!=-ETIMEDOUT && c->view.state==PP_CONNECT_FAILED)
+    if (source_error && !live && e!=-ECANCELED && e!=-ETIMEDOUT && c->view.state==PP_CONNECT_FAILED) {
         c->view.state=PP_CONNECT_SOURCE;
+        if (need && e==-ENOENT) c->view.need=*need;
+    }
+    free(need);
     return e;
 }
 int pp_connect_local_media(struct pp_connect *c,uint64_t ticket,const char *path,struct pp_stage *stage)

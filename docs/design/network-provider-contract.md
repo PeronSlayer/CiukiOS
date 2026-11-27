@@ -79,6 +79,12 @@ cabinet sets whose later cabinets are named by link and declared by the plan or
 adjacent. This is byte preparation; the wizard still collects one INF root. Interactive media swapping, disk-set
 UI collection and native removal/namespace lifetime qualification remain open.
 
+The wizard now also covers Windows 98's "Insert Disk" situation (Retry, Browse,
+Cancel) over the disk-ID map, a plan disk table that locates continuation
+cabinets on other disks, KWAJ source files and the "Enter Network Password"
+answer for a denied share (continuation 15 of printing-point-and-print.md). Native
+removal/namespace lifetime qualification and the rest of P1/P3-P8 remain open.
+
 ## Sources and comparison
 
 Windows 98 Resource Kit `wrkc28_5.htm`, **Installable File System Manager**,

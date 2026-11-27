@@ -54,6 +54,17 @@ static int snapshot(void *v,uint64_t end,struct pp_inf_plan *out)
         strcpy(out->files[0].tag,"other.cab");
         snprintf(out->files[0].cabinet,sizeof(out->files[0].cabinet),"%s%sother.cab",
             out->files[0].disk_path,out->files[0].disk_path[0] ? "\\" : "");
+        /* A consistent forged snapshot: the disk table follows the file record. */
+        for(unsigned i=0;i<out->disk_count;i++)if(out->disks[i].id==out->files[0].disk){
+            strcpy(out->disks[i].tag,out->files[0].tag);strcpy(out->disks[i].cabinet,out->files[0].cabinet);}
+    }
+    if(!e && fault(c,"table-forged") && c->snapshots==2 && out->disk_count)out->disks[0].description[0]^=1;
+    if(!e && fault(c,"table-extra") && c->snapshots==2 && out->disk_count<PP_INF_DISKS) {
+        struct pp_inf_disk *d=&out->disks[out->disk_count++];memset(d,0,sizeof(*d));
+        d->id=out->disks[out->disk_count-2].id+1;strcpy(d->description,"x");strcpy(d->tag,"x.cab");strcpy(d->cabinet,"x.cab");
+    }
+    if(!e && fault(c,"table-unsorted") && c->snapshots==2 && out->disk_count) {
+        struct pp_inf_disk *d=&out->disks[out->disk_count++];*d=out->disks[0];
     }
     if(fault(c,"caller-mutate"))strcpy(c->plan.files[0].subdir,"evil");
     return fault(c,"snapshot") ? -EACCES : e;
