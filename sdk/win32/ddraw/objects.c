@@ -169,8 +169,9 @@ DWORD API dd_add(DD *c) {
  * (dlls/ddraw/ddraw.c 3481-3488), struct ddraw_clipper holds no DirectDraw
  * (ddraw_private.h 401-408), and ddraw_surface7_SetClipper (surface.c 4585)
  * attaches any clipper through unsafe_impl_from_IDirectDrawClipper, which
- * asserts Wine's vtable (clipper.c 389-396). Palettes are the same
- * (ddraw_surface_set_palette, surface.c 523, checks no owner), and Blt,
+ * asserts Wine's vtable (clipper.c 389-396). Palette attachment likewise
+ * checks no owner (ddraw_surface_set_palette, surface.c 523), independently
+ * of a DD4/DD7 palette's creation-time parent reference, and Blt,
  * BltFast and AddAttachedSurface take any surface. So no authored object of
  * any DirectDraw object may survive into a process where Wine's objects
  * live: D is handed over only as the one authored object alive (no other
@@ -219,6 +220,12 @@ DWORD API dd_release(DD *c) {
   DWORD refs = --o->refs;
   if (refs)
     return refs;
+  /* Legacy CreateSurface does not AddRef the creating DD1/DD2 interface
+   * (Wine's Windows-run refcount.c). Keep its backing device storage alive
+   * separately so GetDDInterface, loss and cleanup cannot dereference a
+   * freed authored device. Public AddRef/Release counts exclude these pins. */
+  if (o->kind == 1 && ((struct dd_device *)o)->legacy_surface_pins)
+    return 0;
   dd_unlink(o);
   /* fx-wormsdd: a DD_KIND_FORWARD device reaches here only from process
    * exit (its own Release is direct3d.c's): Wine's DirectDraw tears its
@@ -235,10 +242,22 @@ DWORD API dd_release(DD *c) {
     dd_device_finalized(d);
   } else if (o->kind == 2)
     dd_surface_destroy((void *)o);
-  else if (o->kind == 4)
+  else if (o->kind == 3) {
+    struct dd_palette *p = (void *)o;
+    if (p->parent)
+      dd_release(p->parent);
+  } else if (o->kind == 4)
     dd_free(((struct dd_clipper *)o)->rects);
   dd_free(o);
   return 0;
+}
+void dd_device_unpin(struct dd_device *d) {
+  if (--d->legacy_surface_pins || d->base.refs)
+    return;
+  /* The caller owns the DD lock and the final internal pin. Reuse the
+   * normal destructor without exposing a synthetic public reference. */
+  d->base.refs = 1;
+  dd_release(&d->base.interfaces[0]);
 }
 void API w32_ddraw_set_backend(const struct dd_backend *b) {
   GUARD;
@@ -400,6 +419,17 @@ void API w32_ddraw_process_exit(void) {
   }
   /* Child references are broken before releasing the device. DLL detach owns
    * the process; application interface pointers are no longer usable. */
+  /* A palette may be unattached or attached to a different device. Remove
+   * its creation-time parent edge before forcing any device's final count;
+   * the later palette destructor must not release a retired device. */
+  for (struct dd_object *o = objects; o; o = o->next)
+    if (o->kind == 3) {
+      struct dd_palette *p = (void *)o;
+      DD *parent = p->parent;
+      p->parent = 0;
+      if (parent)
+        dd_release(parent);
+    }
   while (dd_devices) {
     struct dd_device *d = dd_devices;
     d->base.refs++;
@@ -489,8 +519,11 @@ DDRESULT dd_create_palette(DD *c, DWORD flags, PALETTEENTRY *entries, DD **out,
     return DDERR_OUTOFMEMORY;
   DWORD gen = 1;
   const void *const *vt = dd_palette_vt;
-  (void)c;
   dd_init(&p->base, 3, sizeof(*p), &gen, &vt, 1);
+  if (c->generation >= 4) {
+    p->parent = c;
+    dd_add(c);
+  }
   p->flags = flags;
   w32_copy(p->colors, entries, 1024);
   *out = &p->base.interfaces[0];

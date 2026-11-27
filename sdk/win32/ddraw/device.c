@@ -674,6 +674,7 @@ static DDRESULT create_device(const DDGUID *guid, DD **out, void *outer,
   d->mode =
       (struct dd_mode){d->display.width, d->display.height, d->display.bpp};
   d->created_ex = ex;
+  d->d3d_mask = ex == 1 ? 8u : 7u;
   d->com_pending = ex == 2;
   d->driver = (uintptr_t)guid;
   const struct ciuki_w32_compat *compat = w32_shim_current();
@@ -689,12 +690,13 @@ static DDRESULT create_device(const DDGUID *guid, DD **out, void *outer,
   return 0;
 }
 /* Wine main.c CF_CreateDirectDraw uses DDRAW_Create without Initialize. */
-DDRESULT dd_com_create(const DDGUID *iid, void **out) {
+DDRESULT dd_com_create(const DDGUID *iid, void **out, BOOL modern) {
   GUARD;
   DD *device;
   DDRESULT r = create_device(0, &device, 0, 2);
   if (r)
     return r;
+  ((struct dd_device *)device->owner)->d3d_mask = modern ? 8u : 7u;
   r = dd_query(device, iid, out);
   dd_release(device);
   return r;

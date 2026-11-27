@@ -27,7 +27,7 @@ BOOL dd_rect_valid(RECT r, const struct w32_dib *d) {
          (DWORD)r.right <= d->width && (DWORD)r.bottom <= d->height;
 }
 static void init_surface(struct dd_surface *s, struct dd_device *d,
-                         DWORD caps) {
+                         DWORD caps, DD *creator) {
   DWORD gens[] = {1, 2, 3, 4, 7, 1, 1};
   const void *const *tables[] = {
       dd_surface_vt[0], dd_surface_vt[1], dd_surface_vt[2], dd_surface_vt[3],
@@ -44,7 +44,11 @@ static void init_surface(struct dd_surface *s, struct dd_device *d,
         (uint16_t)(i * 257);
   s->next = d->surfaces;
   d->surfaces = s;
-  dd_add(&d->base.interfaces[0]);
+  if (creator->generation >= 4) {
+    s->parent = creator;
+    dd_add(creator);
+  } else
+    d->legacy_surface_pins++;
 }
 static DDRESULT allocate_pixels(struct dd_surface *s) {
   DWORD size = s->dib.size;
@@ -131,7 +135,7 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
   struct dd_surface *s = dd_alloc(sizeof(*s));
   if (!s)
     return DDERR_OUTOFMEMORY;
-  init_surface(s, d, caps);
+  init_surface(s, d, caps, c);
   dd_set_format(&s->dib, depth);
   /* fx-hlplay round 4: the primary (and its flip chain) has the leased
    * mode's own 16-bit layout, as on Windows 98 (DDPIXELFORMAT of a 5:5:5
@@ -177,7 +181,7 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
       }
       init_surface(b, d,
                    (caps & ~(DDSCAPS_PRIMARYSURFACE | DDSCAPS_FRONTBUFFER)) |
-                       DDSCAPS_BACKBUFFER);
+                       DDSCAPS_BACKBUFFER, c);
       b->implicit = 1;
       b->dib = s->dib;
       b->dib.bits = 0;
@@ -300,7 +304,10 @@ void dd_surface_destroy(struct dd_surface *s) {
     d->primary = 0;
   dd_bytes -= s->charge;
   dd_free(s->allocation);
-  dd_release(&d->base.interfaces[0]);
+  if (s->parent)
+    dd_release(s->parent);
+  else
+    dd_device_unpin(d);
 }
 DDRESULT dd_description(DD *c, DDDESC *out, BOOL lock) {
   struct dd_surface *s = c->owner;

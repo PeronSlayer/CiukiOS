@@ -10,8 +10,9 @@
  * DirectDraw object, also over a display driver without a Direct3D HAL, and
  * only device creation fails, so a Direct3D 3-7 program takes its own
  * fallback path (software renderer, lower detail, or its own message). The
- * object therefore answers QueryInterface for IID_IDirect3D, IID_IDirect3D2,
- * IID_IDirect3D3 and IID_IDirect3D7 (DirectX 7 SDK d3d.h; Wine 9
+ * object therefore answers QueryInterface within its creation-time family:
+ * IID_IDirect3D/2/3 for DirectDrawCreate and CLSID_DirectDraw, IID_IDirect3D7
+ * for DirectDrawCreateEx and CLSID_DirectDraw7 (DirectX 7 SDK d3d.h; Wine 9
  * include/d3d.h 32-35), with the vtables of Wine 9 include/d3d.h:
  *
  * - EnumDevices enumerates no device and succeeds: no HAL, and CiukiOS has
@@ -157,7 +158,7 @@ void API w32_ddraw_direct3d_no_hal(BOOL on) {
  *    engine hw.dll is bound to Wine's DirectDraw by its entry).
  * 3. The object is the only authored object alive - no other DirectDraw
  *    object and no surface, palette or clipper, whoever created it (round 2,
- *    Codex review P1: clippers and palettes belong to no DirectDraw object
+ *    Codex review P1: clippers and palettes can be attached across roots
  *    and Wine's surfaces take only Wine's, objects.c dd_handover_ready): the
  *    object is handed over, as one transaction (round 2, P3). Wine's
  *    DirectDrawCreate or DirectDrawCreateEx (as the object was created) with
@@ -374,6 +375,8 @@ FORWARD_D3D(g7_evict, 7, (DD *c), (void *), (w))
  * generation is kept for the object's forwarding interface. Wine's
  * QueryInterface knows no other interface (E_NOINTERFACE, as dd_query). */
 static DDRESULT forward_direct3d(struct dd_device *d, unsigned index, void **out) {
+  if (!(d->d3d_mask & (1u << index)))
+    return DD_E_NOINTERFACE;
   void *w = 0;
   DDRESULT r = wine_query(d->wine[3], &dd_direct3d_iids[index], &w);
   if (r < 0 || !w)
@@ -560,6 +563,8 @@ DDRESULT dd_direct3d_query(DD *c, unsigned index, const DDGUID *id, void **out) 
   struct dd_device *d = c->owner;
   (void)id;
   *out = 0;
+  if (!(d->d3d_mask & (1u << index)))
+    return DD_E_NOINTERFACE;
   if (dd_direct3d_no_hal)
     return no_hal_answer(d, index, out);
   /* An explicit shim redirects imports, but registry COM activation still

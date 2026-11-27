@@ -943,6 +943,10 @@ static DDRESULT API no_hal_enum(void *guid, char *desc, char *name, void *d1, vo
 }
 static void direct3d_no_hal(void) {
   DD *d = device();
+  DD *legacy_first = 0, *legacy = 0;
+  assert(DirectDrawCreate(0, &legacy_first, 0) == 0);
+  assert(Q(legacy_first, &dd_iids[3], &legacy) == 0);
+  RELEASE(legacy_first);
   assert(COOP(d, 1, DDSCL_NORMAL) == 0);
   DD *d3d = (DD *)1;
   /* A DirectDraw-only process: Direct3D stays refused (fx-wormsrun). */
@@ -951,17 +955,22 @@ static void direct3d_no_hal(void) {
   struct dd_object *o = d->owner;
   DWORD refs = o->refs;
   for (unsigned i = 0; i < 4; i++) {
+    DD *root = i == 3 ? d : legacy;
+    struct dd_object *owner = root->owner;
+    DWORD root_refs = owner->refs;
     DD *v = 0;
-    assert(Q(d, &dd_direct3d_iids[i], &v) == 0 && v == &o->interfaces[7 + i] && o->refs == refs + 1);
-    /* One COM identity: back to IDirectDraw7 and between Direct3D versions. */
+    assert(Q(root, &dd_direct3d_iids[i], &v) == 0 && v == &owner->interfaces[7 + i] &&
+           owner->refs == root_refs + 1);
+    /* The factory family survives QI to another DD generation. */
     DD *back = 0, *other = 0;
-    assert(Q(v, &dd_iids[3], &back) == 0 && back == d);
-    assert(Q(v, &dd_direct3d_iids[(i + 1) % 4], &other) == 0 && other == &o->interfaces[7 + (i + 1) % 4]);
-    assert(RELEASE(other) && RELEASE(back) && RELEASE(v) == refs);
+    unsigned next = i == 3 ? 3 : (i + 1) % 3;
+    assert(Q(v, &dd_iids[3], &back) == 0 && back == root);
+    assert(Q(v, &dd_direct3d_iids[next], &other) == 0 && other == &owner->interfaces[7 + next]);
+    assert(RELEASE(other) && RELEASE(back) && RELEASE(v) == root_refs);
   }
   DD *d7 = 0, *d3 = 0, *d1 = 0;
-  assert(Q(d, &dd_direct3d_iids[3], &d7) == 0 && Q(d, &dd_direct3d_iids[2], &d3) == 0 &&
-         Q(d, &dd_direct3d_iids[0], &d1) == 0);
+  assert(Q(d, &dd_direct3d_iids[3], &d7) == 0 && Q(legacy, &dd_direct3d_iids[2], &d3) == 0 &&
+         Q(legacy, &dd_direct3d_iids[0], &d1) == 0);
   static const DDGUID hal = {0x84e63de0, 0x46aa, 0x11cf, {0x81, 0x6f, 0x00, 0x00, 0xc0, 0x20, 0x15, 0x6e}};
   no_hal_devices = 0;
   assert(METHOD(d7, 3, DDRESULT (*)(DD *, void *, void *))(d7, (void *)no_hal_enum, 0) == 0 && !no_hal_devices);
@@ -988,8 +997,9 @@ static void direct3d_no_hal(void) {
   assert(RELEASE(d1) && RELEASE(d3) && RELEASE(d7) == refs);
   w32_ddraw_direct3d_no_hal(0);
   assert(Q(d, &dd_direct3d_iids[3], &d3d) == (DDRESULT)0x80004002u && !d3d);
+  RELEASE(legacy);
   clean(d);
-  puts("PASS fx-d3dsav Direct3D without a HAL: four interfaces, one identity, no device, "
+  puts("PASS fx-d3dsav Direct3D without a HAL: factory families, root identities, no device, "
        "CreateDevice DDERR_OUTOFMEMORY, FindDevice DDERR_NOTFOUND");
 }
 /* fx-d3dsav round 14 (lead decision 1 on round 13): a DirectDraw-first
@@ -1542,7 +1552,7 @@ static void direct3d_handover(void) {
     RELEASE(clip);
     DD *s = surface(d, 16, 16, 16, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
     v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[2], &v) == D3D_REFUSED && !v && !fake_count);
+    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count);
     assert(s->vt == dd_surface_vt[4] && LOST(s) == 0); /* the authored object keeps working */
     RELEASE(s);
     PALETTEENTRY colors[256];
@@ -1550,9 +1560,9 @@ static void direct3d_handover(void) {
     DD *palette = 0;
     assert(METHOD(d, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
                d, DDPCAPS_8BIT | DDPCAPS_ALLOW256, colors, &palette, 0) == 0);
-    assert(Q(d, &dd_direct3d_iids[1], &v) == D3D_REFUSED && !fake_count);
+    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !fake_count);
     RELEASE(palette);
-    assert(Q(d, &dd_direct3d_iids[2], &v) == 0 && v == &((struct dd_object *)d->owner)->interfaces[9] &&
+    assert(Q(d, &dd_direct3d_iids[3], &v) == 0 && v == &((struct dd_object *)d->owner)->interfaces[10] &&
            d->vt == dd_forward_vt[3]);
     assert(RELEASE((DD *)v) == 1 && RELEASE(d) == 0 && fakes[0].destroyed);
     exit_clean();
@@ -1590,7 +1600,7 @@ static void direct3d_handover(void) {
     DD *palette = 0;
     assert(METHOD(a, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
                a, DDPCAPS_8BIT | DDPCAPS_ALLOW256, colors, &palette, 0) == 0);
-    assert(RELEASE(a) == 0);
+    assert(RELEASE(a) == 1); /* palette retains its DD7 creation interface */
     v = (void *)1;
     assert(Q(b, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count);
     RELEASE(palette);
@@ -1653,7 +1663,7 @@ static void direct3d_handover(void) {
     struct dd_device *dev = d->owner;
     assert(COOP(d, 9, full) == 0 && SETMODE(d, 800, 600, 32) == 0);
     void *v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[2], &v) == D3D_REFUSED && !v && fakes[0].destroyed && !fakes[0].coop &&
+    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && fakes[0].destroyed && !fakes[0].coop &&
            !fakes[0].width && !fakes[0].d3dversion);
     assert(d->vt == dd_device_vt[3] && dev->coop == full && dev->mode_set && dev->mode.width == 800 &&
            current.active && current.width == 800 && current.bpp == 32);
@@ -3289,6 +3299,183 @@ static void com_activation(void) {
   puts("PASS DirectDraw COM: all classes, generations, initialization, errors, lifetime and Direct3D handover");
 }
 
+static void check_d3d_family(DD *root, BOOL modern) {
+  struct dd_object *object = root->owner;
+  DWORD initial = object->refs;
+  for (unsigned gen = 0; gen < 4; gen++) {
+    DD *dd = 0;
+    assert(Q(root, &dd_iids[gen], &dd) == 0);
+    for (unsigned version = 0; version < 4; version++) {
+      DD *d3d = (void *)1, *identity = 0, *back = 0;
+      DWORD before = object->refs;
+      BOOL supported = modern ? version == 3 : version != 3;
+      DDRESULT result = Q(dd, &dd_direct3d_iids[version], &d3d);
+      if (!supported) {
+        assert(result == D3D_REFUSED && !d3d && object->refs == before);
+        continue;
+      }
+      assert(result == 0 && d3d == &object->interfaces[7 + version] && object->refs == before + 1);
+      assert(Q(d3d, &dd_unknown_iid, &identity) == 0 && identity == &object->interfaces[0]);
+      assert(Q(d3d, &dd_iids[gen], &back) == 0 && back == dd);
+      RELEASE(back);
+      RELEASE(identity);
+      assert(RELEASE(d3d) == before);
+    }
+    RELEASE(dd);
+  }
+  assert(object->refs == initial);
+}
+static void factory_families(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  fake_reset();
+  w32_ddraw_direct3d_no_hal(1);
+  for (unsigned modern = 0; modern < 2; modern++) {
+    DD *d = 0;
+    if (modern)
+      assert(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+    else
+      assert(DirectDrawCreate(0, &d, 0) == 0);
+    check_d3d_family(d, modern);
+    assert(RELEASE(d) == 0);
+    void *factory = 0;
+    assert(DllGetClassObject(&com_classes[modern], &com_factory, &factory) == 0);
+    /* Asking either class for DD7 at activation must not select its D3D family. */
+    assert(COM_CREATE(factory, 0, &dd_iids[3], &d) == 0);
+    COM_RELEASE(factory);
+    assert(((struct dd_device *)d->owner)->com_pending);
+    check_d3d_family(d, modern);
+    assert(((struct dd_device *)d->owner)->com_pending);
+    assert(COM_INIT(d, 0) == 0);
+    check_d3d_family(d, modern);
+    assert(RELEASE(d) == 0);
+  }
+  assert(!fake_count && !fake_lookups && !dd_direct3d_proven);
+  w32_ddraw_direct3d_no_hal(0);
+  dd_wine_proc = saved;
+  exit_clean();
+  puts("PASS fx-d3dquery factory families: legacy and Ex, COM before/after Initialize, all DD aliases and identities");
+}
+static void surface_parents(void) {
+  for (unsigned gen = 0; gen < 4; gen++) {
+    for (unsigned parent_first = 0; parent_first < 2; parent_first++) {
+      DD *root = device(), *creator = 0, *s = 0, *alias = 0;
+      struct dd_device *d = root->owner;
+      assert(COOP(root, 1, DDSCL_NORMAL) == 0);
+      assert(Q(root, &dd_iids[gen], &creator) == 0);
+      DDDESC2 desc = {.old = {.size = gen >= 2 ? sizeof(desc) : sizeof(desc.old),
+          .flags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT, .width = 8, .height = 8,
+          .caps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY}};
+      BOOL retains = gen >= 2;
+      host_fail_after = 0;
+      assert(CREATE(creator, &desc.old, &s) == DDERR_OUTOFMEMORY && !s && d->base.refs == 2);
+      host_fail_after = 1;
+      assert(CREATE(creator, &desc.old, &s) == DDERR_OUTOFMEMORY && !s && d->base.refs == 2 &&
+             !d->legacy_surface_pins && !d->surfaces);
+      host_fail_after = -1;
+      assert(CREATE(creator, &desc.old, &s) == 0);
+      assert(d->base.refs == 2u + retains && d->legacy_surface_pins == (DWORD)!retains);
+      assert(((struct dd_surface *)s->owner)->parent == (retains ? creator : 0));
+      assert(Q(s, &dd_surface_iids[4], &alias) == 0);
+      RELEASE(creator);
+      if (parent_first)
+        assert(RELEASE(root) == (DWORD)retains);
+      /* Changing the surface interface does not change its creating parent.
+       * GetDDInterface acquires its own public reference, even when only the
+       * legacy surface's internal storage pin keeps the root allocated. */
+      DD *returned = 0;
+      assert(METHOD(alias, 36, DDRESULT (*)(DD *, void **))(alias, (void **)&returned) == 0);
+      assert(returned == &d->base.interfaces[3]);
+      RELEASE(returned);
+      DDDESC2 locked = {.old.size = sizeof(locked)};
+      assert(LOCK(alias, 0, &locked.old, DDLOCK_WAIT) == 0 && locked.old.pixels);
+      memset(locked.old.pixels, 0x5a, 8 * 8 * 4);
+      assert(UNLOCK(alias, 0) == 0);
+      RELEASE(alias);
+      assert(RELEASE(s) == 0);
+      if (!parent_first)
+        assert(RELEASE(root) == 0);
+      exit_clean();
+    }
+  }
+  puts("PASS fx-d3dquery surface parents: creating interface, private legacy pins, both release orders, GetDDInterface, lock and allocation rollback");
+}
+static void palette_parents(void) {
+  PALETTEENTRY colors[256] = {{0}};
+  const DWORD flags = DDPCAPS_8BIT | DDPCAPS_ALLOW256;
+  for (unsigned gen = 0; gen < 4; gen++) {
+    DD *root = device(), *creator = 0, *palette = 0;
+    struct dd_device *d = root->owner;
+    assert(COOP(root, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+    assert(SETMODE(root, 640, 480, 8) == 0);
+    assert(Q(root, &dd_iids[gen], &creator) == 0 && d->base.refs == 2);
+    host_fail_after = 0;
+    assert(METHOD(creator, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+        creator, flags, colors, &palette, 0) == DDERR_OUTOFMEMORY && !palette && d->base.refs == 2);
+    host_fail_after = -1;
+    assert(METHOD(creator, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+        creator, flags, colors, &palette, 0) == 0);
+    BOOL retains = gen >= 2;
+    assert(((struct dd_palette *)palette->owner)->parent == (retains ? creator : 0));
+    assert(d->base.refs == 2u + retains);
+    RELEASE(creator);
+    assert(RELEASE(root) == (DWORD)retains);
+    assert(current.active == (DWORD)retains);
+    assert(RELEASE(palette) == 0 && !current.active);
+    exit_clean();
+  }
+  /* The original parent survives cross-root use, even with attachment-only
+   * palette ownership and application references released first. */
+  DD *a = device(), *a4 = 0, *palette = 0;
+  assert(COOP(a, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  assert(SETMODE(a, 640, 480, 8) == 0);
+  assert(Q(a, &dd_iids[2], &a4) == 0);
+  assert(METHOD(a4, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+      a4, flags, colors, &palette, 0) == 0);
+  RELEASE(a4);
+  DD *b = device();
+  assert(COOP(b, 1, DDSCL_NORMAL) == 0);
+  DD *s = surface(b, 8, 8, 8, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+  assert(SETPAL(s, palette) == 0);
+  assert(RELEASE(palette) == 1 && RELEASE(a) == 1 && current.active);
+  assert(RELEASE(b) == 1);
+  assert(RELEASE(s) == 0 && !current.active);
+  exit_clean();
+  /* A standalone clipper and a factory clipper have no such parent edge. */
+  for (unsigned standalone = 0; standalone < 2; standalone++) {
+    DD *root = device(), *clipper = 0;
+    assert(COOP(root, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+    assert(SETMODE(root, 640, 480, 8) == 0);
+    if (standalone)
+      assert(DirectDrawCreateClipper(0, &clipper, 0) == 0);
+    else
+      assert(METHOD(root, 4, DDRESULT (*)(DD *, DWORD, DD **, void *))(root, 0, &clipper, 0) == 0);
+    assert(RELEASE(root) == 0 && !current.active && !dd_devices);
+    assert(METHOD(clipper, 8, DDRESULT (*)(DD *, DWORD, uintptr_t))(clipper, 0, 1) == 0);
+    assert(RELEASE(clipper) == 0);
+    exit_clean();
+  }
+  /* FreeLibrary cleanup breaks creation-time edges before forcing root
+   * destruction, also when a palette lives on another root's surface. */
+  for (unsigned attached = 0; attached < 2; attached++) {
+    DD *parent = device(), *retained = 0;
+    assert(COOP(parent, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+    assert(SETMODE(parent, 640, 480, 8) == 0);
+    assert(METHOD(parent, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+        parent, flags, colors, &retained, 0) == 0);
+    assert(RELEASE(parent) == 1);
+    if (attached) {
+      DD *other = device();
+      assert(COOP(other, 1, DDSCL_NORMAL) == 0);
+      DD *target = surface(other, 8, 8, 8, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+      assert(SETPAL(target, retained) == 0 && RELEASE(retained) == 1);
+      assert(RELEASE(other) == 1);
+    }
+    exit_clean();
+    assert(!current.active && !dd_devices);
+  }
+  puts("PASS fx-d3dquery palette parents: DD1/2 versus DD4/7, allocation failure, last child, cross-root attachment, independent clippers");
+}
+
 int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1], "damage")) {
@@ -3322,6 +3509,9 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
   else if (!strcmp(argv[1],"direct3d-handover")) direct3d_handover();
+  else if (!strcmp(argv[1],"d3d-families")) factory_families();
+  else if (!strcmp(argv[1],"surface-parents")) surface_parents();
+  else if (!strcmp(argv[1],"palette-parents")) palette_parents();
   else if (!strcmp(argv[1],"window-caps")) window_caps();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {

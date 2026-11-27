@@ -146,6 +146,9 @@ class DirectDrawTests(unittest.TestCase):
         self.assertIn('PASS',result.stdout)
         return result.stdout
     def test_com_classes_initialization_and_lifetime(self):self.execute('com')
+    def test_factory_direct3d_families(self):self.execute('d3d-families')
+    def test_creation_interface_surface_parent_and_release_order(self):self.execute('surface-parents')
+    def test_creation_interface_palette_parent_and_display_lifetime(self):self.execute('palette-parents')
     def test_exclusive_clipboard_pixels(self):self.execute('clipboard')
     def test_span_blt_matches_the_per_pixel_reference(self):
         # fx-gamesquit: blit.c's span transfer against the earlier per-pixel loop.

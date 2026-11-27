@@ -48,6 +48,9 @@ struct dd_device;
 #define DD_KIND_FORWARD 5u
 struct dd_palette {
   struct dd_object base;
+  /* Creation through DD4/DD7 retains that interface, independently of
+   * attachments and of any private rendering view (Wine refcount.c). */
+  DD *parent;
   DWORD flags;
   PALETTEENTRY colors[256];
 };
@@ -67,6 +70,7 @@ struct dd_surface {
   struct dd_object base;
   struct dd_surface *next, *attached[3];
   struct dd_device *device;
+  DD *parent; /* DD4/DD7 creating interface; legacy surfaces use a storage pin. */
   DWORD count, implicit, caps, lost, locked, lock_flags, busy, uniqueness;
   /* fx-wormsrun: an implicit surface whose complex root was destroyed while
    * the application still held a reference (GetAttachedSurface): storage
@@ -159,6 +163,10 @@ struct dd_device {
    * (round 2: the program only ever holds this object's own interfaces, so
    * its COM identity survives the hand-over). */
   DWORD created_ex, handover;
+  /* DirectX 7 SDK factory families: legacy D3D1/2/3 or modern D3D7.
+   * DD-interface QI and Initialize never change this mask. */
+  DWORD d3d_mask;
+  DWORD legacy_surface_pins;
   DWORD com_pending; /* COM activation requires Initialize before device methods. */
   uintptr_t driver;
   void *wine[4], *wine_d3d[4];
@@ -203,10 +211,12 @@ extern const DDGUID dd_voodoo_guids[2];
 extern void *(*dd_gl_proc)(const char *module, const char *name);
 extern void *(*dd_gl_load)(const char *module, BOOL *loaded);
 extern BOOL(API *dd_gl_free)(void *module);
-/* fx-wormsdd round 2 (objects.c). Clippers, palettes and surfaces belong to
- * no single DirectDraw object (Wine 9 ddraw7_CreateClipper is
+/* fx-wormsdd round 2 (objects.c). Clippers and palettes can be attached to
+ * another DirectDraw object's surfaces (Wine 9 ddraw7_CreateClipper is
  * DirectDrawCreateClipper; ddraw_surface7_SetClipper and
- * ddraw_surface_set_palette take any object and assert Wine's vtable), so
+ * ddraw_surface_set_palette take any object and assert Wine's vtable).
+ * DD4/DD7 palettes additionally retain their creation-time parent. Until
+ * the private resource bridge replaces the handover, this still means
  * authored and Wine objects must never live side by side: the hand-over
  * needs D to be the only authored object alive (dd_handover_ready), and a
  * proven process creates Wine objects only while no authored object is
@@ -238,10 +248,11 @@ void *dd_alloc(DWORD);
 void dd_free(void *);
 void dd_init(struct dd_object *, DWORD, DWORD, const DWORD *,
              const void *const *const *, DWORD);
-DDRESULT dd_com_create(const DDGUID *, void **);
+DDRESULT dd_com_create(const DDGUID *, void **, BOOL modern);
 DDRESULT API dd_query(DD *, const DDGUID *, void **);
 DWORD API dd_add(DD *);
 DWORD API dd_release(DD *);
+void dd_device_unpin(struct dd_device *);
 BOOL dd_equal(const DDGUID *, const DDGUID *);
 void dd_sync(struct dd_device *);
 void dd_lose(struct dd_device *);

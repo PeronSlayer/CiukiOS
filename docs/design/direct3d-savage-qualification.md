@@ -2215,3 +2215,307 @@ findings recorded above (Unichrome's 4x4-level readback in B2, fixed in the
 regression; Rage 128's front-buffer route in B8, skipped with its reason).
 `docs/validation` is unchanged: the evidence of this round is host evidence
 of the graphics lane, recorded here and in the README.
+
+## 19. fx-d3dquery: shared DirectDraw/Direct3D ownership (2026-11-27)
+
+This is directive `fx-d3dquery`, including the Round 2 amendments required
+by `build/codex/d3dquery-design-review.md`. The contract replaces section
+16's pristine-object/process-wide handover restrictions. Runtime completion
+and its evidence are recorded separately in the Round 2 report; the design
+alone does not close MM-10. No Windows runtime execution or hardware
+qualification is claimed here.
+
+### 19.1 Primary sources and the actual boundary
+
+| Primary source | Observation and consequence |
+| --- | --- |
+| Microsoft DirectX 6 SDK, [Immediate Mode Object Types](https://library.thedatadungeon.com/directx6/devdoc/live/directx/imover_8cys.content.htm) | Direct3D 1/2/3 are interfaces of the DirectDraw object; texture interfaces belong to surfaces. Public identity belongs to those objects, independently of the rendering provider. The search transport returned the text; a subsequent direct fetch was unavailable. |
+| Microsoft DirectX 7 SDK, [Accessing Direct3D](https://library.thedatadungeon.com/directx7/devdoc/live/directx/imover_3p9g.content.htm) and [Creating a Direct3D Device](https://library.thedatadungeon.com/directx7/devdoc/live/directx/imover_0v50.content.htm) | The DirectDraw/Direct3D interface query precedes device creation and accepts an existing render-target surface at CreateDevice. The SDK distinguishes the legacy DirectDraw factory from DirectDrawCreateEx and its Direct3D7 family. Provider selection is not an application-visible replacement of the original objects. |
+| Microsoft [COM QueryInterface rules](https://learn.microsoft.com/en-us/windows/win32/com/rules-for-implementing-queryinterface) | Preserve the canonical IUnknown pointer, a fixed supported-IID set and reachability between supported interfaces. Every returned interface owns a reference. An allocation or provider failure must not turn a supported IID into E_NOINTERFACE. |
+| Wine 9 [ddraw.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/ddraw.c), `ddraw7_QueryInterface`, AddRef/Release and `ddraw_destroy` | DirectDraw and Direct3D interfaces share one implementation. Query records the requested D3D version and does not test for live child objects. Wine has distinct DirectDraw version counters; D3D 1/2/3 use the DD1 counter and D3D7 uses DD7. Destruction restores mode/level, so a disposable second display-owning root is unsafe. Wine explicitly documents its broader-than-Windows interface-generation support. |
+| Wine 9 [surface.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c), `ddraw_surface7_QueryInterface`, `GetDDInterface`, attachment/blit methods and `unsafe_impl_from_*` | Surface and texture interfaces must keep their surface identity. Wine consumes private surface implementations, not arbitrary COM-compatible layouts. Parent getters and methods returning or accepting surfaces all need translation; wrapping only CreateDevice is insufficient. |
+| Wine 9 [clipper.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/clipper.c), [palette.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/palette.c) and [ddraw_private.h](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/ddraw_private.h) | A clipper has independent lifetime, with no DirectDraw parent field; Wine's clipper/palette conversions assume Wine layouts. Keep standalone and cross-root clippers/palettes as public objects, with provider-specific private views. |
+| Wine 9 [device.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/device.c), QueryInterface, GetDirect3D, GetRenderTarget and texture methods | Device identity is distinct from root identity (with legacy aggregation rules). Returned parent/target/texture pointers must map back to the public objects; the private Wine root must not escape through a getter. |
+| Wine's Windows-run [ddraw2 tests](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/tests/ddraw2.c), lines 464-512, and [ddraw7 tests](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/tests/ddraw7.c), lines 505-550 | Both create a render target and, at normal cooperative level, attach a window clipper before querying Direct3D. DD7 then releases its DirectDraw pointer. The vendored, manifest-pinned sources were read because both web fetches were unavailable. They specify the required creation and release orders; they are not a Windows 98 run performed here. |
+
+All eight consulted Wine implementation/test files match their SHA-256
+entries in `third_party/wine9-d3d/UPSTREAM.json`. The palette web fetch was
+also unavailable; its unsafe conversion was checked in that pinned source.
+
+The supplied Windows 98 Resource Kit, `wrkc12_1.htm`, Overview of
+Multimedia / DirectX, was read from the owner's read-only extraction. It
+distinguishes DirectDraw blitting/flipping and Direct3D rendering, but does
+not specify this COM lifetime boundary. No private text is reproduced.
+
+Repository comparison: `objects.c:dd_handover_ready` inspects the global
+authored-object list, not only this root's children. `direct3d.c` changes
+the root's vtables only after Wine creation, level/mode replay and a D3D
+query; `device.c:dd_device_give_back` also loses its surfaces. The forwarder
+returns raw Wine children and `dd_direct3d_forward` changes later factories
+process-wide. `surface.c:init_surface` retains its authored root;
+`dd_surface_destroy` releases that reference, attachments, clipper, palette
+and private data. These are real ownership edges that cannot be discarded
+or recreated during QueryInterface. Existing host `engine.c` cases 5/5b in
+`direct3d_handover` currently assert the MM-10 refusal.
+
+### 19.2 Proposed public objects and private provider views
+
+Keep the authored DirectDraw root and every already-issued interface at
+their existing addresses for their whole lifetimes. Its Direct3D interfaces
+use that root's canonical IUnknown (entry 0). Keep authored surfaces,
+clippers and palettes as the public objects, both before and after the
+query. A separate Wine root is a private rendering implementation, bound
+to exactly one public root; it owns no independent application display mode.
+
+Ordinary DirectDrawCreate, Ex, COM activation and DirectDrawCreateClipper
+continue returning public authored objects even after a Direct3D query.
+Remove the process-wide raw-Wine factory switch for this path, together
+with the pristine/global-object exclusion, only when the bridge is complete.
+A process-use diagnostic may remain; it must not decide object layout.
+Another root may remain entirely 2D. Querying root A never promotes root B
+or all outstanding process objects. Explicit `ddraw-wined3d` bindings retain
+their separate entry policy; a genuinely foreign object must receive the
+method's existing invalid-object/parameter error before any private cast.
+
+Each surface has at most one private Wine view for its owning root. A
+clipper or palette can have a view in each consuming provider root; a view
+is keyed by public object identity and provider identity, not by the object
+used to create it. Public attachments retain the public clipper/palette;
+view caches do not acquire a public reference merely by existing. Detached
+or outliving clippers/palettes remain usable and mutable. Cross-root
+surface operations retain their existing legality checks and use an
+explicit synchronized copy when legal, never a surface from the wrong
+Wine root.
+
+The implementation needs a private, versioned provider operations table in
+the authored module and the Wine platform patch: root open/close without
+display ownership; resource view acquire/release; upload/readback and
+completion; display-state notification; and identity export/import. It is
+an internal DLL boundary, not a kernel ABI or public SDK extension. Reject
+an absent or mismatched table as provider unavailable without touching any
+existing object. Exact C signatures and the complete slot audit belong to
+the reviewed implementation round.
+
+All COM object arguments must be unwrapped to the appropriate private Wine
+interface before calling Wine; all object results/callback arguments must
+be mapped back, with the public method's reference semantics. Cover root
+Create/Duplicate/EnumSurfaces, GetGDISurface/GetSurfaceFromDC; surface
+attachments, enumerations, Blt/BltFast/Flip, clipper/palette getters/setters,
+GetDDInterface, texture aliases; D3D CreateDevice, render-target and texture
+getters/setters, Load/texture Load, and legacy device/texture queries and
+handles. Retain NULL-argument semantics and generation-correct vtables.
+Identity maps use held private objects and a generation, never a stale
+reusable pointer. No authored interface reaches Wine's unsafe casts.
+
+D3D device/texture wrappers and the Wine private parent-return hooks must
+close every reverse route. GetDirect3D returns the public root's interface;
+GetRenderTarget/GetTexture return the existing public surface identity.
+Texture aliases use their public surface's IUnknown. Legacy D3D1 device
+aggregation follows Wine's existing outer-unknown behavior, rather than
+creating an unrelated identity. Other Wine D3D children can be wrapped
+without changing their distinct COM identities. Public DD wrappers must
+never escape to a raw-Wine parent through a child method.
+
+### 19.3 Query, data and display state
+
+For a supported IID, QueryInterface returns the preallocated public D3D
+interface and exactly one public reference, regardless of live objects,
+lost surfaces, an outstanding Lock/GetDC, or another root. Unsupported IIDs
+return E_NOINTERFACE with a NULL result. Supported generation masks are
+fixed at root creation; provider loading/allocation errors are reported by
+the operation needing the provider, not as changing interface support.
+COM-created, uninitialized roots keep their Initialize contract; the query
+does not initialize them. The no-HAL case still exposes its interfaces and
+enumerates/creates devices according to actual provider availability.
+
+Open the provider lazily for an operation needing it, outside the authored
+mutex. Pin the root/resources, snapshot their generation and state, build
+private objects, then recheck before publishing under the mutex. Keep a
+single initialization in flight per root; simultaneous queries need no
+provider initialization and simply AddRef their public result. A racing
+mutation invalidates a staged resource snapshot; retry or return the
+operation's normal busy/resource error. It does not fail QueryInterface.
+On allocation, bind, upload or capability failure release only staged
+private references. Preserve the public objects, contents, references and
+mode. Never enter a new panic path or run Wine/application callbacks while
+holding the authored mutex; do not acquire the authored mutex through a
+Wine callback while holding Wine's mutex either. Stage callback work or
+use pinned immutable snapshots to avoid both lock orders.
+
+Keep one logical resource with explicit CPU/provider content generations:
+
+| Operation | Ownership and synchronization rule |
+| --- | --- |
+| QueryInterface | No surface allocation/copy, lock/DC replacement, loss, display replay or presentation. |
+| Lock/GetDC, CPU Blt source or destination read | Finish prior provider writes and copy back the newest contents before exposing/reading CPU storage. Respect READONLY, subrect, pitch and masks; do not invalidate an outstanding pointer/DC. |
+| Unlock/ReleaseDC, CPU Blt/fill and client-memory SetSurfaceDesc | Mark the affected CPU content newer. Import/upload before the next provider read; retain caller storage and its ownership. A busy resource remains busy for operations that use it. |
+| D3D draw/Clear/texture Load and render-target changes | Import the current target, textures and depth/attachment graph, retain them through completion, and mark written views newer. Repeated GetRenderTarget/GetTexture reuses the same public identity. |
+| Flip, including target override | Rotate backing roles consistently for the public chain and private views. Synchronize the selected current front buffer before presentation; never leave Wine and the authored chain with different front/back associations. |
+| Palette/clipper/color key/gamma/private data | Keep public metadata authoritative; update/rebind consuming views by generation. Preserve palette entries, clip-region/window semantics, keys, private-data references, uniqueness values and gamma; do not double-release application IUnknown data. |
+| Loss/Restore and real display changes | Only the public root processes lease revocation and invalidates both views. Preserve SYSTEMMEMORY as today; restore video resources and implicit chains with existing content-loss semantics. QI/provider attachment alone causes no loss. |
+
+A CPU allocation and GPU view are representations of one resource, not two
+independently writable surfaces. Count actual storage once per allocation,
+including extra view memory against the relevant budget. No universal
+zero-copy assumption is made: primary/video/depth resources cannot all be
+imported with DDSD_LPSURFACE. Correct synchronization uses WineD3D's existing
+resource transfer/completion paths. Any required readback/upload must be
+measured and must not be reported as passing an existing no-software-span
+GPU gate. Presentation optimizations need the same identity/coherence
+tests; no new renderer or fabricated acceleration caps are proposed.
+
+The public root remains the sole owner of HWND, cooperative level, logical
+mode, USER lease/token/generation, primary and pacing. Provider open borrows
+the current drawable/state through the platform boundary; it must neither
+call dd_device_give_back nor replay public SetCooperativeLevel/SetDisplayMode.
+Private Wine root teardown must skip its ordinary mode restore/release for
+this borrowed-display binding. Ordinary explicit Wine roots retain their
+normal teardown. Actual application level/mode changes notify the provider
+under the same logical transaction and normal surface-loss rules. Unrelated
+roots cannot steal the active exclusive lease by querying or opening a
+provider. The authored primary and existing clipper remain the presentation
+authority; Wine rendering integrates with the existing drawable/present
+boundary and does not create a second application primary or pacing worker.
+
+### 19.4 References and destruction
+
+Keep public references separate from private Wine references. Each returned
+public pointer adds one public reference, never an extra reference per
+cached Wine interface. A surface keeps its root's storage alive with the
+creation-interface reference or internal pin described below; surface
+attachments retain their public resources; a D3D device retains its root,
+target and bound resources while required. Releasing the application's
+DirectDraw pointer before its D3D pointer, surface or device must be safe.
+A clipper/palette does not gain a public root lifetime dependency just
+because it has a private view. Releasing all D3D interfaces while keeping a
+DD pointer does not discard resource or rendering state needed by a later
+query.
+
+Creation-time parent ownership is independent of a cached provider view.
+The Windows-run Wine 9 [refcount tests](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/tests/refcount.c)
+(`test_ddraw_refcount`, lines 93-193) require this table. The creating
+interface, rather than the root's factory or a later surface QI, selects
+the parent edge:
+
+| Created object | Through DD1/DD2 | Through DD4/DD7 |
+| --- | --- | --- |
+| Explicit surface | No observable parent AddRef | Retain the creating interface until final resource destruction |
+| Palette | No parent reference | Retain the creating interface until final palette destruction |
+| Factory or standalone clipper | No parent reference | No parent reference |
+
+The implementation may use a separate, unobservable lifetime pin to keep
+an authored legacy surface's backing device safe; this must not manufacture
+a DD1/DD2 public AddRef. A palette attached to a different root keeps its
+original creation-time parent edge. An unattached DD4/DD7 palette can be
+the last child keeping a display owner alive. A standalone clipper cannot.
+
+Avoid a root/view/surface ownership cycle: root lists and identity maps are
+weak registries; a cached private view holds no public AddRef back to its
+owner. In-flight operations and devices hold explicit public pins instead.
+Final public Release is insufficient to retire a surface identity while
+an underlying provider resource remains retained by a device, binding,
+in-flight operation or state block. Keep the mapping and public wrapper
+storage until those resource references end; a getter may legitimately
+return the same identity after the application's reference reached zero.
+The mapping is weak and must not itself retain the provider resource.
+Remove the mapping before dropping its final storage pin. Release device
+bindings/completions
+before targets; retire resource views before the provider root; release the
+public root's display once at its final destruction. Do not release a
+borrowed display from a private Wine destructor. Preserve the existing
+process-termination detach policy: no application private-data IUnknown
+calls from DllMain after thread teardown.
+
+The current authored root uses one counter across its interfaces, unlike
+Wine's version groups described above. MM-10 must balance public references
+and retain current valid clients without silently changing those observable
+counts. Exact Windows generation-counter conformance is a separate review
+choice below, not an assumed consequence of provider sharing.
+
+State-block retention follows Wine's
+[stateblock implementation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/stateblock.c)
+and Windows-run [stateblock tests](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/d3d9/tests/stateblock.c):
+recording retains each recorded texture, EndStateBlock transfers those
+references to the resulting block, and CreateStateBlock retains textures
+selected by its state mask. Capture acquires replacement references before
+releasing the previous contents; it changes only the states selected by
+that block. Apply leaves the block alive and retains the applied textures
+in device state. Delete releases the block's references independently of
+current bindings. Device destruction releases active state, unfinished
+recording and every remaining block. Failure leaves earlier contents and
+references intact. Texture identity is retained through every one of
+these edges, including bind/capture/unbind/application-Release/apply/
+GetTexture and capture-replacement/delete/device-destruction orders.
+
+The root's Direct3D family is fixed at factory creation, following the
+period SDK rather than Wine's documented compatibility exception:
+DirectDrawCreate exposes D3D1/2/3, DirectDrawCreateEx exposes D3D7. COM
+CLSID_DirectDraw and CLSID_DirectDraw7 select those respective families,
+including before Initialize. Querying a different DD interface does not
+change the family. This is separate from numeric per-generation counter
+fidelity: the latter is not required to implement factory-specific masks.
+
+### 19.5 Implementation gates after review
+
+Extend the existing host engine with a strict fake private provider that
+rejects foreign interfaces, records ownership/transfers and injects each
+allocation/bind failure. Do not leave cases 5/5b asserting the old refusal.
+Then exercise the actual Wine platform bridge in the graphics fixtures;
+fake-provider passes alone cannot establish that Wine accepts the views.
+
+| Required matrix | Assertions |
+| --- | --- |
+| D3D first; surface, primary/flip chain, palette, clipper first; every permutation of surface/palette/clipper; all alive together | QI succeeds for the supported family; existing pointers, descriptors, bytes, metadata and lease remain unchanged. Include factory and standalone clippers, attached-only references, caller-memory and lost surfaces. |
+| Root A with children, query B; query A with B alive; palette outliving A then attached to B; shared standalone clipper | No global exclusion, cross-provider private cast, dangling owner or layout change in later factories. |
+| Legacy DD/D3D1/2/3 and DD7/D3D7; COM activation before/after Initialize; explicit binding and no-HAL | Fixed supported-IID set; reflexive/symmetric/transitive QI; stable IUnknown for every root/surface alias; generation-correct parent getters. Unsupported IID yields NULL without a ref leak. |
+| Parent first, D3D first, surface/device first, attachments last; release D3D then query again; repeated AddRef/QI/Release | Balanced public/private counters, state retained, no root/view cycles, one display release and zero live allocations/views at the end. Check numeric refcounts separately from lifetime. |
+| Held Lock/DC during QI; CPU write -> D3D read/write -> CPU read/Blt/Flip; palette/clip updates after import | Original pointer/DC stays valid, independent pixel oracle agrees, both providers see the newest data, no stale front/back view. |
+| Windowed/exclusive mode set before query; revocation, Restore, mode change; provider/resource failure and concurrent creation/release/query | No QI-induced mode/lease/surface change, no duplicate primary/presenter, clean rollback of staged objects, no deadlock or resurrection. |
+
+Run host tests serially with nice -n 19. The review-round baseline and exact
+commands are in `build/codex/d3dquery-report.md`; no new-behavior test is
+claimed yet. Step 2 also needs sanitizer runs of the expanded DD host
+suite and the real Wine graphics fixtures, followed by the lead's i386 H1
+loader/conformance runs outside this sandbox. H1 has no GL provider and
+therefore cannot qualify rendering; keep rendering evidence separate.
+
+Lead review decisions before step 2:
+
+1. Approve the per-root private resource bridge and borrowed-display
+   boundary, including Wine platform-patch changes, as the MM-10 fix.
+   Removing the guard alone permits unsafe casts; replacing all 2D sessions
+   with Wine at creation would undo the established authored 2D route.
+2. Round 2 adopts the SDK's legacy/DD7 families as required by review P2.
+   Per-generation numeric root counters remain a separate conformance item;
+   creation-interface parent references follow the table above.
+3. Review transfer/presentation costs against the existing GPU gates in the
+   implementation round. A passing QI is necessary; coherent rendering and
+   unchanged 2D behavior are also acceptance requirements.
+
+Round 2 authorizes implementation after correcting all three review
+findings. Its report must distinguish implemented behavior, host evidence
+and outstanding real-provider or external-sandbox gates.
+
+### 19.6 Round 2 implementation status
+
+The authored root and its existing forwarder now enforce the creation-time
+legacy/DD7 family mask. COM activation records the class separately from
+the requested DD interface. DD4/DD7 surfaces and palettes retain the
+creating interface. DD1/DD2 surface storage uses a separate internal device
+pin, excluded from public AddRef/Release results; legacy palettes and all
+clippers have no creation-time parent reference. Palette attachment across
+roots preserves the original parent. DLL cleanup drops palette parent
+edges before forcing roots to their final counts. Dedicated host engine
+cases exercise these changes, including allocation rollback and release
+orders.
+
+The shared private resource bridge, borrowed-display integration and
+state-block/public-identity retention specified above remain unimplemented.
+The old global handover exclusion, raw Wine factory switch and QI-triggered
+display handover remain in the runtime. Its cases 5/5b still test the old
+refusal. The existing no-HAL switch also still changes successful QI
+availability; the new family mask alone does not satisfy static COM
+interface support. Later raw Wine factory objects retain Wine's broader
+generation policy. Consequently MM-10 remains open and the complete matrix
+in section 19.5 has not passed. See the Round 2 report for exact host
+evidence and outstanding work.
