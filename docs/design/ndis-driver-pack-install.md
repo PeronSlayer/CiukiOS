@@ -800,3 +800,103 @@ current package claim: deletion cannot modify a system or competing package's
 value. Keep the exact original before-image when a current owned list changes,
 including an empty resulting list, and use the existing replay/ownership path.
 No new record extent or executable helper authority is needed.
+
+## Round 9 continuation: private key namespace and bounded configuration views
+
+Research before implementation: Resource Kit Appendix C, `wrkappc_6.htm`,
+describes independently creating keys and deleting keys or named values. The
+retained Microsoft [AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+specifies that KEYONLY ignores value fields. A value-only tree cannot preserve
+an empty key or distinguish it from an unnamed value. Use a private, v2-only
+key marker in the existing parameter record, with no registry-type ambiguity:
+empty name, zero bytes/data, a validated HKR view/path, and the same 96-record
+bound. Keep roots implicit and ancestors implied by descendants. Deleting a
+last value preserves its key; deleting a subtree preserves an existing parent.
+Do not invent a key when deleting a nonexistent value or subtree. v1 remains
+readable without key markers. These are package-local state, covered by the
+existing manifest, staging verification and directory transaction.
+
+Microsoft's [named configuration keys](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisopenconfigurationkeybyname)
+are relative to an already open handle, require separate CloseConfiguration,
+and keep returned value storage until that handle closes. Implement the NT
+counted-Unicode service with the existing ACP/simple-uppercase boundary;
+expose only this package's adapter view, including implicit ancestors and
+explicit empty keys. Read the retained immutable manifest on demand, rather
+than duplicating only 32 root values. Keep 96 manifest records, 16 handles,
+32 retained results, 256 runtime value bytes and the 4 MiB network ceiling.
+Malformed inputs fault only the adapter; absent keys/values or exhausted
+bounded storage return failure/resources. This supplies no Win9x ABI.
+
+The original Windows 98 DDK download remains inaccessible via the web tool.
+The retained NT documentation does not establish Win9x flag/entry semantics.
+
+Implementation now supplies both named and zero-based indexed opens, with
+four/five stdcall words appended to the existing private veneer table.
+[The NT NDIS 5 root-open reference](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff553676(v=vs.85))
+explicitly links both relative-subkey APIs. The direct indexed-reference URL
+was inaccessible; Microsoft's retained
+[indexed API description](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms904080(v=msdn.10))
+is a CE reference and is used only to cross-check its five-word signature and
+zero-based enumeration, not to infer Win9x entry or string encoding.
+Enumeration returns distinct immediate children in retained declaration order,
+preserving their original spelling. No Windows-specific ordering is promised.
+The returned counted name belongs to the new handle, even after its parent
+closes. Values and NetworkAddress lookups are scoped to that handle's exact key;
+service/eventlog/global trees are never exposed by these adapter handles.
+
+Lookup comparison preserves NT simple-uppercase aliases whose original Unicode
+spelling is outside CP1252 (for example long-s/S and Greek-mu/micro-sign).
+Converting the query to ACP first would lose those valid aliases. Stored names
+and data still come from the lossless installer ACP boundary; malformed UTF-16
+faults the adapter, whereas valid unmatched text returns ordinary failure.
+Read/root-open/close/network-address calls require PASSIVE_LEVEL; subkey opens
+permit IRQL below DISPATCH_LEVEL. Root values retain their existing bring-up
+conversion check. A nested value exceeding the existing conversion buffer, or
+with an unsupported type, returns failure when requested without allocating a
+partial result. No private EXPAND_SZ/NONE or write-configuration service is
+introduced. Empty-key/default-value, ancestor deletion, capacity, staging,
+v1 migration, checkpoint, close/reopen and malformed-input host fixtures cover
+these boundaries; original driver execution remains the lead's runtime work.
+
+## Round 9 continuation: omitted global subkeys
+
+Research compared the optional subkey in Resource Kit Appendix C,
+`wrkappc_6.htm`, and Microsoft's retained
+[AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+with `ndp_effect_valid`, `ndp_reg_identity` and the live registry participant.
+An empty subkey addresses the selected root, rather than a malformed path.
+Permit it in global declarations and ownership records without loosening
+nonempty path validation. HKCR's empty path aliases `HKLM\Software\Classes`
+without a trailing separator. HKCU remains bound to the retained initiating
+account, never to whichever user is logged on during recovery.
+
+HKLM and HKCU root keys always exist and remain system-owned: KEYONLY opens
+them; no manifest, ledger, replay or direct staged participant exchange may
+claim, create or delete them. Named and default values at those roots retain
+exact typed before-images and normal package ownership. A root TREE deletion
+can undo only this transaction's matching owned values/keys, preserving all
+system and competing-package objects. Machine/account root deletion visits
+only the bounded staged claims: prior package claims were already retired
+by the update planner, and unrelated system data supplies no deletion authority.
+Nonempty subtrees retain the existing bounded enumeration/refusal policy.
+Use the existing checkpoint, hive flush, COMMIT and recovery path, with no
+new public ABI, record extent, capacity or helper authority. The original
+Windows 98 DDK download remains inaccessible; retained NT flags are not evidence
+of Win9x loader or entry semantics.
+
+Private v2 HKR values also retain REG_NONE and REG_EXPAND_SZ without changing
+their type or expanding environment references. Microsoft's
+[registry types](https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-value-types)
+define that stored representation. Compared the retained
+[NDIS read contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadconfiguration)
+and upstream [ReactOS configuration service](https://github.com/reactos/reactos/blob/master/drivers/network/ndis/ndis/config.c)
+with the four existing native NDIS parameter representations. Neither NONE
+nor EXPAND_SZ has a native NDIS parameter type; the upstream service returns
+failure for both. Preserve the values for installation, staged reparse,
+update and removal, but return ordinary NDIS_STATUS_FAILURE on read without
+an output pointer, allocation or adapter fault. Do not reject initialization
+merely because an INF includes such metadata. Existing supported root-value
+conversion checks and runtime bounds stay in place. Remove the eventlog-only
+EXPAND_SZ-to-SZ rewrite for newly parsed v2 packages; no native message-DLL
+loading or environment expansion follows. Historical v1 type validation is
+unchanged. This establishes NT behavior only, not Win9x services.

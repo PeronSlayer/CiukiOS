@@ -364,43 +364,63 @@ static int global_addreg(struct parser *p,struct document *d,const char *section
     }
     return declared_effect(p,d,section,row,root,op,options,&item);
 }
-static void private_delete(struct ndp_manifest *m,const char *key,const char *name,int subtree)
+static int private_key(struct parser *p,const char *key)
 {
+    struct ndp_manifest *m=&p->plan->manifest;
+    size_t n=strlen(key);
+    if(n && key[n-1]=='/') return 0; /* private view roots always exist */
+    for(unsigned i=0;i<m->parameter_count;i++)
+        if(ciuki_ndis_ansi_compare(m->parameters[i].key,key,1)) return 0;
+    if(m->parameter_count==NDP_PARAMS) return fail(p,_("Too many registry parameters."));
+    struct ndp_parameter *item=&m->parameters[m->parameter_count++];memset(item,0,sizeof(*item));
+    memcpy(item->key,key,n+1);item->type=NDP_PRIVATE_KEY;return 0;
+}
+static int private_delete(struct parser *p,const char *key,const char *name,int subtree)
+{
+    struct ndp_manifest *m=&p->plan->manifest;
     unsigned kept=0,old=m->parameter_count;size_t len=strlen(key);
     for(unsigned i=0;i<old;i++) {
         const struct ndp_parameter *item=&m->parameters[i];
         int match=ciuki_ndis_ansi_compare(item->key,key,subtree);
         /* The private view root ends in '/', before its registry path. */
         if(subtree && len && key[len-1]=='/' && !strncmp(item->key,key,len)) match=1;
-        if(!match || (!subtree && !ciuki_ndis_ansi_compare(item->name,name,0))) {
+        if(!match || (!subtree && (item->type==NDP_PRIVATE_KEY || !ciuki_ndis_ansi_compare(item->name,name,0)))) {
             if(kept!=i) m->parameters[kept]=*item;kept++;
         }
     }
     memset(m->parameters+kept,0,(old-kept)*sizeof(m->parameters[0]));m->parameter_count=kept;
+    if(kept==old) return 0;
+    char retained[128];memcpy(retained,key,len+1);
+    if(subtree) {
+        char *parent=strrchr(retained,'\\');
+        if(!parent) return 0; /* the view root is implicit */
+        *parent=0;
+    }
+    return private_key(p,retained);
 }
 static int parameter(struct parser *p,const char *view,char **v,int n)
 {
     struct ndp_manifest *m=&p->plan->manifest;
     if(n<4 || !equal(v[0],"HKR")) return fail(p,_("Only private HKR registry values are permitted."));
     uint32_t flags=0; if(*v[3] && number(v[3],&flags)) return fail(p,_("Unsupported AddReg type or operation."));
-    /* EventMessageFile is retained as descriptive text. Native event logging
-     * does not expand an NT environment or load a message DLL. */
-    if(equal(view,"eventlog/") && flags==0x20000) flags=0;
     flags&=~0x4000u;
     unsigned options=flags&(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE);
     flags&=~(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE);
+    int keyonly=flags && !(flags&~0x2010u);
     if((options&(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE))==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
-       (flags!=0 && flags!=0x10001 && flags!=1 && flags!=0x10000 && flags!=4) ||
-       ((options&NDP_REG_APPEND) && flags!=0x10000) || (flags==4 && options))
+       (flags!=0 && flags!=0x10001 && flags!=1 && flags!=0x10000 && flags!=0x20000 && flags!=0x20001 && flags!=4 && !keyonly) ||
+       ((options&NDP_REG_APPEND) && flags!=0x10000) || ((flags==4 || keyonly) && options))
         return fail(p,_("Unsupported AddReg type or operation."));
     if(strstr(v[1],"..") || (*v[1] && !ndp_registry_path(v[1])) ||
-       equal(v[2],"UpperFilters") || equal(v[2],"LowerFilters") || equal(v[2],"CoInstallers32")) return fail(p,_("Unsafe registry key or helper registration."));
+       (!keyonly && (equal(v[2],"UpperFilters") || equal(v[2],"LowerFilters") || equal(v[2],"CoInstallers32")))) return fail(p,_("Unsafe registry key or helper registration."));
     struct ndp_parameter item; memset(&item,0,sizeof(item));
-    if(snprintf(item.key,sizeof(item.key),"%s%s",view,v[1])>=(int)sizeof(item.key) || copy(item.name,sizeof(item.name),v[2])) return fail(p,_("Registry key too long."));
-    if(flags==4) { private_delete(m,item.key,item.name,!*item.name);return 0; }
+    if(snprintf(item.key,sizeof(item.key),"%s%s",view,v[1])>=(int)sizeof(item.key) ||
+       (!keyonly && copy(item.name,sizeof(item.name),v[2]))) return fail(p,_("Registry key too long."));
+    if(keyonly) return private_key(p,item.key);
+    if(flags==4) return private_delete(p,item.key,item.name,!*item.name);
     if(parameter_value(p,&item,v,n,flags)) return -EINVAL;
     unsigned index=0;
-    while(index<m->parameter_count && !(ciuki_ndis_ansi_compare(m->parameters[index].key,item.key,0) &&
+    while(index<m->parameter_count && !(m->parameters[index].type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(m->parameters[index].key,item.key,0) &&
           ciuki_ndis_ansi_compare(m->parameters[index].name,item.name,0))) index++;
     if((options&NDP_REG_NOCLOBBER) && index<m->parameter_count) return 0;
     if((options&NDP_REG_OVERWRITE) && index==m->parameter_count) return 0;
@@ -481,7 +501,7 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
                     memcpy(item->data,result,sizeof(result));item->bytes=bytes;
                 }
             }
-        } else private_delete(m,key,n>2?v[2]:"",subtree);
+        } else if(private_delete(p,key,n>2?v[2]:"",subtree)) return -EINVAL;
     }
     return 0;
 }
@@ -594,7 +614,7 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
     p->depth--; return 0;
 }
 static struct ndp_parameter *find_param(struct ndp_manifest *m,const char *key,const char *name)
-{ for(unsigned i=0;i<m->parameter_count;i++) if(ciuki_ndis_ansi_compare(m->parameters[i].key,key,0) && ciuki_ndis_ansi_compare(m->parameters[i].name,name,0)) return &m->parameters[i]; return NULL; }
+{ for(unsigned i=0;i<m->parameter_count;i++) if(m->parameters[i].type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(m->parameters[i].key,key,0) && ciuki_ndis_ansi_compare(m->parameters[i].name,name,0)) return &m->parameters[i]; return NULL; }
 static int valid_label(const char *s)
 {
     /* Selection already bounded the full model/provider fields. Preserve

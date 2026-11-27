@@ -183,3 +183,24 @@ measured larger original packages fit. The earlier original-input dry-runs
 remain unchanged evidence. Named destinations/services/helpers, private
 key-only representation, other INF limits, Win9x/LE, 3Com structural refusals
 and original-driver runtime validation still remain.
+
+The next continuation implements standalone private keys and retained-manifest
+NT subkey opens/enumeration, preserving empty keys separately from unnamed
+values and retaining a key after deleting its last value. The NT reader can
+access all 96 private records on demand, including nested metadata, with the
+same 16 handles, 32 retained results and 256-byte conversion buffer. The former
+32-direct-parameter cache limit is removed; the manifest's measured larger
+original-input refusals remain. No original-package preview or execution result
+was newly established. Named destinations/services/helpers, other types/flags,
+compressed-source installation, Win9x/LE, the three 3Com structural refusals
+and original-driver runtime validation remain implementation/validation work.
+
+The omitted-subkey continuation adds global root-value declarations and their
+exact ownership/before-images through the existing transaction. HKLM/HKCU root
+keys remain unowned and permanent; HKCR's empty subkey uses the Classes alias.
+Private v2 NONE/EXPAND_SZ metadata is retained with its real type; an NT NDIS
+read returns ordinary failure for these types, without inventing an environment
+or rejecting unqueried metadata at bring-up. This removes those particular INF
+refusals. No new owner-package preview or runtime run occurred. The historical
+dry-run table and all other remaining capacities/effects/loader work above
+remain unchanged evidence.

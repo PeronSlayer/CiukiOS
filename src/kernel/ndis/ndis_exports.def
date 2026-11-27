@@ -100,3 +100,6 @@ ND(NdisQueryBuffer,3,12,true)
 ND(NdisEqualString,3,12,true)
 ND(EthFilterDprIndicateReceive,8,32,true)
 ND(EthFilterDprIndicateReceiveComplete,1,4,true)
+/* NT configuration subkeys; append to preserve earlier operation numbers. */
+ND(NdisOpenConfigurationKeyByName,4,16,true)
+ND(NdisOpenConfigurationKeyByIndex,5,20,true)

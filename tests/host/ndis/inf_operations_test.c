@@ -36,6 +36,24 @@ static const struct ndp_parameter *find(const struct dp_plan *p,const char *key,
 }
 static void global(struct dp_plan *p)
 {
+    const char *roots[]={"HKLM","HKCU","HKCR"};
+    for(unsigned i=0;i<3;i++) {
+        char line[256];
+        snprintf(line,sizeof(line),"%s\n%s,,Named,0,root-value\n%s,,ignored,16,ignored\n",roots[i],roots[i],roots[i]);
+        assert(!parse(p,"","",line) && p->manifest.effect_count==3);
+        assert(!p->manifest.effects[0].value.key[0] && !p->manifest.effects[0].value.name[0] &&
+               p->manifest.effects[0].value.bytes==1);
+        assert(!strcmp(p->manifest.effects[1].value.name,"Named") && !p->manifest.effects[1].value.key[0]);
+        assert(p->manifest.effects[2].operation==NDP_REG_KEY && !p->manifest.effects[2].value.key[0]);
+        for(unsigned j=0;j<p->manifest.file_count;j++) p->manifest.files[j].bytes=1;
+        ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+        snprintf(line,sizeof(line),"%s,,Named\n%s,,\n%s,\n",roots[i],roots[i],roots[i]);
+        assert(!parse(p,"",line,"") && p->manifest.effect_count==3);
+        assert(p->manifest.effects[0].operation==NDP_REG_DELETE && p->manifest.effects[1].operation==NDP_REG_DELETE &&
+               p->manifest.effects[2].operation==NDP_REG_TREE);
+    }
+    assert(parse(p,"","","HKLM,\\,v,0,x\n"));
+    assert(parse(p,"","HKCU,\\,x\n",""));
     const char *optional[]={"HKLM,Software\\Optional\n","HKLM,Software\\Optional,\n",
         "HKLM,Software\\Optional,,,\n","HKLM,Software\\Optional,,0\n"};
     for(unsigned i=0;i<sizeof(optional)/sizeof(optional[0]);i++) {
@@ -105,7 +123,7 @@ static void private(struct dp_plan *p)
     assert(!strcmp((char *)find(p,"adapter/","List")->data,"wrong-type"));
     assert(!parse(p,"","HKR,,List,0x18002,absent\n",""));assert(!p->manifest.parameter_count);
     assert(parse(p,"HKR,,List,0,wrong-type\n","","HKR,,List,0x10008,value\n"));
-    const char *bad[]={"HKR,,v,0x20000,literal\n","HKR,,v,0x20001,00\n","HKR,,v,16\n",
+    const char *bad[]={"HKR,,v,0x20000,one,two\n","HKR,,v,0x20001,100\n",
         "HKR,,v,0x22,x\n","HKR,,v,8,x\n","HKR,,v,6,x\n","HKR,,v,0x10000,a,,b\n"};
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) assert(parse(p,"","",bad[i]));
     /* Full registry-name expansions do not merge distinct NT private names. */
@@ -114,6 +132,52 @@ static void private(struct dp_plan *p)
     ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
     p->manifest.parameters[1]=p->manifest.parameters[0];ndp_seal(&p->manifest);
     assert(!ndp_manifest_valid(&p->manifest));
+}
+static void private_metadata(struct dp_plan *p)
+{
+    assert(!parse(p,"","","HKR,,Expand,0x20000,%%SystemRoot%%\\literal\nHKR,,None,0x20001,00,ff,12\nHKR,Nested,EmptyNone,0x24001\n"));
+    const struct ndp_parameter *expand=find(p,"adapter/","Expand"),*none=find(p,"adapter/","None");
+    assert(expand && expand->type==NDP_EXPAND_STRING && !strcmp((const char *)expand->data,"%SystemRoot%\\literal"));
+    assert(none && none->type==NDP_NONE && none->bytes==3 && !memcmp(none->data,"\0\xff\x12",3));
+    assert(find(p,"adapter/Nested","EmptyNone")->type==NDP_NONE && !find(p,"adapter/Nested","EmptyNone")->bytes);
+    for(unsigned i=0;i<p->manifest.file_count;i++) p->manifest.files[i].bytes=1;
+    ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+    p->manifest.version=1;p->manifest.size=NDP_V1_BYTES;ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
+    assert(!parse(p,"HKR,,Expand,0x20000,original\n","","HKR,,Expand,0x20002,ignored\n"));
+    assert(!strcmp((const char *)find(p,"adapter/","Expand")->data,"original"));
+    assert(!parse(p,"HKR,,Expand,0x20000,original\nHKR,,None,0x20001,ff\n","HKR,,None\n","HKR,,Expand,0x20020,replaced\n"));
+    assert(p->manifest.parameter_count==1 && !strcmp((const char *)find(p,"adapter/","Expand")->data,"replaced"));
+}
+static void private_keys(struct dp_plan *p)
+{
+    assert(!parse(p,"","","HKR,Empty,ignored,16,ignored,data\nHKR,EMPTY,,0x2010,ignored\nHKR,,ignored,16,ignored\n"));
+    assert(p->manifest.parameter_count==1 && find(p,"adapter/Empty","")->type==NDP_PRIVATE_KEY);
+    /* An empty key and its unnamed value are different objects. */
+    assert(!parse(p,"HKR,Empty,ignored,16\n","","HKR,EMPTY,,0,default\n"));
+    assert(p->manifest.parameter_count==2);
+    for(unsigned i=0;i<p->manifest.file_count;i++) p->manifest.files[i].bytes=1;
+    ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+    p->manifest.parameters[0].data[0]=1;ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
+    p->manifest.parameters[0].data[0]=0;p->manifest.version=1;p->manifest.size=NDP_V1_BYTES;
+    ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
+    assert(!parse(p,"HKR,Empty,x,0,value\n","HKR,EMPTY,x\n",""));
+    assert(p->manifest.parameter_count==1 && find(p,"adapter/EMPTY","")->type==NDP_PRIVATE_KEY);
+    assert(!parse(p,"HKR,Parent\\Child,x,0,value\n","HKR,Parent\\Child\n",""));
+    assert(p->manifest.parameter_count==1 && find(p,"adapter/Parent","")->type==NDP_PRIVATE_KEY);
+    assert(!parse(p,"HKR,Empty,x,16\n","HKR,Empty,\n",""));
+    assert(p->manifest.parameter_count==1 && find(p,"adapter/Empty","")->type==NDP_PRIVATE_KEY);
+    assert(!parse(p,"HKR,Empty,x,16\n","HKR,Empty\n",""));assert(!p->manifest.parameter_count);
+    assert(!parse(p,"","HKR,Absent,x\nHKR,Parent\\Absent\n",""));assert(!p->manifest.parameter_count);
+    assert(!parse(p,"HKR,Parent\\Child,x,0,value\n","HKR,Parent\\Child,x\n","HKR,Parent\\CHILD,ignored,0x4010,data\n"));
+    assert(p->manifest.parameter_count==1 && find(p,"adapter/Parent\\Child","")->type==NDP_PRIVATE_KEY);
+    assert(parse(p,"","","HKR,Empty,x,0x12,ignored\n"));
+    assert(parse(p,"","","HKR,Empty\\\\Child,x,16,ignored\n"));
+    /* Empty-key records share the declared bound, with no capacity exemption. */
+    char keys[8192]="";
+    for(unsigned i=0;i<NDP_PARAMS;i++) { char line[64];snprintf(line,sizeof(line),"HKR,K%u,,16\n",i);strcat(keys,line); }
+    assert(!parse(p,keys,"",""));assert(p->manifest.parameter_count==NDP_PARAMS);
+    assert(!parse(p,keys,"","HKR,k95,ignored,0x2010,ignored\n"));
+    assert(parse(p,keys,"","HKR,Extra,,16\n"));
 }
 static void bounds(struct dp_plan *p)
 {
@@ -136,6 +200,6 @@ static void bounds(struct dp_plan *p)
 }
 int main(void)
 {
-    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);bounds(p);free(p);
+    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);private_keys(p);bounds(p);free(p);
     printf("PASS INF operations: %u parses; optional fields, native view, DWORD bytes, private flags, ACP folding, MULTI_SZ, exact capacities\n",checks);
 }

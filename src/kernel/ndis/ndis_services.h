@@ -3,6 +3,7 @@
 #define CIUKI_NDIS_SERVICES_H
 #include "miniport.h"
 #include "user_memory.h"
+#include "configuration.h"
 enum ndis_service_operation {
 #define ND(name,args,bytes,implemented) NDIS_OP_##name,
 #include "ndis_exports.def"
@@ -25,9 +26,11 @@ struct ndis_services {
     struct { uint32_t handle,maximum,protocol,used;bool live,packet; } pool[16];
     struct { uint32_t address,pool;bool live,packet; } object[64];
     struct { struct mm_pin pin;uint32_t address,bytes,physical;bool live,cached; } shared[16];
-    struct { uint16_t name[64];uint8_t value[256];uint32_t type;uint16_t name_bytes,value_bytes; } parameter[32];
-    unsigned parameter_count;
-    uint32_t configuration[16];
+    /* Retained immutable package, owned for at least the host's lifetime.
+     * Handles reference a bounded prefix of an adapter/ key in this snapshot.
+     * A zero length is the implicit adapter root, including an empty package. */
+    const struct ndp_manifest *parameters;
+    struct { uint32_t handle;uint16_t index,length; } configuration[16];
     struct { uint32_t address,handle; } config_value[32];
     uint32_t resource_list,instance_string;
     bool wrapper_open;

@@ -208,3 +208,25 @@ CloseConfiguration ownership. MULTI_SZ retains every embedded terminator;
 conversion refuses data exceeding the existing 256-byte UTF-16 buffer, and
 empty binary data is valid. This changes no runtime slot count, memory budget,
 Win9x ABI or original-driver execution evidence.
+
+The private-key continuation exposes the retained installed adapter tree through
+NT NdisOpenConfigurationKeyByName/ByIndex, including implicit ancestors and
+explicit empty keys. Reads no longer depend on a duplicate 32-root-value cache;
+all 96 manifest records are available on demand within the same 16-handle,
+32-result and 256-byte value bounds. Values, enumerated names and network
+addresses retain their own handle's lifetime. NT uppercase lookup compares
+counted Unicode directly with ACP identities, preserving non-ACP spellings
+which case-match an installed name. Missing/over-limit nested values return
+failure; malformed pointers/UTF-16, stale handles and wrong IRQL quarantine
+through the existing fault boundary. See
+[private key decisions](ndis-driver-pack-install.md#round-9-continuation-private-key-namespace-and-bounded-configuration-views).
+This does not add Win9x services or native runtime evidence.
+
+The omitted-subkey continuation preserves private v2 REG_NONE/REG_EXPAND_SZ
+metadata, including literal environment references, and removes the descriptive
+eventlog type rewrite. Neither registry type has an NDIS parameter equivalent:
+the NT configuration reader returns NDIS_STATUS_FAILURE before allocating or
+changing the output pointer. Unqueried metadata does not block bring-up. See
+[type comparison](ndis-driver-pack-install.md#round-9-continuation-omitted-global-subkeys).
+The existing supported-type conversion bounds, passive IRQL requirement,
+retained-handle lifetimes and adapter containment remain in force.

@@ -185,3 +185,22 @@ MULTI_SZ_DELSTRING preserves system/competing-package values and restores the
 exact before-image on removal. Existing manifest extents, counts and runtime
 memory bounds remain. This supplies no new original-package or device runtime
 result; see [private configuration](ndis-driver-pack-install.md#round-9-continuation-optional-fields-and-private-configuration).
+
+The private-key continuation adds a v2 empty-key marker and exact private
+key/value deletion semantics. The NT host reads nested configuration directly
+from its retained manifest, with separately owned handles, results and indexed
+names. It preserves NT Unicode case aliases without increasing any manifest,
+result or network-memory bound. This removes the separate 32-root-value cache
+limit; packages above 96 records, other INF effects, Win9x and original runtime
+work remain. No hardware family status changes; see
+[private keys](ndis-driver-pack-install.md#round-9-continuation-private-key-namespace-and-bounded-configuration-views).
+
+The omitted-subkey continuation admits declarations for values directly on
+HKLM/HKCU and HKCR's canonical Classes alias through the same durable broker
+transaction. Root keys remain permanent and system-owned, including under
+resealed-plan and direct staged-exchange attempts. Private NONE/EXPAND_SZ
+metadata stays exact in v2 manifests; an NT NDIS read returns failure without
+an allocation, partial output or quarantine. Its mere presence no longer
+blocks initialization. No environment expansion, new original-package preview
+or hardware success is claimed; see
+[global roots](ndis-driver-pack-install.md#round-9-continuation-omitted-global-subkeys).

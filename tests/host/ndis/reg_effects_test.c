@@ -1,5 +1,6 @@
 /* Synthetic broker state; no hive/driver payloads. SPDX-License-Identifier: GPL-2.0-only */
 #include "src/kernel/ndis/reg_effects.h"
+#include <ciuki/sha256.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -38,7 +39,7 @@ static int enumerate(void *ctx,const struct ndp_reg_object *root,unsigned at,str
     for(unsigned i=0;i<h->count;i++) {
         const struct slot *s=&h->slots[i];
         if(!s->state.present || s->object.root!=root->root || s->object.uid!=root->uid ||
-           strncmp(s->object.key,root->key,len) || (s->object.key[len] && s->object.key[len]!='\\')) continue;
+           strncmp(s->object.key,root->key,len) || (len && s->object.key[len] && s->object.key[len]!='\\')) continue;
         if(n++==at) { *out=s->object;return 1; }
     }
     return 0;
@@ -53,7 +54,7 @@ static struct ndp_reg_effect effect(unsigned root,const char *key,const char *na
 static struct ndp_reg_object object(const struct ndp_reg_effect *e,unsigned uid)
 {
     struct ndp_reg_object o={.root=e->root,.uid=e->root==NDP_HKCU?uid:0,.kind=NDP_OBJECT_VALUE};
-    if(e->root==NDP_HKCR) { o.root=NDP_HKLM;strcpy(o.key,"Software\\Classes\\");strcat(o.key,e->value.key); }
+    if(e->root==NDP_HKCR) { o.root=NDP_HKLM;strcpy(o.key,*e->value.key?"Software\\Classes\\":"Software\\Classes");strcat(o.key,e->value.key); }
     else strcpy(o.key,e->value.key);
     strcpy(o.name,e->value.name);return o;
 }
@@ -75,8 +76,50 @@ static void value(struct hive *h,const struct ndp_reg_effect *e,unsigned uid,con
     if(!text) { assert(!s.present);return; }
     assert(s.present && !strcmp((const char *)s.data,text));uint8_t z[32]={0};assert(!memcmp(s.owner,who?who:z,32));
 }
+static void root_values(void)
+{
+    struct hive *h=calloc(1,sizeof(*h)),*baseline=calloc(1,sizeof(*baseline));
+    struct ndp_reg_plan *p=malloc(sizeof(*p)),*q=malloc(sizeof(*q));assert(h && baseline && p && q);
+    h->cut=-1;struct ndp_reg_io io={h,read_state,enumerate,exchange};
+    struct ndp_reg_effect roots[]={effect(NDP_HKLM,"","","new-default"),effect(NDP_HKCU,"","Named","personal"),
+        effect(NDP_HKCR,"","Named","classes"),effect(NDP_HKLM,"Software\\Classes","Named","alias")};
+    struct ndp_reg_effect system=effect(NDP_HKLM,"","","system"),foreign=effect(NDP_HKLM,"Elsewhere","Foreign","foreign");
+    seed(h,&system,0,NULL);seed(h,&foreign,0,other_owner);seed(h,&roots[1],200,other_owner);*baseline=*h;
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,roots,4,p) && ndp_reg_plan_valid(p));
+    for(unsigned i=0;i<p->owned.count;i++)
+        assert(p->owned.records[i].object.kind!=NDP_OBJECT_KEY || p->owned.records[i].object.key[0]);
+    for(unsigned cut=0;cut<=p->count;cut++) for(int forward=0;forward<2;forward++) {
+        *h=*baseline;h->cut=(int)cut;(void)ndp_reg_replay(&io,p,1);h->cut=-1;
+        assert(!ndp_reg_replay(&io,p,forward) && !ndp_reg_replay(&io,p,forward));
+        value(h,&roots[0],0,forward?"new-default":"system",forward?owner:NULL);
+        value(h,&roots[1],100,forward?"personal":NULL,forward?owner:NULL);
+        value(h,&roots[1],200,"personal",other_owner);value(h,&foreign,0,"foreign",other_owner);
+        value(h,&roots[2],0,forward?"alias":NULL,forward?owner:NULL);
+    }
+    *h=*baseline;assert(!ndp_reg_replay(&io,p,1));
+    assert(!ndp_reg_prepare(&io,100,next_owner,&p->owned,NULL,0,q) && !ndp_reg_replay(&io,q,1));
+    value(h,&system,0,"system",NULL);value(h,&roots[1],100,NULL,NULL);value(h,&roots[2],0,NULL,NULL);
+    /* Root TREE can undo owned staged descendants, never foreign values or
+     * the root itself. KEYONLY reads the existing system-owned root. */
+    *h=*baseline;struct ndp_reg_effect sequence[]={roots[0],foreign,roots[0]};
+    sequence[1]=effect(NDP_HKLM,"NewChild","Owned","new");
+    sequence[2].operation=NDP_REG_TREE;memset(&sequence[2].value,0,sizeof(sequence[2].value));
+    h->escape=1; /* root deletion does not enumerate unrelated live data */
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,sequence,3,q) && !q->owned.count && !ndp_reg_replay(&io,q,1));h->escape=0;
+    value(h,&system,0,"system",NULL);value(h,&foreign,0,"foreign",other_owner);value(h,&sequence[1],0,NULL,NULL);
+    sequence[2].operation=NDP_REG_KEY;
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,sequence+2,1,q) && !q->owned.count && !ndp_reg_replay(&io,q,1));
+    struct ndp_reg_object root={.root=NDP_HKLM,.kind=NDP_OBJECT_KEY};struct ndp_reg_state state={0};
+    assert(ndp_reg_object_valid(&root) && !ndp_reg_state_valid(&root,&state));state.present=1;
+    assert(ndp_reg_state_valid(&root,&state));memcpy(state.owner,owner,32);assert(!ndp_reg_state_valid(&root,&state));
+    /* Even a correctly resealed plan/ledger cannot remove or claim a root. */
+    q->changes[0].after.present=0;sha256(q,offsetof(struct ndp_reg_plan,seal),q->seal);assert(!ndp_reg_plan_valid(q));
+    free(q);free(p);free(baseline);free(h);
+    puts("PASS global roots: aliases, default/named values, retained HKCU, cut/replay, removal, protected root keys");
+}
 int main(void)
 {
+    root_values();
     struct hive *h=calloc(1,sizeof(*h)),*original=calloc(1,sizeof(*h));
     struct ndp_reg_plan *p=calloc(1,sizeof(*p)),*q=calloc(1,sizeof(*q));
     struct ndp_reg_ledger *old=calloc(1,sizeof(*old));assert(h && original && p && q && old);

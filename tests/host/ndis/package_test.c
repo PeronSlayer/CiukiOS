@@ -29,6 +29,7 @@ static const char inf[]=
 "[adapter.params]\nHKR,,Count,0x10001,42\nHKR,,Bytes,1,01,ff,7f\nHKR,,Label,0,\"quoted; label, one\"\n"
 "HKR,,Expanded,0,%value%\nHKR,,Percent,0,100%%\nHKR,Ndi\\Params\\Speed,type,0,int\nHKR,Ndi\\Params\\Speed,min,0,1\nHKR,Ndi\\Params\\Speed,max,0,100\nHKR,Ndi\\Params\\Speed,default,0,10\n"
 "HKR,Ndi\\Params\\Mode,type,0,enum\nHKR,Ndi\\Params\\Mode,default,0,auto\nHKR,Ndi\\Params\\Mode\\enum,auto,0,Automatic\n"
+"HKR,Empty,ignored,16,ignored,data\n"
 "[service.params]\nHKR,Parameters,Owner,0,service-view\n"
 "[Strings.0409]\nvendor=Incorrect localized vendor\n[Strings]\nvendor=\"Synthetic Provider\"\nlabel=\"Synthetic Adapter\"\nvalue=\"quoted; token, two\"\n";
 static const char common[]="[shared.defaults]\nAddReg=shared.params\n[shared.params]\nHKR,,Shared,0x10001,7\n";
@@ -316,6 +317,7 @@ int main(int argc,char **argv)
     char *with_event=malloc(strlen(event)+sizeof(extra));assert(with_event);strcpy(with_event,event);strcat(with_event,extra);free(event);changed=with_event;
     assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
     assert(!strcmp((const char *)param(&other->manifest,"eventlog/","EventMessageFile")->data,"%SystemRoot%\\System32\\netevent.dll"));free(with_event);
+    assert(param(&other->manifest,"eventlog/","EventMessageFile")->type==NDP_EXPAND_STRING);
     assert(!strcmp(plan->manifest.install,"Card.ntx86")); assert(!strcmp(plan->manifest.models,"Models.NTx86.5.2"));
     assert(!strcmp(plan->manifest.provider,"Synthetic Provider")); assert(!strcmp(plan->manifest.name,"Synthetic Adapter"));
     assert(!plan->manifest.enabled && !strcmp(plan->manifest.reason,NDP_DISABLED));
@@ -342,7 +344,7 @@ int main(int argc,char **argv)
     bad(other,reason,"mini.sys\nsupport.dat","mini.sys\n../support.dat");
     bad(other,reason,"mini.sys\nsupport.dat","mini.sys\nsetup.exe");
     bad(other,reason,"mini.sys\nsupport.dat","mini.sys,mini.sy_\nsupport.dat");
-    bad(other,reason,"HKR,,Count","HKLM,,Count");
+    bad(other,reason,"HKR,,Count","HKU,,Count");
     bad(other,reason,"Count,0x10001,42","Count,0x10001,4294967296");
     bad(other,reason,"Count,0x10001,42","Count,0x10001,2,3");
     bad(other,reason,"Count,0x10001,42","Count,0x10023,42");

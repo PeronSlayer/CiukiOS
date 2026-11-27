@@ -56,28 +56,35 @@ static void names(void)
     fail_write=true;assert(!instance_name(&card) && writes==2 && freed==2);fail_write=false;
     strcpy(card.package.name,"INF \200\223\350 adapter");
     assert(instance_name(&card) && pe_u16(memory+8+8)==0x20ac && pe_u16(memory+8+10)==0x201c && pe_u16(memory+8+12)==0xe8);
-    card.native.ndis.parameter_count=0;card.package.parameter_count=1;
+    card.package.parameter_count=1;struct ndis_config_value value;
     struct ndp_parameter *p=&card.package.parameters[0];
     strcpy(p->key,"adapter/");strcpy(p->name,"Value\200");strcpy((char *)p->data,"\200\223\350");p->type=NDP_STRING;p->bytes=4;
-    assert(parameters(&card) && card.native.ndis.parameter_count==1);
-    assert(card.native.ndis.parameter[0].name[5]==0x20ac && card.native.ndis.parameter[0].name_bytes==12);
-    assert(card.native.ndis.parameter[0].value_bytes==6 && pe_u16(card.native.ndis.parameter[0].value)==0x20ac &&
-           pe_u16(card.native.ndis.parameter[0].value+2)==0x201c && pe_u16(card.native.ndis.parameter[0].value+4)==0xe8);
+    assert(parameters(&card) && card.native.ndis.parameters==&card.package && ndis_config_convert(p,&value));
+    assert(value.bytes==6 && pe_u16(value.data)==0x20ac && pe_u16(value.data+2)==0x201c && pe_u16(value.data+4)==0xe8);
     static const uint8_t multi[]={0xe9,0,0xff,0,0};
-    card.native.ndis.parameter_count=0;p->type=NDP_MULTI_STRING;p->bytes=sizeof(multi);memcpy(p->data,multi,sizeof(multi));
-    assert(parameters(&card) && card.native.ndis.parameter[0].type==3 && card.native.ndis.parameter[0].value_bytes==10);
+    p->type=NDP_MULTI_STRING;p->bytes=sizeof(multi);memcpy(p->data,multi,sizeof(multi));
+    assert(parameters(&card) && ndis_config_convert(p,&value) && value.type==3 && value.bytes==10);
     const uint16_t expected[]={0xe9,0,0xff,0,0};
-    assert(!memcmp(card.native.ndis.parameter[0].value,expected,sizeof(expected)));
+    assert(!memcmp(value.data,expected,sizeof(expected)));
     /* The existing runtime buffer holds 128 counted UTF-16 units. */
     for(unsigned bytes=127;bytes<=129;bytes++) {
-        card.native.ndis.parameter_count=0;memset(p->data,'x',bytes);p->bytes=bytes;p->data[bytes-1]=p->data[bytes-2]=0;
+        memset(p->data,'x',bytes);p->bytes=bytes;p->data[bytes-1]=p->data[bytes-2]=0;
         assert(parameters(&card)==(bytes<=128));
-        if(bytes<=128) assert(card.native.ndis.parameter[0].value_bytes==bytes*2);
+        if(bytes<=128) assert(ndis_config_convert(p,&value) && value.bytes==bytes*2);
     }
-    card.native.ndis.parameter_count=0;p->type=NDP_BINARY;p->bytes=0;
-    assert(parameters(&card) && card.native.ndis.parameter[0].type==4 && !card.native.ndis.parameter[0].value_bytes);
-    card.native.ndis.parameter_count=0;p->type=NDP_EXPAND_STRING;p->bytes=1;p->data[0]=0;
-    assert(!parameters(&card));
+    p->type=NDP_BINARY;p->bytes=0;
+    assert(parameters(&card) && ndis_config_convert(p,&value) && value.type==4 && !value.bytes);
+    p->type=NDP_EXPAND_STRING;p->bytes=1;p->data[0]=0;
+    assert(parameters(&card) && !ndis_config_convert(p,&value));
+    p->type=NDP_NONE;p->bytes=0;
+    assert(parameters(&card) && !ndis_config_convert(p,&value));
+    /* Bind all declared values without a duplicate 32-value runtime cache. */
+    p->type=NDP_BINARY;p->bytes=0;card.package.parameter_count=NDP_PARAMS;
+    for(unsigned i=1;i<NDP_PARAMS;i++) {
+        card.package.parameters[i]=*p;snprintf(card.package.parameters[i].name,64,"Value%u",i);
+    }
+    assert(parameters(&card) && card.native.ndis.parameters==&card.package);
+    card.package.parameter_count=NDP_PARAMS+1;assert(!parameters(&card));card.package.parameter_count=1;
 }
 static void persistence(void)
 {

@@ -96,7 +96,7 @@ int ndp_effect_valid(const struct ndp_reg_effect *e)
        e->operation<NDP_REG_SET || e->operation>NDP_REG_REMOVE_STRING ||
        (e->flags&~(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE)) ||
        (e->flags&(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE))==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
-       !terminated(e->value.key,sizeof(e->value.key)) || !ndp_registry_path(e->value.key) ||
+       !terminated(e->value.key,sizeof(e->value.key)) || (e->value.key[0] && !ndp_registry_path(e->value.key)) ||
        !terminated(e->value.name,sizeof(e->value.name)) ||
        !terminated(e->inf,sizeof(e->inf)) || !ndp_component(e->inf) ||
        !terminated(e->section,sizeof(e->section)) || !e->section[0] || !e->line) return 0;
@@ -178,11 +178,20 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     }
     for(unsigned i=0;i<m->parameter_count;i++) {
         const struct ndp_parameter *p=&m->parameters[i];
-        if(!terminated(p->key,sizeof(p->key)) || !terminated(p->name,sizeof(p->name)) ||
-           (p->type!=NDP_STRING && p->type!=NDP_BINARY && p->type!=NDP_DWORD && p->type!=NDP_MULTI_STRING) ||
-           !ndp_data_valid(p->type,p->data,p->bytes)) return 0;
+        if(!terminated(p->key,sizeof(p->key)) || !terminated(p->name,sizeof(p->name))) return 0;
+        if(p->type==NDP_PRIVATE_KEY) {
+            const char *path=!strncmp(p->key,"adapter/",8)?p->key+8:
+                             !strncmp(p->key,"service/",8)?p->key+8:
+                             !strncmp(p->key,"eventlog/",9)?p->key+9:NULL;
+            if(!path || !ndp_registry_path(path)) return 0;
+            if(m->version==1 || !*path || p->name[0] || p->bytes) return 0;
+            for(unsigned j=0;j<sizeof(p->data);j++) if(p->data[j]) return 0;
+        } else if((p->type!=NDP_STRING && p->type!=NDP_BINARY && p->type!=NDP_DWORD && p->type!=NDP_MULTI_STRING &&
+                   !(m->version==NDP_VERSION && (p->type==NDP_NONE || p->type==NDP_EXPAND_STRING))) ||
+                  !ndp_data_valid(p->type,p->data,p->bytes)) return 0;
         for(unsigned j=0;j<i;j++) if(ciuki_ndis_ansi_compare(p->key,m->parameters[j].key,0) &&
-            ciuki_ndis_ansi_compare(p->name,m->parameters[j].name,0)) return 0;
+            ciuki_ndis_ansi_compare(p->name,m->parameters[j].name,0) &&
+            (p->type==NDP_PRIVATE_KEY)==(m->parameters[j].type==NDP_PRIVATE_KEY)) return 0;
     }
     manifest_hash(m,hash);
     return !memcmp(hash,m->seal,32);

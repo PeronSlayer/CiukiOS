@@ -63,6 +63,7 @@ static int storage_read(void *ctx,unsigned root,char **out,size_t *n) { (void)ct
 static int storage_write(void *ctx,unsigned root,const char *data,size_t n,uint64_t generation)
 { (void)ctx;(void)root;(void)data;(void)n;(void)generation;return -EOPNOTSUPP; }
 static struct wr_server server;static struct rb_broker broker;static unsigned slots[2];
+extern int rb_registry_step(struct rb_broker *,int (*)(void *,struct wr_server *),void *,int);
 static void start(void)
 {
     struct wr_io io={NULL,read_file,write_file,patch_file,sync_file,log_file};assert(wr_init_secure(&server,&io,0));
@@ -130,7 +131,10 @@ static const char staged_model[]=
     "[Card.NTx86]\nInclude=shared.inf\nNeeds=Shared\nCopyFiles=@mini.sys\nAddReg=Global,Private\n"
     "[Card.NTx86.Services]\nAddService=Model,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n"
     "[Global]\nHKLM,Software\\StagedModel,Machine,0,declared\nHKCU,Software\\StagedModel,Personal,0,private\n"
-    "HKCR,StagedModel.File,,0,association\n[Private]\nHKR,,Count,0x10001,7\n";
+    "HKCR,StagedModel.File,,0,association\n"
+    "HKLM,,NdpRootMachine,0,root-machine\nHKCU,,NdpRootPersonal,0,root-private\nHKCR,,NdpRootClass,0,root-class\n"
+    "HKLM,,ignored,16\nHKCU,,ignored,16\n[Private]\nHKR,,Count,0x10001,7\nHKR,Empty,ignored,16,ignored\n"
+    "HKR,,Expand,0x20000,%%SystemRoot%%\\literal\nHKR,Metadata,None,0x20001,00,ff\n";
 static const char staged_shared[]="[Shared]\nAddReg=SharedReg\n[SharedReg]\nHKLM,Software\\StagedModel,Shared,0,included\n";
 static const uint8_t staged_binary[]={0x4d,0x5a,1,2,3};
 struct staged_package {
@@ -138,6 +142,17 @@ struct staged_package {
     const struct ndp_reg_ledger *ledger;
     unsigned bad,mutate;
 };
+static void legacy_manifest(struct ndp_manifest *m)
+{
+    /* v1's authored fixture predates empty-key records. Never manufacture a
+     * v1 record with an unsupported v2 marker when testing exact migration. */
+    unsigned kept=0,old=m->parameter_count;
+    for(unsigned i=0;i<old;i++) if(m->parameters[i].type!=NDP_PRIVATE_KEY && m->parameters[i].type!=NDP_NONE &&
+                                   m->parameters[i].type!=NDP_EXPAND_STRING) m->parameters[kept++]=m->parameters[i];
+    memset(m->parameters+kept,0,(old-kept)*sizeof(m->parameters[0]));m->parameter_count=kept;
+    m->version=1;m->size=NDP_V1_BYTES;m->effect_count=0;
+    memset(m->effects,0,sizeof(m->effects));memset(m->ownership_hash,0,32);ndp_seal(m);
+}
 static int staged_bytes(const char *name,const uint8_t **data,size_t *n)
 {
     if(!strcmp(name,"model.inf")) { *data=(const uint8_t *)staged_model;*n=sizeof(staged_model)-1; }
@@ -379,8 +394,7 @@ static void checkpoint_codec(struct rb_ndp_checkpoint *c)
         small->plan.owned.version=2;small->plan.owned.size=sizeof(small->plan.owned);small->plan.owned.uid=small->subject.uid;
         memcpy(small->plan.owned.owner,owner,32);sha256(&small->plan.owned,offsetof(struct ndp_reg_ledger,seal),small->plan.owned.seal);
         sha256(&small->plan,offsetof(struct ndp_reg_plan,seal),small->plan.seal);
-        small->next.version=1;small->next.size=NDP_V1_BYTES;small->next.effect_count=0;
-        memset(small->next.effects,0,sizeof(small->next.effects));memset(small->next.ownership_hash,0,32);ndp_seal(&small->next);
+        legacy_manifest(&small->next);
         assert(!rb_ndp_checkpoint_encode(small,&image,&bytes) && rb_get32(image+24)==NDP_V1_BYTES);
         assert(!rb_ndp_checkpoint_decode(image,bytes,&decoded) && decoded->next.version==1 && !decoded->next.effect_count);
         rb_ndp_checkpoint_drop(decoded);decoded=NULL;free(image);image=NULL;
@@ -529,8 +543,7 @@ static void wire_preparation(struct staged_package *s)
     }
     /* A native/v1 installed package contributes no global claims; kernel
      * selection supplies it for both update and removal, including another admin. */
-    struct staged_package *old=calloc(1,sizeof(*old));assert(old);*old=*s;old->manifest.version=1;old->manifest.size=NDP_V1_BYTES;
-    old->manifest.effect_count=0;memset(old->manifest.effects,0,sizeof(old->manifest.effects));ndp_seal(&old->manifest);wire_old=old;
+    struct staged_package *old=calloc(1,sizeof(*old));assert(old);*old=*s;legacy_manifest(&old->manifest);wire_old=old;
     assert(!wire_prepare(slots[1],input,n,out));assert(rb_get32(out+4)==(NDS_NEXT|NDS_OLD));
     wire_next=NULL;uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);memcpy(removal+32,&old->manifest.device,32);
     assert(!wire_prepare(slots[1],removal,sizeof(removal),out));assert(rb_get32(out+4)==NDS_OLD && !rb_get32(out+16));
@@ -596,6 +609,12 @@ static void checkpoint_restart(struct staged_package *s)
         state(&p,&e,0,decision?"declared":NULL,decision?owner:NULL);
         e=effect(NDP_HKCU,"Software\\StagedModel","Personal","private");
         state(&p,&e,100,decision?"private":NULL,decision?owner:NULL);
+        e=effect(NDP_HKLM,"","NdpRootMachine","root-machine");
+        state(&p,&e,0,decision?"root-machine":NULL,decision?owner:NULL);
+        e=effect(NDP_HKCU,"","NdpRootPersonal","root-private");
+        state(&p,&e,100,decision?"root-private":NULL,decision?owner:NULL);
+        e=effect(NDP_HKCR,"","NdpRootClass","root-class");
+        state(&p,&e,0,decision?"root-class":NULL,decision?owner:NULL);
         for(unsigned i=0;i<p.view.count;i++) {
             struct wr_value *found=NULL;
             for(struct wr_value *v=p.view.roots[i].key->values;v;v=v->next)
@@ -813,6 +832,64 @@ static void names_and_types(void)
     rb_ndp_close(&p);stop();free(next);free(plan);
     puts("PASS registry names/types: 65025 ACP pairs, expanding folds, non-ACP aliases, exact native before-images, restart, competing ownership, disown and bounded MULTI_SZ append");
 }
+static void root_transactions(void)
+{
+    struct ndp_reg_plan *plan=malloc(sizeof(*plan)),*next=malloc(sizeof(*next));assert(plan && next);
+    start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
+    struct wr_key *machine=server.roots[0],*user=p.view.roots[1].key;
+    put_string(machine,"NdpRootBefore","system-before");put_string(user,"NdpRootBefore","user-before");
+    put_string(machine,"","system-default");put_string(user,"","user-default");
+    assert(!rb_registry_step(&broker,NULL,NULL,0));
+    struct ndp_reg_effect effects[]={effect(NDP_HKLM,"","NdpRootBefore","installed"),
+        effect(NDP_HKCU,"","NdpRootBefore","personal"),effect(NDP_HKCR,"","NdpRootBefore","class-root"),
+        effect(NDP_HKLM,"Software\\Classes","NdpRootBefore","last-alias"),
+        effect(NDP_HKLM,"","NdpRootNew","new"),effect(NDP_HKCU,"","NdpRootNew","private-new"),
+        effect(NDP_HKLM,"","","installed-default"),effect(NDP_HKCU,"","","personal-default")};
+    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,effects,8,plan));
+    assert(plan->owned.count==7);
+    for(unsigned i=0;i<plan->owned.count;i++) assert(plan->owned.records[i].object.kind==NDP_OBJECT_VALUE);
+    assert(!rb_ndp_apply(&p,plan,1));assert(machine==server.roots[0] && user==p.view.roots[1].key);
+    rb_ndp_close(&p);stop();start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
+    state(&p,&effects[0],0,"installed",owner);state(&p,&effects[1],100,"personal",owner);
+    state(&p,&effects[2],0,"last-alias",owner);state(&p,&effects[3],0,"last-alias",owner);
+    state(&p,&effects[6],0,"installed-default",owner);state(&p,&effects[7],100,"personal-default",owner);
+    /* Same-byte ordinary writes at an empty relative path must drop the
+     * claim in the same CRG commit as the value. */
+    put_string(server.roots[0],"NdpRootNew","new");state(&p,&effects[4],0,"new",NULL);
+    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next) && !rb_ndp_apply(&p,next,1));
+    state(&p,&effects[0],0,"system-before",NULL);state(&p,&effects[1],100,"user-before",NULL);
+    state(&p,&effects[2],0,NULL,NULL);state(&p,&effects[4],0,"new",NULL);state(&p,&effects[5],100,NULL,NULL);
+    state(&p,&effects[6],0,"system-default",NULL);state(&p,&effects[7],100,"user-default",NULL);
+    /* A direct staged exchange also protects permanent roots, independently
+     * of the plan validator. Failed batches cannot publish anything. */
+    for(unsigned root=0;root<2;root++) for(unsigned claim=0;claim<2;claim++) {
+        struct ndp_reg_object o={.root=root?NDP_HKCU:NDP_HKLM,.uid=root?100:0,.kind=NDP_OBJECT_KEY};
+        struct ndp_reg_state from,to={0};assert(!p.io.read(p.io.ctx,&o,&from) && from.present);
+        if(claim) { to.present=1;memcpy(to.owner,owner,32); }
+        struct wr_ndp_batch *batch=NULL;struct ndp_reg_io io;assert(!wr_ndp_stage(&p.view,&batch,&io));
+        assert(io.compare_exchange(io.ctx,&o,&from,&to)==-EINVAL && wr_ndp_publish(batch,&server)==-EINVAL);
+        wr_ndp_drop(batch);assert(!p.io.read(p.io.ctx,&o,&to) && to.present && !memcmp(to.owner,(uint8_t[32]){0},32));
+    }
+    /* Root-only declarations are opens, with no claims or root replacement. */
+    struct ndp_reg_effect key=effect(NDP_HKLM,"","","unused");key.operation=NDP_REG_KEY;memset(&key.value,0,sizeof(key.value));
+    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&key,1,next) && !next->owned.count && !rb_ndp_apply(&p,next,1));
+    /* Root deletion is bounded by declared claims. Huge/opaque foreign
+     * values, reserved ownership metadata and other users are not scanned. */
+    for(unsigned root=0;root<2;root++) {
+        struct wr_key *at=root?p.view.roots[1].key:server.roots[0];uint8_t foreign[NDP_DATA+1]={0};
+        assert(!wr_put(&server,at,"NdpOpaque",NDP_BINARY,foreign,sizeof(foreign)));
+        struct ndp_reg_effect sequence[]={effect(root?NDP_HKCU:NDP_HKLM,"","NdpRootBefore","temporary"),
+            effect(root?NDP_HKCU:NDP_HKLM,"NdpTreeChild","Owned","child"),key};
+        sequence[2].root=root?NDP_HKCU:NDP_HKLM;sequence[2].operation=NDP_REG_TREE;
+        assert(!ndp_reg_prepare(&p.io,100,owner,NULL,sequence,3,next) && !next->owned.count && !rb_ndp_apply(&p,next,1));
+        state(&p,&effects[root],root?100:0,root?"user-before":"system-before",NULL);
+        state(&p,&sequence[1],root?100:0,NULL,NULL);
+        struct wr_value *v=at->values;while(v && strcmp(v->name,"NdpOpaque")) v=v->next;
+        assert(v && v->bytes==sizeof(foreign) && !memcmp(v->data,foreign,sizeof(foreign)));
+    }
+    rb_ndp_close(&p);stop();free(next);free(plan);
+    puts("PASS live global roots: HKLM/HKCU/HKCR, aliases, exact restoration, CRG reopen, ordinary-write disown, staged root protection");
+}
 int main(void)
 {
     for(unsigned i=0;i<2;i++) {
@@ -827,7 +904,6 @@ int main(void)
                                     effect(NDP_HKCU,"Software\\NdpModel","Personal","private"),
                                     effect(NDP_HKCR,"NdpModel.File","","association")};
     start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));assert(!p.io.compare_exchange);
-    extern int rb_registry_step(struct rb_broker *,int (*)(void *,struct wr_server *),void *,int);
     /* Crash replay below starts from an already persisted user profile.
      * Recovery of a first-ever hive slot needs the outer BEGIN's complete
      * baseline image, which is deliberately not claimed by this participant. */
@@ -917,6 +993,7 @@ int main(void)
     puts("PASS broker cache-fence failure: faulted service refuses work; reopened hive recovers");
     rb_ndp_close(&p);stop();
     names_and_types();
+    root_transactions();
     for(unsigned i=0;i<FILES;i++) free(files[i].data);
     free(next);free(plan);assert(!live_allocations);
     puts("PASS SYSTEM registry participant: live hives, bounded refusal and no retained allocations");return 0;

@@ -19,7 +19,7 @@ int ndp_reg_object_valid(const struct ndp_reg_object *o)
     return o && o->root>=NDP_HKLM && o->root<=NDP_HKCU &&
            (o->root==NDP_HKCU?o->uid!=0:o->uid==0) &&
            (o->kind==NDP_OBJECT_KEY || o->kind==NDP_OBJECT_VALUE) &&
-           term(o->key,sizeof(o->key)) && ndp_registry_path(o->key) &&
+           term(o->key,sizeof(o->key)) && (!o->key[0] || ndp_registry_path(o->key)) &&
            ciuki_reg_ansi_name(o->name,sizeof(o->name)) && (o->kind!=NDP_OBJECT_KEY || !o->name[0]);
 }
 int ndp_reg_object_equal(const struct ndp_reg_object *a,const struct ndp_reg_object *b)
@@ -29,13 +29,17 @@ int ndp_reg_identity(const struct ndp_reg_effect *e,uint32_t uid,struct ndp_reg_
     if(!o || !ndp_effect_valid(e) || (e->root==NDP_HKCU && !uid)) return -EINVAL;
     memset(o,0,sizeof(*o));o->root=e->root==NDP_HKCR?NDP_HKLM:e->root;
     o->uid=e->root==NDP_HKCU?uid:0;o->kind=e->operation==NDP_REG_KEY?NDP_OBJECT_KEY:NDP_OBJECT_VALUE;
-    const char *stem=e->root==NDP_HKCR?"Software\\Classes\\":"";size_t n=strlen(stem),len=strlen(e->value.key);
+    const char *stem=e->root==NDP_HKCR?(e->value.key[0]?"Software\\Classes\\":"Software\\Classes"):"";
+    size_t n=strlen(stem),len=strlen(e->value.key);
     if(n+len>=sizeof(o->key)) return -ENAMETOOLONG;
     memcpy(o->key,stem,n);memcpy(o->key+n,e->value.key,len+1);memcpy(o->name,e->value.name,sizeof(o->name));return 0;
 }
 int ndp_reg_state_valid(const struct ndp_reg_object *o,const struct ndp_reg_state *s)
 {
     if(!o || !s || s->present>1 || s->bytes>NDP_DATA) return 0;
+    /* Machine/account root keys are permanent shared infrastructure. Never
+     * accept a sealed plan that creates, erases or claims one. */
+    if(o->kind==NDP_OBJECT_KEY && !o->key[0] && (!s->present || !zero(s->owner,32))) return 0;
     if(!s->present) return zero(s,sizeof(*s));
     if(o->kind==NDP_OBJECT_KEY) return !s->type && !s->bytes && zero(s->data,sizeof(s->data));
     return ndp_data_valid(s->type,s->data,s->bytes);
@@ -128,7 +132,7 @@ static int erase(struct ndp_reg_plan *p,struct ndp_reg_change *c)
 static int below(const struct ndp_reg_object *o,const struct ndp_reg_object *root)
 {
     if(o->root!=root->root || o->uid!=root->uid) return 0;
-    return ciuki_reg_compare(o->key,1,root->key,1,1);
+    return !root->key[0] || ciuki_reg_compare(o->key,1,root->key,1,1);
 }
 static unsigned depth(const struct ndp_reg_object *o)
 { unsigned n=1;for(const char *s=o->key;*s;s++) if(*s=='\\') n++;return n; }
@@ -143,6 +147,7 @@ static int parents(const struct ndp_reg_io *io,struct ndp_reg_plan *p)
         if(!leaf->after.present || memcmp(leaf->after.owner,p->owned.owner,32)) continue;
         struct ndp_reg_object o=leaf->object;o.kind=NDP_OBJECT_KEY;memset(o.name,0,sizeof(o.name));
         size_t length=strlen(o.key);
+        if(!length) continue; /* values at an already existing root */
         for(size_t at=0;at<=length;at++) if(o.key[at]=='\\' || !o.key[at]) {
             if(at==length && leaf->object.kind==NDP_OBJECT_KEY) break;
             char save=o.key[at];o.key[at]=0;
@@ -209,9 +214,14 @@ static int apply_effect(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const
 {
     struct ndp_reg_object o;int identity=ndp_reg_identity(e,p->owned.uid,&o);if(identity) return identity;
     if(e->operation==NDP_REG_TREE) {
-        if(!io->enumerate) return -EOPNOTSUPP;
         /* Start with already staged objects (not yet in the live hive). */
         for(unsigned i=0;i<p->count;i++) if(below(&p->changes[i].object,&o)) erase(p,&p->changes[i]);
+        /* A machine/account root is permanent. All deletable claims are
+         * already in this bounded plan (old claims were retired above).
+         * Walking the whole system would read foreign data for which this
+         * declaration has no deletion authority, including opaque metadata. */
+        if(!o.key[0]) return 0;
+        if(!io->enumerate) return -EOPNOTSUPP;
         for(unsigned i=0;i<=NDP_REG_RECORDS;i++) {
             struct ndp_reg_object child={0};int found=io->enumerate(io->ctx,&o,i,&child);
             if(found<0) return found;

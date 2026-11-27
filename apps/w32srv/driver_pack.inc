@@ -19,7 +19,8 @@ static int driver_object(const struct ndp_reg_object *o)
        (o->root==NDP_HKCU?!o->uid:o->uid!=0) ||
        (o->kind!=NDP_OBJECT_KEY && o->kind!=NDP_OBJECT_VALUE) ||
        !ciuki_reg_ansi_name(o->key,sizeof(o->key)) || !ciuki_reg_ansi_name(o->name,sizeof(o->name)) ||
-       !o->key[0] || (o->kind==NDP_OBJECT_KEY && o->name[0])) return 0;
+       (o->kind==NDP_OBJECT_KEY && o->name[0])) return 0;
+    if(!o->key[0]) return 1;
     size_t n=0;
     for(const char *p=o->key;*p;p++) {
         if(*p=='\\') { if(!n) return 0;n=0; }
@@ -71,7 +72,8 @@ static int driver_claim_read(const struct wr_value *v,struct driver_claim *c)
     }
     if(id>WR_NDP_CLAIMS) return -EIO;
     memcpy(c,v->data,sizeof(*c));
-    return c->version==1 && c->size==sizeof(*c) && driver_object(&c->object) && !driver_zero(c->owner,32)?0:-EIO;
+    return c->version==1 && c->size==sizeof(*c) && driver_object(&c->object) &&
+           (c->object.kind!=NDP_OBJECT_KEY || c->object.key[0]) && !driver_zero(c->owner,32)?0:-EIO;
 }
 static int driver_relative(const struct wr_key *,const struct wr_key *,char [128]);
 /* Ordinary writes relinquish ownership even if the value bytes do not change.
@@ -162,7 +164,7 @@ static int driver_relative(const struct wr_key *k,const struct wr_key *root,char
         size_t len=strlen(ansi);if(length+len+(n!=0)>=128) return -ENAMETOOLONG;
         parts[n++]=k;length+=len+(n>1);
     }
-    if(k!=root || !n) return -EINVAL;
+    if(k!=root) return -EINVAL;
     size_t at=0;while(n) { char name[128];if(!ciuki_reg_name_convert(parts[--n]->name,1,name,sizeof(name))) return -EILSEQ;size_t len=strlen(name);memcpy(out+at,name,len);at+=len;if(n) out[at++]='\\'; }
     out[at]=0;return 0;
 }
@@ -212,6 +214,8 @@ static int driver_set_owner(struct wr_ndp_view *v,struct wr_key *root,const stru
 static int driver_exchange_inner(void *ctx,const struct ndp_reg_object *o,const struct ndp_reg_state *from,const struct ndp_reg_state *to)
 {
     if(!driver_object(o) || !from || !to || to->present>1 || to->bytes>NDP_DATA ||
+       (o->kind==NDP_OBJECT_KEY && !o->key[0] &&
+        (!to->present || !driver_zero(to->owner,32))) ||
        (!to->present && !driver_zero(to,sizeof(*to))) ||
        (to->present && o->kind==NDP_OBJECT_KEY && (to->type || to->bytes)) ||
        (to->present && o->kind==NDP_OBJECT_VALUE &&

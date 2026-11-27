@@ -22,6 +22,8 @@ struct ndp_file {
     uint8_t hash[32];
 };
 enum ndp_type { NDP_NONE=0, NDP_STRING=1, NDP_EXPAND_STRING=2, NDP_BINARY=3, NDP_DWORD=4, NDP_MULTI_STRING=7 };
+/* v2 private namespace marker, not a Windows registry value type. */
+#define NDP_PRIVATE_KEY 0x80000000u
 /* Global registry bytes use the manifest's ACP, including every string NUL.
  * Private NDIS configuration has a separate supported-type check. */
 static inline int ndp_data_valid(uint32_t type,const uint8_t *data,uint32_t bytes)
@@ -61,7 +63,7 @@ struct ndp_manifest {
     char service[64], hardware_id[96], name[128], provider[128], driver_version[96];
     char reason[96];
     struct ndp_file files[NDP_FILES];
-    /* Relative HKR views: adapter/ and service/. */
+    /* Relative HKR views: adapter/, service/ and eventlog/. */
     struct ndp_parameter parameters[NDP_PARAMS];
     /* Keep the v1 prefix and seal in place: old on-disk records are read
      * verbatim, with a zero extension. v2 hashes prefix AND extension. */
