@@ -254,6 +254,62 @@ class DownloadAcceptance(unittest.TestCase):
             finally:
                 connection.close()
 
+    def test_fixture_outlives_a_reader_that_stalls(self):
+        """fx-b2acc (acc-t23 fed1324f/0ae74786): the listener gave a connection
+        up after 5 host seconds without room to write, 1.8 seconds of a guest
+        at 0.36 of the host's time, and the guest saw a reset in mid-body
+        (7.5 of 32 MiB). The limit is a hang guard at the slowest admitted
+        guest rate; a reader that stops for longer than the old limit with
+        the listener's buffers full still receives the whole body."""
+        import guest_time, socket, time
+        server = https_fixture.FixtureServer(ROOT / 'tests/suites/fixtures/f6-browser').start()
+        self.addCleanup(server.stop)
+        peer = socket.create_connection(('127.0.0.1', server.http_port), timeout=30)
+        self.addCleanup(peer.close)
+        peer.sendall(b'GET /dl/large HTTP/1.1\r\nHost: fixture.test\r\n\r\n')
+        head = b''
+        while b'\r\n\r\n' not in head:
+            head += peer.recv(4096)
+        head, body = head.split(b'\r\n\r\n', 1)
+        self.assertIn(b'200', head.split(b'\r\n')[0])
+        time.sleep(6.5)                      # nothing is read: the listener's write waits on full buffers
+        digest = hashlib.sha256(body); count = len(body)
+        while data := peer.recv(65536):
+            digest.update(data); count += len(data)
+        size = dl.ROUTES['large']
+        self.assertEqual(count, size)        # before the fix: the listener closed after 5 s, a few MiB arrived
+        self.assertEqual(digest.hexdigest(), dl.digest(size))
+        served = [r for r in server.snapshot()['requests'] if r.get('path') == '/dl/large']
+        self.assertEqual(served[0]['bytes'], size)
+        self.assertEqual(https_fixture.CONNECTION_STALL, https_fixture.CONNECTION_STALL_GUEST / guest_time.GUEST_RATE_MIN)
+        self.assertGreaterEqual(https_fixture.CONNECTION_STALL, 50)
+
+    def test_relay_waits_for_room_without_spinning(self):
+        """fx-b2acc: the guestfwd relay's output is the non-blocking socket of
+        its input; with the guest side full it spun on EAGAIN for the whole
+        transfer, one host CPU per connection. It waits for room now: the
+        CPU time it uses while its peer reads nothing stays small."""
+        import resource, socket, subprocess, sys, time
+        server = https_fixture.FixtureServer(ROOT / 'tests/suites/fixtures/f6-browser').start()
+        self.addCleanup(server.stop)
+        guest, child = socket.socketpair()
+        relay = subprocess.Popen([sys.executable, '-B', str(ROOT / 'scripts/test/https_fixture.py'), 'relay', '127.0.0.1', str(server.http_port)],
+                                 stdin=child, stdout=child, stderr=subprocess.DEVNULL)
+        child.close()
+        try:
+            guest.sendall(b'GET /dl/large HTTP/1.1\r\nHost: fixture.test\r\n\r\n')
+            guest.settimeout(30); self.assertTrue(guest.recv(4096))
+            before = resource.getrusage(resource.RUSAGE_CHILDREN)
+            time.sleep(3.0)                  # the relay's output is full
+            relay.kill(); relay.wait()
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            used = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+            self.assertLess(used, 1.0, 'the relay used %.2f s of CPU in 3 s of waiting' % used)   # before the fix: about 3 s
+        finally:
+            if relay.poll() is None:
+                relay.kill(); relay.wait()
+            guest.close()
+
 
 if __name__ == '__main__':
     unittest.main()

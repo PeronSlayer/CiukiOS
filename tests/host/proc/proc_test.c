@@ -941,6 +941,58 @@ static void test_enumeration(void)
     r = find_record(rec, n, other->pid); CHECK(r && r->cpu_ticks == UINT64_C(0x100000007) && r->pgid == other->pid && !strcmp(r->name, "other"));
     r = find_record(rec, n, owner->pid); CHECK(r && !r->threads && !r->resident_pages && !r->name[0] && r->state == CIUKI_PROC_LIVE);
 
+    /* fx-b2acc: CIUKI_PROC_LIST_CREATORS. acc-t23 run 4588e9d9 (acc-uninstall-win32): the NSIS
+     * uninstaller started its copy and ended; the copy's ppid then named the supervisor, nothing
+     * said who had started it, and the desktop refused it the foreground Windows gives a process
+     * "started by the foreground process". The creation-time ancestry is listed, nearest first,
+     * and stays when a creator ends (before the fix this call answered EINVAL: no such list). */
+    {
+        struct ciuki_proc_creator_record cr[CIUKI_PROCESS_MAX];
+        const uint32_t all = CIUKI_PROC_LIST_MIN + CIUKI_PROCESS_MAX * sizeof(cr[0]);
+        CHECK(all <= 2 * PAGE_SIZE);
+        CHECK(proc_list_flags(buffer, all, 4) == -EINVAL && proc_list_flags(buffer, all, 8 | CIUKI_PROC_LIST_CREATORS) == -EINVAL);
+        int listed = proc_list_flags(buffer, all, CIUKI_PROC_LIST_CREATORS); CHECK(listed == 9);
+        CHECK(ua_read(p->memory, cr, buffer + CIUKI_PROC_LIST_MIN, (uint32_t)listed * sizeof(cr[0])) == 0);
+        const struct ciuki_proc_creator_record *cg = 0, *cc = 0, *cp = 0;
+        for (int i = 0; i < listed; i++) {
+            CHECK(cr[i].version == CIUKI_PROC_CREATOR_VERSION && cr[i].size == sizeof(cr[i]) && !cr[i].reserved[0] && !cr[i].reserved[1]);
+            CHECK(cr[i].pid == rec[i].pid && cr[i].ppid == rec[i].ppid && !memcmp(cr[i].name, rec[i].name, sizeof(rec[i].name)));
+            if (cr[i].pid == grand->pid) cg = &cr[i];
+            if (cr[i].pid == child->pid) cc = &cr[i];
+            if (cr[i].pid == p->pid) cp = &cr[i];
+            if (cr[i].pid == 1) CHECK(!cr[i].creators[0] && !cr[i].creators[1] && !cr[i].creators[2] && !cr[i].creators[3]);
+        }
+        CHECK(cg && cg->creators[0] == child->pid && cg->creators[1] == p->pid && cg->creators[2] == 1 && !cg->creators[3]);
+        CHECK(cc && cc->creators[0] == p->pid && cc->creators[1] == 1 && !cc->creators[2] && !cc->creators[3]);
+        CHECK(cp && cp->creators[0] == 1 && !cp->creators[1]);
+        /* SESSIONS with it changes nothing; a short buffer holds whole records only. */
+        CHECK(proc_list_flags(buffer, all, CIUKI_PROC_LIST_CREATORS | CIUKI_PROC_LIST_SESSIONS) == 9);
+        CHECK(get_word(p->memory, buffer + CIUKI_PROC_LIST_MIN + 4) == sizeof(cr[0]));
+        CHECK(proc_list_flags(buffer, CIUKI_PROC_LIST_MIN + 2 * sizeof(cr[0]) + 100, CIUKI_PROC_LIST_CREATORS) == 2);
+        /* A launcher starts a program that starts its copy; launcher and program end. */
+        struct process *first, *middle, *last, *deep;
+        make_process(p, &first); make_process(first, &middle); make_process(middle, &last); make_process(last, &deep);
+        CHECK(deep->creators[0] == last->pid && deep->creators[1] == middle->pid && deep->creators[2] == first->pid && deep->creators[3] == p->pid);
+        uint32_t first_pid = first->pid, middle_pid = middle->pid;
+        stop_collect(middle); stop_collect(first);
+        for (unsigned round = 0; round < 3; round++) {
+            g_current = &controller; proc_collect();
+            struct process *z = proc_find(middle_pid); if (z && z->state == PROC_ZOMBIE) CHECK(proc_reap(proc_find(z->ppid), z) == 0);
+            z = proc_find(first_pid); if (z && z->state == PROC_ZOMBIE) CHECK(proc_reap(proc_find(z->ppid), z) == 0);
+        }
+        CHECK(!proc_find(middle_pid) && !proc_find(first_pid) && last->ppid == 1);
+        g_current = pt->task; g_current->state = T_RUNNING;
+        listed = proc_list_flags(buffer, all, CIUKI_PROC_LIST_CREATORS); CHECK(listed == 11);
+        CHECK(ua_read(p->memory, cr, buffer + CIUKI_PROC_LIST_MIN, (uint32_t)listed * sizeof(cr[0])) == 0);
+        const struct ciuki_proc_creator_record *cl = 0;
+        for (int i = 0; i < listed; i++) if (cr[i].pid == last->pid) cl = &cr[i];
+        CHECK(cl && cl->ppid == 1 && cl->creators[0] == middle_pid && cl->creators[1] == first_pid && cl->creators[2] == p->pid && cl->creators[3] == 1);
+        stop_collect(deep); stop_collect(last);
+        for (unsigned round = 0; round < 3; round++) { g_current = &controller; proc_collect(); }
+        g_current = pt->task; g_current->state = T_RUNNING;
+        puts("fx-b2acc proc creators: creation-time ancestry listed (call 70, edx 2), kept after the creators ended PASS");
+    }
+
     /* Termination: arguments, descriptor, target, then permission. */
     /* sec-k04: admission fixtures use real credentials; an authority fd
      * never changes uid/session or group membership. */

@@ -563,6 +563,7 @@ static bool ready_record(struct dosvm *v)
     v->info.free_paragraphs = paragraphs; v->info.drive = v->line[25] - 'A';
     v->info.dos_ready = true;
     v->info.state = DOSVM_RUNNABLE;
+    dosvm_kbd_ahead_open(v);   /* fx-b2acc: what was typed while DOS booted reaches the prompt */
     dosvm_present_notify(v);
     return true;
 }

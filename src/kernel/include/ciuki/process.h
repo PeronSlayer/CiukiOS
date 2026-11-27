@@ -93,6 +93,9 @@ struct process {
      * g_ticks value at publication. */
     char name[CIUKI_PROC_NAME_MAX];
     uint64_t start_tick;
+    /* fx-b2acc: who created this process, nearest first, fixed at creation
+     * (abi.h ciuki_proc_creator_record); ppid changes when the creator ends. */
+    uint32_t creators[CIUKI_PROC_CREATORS];
     struct proc_launch launch;
     uint64_t launch_click_us;
     bool launch_pending;

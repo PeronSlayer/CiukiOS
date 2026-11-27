@@ -174,6 +174,7 @@ MAX_LINES = 200000
 SCREEN_POLL = 0.5
 WIZARD_POLL = 1.0   # a 1024x768 screendump is 2.3 MB: one per second while an installer runs
 WIZARD_SMALL_PX = 16384   # fx-idlework: a caret (1-2 x 16 px) or a progress bar (about 400 x 20 px)
+WIZARD_SEEN = 8          # fx-b2acc: pictures remembered since the last large change (a caret has two)
 PACE_FILE = 'pace.ppm'
 PLACEHOLDER = re.compile(r'<<([a-z][a-z0-9_]{0,31})>>')
 GROUP = re.compile(r'\(\?P<([a-z][a-z0-9_]{0,31})>')
@@ -2151,7 +2152,10 @@ class Session:
     def _wizard_observe(self, w, spec, now, qmp):
         """One pacing poll a second (False between polls). Tracks the last
         change of the screen, the last change larger than `small_px` (a caret
-        or a progress bar is small) and the diagnostics of `wizard_wait`."""
+        or a progress bar is small) and the diagnostics of `wizard_wait`.
+        fx-b2acc: also the last small change that showed a picture not seen
+        since the last large one (`last_new`): a caret returns to a picture
+        already shown, a progress bar that grows never does."""
         if now < w['next']:
             return False
         w['next'] = now + WIZARD_POLL
@@ -2174,11 +2178,15 @@ class Session:
             if w['hash'] is not None:
                 if box is not None and box[2] * box[3] <= small:
                     diag['small_changes'] += 1
+                    shown = w.setdefault('pictures', [w['hash']])
+                    if current not in shown:
+                        w['last_new'] = now
+                        shown.append(current); del shown[:-WIZARD_SEEN]
                 else:
-                    diag['large_changes'] += 1; w['last_large'] = now
+                    diag['large_changes'] += 1; w['last_large'] = now; w['pictures'] = [current]
                 diag['last_change_box'] = list(box) if box else None
             else:
-                w['last_large'] = now
+                w['last_large'] = now; w['pictures'] = [current]
             w['hash'] = current; w['last_change'] = now
         diag['still_max_s'] = max(diag['still_max_s'], round(now - w['last_change'], 1))
         return True
@@ -2194,13 +2202,19 @@ class Session:
         """'still' once the screen has not changed for `idle` seconds since
         its last change and the wizard's last action; 'small' once the focus
         has stayed on the same record for `focus_stable` seconds and only
-        small regions changed meanwhile; None otherwise."""
+        small regions changed meanwhile, each to a picture already shown (a
+        blinking caret); None otherwise.
+        fx-b2acc (acc-installers 2f22281a, vendor-jazz2): a progress bar is
+        a small change too, and 'small' pressed Enter on the extraction
+        dialog, whose only and default button is Cancel; the installer
+        asked to confirm, the next Enter answered Yes and it rolled back
+        (exit code 8). Work in progress is not a page waiting for a key."""
         idle = spec.get('idle', 6)
         if now - max(w['last_change'], w['last_action']) >= idle:
             return 'still'
         stable = self._focus_stable(spec)
         if stable and focused and w.get('focus_since') is not None and now - w['focus_since'] >= stable and \
-                now - max(w.get('last_large', now), w['last_action']) >= stable:
+                now - max(w.get('last_large', now), w.get('last_new', float('-inf')), w['last_action']) >= stable:
             return 'small'
         return None
 

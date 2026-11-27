@@ -5765,8 +5765,42 @@ struct ciuki_proc_session_record {
     uint32_t session_kind;
     uint32_t reserved[2];
 };
+```
 
+fx-b2acc: call 70 with edx = CIUKI_PROC_LIST_CREATORS answers records of
+this third layout: the session record's 96 bytes (version 3, size 112),
+then the processes that created this one as they were when it was created,
+nearest first: creators[0] started it, creators[1] started creators[0],
+and so on; 0 ends the list and the supervisor is 1. Unlike ppid, which
+names the supervisor once the creator has ended, they never change:
+Windows decides what a process inherits from the one that started it when
+it is created (SetForegroundWindow: "The calling process was started by
+the foreground process"), and a setup program that starts its own copy and
+ends is the usual case. A PID is used once in a boot, so an ended creator
+is never mistaken for a later process. CIUKI_PROC_LIST_SESSIONS may be set
+with it and changes nothing; a kernel before fx-b2acc answers EINVAL.
 
+```c
+#define CIUKI_PROC_LIST_CREATORS 2u
+#define CIUKI_PROC_CREATOR_VERSION 3u
+#define CIUKI_PROC_CREATORS 4u
+struct ciuki_proc_creator_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+    uint32_t creators[CIUKI_PROC_CREATORS];
+};
 
 
 
@@ -15244,6 +15278,17 @@ errno.
 
 ```c
 int ciuki_proc_list_sessions(void *buffer, uint32_t bytes);
+```
+
+fx-b2acc: the same list with the processes that created each process
+(struct ciuki_proc_creator_record, 112 bytes: the session fields, then
+creators[0] that started it, creators[1] that started creators[0], ...,
+fixed when the process was created; ppid names the supervisor once the
+creator has ended). A kernel before fx-b2acc answers -1 with EINVAL.
+Returns the records written, or -1 with errno.
+
+```c
+int ciuki_proc_list_creators(void *buffer, uint32_t bytes);
 ```
 
 SIGTERM or SIGKILL; authority_fd < 0 requests without the delegated
