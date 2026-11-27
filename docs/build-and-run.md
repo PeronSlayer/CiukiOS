@@ -2,7 +2,9 @@
 
 The canonical image is the 512 MiB FAT32 HDD image `build/f0/ciukios.img`
 built from the Ciuki VMM kernel (`src/kernel/`) and the F0 loader
-(`src/boot/mbr.asm`, `src/boot/ciukldr.asm`). The 0.8 image is built only on
+(`src/boot/mbr.asm`, `src/boot/ciukldr.asm`). `make build-full` also builds the
+Setup CD (`build/f0/ciukios-setup.iso` and `cd-manifest.json`); `make image` and `make cd`
+run the two steps separately. The 0.8 image is built only on
 branch `legacy-0.8` (`docs/design/foundations-transition.md`).
 
 The Games release edition is a declared, owner-approved variant, separate from
@@ -45,7 +47,9 @@ and checksums. Install the VM software separately; no emulator is bundled.
 Publication still requires approved image evidence.
 
 For download checksums, Rufus/balenaEtcher/Linux `dd` writing instructions,
-Setup and VM launch steps, use the [release notes](release-notes-1.0-beta.md#installation-and-vm-packages).
+Setup and VM launch steps, use the [release notes](release-notes-1.0-beta.md#installation-and-vm-packages);
+the [tester guide](beta-testers.md) covers installation on a PC, collecting
+logs with **Collect logs for CiukiOS** and sending them.
 **A raw image write erases the entire selected destination disk.**
 
 ## Dependencies (Linux host)
@@ -123,9 +127,8 @@ The kernel's native networking uses the pinned lwIP 2.2.1 stack, DHCP for
 primary-interface IPv4 configuration, DNS resolution and the socket API.
 The public socket syscalls are implemented by CiukiOS; the [developer API
 reference](developer-api.md) lists their numbers, records and limits. lwIP's
-upstream BSD socket adapter is not used. The NetSurf M1 browser is currently
-limited to `file:`
-and `data:` content; HTTP/HTTPS fetching is a later browser milestone.
+upstream BSD socket adapter is not used. The NetSurf browser fetches HTTP and
+HTTPS pages (BearSSL TLS 1.2) through that stack.
 
 The NetSurf 3.11, zlib 1.3.1 and libpng 1.6.59 archive SHA-256 pins are in
 [`config/netsurf.json`](../config/netsurf.json); the apps build verifies them
@@ -249,7 +252,7 @@ boot stops the campaign there. The case kind and its rules are in
 `scripts/test/acceptance.sh` (`make qemu-acceptance`; `--case <id>` for one
 case) runs the owner's trial list on `qemu-t23` the way a user works: normal
 boot and desktop at 1024x768 with no error notice and generated CDs (items 1
-and 4), the Quake III Arena demo installer and game (2), the five DOS games
+and 4), the Quake III Arena demo installer and game (2; the demo is no longer bundled in the image), the five DOS games
 of the Games menu with full screen and return (3), NetSurf on the local copies
 of the owner's two sites (5, snapshots in `build/downloads/ns-sites-2026-10-26`
 or `$CIUKI_NS_SITES`, never committed), Safe Mode, Restart and Shut Down (6, 7,

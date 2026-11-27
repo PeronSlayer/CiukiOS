@@ -1,7 +1,7 @@
 # CiukiOS 1.0.0 Beta 1 Release Notes
 
 - **Version:** 1.0.0-beta.1 — unreleased.
-- **Documentation updated:** 2026-11-04.
+- **Documentation updated:** 2026-11-25 (corrections only; the merged changes since the first notes are in the [changelog](https://github.com/PeronSlayer/CiukiOS/blob/main/CHANGELOG.md)).
 - **Release channel:** beta; three release tags share version `1.0.0-beta.1` (see below).
 - **Architecture:** i686 PCs with CMOV, BIOS/E820, VBE 2.0+ video, parallel ATA and PS/2 input; late-1990s and early-2000s desktops and laptops. Current acceptance requires at least 128 MiB RAM; VM packages use 512 MiB.
 - **Media:** Base has a 512 MiB FAT32 disk image and Setup CD ISO; Games edition has a larger disk image; VM packages use Base.
@@ -14,7 +14,7 @@ All three releases use version **1.0.0-beta.1**:
 
 | Release tag | Contents |
 | --- | --- |
-| `v1.0.0-beta.1` — Base | Ready disk ZIP and Setup ISO; native desktop applications, Classic Games, DOOM, Quake, Wolfenstein 3D, Warcraft II demo and Duke Nukem 3D shareware, plus the Quake III Arena demo installer |
+| `v1.0.0-beta.1` — Base | Ready disk ZIP and Setup ISO; native desktop applications, Classic Games, DOOM, Quake, Wolfenstein 3D, Warcraft II demo and Duke Nukem 3D shareware |
 | `v1.0.0-beta.1-games` — Games edition | A separate ready disk ZIP containing Base plus the twenty installed DOS shareware/demo titles listed below |
 | `v1.0.0-beta.1-vm` — VM | QEMU, VMware and VirtualBox ZIPs and an OVA, all derived from Base |
 
@@ -123,7 +123,7 @@ to use the new drive. Terminal `FDISK` follows the same restrictions, and
 `FORMAT d:` can format an eligible unmounted fixed FAT data partition. Back up
 data before destructive changes.
 
-The Base edition includes shareware/demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D, plus the Quake III Arena demo installer. The Games edition additionally carries all twenty calibrated DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs inventory. Original licence and distribution terms accompany its image and notices archive. Base and VM retain the smaller bundled set. Bundling does not certify every gameplay or LAN path. Sound setup uses the VM's BLASTER configuration, including IRQ 7.
+The Base edition includes shareware/demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D. The Quake III Arena demo installer is no longer included. The Games edition additionally carries all twenty calibrated DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs inventory. Original licence and distribution terms accompany its image and notices archive. Base and VM retain the smaller bundled set. Bundling does not certify every gameplay or LAN path. Sound setup uses the VM's BLASTER configuration, including IRQ 7.
 
 The desktop includes Files, Control Panel, WordPad, Paint, Music, Classic Games, Clock, Task Manager, CiukIDE and System Information. Application launch feedback, executable and shortcut icons, persistent empty-drive letters, display preference recovery and ACPI soft-off fallback are improved. Tango remains the official icon family and the approved Ciuki portrait remains the system identity.
 
@@ -256,10 +256,10 @@ When CiukiOS does not start:
 - Twenty titles are bundled in Games edition, but the reviewed beta history records promoted gameplay calibration for sixteen. Jazz Jackrabbit, Raptor, Descent II demo and Wacky Wheels still need completed gameplay qualification; inclusion is not a compatibility guarantee.
 - Hardware qualification remains incomplete. The beta is a prerelease; adapter support, installers and applications need qualification on the actual configuration. Use the unattended self-test boot to collect hardware diagnostics, then Collect logs for CiukiOS (see "How to report a problem").
 - Accelerated 3D requires successful qualification and supported states. Software fallback may be slow. NVIDIA 3D is software-only and Matrox cannot accelerate the full Quake III state set.
-- Direct3D through wined3d and the remaining Win16 subsystem are deferred until after the beta. Supporting an InstallShield 5 NE bootstrap does not imply general Win16 compatibility.
+- Direct3D through wined3d (starting with the Savage family) and the Win16 subsystem are in the beta line but limited to the tested programs and installers; neither implies general Direct3D or Win16 compatibility.
 - The Win32 API and device support remain incomplete. WinINet has no TLS; NetSurf uses its separate BearSSL TLS 1.2 implementation.
 - NetSurf is an ES5-era browser with partial modern CSS support. Modern JavaScript applications and some current websites will not work.
-- NTFS support is read-only; volumes requiring journal replay or with active hibernation are refused. Installation uses FAT32.
+- NTFS volumes are written only when clean; volumes requiring journal replay or with active hibernation are refused or stay read-only. Installation uses FAT32.
 - LAN acceptance cases, host runtime harnesses and merged GPU drivers are separate from physical-hardware qualification. No claim of universal game or network compatibility is made.
 
 ## Licences and corresponding source

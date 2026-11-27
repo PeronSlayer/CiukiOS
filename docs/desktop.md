@@ -1164,9 +1164,9 @@ docs/design/f2-acceptance.md, section F2-33. Details: docs/design/f3-acceptance.
 ## Games (owner decision 2026-10-12)
 
 Programs > Games lists the Base shareware/demo installations of DOOM,
-Wolfenstein 3D, Quake, Warcraft II and Duke Nukem 3D, plus native Classic Games
-and the Quake III Arena demo installer. Games edition adds the twenty-title
-set listed in the [release notes](release-notes-1.0-beta.md).
+Wolfenstein 3D, Quake, Warcraft II and Duke Nukem 3D, plus native Classic Games.
+The Quake III Arena demo installer is no longer bundled. Games edition adds the
+twenty-title set listed in the [release notes](release-notes-1.0-beta.md).
 
 DOS shortcuts start `/Programs/dosbox` with the game's name and command.
 Every DOS window uses `/system/dos/UNIFIED.IMG`, the unified CiukiDOS base;
@@ -1639,11 +1639,11 @@ client FPS and ms/frame. Pause freezes scene motion. The window resizes and
 scales its 320×240 scene with nearest-neighbour sampling. The texture is the
 same approved `/system/assets/ciuki-portrait.xrgb` conversion as the desktop.
 
-Win32 programs can load `opengl32.dll` for the implemented OpenGL 1.1 software
-subset. WGL contexts present through the existing desktop/GDI paths; this is
-CPU rendering, not hardware acceleration. The advertised extension list
-contains only implemented extensions. Direct3D through wined3d is planned
-after the 1.0 Beta.
+Win32 programs can load `opengl32.dll`. WGL contexts use the Mesa driver of
+the detected graphics family when its 3D path is admitted and otherwise the
+implemented OpenGL 1.1 software subset, which is CPU rendering. The advertised
+extension list contains only implemented extensions. Direct3D through wined3d
+is part of the 1.0 beta line, starting with the Savage family.
 
 Run benchmark briefly fills the display, restores it after each sample, and
 compares screen-size fills, 256×256 copies and 8×8 pattern fills per column.

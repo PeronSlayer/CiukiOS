@@ -23,8 +23,10 @@ narrower and more useful today:
   the player's own copy;
 - **LAN play**, for DOS and Windows games alike, with the network cards
   those machines have;
-- later, **3D acceleration** on a chosen set of graphics chips and, only
-  where it adds value, optional native ports of engines with public source.
+- **3D acceleration** on the graphics chips of those years, through complete
+  upstream Mesa and Linux DRM driver ports, with software rendering as the
+  fallback, and, only where it adds value, optional native ports of engines
+  with public source.
 
 "Modern" means modern engineering, not a modern look: isolated processes,
 a kernel that owns the hardware, automated tests, and evidence for every
@@ -73,10 +75,10 @@ network, 3D and DOS campaigns provide additional image-specific evidence.
 | F1 Drivers and disk | Input, framebuffer, FAT32, ATA, USB and optical storage | Implemented; supported controllers and firmware need configuration-specific qualification |
 | F2 Native programs | POSIX-subset libc, desktop and applications | Implemented, with accounts, private profiles and improved launch/menu/Files behaviour |
 | F3 DOS | Unified FreeDOS-based kernel, V86, DPMI, XMS/EMS, sound and persistent files | Twenty-title catalogue; sixteen promoted gameplay calibrations in the reviewed beta history, four still incomplete |
-| F4 Sound and media | Native and DOS sound, CD, music, NTFS read-only | Implemented paths and host evidence; physical sound/device qualification continues |
-| F5 Windows games | Win32, installers, DirectDraw, DirectSound and DirectInput | Original installers and Half-Life menu/map paths run in host harnesses; full release-image play qualification remains separate. General Win16 is deferred |
+| F4 Sound and media | Native and DOS sound, CD, music, NTFS | Implemented paths and host evidence, including the PCI sound-card families of 1998–2004; physical sound/device qualification continues |
+| F5 Windows games | Win32, installers, DirectDraw, DirectSound and DirectInput | Original installers and the menu and first map of a commercial 3D game run in host harnesses; full release-image play qualification remains separate. Win16 programs run through a protected-mode Win16 subsystem, limited to tested installers and programs |
 | F6 Network | TCP/IP, DHCP, DNS, HTTPS, NetSurf, DOS/Windows IPX and DirectPlay | Implemented with host and focused runtime tests; LAN and live-site compatibility require their own evidence |
-| F7 3D | OpenGL with software fallback and guarded device backends | Software and selected hardware paths implemented; adapter/state qualification governs acceleration. Direct3D through wined3d is deferred |
+| F7 3D | OpenGL with software fallback and guarded device backends; Direct3D through wined3d | Software OpenGL and the Mesa/DRM ports of the families listed in the hardware support list are implemented; adapter/state qualification governs acceleration, and Direct3D starts with the Savage family |
 | F8 Native ports (optional) | Native ports where useful | Optional later work |
 
 Details and gates: [Roadmap](../Roadmap.md).
@@ -84,10 +86,15 @@ Details and gates: [Roadmap](../Roadmap.md).
 ## What the 1.0.0 beta implements
 
 - **Boot and hardware:** BIOS/E820, i686 with CMOV, VBE 2.0+ linear framebuffer,
-  PS/2 and parallel ATA form the baseline for late-1990s/early-2000s PCs.
-  Current acceptance requires at least 128 MiB RAM; VM packages use 512 MiB.
-  The original Ciuki photograph remains the splash; Safe Mode, diagnostics
-  and an unattended self-test support recovery and hardware trials.
+  PS/2 and parallel ATA form the baseline for late-1990s/early-2000s PCs,
+  with one image for every machine. Current acceptance requires at least
+  128 MiB RAM; VM packages use 512 MiB. Graphics, audio, network, IDE and USB
+  drivers cover the common chips of 1998–2004; the per-ID support tiers and
+  evidence are in [`config/hardware-support.json`](../config/hardware-support.json)
+  (see [the hardware baseline](design/hardware-baseline.md#hardware-evidence)).
+  The original Ciuki photograph remains the splash; Safe Mode, diagnostics,
+  an unattended self-test and **Collect logs for CiukiOS** (a privacy-filtered
+  `CIUKILOG.ZIP` for tester reports) support recovery and hardware trials.
 - **Desktop:** the Ciuki portrait, Tango icons, themes, FreeType fonts,
   Start menu, taskbar, Control Panel, Files, Trash, Terminal, Registry Editor,
   WordPad, CiukPaint, Music, Task Manager, Classic Games and CiukIDE.
@@ -96,7 +103,7 @@ Details and gates: [Roadmap](../Roadmap.md).
   active profile.
 - **Resources and storage:** Windows 98/ME-class memory and scheduling,
   asynchronous disk queues, a dynamic cache, transactional FAT32, pagefile,
-  USB sticks, CD-ROM and read-only NTFS. Faster FAT chain walks and bounded
+  USB sticks, CD-ROM, exFAT and NTFS (written only on clean volumes). Faster FAT chain walks and bounded
   DOS save commits reduce installer overhead and improve recovery.
 - **DOS:** one CiukiDOS kernel for the prompt and games, native IFS binding,
   long-file-name calls, private persistent C: volumes, DPMI, XMS/EMS/UMB,
@@ -106,21 +113,25 @@ Details and gates: [Roadmap](../Roadmap.md).
   edition adds the twenty-title catalogue with its notices and shortcuts.
 - **Windows programs:** PE loader, Wine 10.0 components, dialogs, controls,
   registry and file APIs, shell integration, DirectDraw, DirectSound,
-  DirectInput and OpenGL. Original installers and Half-Life's menu/t0a0 map
-  have host-harness evidence. Commercial game data is not included, and
+  DirectInput and OpenGL. Original installers and the menu and first map of
+  a commercial 3D game have host-harness evidence. Commercial game data is not included, and
   a working harness is not release-image or hardware qualification.
 - **Network and browser:** lwIP TCP/IP, DHCP and DNS; NetSurf 3.11 with
   BearSSL TLS 1.2, Duktape JavaScript and improved modern CSS support.
   DOS and Windows IPX/SPX share the kernel hub; DirectPlay providers support
   TCP/IP and IPX. Current websites and LAN games vary in compatibility.
-- **Graphics:** native 2D drivers and guarded OpenGL backends, with software
-  fallback for unsupported devices or states. Software rendering can be
-  slow; NVIDIA 3D stays software-only and Matrox's full Quake III state set
-  is incomplete. General Win16 and Direct3D through wined3d follow the beta.
+- **Graphics:** native 2D drivers and guarded OpenGL backends built on the
+  shared Linux DRM layer and upstream Mesa drivers, with software fallback
+  for unsupported devices or states. Software rendering can be slow; ATI
+  R300/R400, Intel gen3 and NVIDIA NV3x and later are not yet in the
+  supported 3D set. Direct3D through wined3d is part of the beta line,
+  starting with the Savage family.
 - **Accounts and Setup:** Administrator, Standard and Guest roles, private
   profiles, ownership checks, logon/logoff and locks. Ready images start as
   password-less administrator CiukiUser; set a password in User Accounts.
   Setup creates the first administrator and requires a recovery password.
+  The Setup CD fits a CD-R and offers Rescue, including log collection to a
+  USB stick.
 
 The [release notes](release-notes-1.0-beta.md) contain the three download
 choices, exact bundled-game list, installation steps and known limits.
@@ -176,4 +187,4 @@ Disagreements are recorded and decided by the owner ([AGENTS.md](../AGENTS.md)).
 Nothing is claimed without a recorded test, and a QEMU result never
 qualifies a physical PC.
 
-The 1.0.0 alpha screenshots taken on the 0.9.2 pre-alpha desktop are in [screenshots/0.9.2](screenshots/0.9.2/README.md).
+The 1.0 beta captures are in [screenshots/1.0-beta](screenshots/1.0-beta/README.md); the 1.0.0 alpha screenshots taken on the 0.9.2 pre-alpha desktop are in [screenshots/0.9.2](screenshots/0.9.2/README.md).

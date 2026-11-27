@@ -1,9 +1,11 @@
 # CiukiOS documentation
 
-`main` is the Ciuki VMM line (0.9.2 pre-alpha: steps F0 to F4 merged, the
-Windows 98/ME-class resource management and the DOS file API in the kernel
-merged, the F5 Win32 personality in progress); the 0.8 line lives on branch
-`legacy-0.8`. See the [README](../README.md) for the overview and the
+`main` is the Ciuki VMM line, currently the 1.0 beta line (version
+1.0.0-beta.1, unreleased pending release-image approval): the 32-bit kernel
+with Windows 98/ME-class resource management, the unified DOS kernel, the
+Win32 and Win16 personalities, networking and the graphics, audio, network and
+storage driver families of the 1998–2004 PCs are merged; hardware qualification
+continues. The 0.8 line lives on branch `legacy-0.8`. See the [README](../README.md) for the overview and the
 [Roadmap](../Roadmap.md) for the state of each step.
 
 - [Build and run](build-and-run.md)
@@ -14,12 +16,15 @@ merged, the F5 Win32 personality in progress); the 0.8 line lives on branch
 - [Windows portable release](windows-portable-release.md) (0.8 line)
 - [Stable image release procedure](release-process.md) · [Beta tester guide](beta-testers.md) (shipped as `TESTERS.md` in every beta download group)
 - [Private payloads](design/private-payloads.md): owner-local programs that the image build installs only when a local manifest exists; they never go into a release
+- [1.0 beta screenshots](screenshots/1.0-beta/README.md)
+- [1.0.0-alpha.2 screenshots](screenshots/1.0.1-alpha/README.md)
 - [0.9.2 screenshots](screenshots/0.9.2/README.md)
 - [0.9.0 screenshots](screenshots/0.9.0/README.md)
 - [0.8.3 screenshots](screenshots/0.8.3/README.md)
 - [Directives](directives/README.md) — the written tasks behind each merged change
 - [Test architecture](design/test-architecture.md)
-- [Generic PC hardware baseline and compatibility matrix](design/hardware-baseline.md)
+- [Generic PC hardware baseline, compatibility matrix and hardware evidence ledger](design/hardware-baseline.md) (the per-ID support list is [`config/hardware-support.json`](../config/hardware-support.json))
+- [Release notes (1.0 beta)](release-notes-1.0-beta.md)
 
 Ciuki VMM foundation contracts (approved 2026-10-09):
 
@@ -74,7 +79,7 @@ F5 documents (contract cross-reviewed 2026-10-14 with the owner's decisions; dir
 - [Win32 layer research](design/research/win32-layer-2026-10-14.md), [PE tools and host evidence](design/win32-pe-host-evidence.md), [provisional compatibility matrix](design/win32-compatibility-matrix.md), [census](design/win32-census/README.md), [Wine 10.0 dependency audit](design/win32-wine-dependency-audit.md)
 - [Presenter and display lease](design/f5-presenter-display.md), [user32 continuation boundary](design/f5-user32-continuation.md), [GDI engine](design/f5-gdi32-engine.md), [DirectDraw](design/f5-directdraw.md), [compatibility and diagnostics](design/f5-16-diagnostics.md), [acceptance tooling](design/f5-17-acceptance-tooling.md)
 
-F6 and F7 drafts (not yet approved):
+F6 and F7 records (written as drafts; the network stack and OpenGL they describe are implemented, see the changelog):
 
 - [F6 network contract](design/network-contract.md) and [NDIS miniport host](design/ndis-miniport-host-contract.md) (shelved)
 - [F7 native Savage 3D](design/f7-3d-acceleration-contract.md) and [software OpenGL subset](design/opengl-software.md)

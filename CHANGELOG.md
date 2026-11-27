@@ -31,6 +31,74 @@ never appears in tags. Human names include `CiukiOS 1.0.0 Beta 1` and
 
 ## 1.0.0-beta.1 (formerly labelled 1.0.2/1.0.1 beta) — unreleased
 
+### Beta line, changes up to 2026-11-25
+
+Changes merged after the earlier 1.0.0-beta.1 notes of this section, up to 2026-11-25. The goal of this part of the beta line is one image for the PCs of roughly 1998–2004, not for a single machine. Merged does not mean qualified: most driver rows below are verified on host models and QEMU, and board-level results come from testers' logs (see *Tester tools*). `config/hardware-support.json` lists every supported PCI/USB ID with its support tier per function (`implemented`, `partial`, `fallback`, `absent`, `not-applicable`) and what evidence exists; an ID outside that list is reported as unknown, never as supported.
+
+#### Graphics drivers and 3D
+
+- Shared Linux 6.1 DRM layer for the graphics ports: DRM core, GEM, TTM memory management, `drm_mm`, fences, AGP (agpgart with the Intel 440BX/i815/830MP/i845, VIA KT266 and nForce2 chipset drivers), interrupt and vblank handling and a firmware loader. Port notes: `docs/design/mesa-drm-port.md`, `docs/design/gpu-platform-complete.md`.
+- OpenGL for 3D hardware now uses the complete upstream Mesa classic/Gallium driver for the chip plus its Linux DRM command verifier, instead of per-chip reimplementations: S3 Savage3D/Savage4/ProSavage/Twister/SuperSavage, ATI Rage 128 and Radeon R100/R200, Matrox G200/G400, ATI Rage Pro (Mach64 DRM), Intel i810 and i830–i865 (a later Intel generation is in progress), VIA UniChrome, SiS 300, 3dfx Banshee/Voodoo3/VSA-100, NVIDIA NV04–NV2x through the nouveau units and VMware SVGA II through the vmwgfx module. Families with no usable 3D path (for example ATI Rage/Rage II, S3 ViRGE, Intel i740, Trident Blade) keep software OpenGL. Ports for ATI R300/R400, Intel gen3 and NVIDIA GeForce FX/6/7 are merged in development form; check the support list before relying on them.
+- Every 3D client validates command streams in the kernel before the device sees them; a lost device, a hang or a refused state falls back to software rendering, and a durable marker disables a chip's 3D path after repeated failures.
+- `WGL_EXT_swap_control`, vblank waits and page flips on the families that support them; asynchronous DMA for Rage 128, Radeon, Mach64, Matrox and i810 through the DRI1 ring/DMA model.
+- Direct3D through Wine's wined3d on the Mesa OpenGL path, reporting only the capabilities the chip really has, is now part of the beta line, starting with the Savage family.
+- EDID is read over VBE/DDC (and ACPI/panel registers on supported laptop chips), so Display Properties, Win32 `EnumDisplaySettings` and DOS VESA games see the monitor's native mode and the real mode list. A saved mode that is no longer available falls back with a notice.
+- Desktop animations (restore, maximise, logon reveal) use hardware 3D on every Savage chip whose 3D owner passes its probe, and stay in software on other adapters.
+
+#### Audio
+
+- Complete Linux driver ports replace the earlier subsets for Creative Sound Blaster Live!/Audigy/Audigy 2/ZS (EMU10K1 and CA0108), Trident 4DWave and SiS 7018, Ensoniq ES1370/ES1371/CT5880/Ectiva EV1938, ESS Solo-1 (ES1938), Aureal Vortex 1/2/Advantage and the Sound Blaster 16 ISA PnP with AWE/EMU8000; Cirrus/Crystal CS46xx and CS4281 and ESS Maestro3/Allegro are new engines.
+- AC'97 routing and admission were audited against the Linux ID tables: Intel ICH through ICH7/6300ESB/ESB2, AMD-768/8111, VIA 8233 and later, SiS 7012, ALi M5455 and NVIDIA nForce/MCP04/CK804/MCP51, with the chipset interrupt routers they need and the 440MX uncached-DMA case. Original firmware notices are installed with the ESS drivers.
+- One system MIDI synthesizer (a SoundFont wavetable renderer) serves Win32, native and DOS MPU-401/Sound Blaster MIDI. Control Panel > Multimedia > MIDI manages SoundFonts and the Windows 98-style MIDI schemes with per-channel instruments. Software OPL3 is exact while the CPU allows it and switches to a cheaper interpolated mode while games need the CPU.
+
+#### Network
+
+- Ethernet drivers ported whole from Linux 6.12 on a common netdev compatibility layer: Realtek RTL8169/8110, NVIDIA nForce (forcedeth, MACs through MCP04) and SiS 900/7016, next to Intel PRO/100 and PRO/1000, Realtek 8139, 3Com 3c90x, DEC Tulip, NE2000 PCI, VIA Rhine and AMD PCnet. Later MCP51 and PCIe r8169 families are listed as absent.
+- Dial-up networking: PPP (CHAP/MS-CHAP, Van Jacobson compression) with a Dial-Up Server status page, TAPI 2.1 over Unimodem modems with Dialing Properties and Phone Dialer, and ZMODEM/XMODEM/YMODEM transfers checked against independent peers.
+- SMB/NetBIOS networking checked against an independent Samba peer (six protocol defects fixed), name resolution checked against dnsmasq and nmbd (DHCP domain suffix, resolver deadlines, NetBIOS node order), Network Neighborhood from the browse list, and SNTP internet time with an Internet Time tab in Date/Time.
+- A mail and news client (POP3, IMAP, SMTP and NNTP, with TLS, HTML mail and an address book) and remote administration over SSH, including a full command prompt, `DISKPART`, `CHKDSK /F`, `DEFRAG` and `FSUTIL` in the session. Signed update packages apply while the system runs when no restart is needed, with a CiukiOS Update window, boot-time apply and rollback.
+
+#### Storage and memory
+
+- Windows 98-style handling of dirty volumes: a fixed volume that was not shut down cleanly is checked at boot with visible progress, and a cleanly shut down C: is trusted without a check.
+- IDE chipset drivers cover Intel PIIX/ICH, VIA, SiS, ALi, NVIDIA nForce and AMD; Promise and HighPoint add-in controllers are listed with their own rows. USB gains absolute pointers (tablets), combined gamepad/keyboard devices, exFAT formatting and card readers without removal warnings.
+- Clean NTFS volumes can now be written as well as read (files, folders, in-place compression and `$Secure` descriptors) through Files, the Win32 and DOS file APIs; a dirty volume, one that needs journal replay or a hibernated one stays read-only or is refused, with the reason logged. FAT32 formatting uses Windows cluster sizes and a new drive appears without a restart.
+- Demand-paged executables: large PE images load pages on first touch, are protected from deletion and writes while mapped, and report medium loss to the program as Windows does.
+- The kernel image is 1.77 MB smaller (per-device state is allocated at probe time), the boot map has headroom, and the boot log covers the whole boot across rotated segments.
+- Loadable kernel driver modules (the Windows 98 VxD model): modules load and unload in a protected 16–24 MB band, appear in Device Manager and are recorded in the boot log, black box and panic reports.
+
+#### Desktop and applications
+
+- Files follows Windows 98 Explorer behaviour: complete Properties sheets, private per-user Recycle Bin with restore and quota, drag and drop, retry/cancel on in-use files and real error causes, faster large folders, Network Neighborhood and Go Home.
+- Control Panel is organised in eight categories with one topic per applet, task links and bilingual search; Display Properties has Windows XP-style desktop-icon settings, themes restore Ciuki Blue exactly, and per-user settings save to the profile. Colour emoji (Twemoji, with a picker for applications), keyboard layouts that switch per window, Italian and English UI and a region-based time zone default.
+- A 24 px top bar joined to the Start tab, a rounded tray clock and language chip, smoother window animations and Alt+Tab out of full-screen games that restores them on return.
+- User accounts that just work: blank or simple passwords, account pictures (fifteen CC0 images), a Start-menu Log Off item, and a logon screen that no longer waits on background work. Scheduled Tasks supports the Windows 98 Advanced schedule and `schtasks`.
+
+#### Windows and DOS compatibility
+
+- Win32: a large round of ported Wine USER32/GDI32/WINMM functions, change notifications on NTFS, CD-ROM and shares, overlapped COM I/O, system colours that follow the active scheme, window z-order hit testing for games, and installer acceptance cases for Inno Setup, MSI and NSIS packages.
+- Win16: NE programs and installers run through a protected-mode Win16 subsystem with KERNEL, USER and GDI services, DDE, clipboard and thunks. Compatibility is limited to the tested installers and programs.
+- DOS: DOS games see the monitor's native VESA mode as well as the standard ones, and Windows 95/98 long-file-name calls work for Win16 programs too.
+
+#### Tester tools
+
+- **Collect logs for CiukiOS** (Programs > Accessories > System Tools, also from Hardware Report, Help and error dialogs) saves one `CIUKILOG.ZIP` with a privacy-filtered hardware report, build identity, boot logs, crash and hang records, the last self-test report and the driver states. Filtering is an allow-list per record type: user, computer and network names, personal paths, addresses and typed text are removed; program, module and shortcut names are kept.
+- `HARDWARE/HWMANIFEST.JSON` in that file lists every detected device (PCI/USB IDs, binding, driver state), the CPU, BIOS memory map, SMBIOS identity and the monitor's EDID summary, without serial numbers or addresses. The Setup CD's Rescue page collects the same file to a USB stick when the installed system does not start.
+- An unattended self-test boot reports display, storage, input, DOS, audio, network, security and power paths; both the report and the logs feed the hardware support list.
+- Beta tester guide: `docs/beta-testers.md`.
+
+#### Setup and media
+
+- The Setup CD fits a CD-R: the Quake III Arena demo installer is no longer included on the disk image or the CD, the corresponding CiukiOS sources are packed as `tar.xz`, and the full General MIDI SoundFont is stored as SF3 (Vorbis) and decoded when the bank loads.
+- Beta artifacts for testers: edition matrix (Base, Games, VM), corresponding sources for the vendored imports, missing notices installed and a private-data scan before any release is assembled.
+
+#### Known issues
+
+- Hardware qualification of the driver families above is incomplete: a host model or QEMU result does not establish that a given board works. Report every machine you try, including those that work.
+- 3D acceleration covers only the families whose rows say so in `config/hardware-support.json`; the other adapters render OpenGL in software, which can be slow. ATI R300/R400, Intel gen3 and NVIDIA NV3x and later are listed as absent at the time of writing.
+- Win16 and Direct3D compatibility are limited to the tested programs; NetSurf remains an ES5-era browser.
+
+
 Changes since 1.0.0-alpha.2. CiukiOS remains dedicated to Ciuki: *Classic computing, one woof at a time.* Release-image acceptance and self-test qualification are required before publication; hardware qualification continues.
 
 ### Accounts and security
