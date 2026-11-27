@@ -519,6 +519,7 @@ bool security_roles_active(void) { return false; }
 struct process *security_session_desktop(uint32_t session) { return session == 1 ? &desktop : 0; }
 bool grants_display_owner(const struct process *p) { return owner && p == &desktop; }
 bool grants_display_busy(void) { return busy; }
+bool grants_display_presentable(const struct process *p) { return p && owner && !suspended; }
 uint32_t grants_display_pid(void) { return check_boot ? 0 : desktop.pid; }
 static const struct pci_func gpu = {.vendor = 0x5333, .device = 0x8C2E, .class_code = 3};
 static const struct pci_func standard_gpu = {.vendor=0x1234,.device=0x1111,.class_code=3};
@@ -578,6 +579,7 @@ void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped &
 
 static void fixture(void)
 {
+    render_console_provider=NULL;
     provider_override=NULL;cache_alias_hook=NULL;
     fixture_bound_driver = NULL;
     monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));

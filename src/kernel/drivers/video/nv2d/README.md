@@ -69,9 +69,15 @@ fresh DRI2 buffers/client file and rendered admission evidence. The pinned
 front is named only by the server; release drains before dropping handles.
 Synchronous presenter sync/stop covers native CPU drawing, routed IRQs and
 console return, including identical-layout leases. Native creation defers
-unused GL drawable allocations. Normal-render OPEN under the old VBE
-owner still needs its pre-claim POST transaction; native DOS and PM sensor/
-backlight publication remain incomplete. See docs/validation/fx-nvvieux.md.
+unused GL drawable allocations. Ordinary rendering adopts a native console
+before OPEN, outside the presenter: any old metadata service drains after
+framebuffer revocation, and the new framebuffer generation requires fresh
+grants. An unsupported adoption cannot load under live BAR1 claims. Packed
+DOS tuples use the original KMS timing/mode/write/LFB/restore path. Console
+sleep retires all clients/BOs and recreates native ownership on resume;
+retained-device PCI PM and sensor/backlight/ACPI publication remain incomplete.
+A boot that required POST uses mediated firmware restoration on return,
+because upstream saved its display graph after POST. See docs/validation/fx-nvvieux.md.
 
 NV30-NV4x/G7x boards go to the Linux v6.1.100 nouveau module in
 `nouveau61/` (`docs/design/f7-family-nvidia-nv30.md`), probed by

@@ -8,6 +8,7 @@
 #include "port.h"
 #include "nouveau_drv.h"
 #include "nouveau_reg.h"
+#include "nouveau_hw.h"
 
 struct ciuki_nv_port *ciuki_nv_current;
 unsigned int drm_debug;
@@ -46,6 +47,15 @@ int ciuki_nv_linux_bios_init(struct drm_device *);
 int nouveau_bios_init(struct drm_device *dev)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
+    /* Original nouveau_bios_posted (nouveau_bios.c:6418-6440), NV04-NV2x.
+     * KMS saves the inherited graph only after BIOS initialization. Keep
+     * pre-POST evidence so the owner never calls that a firmware restore. */
+    unsigned total=NVReadVgaCrtc(dev,0,0x06);
+    total|=(NVReadVgaCrtc(dev,0,0x07)&0x01)<<8;
+    total|=(NVReadVgaCrtc(dev,0,0x07)&0x20)<<4;
+    total|=(NVReadVgaCrtc(dev,0,0x25)&0x01)<<10;
+    total|=(NVReadVgaCrtc(dev,0,0x41)&0x01)<<11;
+    p->stats.bios_restore_required=!total || nouveau_force_post;
     p->in_bios = 1;
     p->bios_error = 0;
     int ret = ciuki_nv_linux_bios_init(dev);

@@ -121,6 +121,9 @@ struct nv_mesa_stats {
     uint32_t boot_core_khz, boot_memory_khz, performance_levels;
     uint32_t kms_crtcs, kms_connectors, kms_encoders;
     uint32_t kms_hotplug_generation;
+    /* BIOS scripts ran before KMS saved its inherited graph. That graph
+     * alone cannot prove the pre-POST firmware console on teardown. */
+    uint32_t bios_restore_required;
 };
 
 struct nv_mesa;

@@ -31,6 +31,15 @@ The newly imported encoder files do not include a `.c` file. Production
 module checks compare external definitions within NVIDIA.CKM and against
 shared linuxdrm.o with `nm`.
 
+The BIOS wrapper now records the original NV04-NV2x posted predicate before
+calling original initialization. No original source or predicate is changed.
+KMS saves its inherited graph after BIOS initialization, so an unposted or
+force-POSTed boot requests mediated firmware console restoration following
+clean teardown. A post-POST saved graph does not prove the pre-POST console.
+The shared ordinary-render console transaction, DOS provider route and cold
+console sleep/recreate are owner adapters; original retained-device PM and
+external hwmon/backlight/ACPI publication are still not exposed.
+
 `bios_access.h` is forced after drmP.h/nouveau_drv.h for original nouveau
 units only. ROM16/ROM32/ROM64 use memcpy loads for the original byte-packed
 little-endian fields, avoiding the original C alignment assumptions on

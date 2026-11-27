@@ -64,6 +64,9 @@ static void cpu_outw(uint16_t port,uint16_t value) { (void)port;if (!fail_disabl
 #include NV2D_MESA_PLATFORM_SOURCE
 #include <ciuki/agp.h>
 
+/* Actual console adoption is composed in nvvieux_display_test.c. */
+int display_render3d_adopt(uint32_t generation) { (void)generation;return -EOPNOTSUPP; }
+
 /* This fixture models the owner/serializer; the shared DRI1 route and
  * original v3.3 IRQ dispatch have separate production-code fixtures. */
 int linuxdrm_kernel_irq_personality_bind(const struct pci_func *p, const char *name,
@@ -426,6 +429,9 @@ static void setup(bool admit) {
     service=calloc(1,sizeof(*service));assert(service);
     struct render3d_host h={.alloc=host_alloc,.free=host_free,.now_us=host_now};
     assert(!render3d_nouveau_backend()->attach(service,&h,GEN));
+    /* Isolated legacy cleanup regression: production OPEN now always
+     * borrows the native device (composed in nvvieux_display_test.c). */
+    platform.owner.borrow=NULL;platform.owner.return_device=NULL;
     unlocked=overlaps=accesses=sections_entered=0;
     struct ciuki_drm_info info;
     struct ciuki_w32_render3d_args a=base;a.kind=CIUKI_DRM_OPEN;a.bytes=sizeof(info);
@@ -566,6 +572,7 @@ static void handoff(void) {
     unsigned claims_before=heap_claims;
     assert(render3d_nouveau_backend()->attach(service,&h,GEN)==-ENODEV);
     assert(!render3d_nouveau_backend()->attach(service,&h,GEN+1u) && platform.consumer==service);
+    platform.owner.borrow=NULL;platform.owner.return_device=NULL; /* isolated legacy cleanup */
     assert(heap_claims==claims_before && !heap_live && !platform.qualified);
     base.generation=GEN+1u;
     struct ciuki_drm_info info;
@@ -625,7 +632,7 @@ static void probe_cleanup_fault(int dma)
     model_init();
     fail_swap=-EINVAL;
     if (dma) fail_disable=1; else fail_destroy=-EIO;
-    assert(nv2d_mesa_probe(GEN)==-EIO);
+    assert(probe_board(GEN)==-EIO); /* isolated pre-native cleanup regression */
     assert(platform.lost && !platform.qualified && !platform.loaded && !engine_model.lent);
     assert(live_pages && held_pins && heap_live && !heap_releases && !restarts);
     assert(dma ? (platform.master && (pci_command&4u) && !port_live) : (!platform.master && port_live));

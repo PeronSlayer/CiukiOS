@@ -32,6 +32,7 @@
 #include <ciuki/desktop.h>
 #include <ciuki/fbdev.h>
 #include <ciuki/display_driver.h>
+#include <ciuki/display.h>
 #include <ciuki/pci_aperture.h>
 #include "nv2d.h"
 #include "mesa_owner.h"
@@ -95,7 +96,7 @@ static struct {
     struct nv_mesa *nv;
     struct nv_mesa_scanout scanout;
     uint32_t output, generation;
-    bool prepared, touched, restored, published, idle;
+    bool prepared, touched, restored, published, idle, bios_restore_required;
 } native;
 static int native_poll(void);
 
@@ -731,7 +732,10 @@ static int attach_locked(struct render3d_service *s, const struct render3d_host 
     platform.owner = (struct nv_mesa_owner){.io = &io, .generation = generation, .ready = 1,
         .pci_device = view.device, .begin = begin, .end = end, .enter = section_enter, .leave = section_leave,
         .session_begin = session_begin, .session_end = session_end, .checked = session_checked};
-    if (platform.native) { platform.owner.borrow = native_borrow; platform.owner.return_device = native_return; }
+    /* A metadata service may precede console adoption. It can never load a
+     * second device under live scanout claims: OPEN always borrows the
+     * native owner, and refuses until that owner has been published. */
+    platform.owner.borrow = native_borrow; platform.owner.return_device = native_return;
     render3d_init(s, host, generation, render3d_nouveau_backend(), &platform.owner,
                   (struct render3d_extent){platform.heap_first, platform.heap_bytes});
     platform.consumer = s;
@@ -749,8 +753,29 @@ static void detach(struct render3d_service *s, void *device)
     (void)device;
     if (platform.consumer == s) platform.consumer = NULL;
 }
+/* OPEN preparation runs before the wire worker/service reservation. A
+ * console adoption revokes the old generation; it never rewrites the
+ * caller's token. Unsupported/refused adoption must not leave a previously
+ * queried ordinary service able to initialize under live BAR1 claims. */
+static int prepare_render_serialized(void *arg)
+{
+    uint32_t generation=(uint32_t)(uintptr_t)arg;
+    if (platform.lost || platform.failed) return -ENODEV;
+    const struct fb_device *f=fbdev_get();
+    if (!f || !f->present || f->generation!=generation) return -ENODEV;
+    if (platform.native) return native.published && nv2d_mesa_native_matches(f) ? 0 : -EBUSY;
+    if (platform.binding || platform.probing || platform.stopping || platform.loaded) return -EBUSY;
+    int e=display_render3d_adopt(generation);
+    if (!platform.native || !native.published) {
+        platform.owner.ready=0;
+        return e ? e : -EOPNOTSUPP;
+    }
+    return e;
+}
+static int prepare_render(uint32_t generation)
+{ return w32_render3d_locked(prepare_render_serialized,(void *)(uintptr_t)generation); }
 static const struct render3d_backend backend = {.drm = &nv_mesa_drm_driver, .features = 0, .qualified = qualified,
-    .quarantine = quarantine, .attach = attach, .detach = detach, .drm_qualified = provisional};
+    .quarantine = quarantine, .attach = attach, .detach = detach, .drm_qualified = provisional,.prepare=prepare_render};
 const struct render3d_backend *render3d_nouveau_backend(void) { return &backend; }
 
 /* ---- hardware probe (self-test check display.nouveau_port) ------------------- */
@@ -759,7 +784,9 @@ static int probe_enter(void)
 {
     return platform.lost ? -EACCES : fbdev_render3d_enter(platform.owner.generation);
 }
-static int probe_board(uint32_t generation)
+/* The previous per-open cleanup regression is still exercised directly by
+ * the host fixture. Production diagnostics use the native borrow below. */
+static int __attribute__((unused)) probe_board(uint32_t generation)
 {
     struct nv_mesa_config c = {.width = 64, .height = 64, .cpp = 4, .zcpp = 4};
     if (platform.lost || platform.loaded || platform.stopping || platform.probing || platform.consumer) {
@@ -821,8 +848,28 @@ static int probe_board(uint32_t generation)
 }
 int nv2d_mesa_probe(uint32_t generation)
 {
+    if (platform.lost) return -EACCES;
+    if (platform.consumer || platform.probing || platform.stopping || platform.binding) return -EBUSY;
+    int ready=prepare_render(generation);
+    if (ready) return ready;
     if (__atomic_exchange_n(&platform.binding, true, __ATOMIC_ACQ_REL)) return -EBUSY;
-    int e = probe_board(generation);
+    /* The diagnostic shares the same already-POSTed display device as GL.
+     * It never creates an original device under the old firmware owner. */
+    platform.probing=true;
+    platform.owner.generation=fbdev_get()->generation;
+    int e=probe_enter();
+    if (!e) {
+        struct nv_mesa_config c={.width=64,.height=64,.cpp=native.scanout.cpp,.zcpp=4};
+        e=nv_mesa_drawable_acquire(native.nv,&c);
+        if (!e) {
+            e=nv_mesa_swap(native.nv);
+            int drained=nv_mesa_drawable_release(native.nv);
+            if (drained) e=drained;
+        }
+        fbdev_render3d_leave();
+    }
+    if (e==-EIO) { (void)bus_master(NULL,0);platform.lost=true; }
+    platform.probing=false;platform.probed=true;
     __atomic_store_n(&platform.binding, false, __ATOMIC_RELEASE);
     return e;
 }
@@ -863,7 +910,8 @@ void nv2d_mesa_module_release(void)
 
 static bool native_format(const struct dos_video_mode *m)
 {
-    if (!m || (m->bpp!=16 && m->bpp!=32) || m->pitch!=((m->width*(m->bpp/8u)+63u)&~63u)) return false;
+    if (!m || !m->width || !m->height || m->width>2048 || m->height>2048 ||
+        (m->bpp!=16 && m->bpp!=32) || m->pitch<m->width*(m->bpp/8u)) return false;
     /* VBE reports RGB555 in a 16-bit storage unit as well. KMS currently
      * creates RGB565/XRGB8888 only; preserve the inventory's mask contract. */
     const struct ciuki_boot_display *display=&bootinfo_get()->display;
@@ -885,6 +933,7 @@ static int native_prepare(const struct fb_device *f, uint16_t id)
 {
     if (!native_supported(f,id)) return -EOPNOTSUPP;
     native.requested=*dos_video_mode(id);
+    native.requested.pitch=(native.requested.width*(native.requested.bpp/8u)+63u)&~63u;
     native.desktop=*f;
     native.prepared=true;
     return 0;
@@ -897,8 +946,9 @@ static int native_set(uint16_t id)
     struct nv_mesa_scanout next;
     int e=nv_mesa_kms_set(native.nv,native.output,m->width,m->height,m->bpp/8u,&next);
     if (!e) {
-        if (next.pitch!=m->pitch || next.width!=m->width || next.height!=m->height || next.cpp!=m->bpp/8u) e=-EIO;
-        else { native.scanout=next; native.requested=*m; native.generation=next.hotplug_generation; }
+        uint32_t pitch=(m->width*(m->bpp/8u)+63u)&~63u;
+        if (next.pitch!=pitch || next.width!=m->width || next.height!=m->height || next.cpp!=m->bpp/8u) e=-EIO;
+        else { native.scanout=next; native.requested=*m; native.requested.pitch=next.pitch;native.generation=next.hotplug_generation; }
     }
     if (e==-EIO) { (void)bus_master(NULL,0); platform.lost=true; }
     return e;
@@ -907,8 +957,17 @@ static int native_begin_serialized(void *arg)
 {
     uint16_t id=(uint16_t)(uintptr_t)arg;
     if (!native.prepared || id!=native.requested.number || platform.native || platform.loaded ||
-        platform.lost || platform.failed || platform.probing || platform.stopping || platform.consumer ||
-        __atomic_exchange_n(&platform.binding,true,__ATOMIC_ACQ_REL)) return -EBUSY;
+        platform.lost || platform.failed || platform.probing || platform.stopping || platform.binding) return -EBUSY;
+    /* QUERY may have attached a metadata service without lending the 2D
+     * engine. The old framebuffer is now revoked, and this call holds the
+     * global DRM reservation: drain that service before taking any BAR1
+     * ownership. Failed software preflight leaves it untouched. */
+    if (platform.consumer) {
+        int closed=nv2d_mesa_owner_stop();
+        if (closed) return closed;
+        if (platform.consumer) return -EBUSY; /* retained service still names this owner */
+    }
+    if (__atomic_exchange_n(&platform.binding,true,__ATOMIC_ACQ_REL)) return -EBUSY;
     native.restored=false;
     native.touched=false;
     int e=nv2d_mesa_native_begin(&platform.view);
@@ -933,6 +992,7 @@ static int native_begin_serialized(void *arg)
     if (!e) {
         struct nv_mesa_stats stats;
         nv_mesa_get_stats(native.nv,&stats);
+        native.bios_restore_required=stats.bios_restore_required!=0;
         e=-ENOENT;
         /* Original output probing, timing validation and encoder routing
          * decide the output. Never synthesize a DMT timing from a VBE ID. */
@@ -1050,7 +1110,7 @@ static int native_end_serialized(void *arg)
     __atomic_store_n(&platform.binding,false,__ATOMIC_RELEASE);
     /* Failed original initialization has no complete saved output graph.
      * Require mediated firmware restoration instead of claiming it restored. */
-    return e ? e : native.touched && !native.restored ? -ENODEV : 0;
+    return e ? e : native.touched && (!native.restored || native.bios_restore_required) ? -ENODEV : 0;
 }
 static int native_end(void) { return w32_render3d_locked(native_end_serialized,NULL); }
 static void native_complete(bool recovered)
@@ -1059,7 +1119,7 @@ static void native_complete(bool recovered)
 }
 const struct display_mode_provider nv2d_native_modes={.supported=native_supported,.prepare=native_prepare,
     .begin=native_begin,.set_mode=native_set,.write=native_write,.lfb=native_lfb,
-    .end=native_end,.complete=native_complete,.publish=native_publish};
+    .end=native_end,.complete=native_complete,.publish=native_publish,.bios_modes=true};
 
 /* Native KMS owns PFIFO/PGRAPH for the whole display lease, including the
  * interval without GL. fbdev retains these synchronous presenter hooks;

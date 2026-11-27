@@ -11,7 +11,10 @@
 
 void nvvieux_display_setup(const struct fb_device *,struct vfs *);
 void nvvieux_display_cleanup(void);
+void nvvieux_display_create_error(int);
+void nvvieux_display_bios_restore(bool);
 const struct render3d_backend *render3d_nouveau_backend(void);
+int nv2d_mesa_probe(uint32_t);
 static void *test_alloc(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
 static void test_free(void *ctx,void *p) { (void)ctx;free(p); }
 static uint64_t test_now(void *ctx) { (void)ctx;static uint64_t time;return ++time; }
@@ -24,7 +27,15 @@ static const struct display_driver native_driver={.id="nv2d",.modes=&nv2d_native
 
 int main(int argc,char **argv)
 {
-    bool same=argc==2 && !strcmp(argv[1],"--same");
+    bool console=argc==2 && !strcmp(argv[1],"--console");
+    bool dos_post=argc==2 && !strcmp(argv[1],"--dos-post");
+    bool dos=dos_post || (argc==2 && !strcmp(argv[1],"--dos"));
+    bool sleep=argc==2 && !strcmp(argv[1],"--sleep");
+    bool post=argc==2 && !strcmp(argv[1],"--console-post");
+    bool oom=argc==2 && !strcmp(argv[1],"--console-oom");
+    bool timeout=argc==2 && !strcmp(argv[1],"--console-timeout");
+    console=console || sleep || post || oom || timeout;
+    bool same=console || (argc==2 && !strcmp(argv[1],"--same"));
     fixture();
     static const struct pci_func pci={.vendor=0x10de,.device=0x0110,.bar={0xfd000000,0xe0000000},.irq_line=11};
     static unsigned char fs_token;
@@ -32,7 +43,7 @@ int main(int argc,char **argv)
     owner_override=&pci;provider_override=&nv2d_native_modes;fixture_bound_driver=&native_driver;
     reserve_hook=reserve_cookie;cache_alias_hook=cache_ok;
     g_boot.display.modes[1].pitch=1280;
-    if (same) {
+    if (same && !console) {
         g_boot.display.modes[0].pitch=4096;g_boot.fb_pitch=4096;
         device.pitch=4096;device.size=4096*768;
         resources[device.handle].end=device.phys+device.size;
@@ -43,17 +54,84 @@ int main(int argc,char **argv)
     g_boot.display.modes[1].green_size=6;
     assert(nv2d_native_modes.supported(fbdev_get(),0x111));
     struct fb_device original=*fbdev_get();
+    if(dos) {
+        nvvieux_display_bios_restore(dos_post);
+        dos_physical_fixture();
+        acceleration=&test_acceleration;accel_ports_owned=true;
+        assert(!display_fullscreen_begin(0x111) && fullscreen_native && !fbdev_get()->present && suspended);
+        struct display_lfb lfb;
+        assert(!display_fullscreen_lfb(&lfb) && lfb.physical==0xe0400000 && lfb.pitch==1280 && lfb.bpp==16);
+        uint32_t pixel=0xaabbccdd;
+        assert(!display_fullscreen_write(0,&pixel,sizeof(pixel)) && !memcmp((const void *)lfb.mapped,&pixel,sizeof(pixel)));
+        assert(display_fullscreen_write(lfb.bytes-1,&pixel,sizeof(pixel))==-EINVAL);
+        assert(!display_fullscreen_vbe_prepare(0x114));
+        assert(!display_fullscreen_lfb(&lfb) && lfb.width==800 && lfb.height==600 && lfb.pitch==1600);
+        if(dos_post) assert(!display_fullscreen_vbe_prepare(0x13) && !fullscreen_native && !fullscreen_provider);
+        assert(!display_fullscreen_end() && !fullscreen_native && !suspended && fbdev_get()->present);
+        assert(fbdev_get()->generation!=original.generation && fbdev_get()->phys==original.phys);
+        assert(!switches && !changing && !switching);
+        free(fullscreen_window);fullscreen_window=NULL;
+        nvvieux_display_cleanup();free(aperture);free(window);
+        puts("nouveau native DOS packed modes: original provider route, bounded writes/LFB, mode switch, console restore PASS");
+        return 0;
+    }
+    const struct render3d_host host={.alloc=test_alloc,.free=test_free,.now_us=test_now};
+    struct render3d_service *metadata=NULL;
+    if(console) {
+        metadata=calloc(1,sizeof(*metadata));assert(metadata);
+        assert(!render3d_nouveau_backend()->attach(metadata,&host,original.generation));
+        struct ciuki_w32_render3d_args query={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_QUERY,
+            .width=64,.height=64,.format=32,.levels=16,.generation=original.generation};
+        struct ciuki_drm_info info;query.bytes=sizeof(info);
+        assert(!drm_dispatch(metadata,10,&query,&info,sizeof(info),fbdev_get(),true));
+    }
     acceleration=&test_acceleration;accel_ports_owned=true;
-    assert(!display_set_impl(&desktop,same?0x118:0x111,true));
+    if (console) {
+        assert(display_render3d_adopt(original.generation+1)==-ENODEV);
+        busy=true;
+        assert(render3d_nouveau_backend()->prepare(original.generation)==-EBUSY);
+        assert(fbdev_get()->generation==original.generation && fbdev_get()->present);
+        assert(metadata->admission);
+        busy=false;
+        if(oom) {
+            nvvieux_display_create_error(-ENOMEM);
+            assert(render3d_nouveau_backend()->prepare(original.generation)==-ENOMEM);
+            assert(!metadata->admission && !metadata->drm && !render_console_provider);
+            assert(fbdev_get()->present && fbdev_get()->generation!=original.generation && switches==1);
+            free(metadata);nvvieux_display_cleanup();free(aperture);free(window);
+            puts("nouveau ordinary-render allocation refusal: retired service, mediated firmware restore, fresh generation, no retained backing PASS");
+            return 0;
+        }
+        nvvieux_display_bios_restore(post);
+        assert(!render3d_nouveau_backend()->prepare(original.generation));
+        assert(!metadata->admission && !metadata->drm);
+        free(metadata);metadata=NULL;
+        assert(render_console_provider==&nv2d_native_modes && !present_provider && !display_fullscreen_active());
+    } else assert(!display_set_impl(&desktop,same?0x118:0x111,true));
     const struct fb_device *fb=fbdev_get();
     assert(fb->present && fb->phys==0xe0400000 && fb->pitch==(same?4096u:1280u) && fb->generation!=original.generation);
-    assert(present_provider==&nv2d_native_modes && !switches && !changing && !switching && accel_stops==1);
+    assert((console ? render_console_provider : present_provider)==&nv2d_native_modes &&
+        !switches && !changing && !switching && accel_stops==1);
     assert(resources[fb->handle].state==RS_ACTIVE && !strcmp(resources[fb->handle].owner,"fbdev"));
     const struct accel_ops *ops=nv2d_mesa_native_accel(fb);
     assert(ops && ops->cpu_ready(ops->ctx));
     acceleration=ops;adapter=&native_driver;
+    if(console) assert(!nv2d_mesa_probe(fb->generation)); /* same retained device, no new POST */
+    if(console) {
+        assert(awaiting_frame && awaiting_native_frame && workers_started==1);
+        assert(display_power_suspend()==-EBUSY && render_console_provider && fbdev_get()->generation==fb->generation);
+        if(timeout) {
+            g_ticks+=10001;display_watchdog_poll();
+            assert(!awaiting_frame && render_console_provider && !switches);
+        } else display_frame_complete(fb->generation,true);
+        assert(!awaiting_frame);
+    }
     struct render3d_service *service=calloc(1,sizeof(*service));assert(service);
-    const struct render3d_host host={.alloc=test_alloc,.free=test_free,.now_us=test_now};
+    if (console) {
+        assert(render3d_nouveau_backend()->attach(service,&host,original.generation)==-ENODEV);
+        assert(display_render3d_adopt(original.generation)==-ENODEV);
+        assert(!render3d_nouveau_backend()->prepare(fb->generation));
+    }
     assert(!render3d_nouveau_backend()->attach(service,&host,fb->generation));
     struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,
         .width=64,.height=64,.format=same?32:16,.levels=16,.token=99,.generation=fb->generation};
@@ -68,13 +146,26 @@ int main(int argc,char **argv)
     a.kind=CIUKI_DRM_PRESENT;a.resource=0;a.bytes=0;
     assert(!drm_dispatch(service,10,&a,NULL,0,fb,true));
     gen_t native_generation=fb->generation;
+    if(console) assert(!monitor_power_run(-1) && render_console_provider && service->drm && fb->generation==native_generation);
+    if(sleep) {
+        assert(!display_power_suspend() && power_display_saved && power_render_console && !render_console_provider);
+        assert(!service->drm && !service->admission);
+        /* A cold resume's POST starts after all old BO/client backing went. */
+        assert(!display_power_resume() && !power_display_saved && !power_render_console);
+        assert(render_console_provider==&nv2d_native_modes && fbdev_get()->present &&
+            fbdev_get()->generation!=native_generation && fbdev_get()->phys==0xe0400000);
+        assert(!display_fullscreen_active());
+        assert(awaiting_frame);display_frame_complete(fbdev_get()->generation,true);assert(!awaiting_frame);
+        native_generation=fbdev_get()->generation;
+    }
     /* Actual fbdev stop closes this still-open borrowed client before
      * revocation. The provider then reclaims and restores the desktop. */
-    assert(!display_set_impl(&desktop,original.mode_id,true));
+    assert(!display_set_impl(&desktop,original.mode_id,!console));
     fb=fbdev_get();
     assert(fb->present && fb->phys==original.phys && fb->generation!=native_generation && fb->generation!=original.generation);
     assert(fb->width==original.width && fb->height==original.height && fb->pitch==original.pitch);
-    assert(!present_provider && !service->drm && !service->admission && !switches && !changing && !switching);
+    assert(!render_console_provider && !present_provider && !service->drm && !service->admission &&
+        (post ? switches>0 : !switches) && !changing && !switching);
     assert(resources[fb->handle].state==RS_ACTIVE && !strcmp(resources[fb->handle].owner,"fbdev"));
     free(service);
     nvvieux_display_cleanup();

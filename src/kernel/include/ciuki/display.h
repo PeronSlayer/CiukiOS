@@ -22,6 +22,10 @@ uint32_t display_refresh_millihz(void);
 int display_query(struct ciuki_display_info *);
 int display_power_suspend(void);
 int display_power_resume(void);
+/* Adopt the bound native provider for the ordinary console before render
+ * initialization. Publishes a fresh framebuffer generation; callers must
+ * obtain fresh grants, never retag an existing drawable/present token. */
+CKM_EXPORT int display_render3d_adopt(uint32_t generation);
 int display_set(struct process *, uint16_t mode);
 /* Same desktop authority and rollback as call 74; a delegated mode does
  * not wait for a desktop frame until its lease is returned. */

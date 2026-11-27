@@ -26,6 +26,10 @@ static uint32_t current_refresh_request;
 #pragma weak display_addin_display_event   /* fx-integfix6 (DM12): 3D add-in boards */
 static const struct display_mode_provider *fullscreen_provider;
 static const struct display_mode_provider *present_provider;
+static const struct display_mode_provider *render_console_provider;
+static struct fb_device render_console_previous;
+static uint32_t render_console_refresh,render_console_request;
+static int render_console_retire(void);
 static struct fb_device present_previous;
 static uint32_t present_refresh_actual,present_refresh_request;
 static void *fullscreen_window;
@@ -397,6 +401,101 @@ static int restore(void)
     log_mode(previous.mode_id, e);
     return e;
 }
+
+/* A native console is an owner, independently of a fullscreen present
+ * lease. Its publication/retirement uses the same stopped-fbdev boundary
+ * as a delegated mode. In particular no presenter is held across POST or
+ * a provider's global DRM reservation. */
+static bool render_console_suspend_grant(void)
+{
+    struct process *p=proc_find(grants_display_pid());
+    return p && grants_display_presentable(p);
+}
+static int render_console_retire(void)
+{
+    const struct display_mode_provider *p=render_console_provider;
+    if (!p) return 0;
+    if (switching || fullscreen_display || present_provider || check_display || grants_display_busy()) return -EBUSY;
+    switching=true; /* reserve before a yielding grant drain */
+    bool suspend=render_console_suspend_grant();
+    int e=suspend ? grants_display_suspend(true) : 0;
+    bool held=!e;
+    if (!e) e=fbdev_change_begin();
+    if (!e) {
+        e=p->end();
+        if (!e) {
+            e=fbdev_change_commit(&render_console_previous);
+            if (!e) { current_refresh=render_console_refresh;current_refresh_request=render_console_request; }
+        } else if (e==-ENODEV && !biosvm_video_prepare()) {
+            struct fb_device next;
+            uint32_t request=requested_refresh;requested_refresh=render_console_request;
+            e=apply(render_console_previous.mode_id,&next);requested_refresh=request;
+        }
+        p->complete(!e);
+        if (!e) { render_console_provider=0;changed(); }
+        fbdev_change_end();
+    }
+    switching=false;
+    if (suspend && held && fbdev_get()->present) (void)grants_display_suspend(false);
+    klog("[display] render_console phase=retire result=%d generation=%u",e,fbdev_get()->generation);
+    return e;
+}
+int display_render3d_adopt(uint32_t generation)
+{
+    const struct fb_device *f=fbdev_get();
+    if (!f->present || !generation || f->generation!=generation) return -ENODEV;
+    if (render_console_provider) return 0;
+    if (switching || fullscreen_display || present_provider || check_display || awaiting_frame ||
+        monitor_asleep || grants_display_busy() || (grants_console_trusted && grants_console_trusted())) return -EBUSY;
+    const struct display_mode_provider *p=0;
+    int e=display_driver_mode_bind(f,&p);
+    if (e) return e;
+    if (!p || !p->publish || !p->supported(f,f->mode_id) || !listed(f->mode_id)) return -EOPNOTSUPP;
+    e=p->prepare(f,f->mode_id);
+    if (e) return e;
+    e=display_worker_start();
+    if (e) return e;
+    if (!f->present || f->generation!=generation) return -ENODEV;
+    if (switching || fullscreen_display || present_provider || check_display || awaiting_frame) return -EBUSY;
+    switching=true;
+    render_console_previous=*f;
+    render_console_refresh=current_refresh;render_console_request=current_refresh_request;
+    bool suspend=render_console_suspend_grant();
+    e=suspend ? grants_display_suspend(true) : 0;
+    bool held=!e;
+    if (!e) e=fbdev_change_begin();
+    if (!e) {
+        struct fb_device next;
+        /* Keep the module referenced even on uncertain rollback. */
+        render_console_provider=p;
+        e=p->begin(render_console_previous.mode_id);
+        if (!e) e=p->publish(&next);
+        if (!e && (next.width!=render_console_previous.width || next.height!=render_console_previous.height ||
+            next.bpp!=render_console_previous.bpp)) e=-EIO;
+        if (!e) e=fbdev_change_commit(&next);
+        if (!e) {
+            current_refresh=current_refresh_request=0;changed();
+            if (grants_display_pid()) {
+                awaiting_frame=awaiting_restored_frame=awaiting_native_frame=true;
+                awaiting_present_frame=false;fullscreen_return_timed=false;
+                frame_deadline=deadline_after_ms(10000);
+            }
+        }
+        else {
+            int recovered=p->end();
+            if (!recovered) recovered=fbdev_change_commit(&render_console_previous);
+            else if (recovered==-ENODEV && !biosvm_video_prepare()) recovered=apply(render_console_previous.mode_id,&next);
+            p->complete(!recovered);
+            if (!recovered) { render_console_provider=0;changed(); }
+            else e=recovered;
+        }
+        fbdev_change_end();
+    }
+    switching=false;
+    if (suspend && held && fbdev_get()->present) (void)grants_display_suspend(false);
+    klog("[display] render_console phase=adopt result=%d old_generation=%u generation=%u",e,generation,fbdev_get()->generation);
+    return e;
+}
 static int check_restore(void)
 {
     struct fb_device restored;
@@ -415,6 +514,8 @@ int display_check_begin(uint16_t id)
     /* H page and the T self-test (before its desktop) only. */
     if (!(g_boot.flags & (CBI_F_HW_CHECK | CBI_F_SELF_TEST)) || grants_display_pid()) return -EPERM;
     if (grants_console_trusted && grants_console_trusted()) return -EPERM; /* sec-k07: trusted UI owns scanout */
+    int retired=render_console_retire();
+    if (retired) return retired;
     if (check_display || switching || fullscreen_display || present_provider || awaiting_frame) return -EBUSY;
     if (!listed(id) || !listed(fbdev_get()->mode_id)) return -EOPNOTSUPP;
     if (!fbdev_get()->present) return -ENODEV;
@@ -628,6 +729,9 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     if (!p || p->pid != supervisor_desktop_pid() || !display_owner_or_return(p)) return refuse(id, -EPERM);
     const struct ciuki_boot_display_mode *m = listed(id);
     if (!m) return refuse(id, -EINVAL);
+    if (switching || fullscreen_display || check_display || awaiting_frame || grants_display_busy()) return refuse(id, -EBUSY);
+    int retired=render_console_retire();
+    if (retired) return refuse(id,retired);
     /* Window DOS VMs currently have private surfaces, never physical grants.
      * A competing/foreign display owner or an in-flight frame prevents entry. */
     if (switching || fullscreen_display || check_display || awaiting_frame || grants_display_busy()) return refuse(id, -EBUSY);
@@ -949,6 +1053,11 @@ static int recover_ladder(uint16_t mode,bool orphan,bool reset_tried,unsigned *s
 {
     struct fb_device next;
     int e;
+    if (render_console_provider) {
+        e=render_console_provider->end();
+        if (e && e!=-ENODEV) return e;
+        render_console_provider->complete(!e);render_console_provider=0;
+    }
     if (present_provider) {
         e=present_provider->end();
         klog("[display] recovery step=provider-stop result=%d",e);
@@ -1083,6 +1192,8 @@ const char *display_handback_query(void)
 }
 int display_handback_admit(void)
 {
+    int retired=render_console_retire();
+    if (retired) return retired;
     if (switching || fullscreen_display || check_display || present_provider || grants_display_busy()) return -EBUSY;
     switching=true;
     handback_mode=fbdev_get()->mode_id; handback_admitted=false;
@@ -1125,11 +1236,13 @@ unsigned display_slot_references(uint32_t lo, uint32_t hi)
     uint32_t a=(uint32_t)(uintptr_t)fullscreen_provider, b=(uint32_t)(uintptr_t)present_provider;
     if (fullscreen_provider && a>=lo && a<hi) n++;
     if (present_provider && b>=lo && b<hi) n++;
+    uint32_t c=(uint32_t)(uintptr_t)render_console_provider;
+    if (render_console_provider && c>=lo && c<hi) n++;
     return n;
 }
 void display_unbind_clear(void)
 {
-    fullscreen_provider=0; present_provider=0;
+    fullscreen_provider=0; present_provider=0; render_console_provider=0;
 }
 
 static bool recovery_retry_pending,recovery_retry_running;
@@ -1181,6 +1294,8 @@ int display_set(struct process *p, uint16_t id)
 static int display_set_refresh(struct process *p,uint16_t id,uint32_t rate)
 {
     if(!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p))return -EPERM;
+    int retired=render_console_retire();
+    if (retired) return retired;
     if(switching || requested_refresh || fullscreen_display || present_provider || check_display || awaiting_frame)return -EBUSY;
     if(rate) {
         uint8_t timing[59];const struct ciuki_boot_display_mode *m=listed(id);
@@ -1268,6 +1383,8 @@ static int monitor_power_run(int state)
         (display_present_active && display_present_active()) || (switching && !monitor_asleep)) return -EBUSY;
     if (state==-1 && !monitor_asleep) return 0;
     if (state!=-1 && monitor_asleep) return 0;
+    int retired=render_console_retire();
+    if (retired) return retired;
     /* fx-s3virge: a display driver ported from an X.Org DDX programs the
      * monitor power state with its own DPMS entry point, while it keeps the
      * mode (no firmware call, no mode transaction). `switching` still bars
@@ -1368,6 +1485,7 @@ static int monitor_power(struct process *p,int state)
     return monitor_power_run(state);
 }
 static bool power_display_saved, power_video_valid;
+static bool power_render_console;
 /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P5):
  * the cycle runs inside fbdev's power transaction (the bound accelerator's
  * accel_ops.power), the mode, framebuffer claim and generation kept, so a
@@ -1403,11 +1521,14 @@ int display_power_suspend(void)
 {
     if(monitor_asleep){int e=monitor_power_run(-1);if(e)return e;}
     if(switching || fullscreen_display || present_provider || check_display || awaiting_frame || power_display_saved)return -EBUSY;
+    bool native_console=render_console_provider!=0;
+    int retired=render_console_retire();
+    if (retired) return retired;
     int e=biosvm_video_prepare();if(e)return e;
     e=grants_display_suspend(true);if(e)return e;
     power_display=*fbdev_get();power_refresh_request=current_refresh_request;
     e=power_suspend_kept();
-    if(e<=0){if(e)(void)grants_display_suspend(false);return e;}
+    if(e<=0){if(e)(void)grants_display_suspend(false);else power_render_console=native_console;return e;}
     e=fbdev_change_begin();if(e){(void)grants_display_suspend(false);return e;}
     switching=true;
     const struct display_driver *driver=display_driver_bound();
@@ -1421,7 +1542,18 @@ int display_power_suspend(void)
         switching=false;fbdev_change_end();(void)grants_display_suspend(false);changed();
         return restored ? restored : e;
     }
-    power_display_saved=true;return 0;
+    power_display_saved=true;power_render_console=native_console;return 0;
+}
+static int power_render_console_resume(int error)
+{
+    bool native_console=power_render_console;power_render_console=false;
+    if (error || !native_console) return error;
+    /* Cold native ownership: all clients and BOs were drained before
+     * platform sleep. Recreate with exclusive POST and a fresh generation;
+     * no published BO or token survives as if original PCI PM had run. */
+    int e=display_render3d_adopt(fbdev_get()->generation);
+    klog("[display] render_console phase=resume result=%d generation=%u",e,fbdev_get()->generation);
+    return e && !fbdev_get()->present ? e : 0; /* clean refusal keeps software console */
 }
 int display_power_resume(void)
 {
@@ -1440,7 +1572,7 @@ int display_power_resume(void)
         if(e){int recovered=recover_mode(power_display.mode_id,false);
             klog("[display] power_kept step=recovery mode=%u result=%d",power_display.mode_id,recovered);
             if(!recovered)e=0;}
-        changed();return e;
+        changed();return power_render_console_resume(e);
     }
     int e=power_video_valid ? (driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true)) : -EOPNOTSUPP;
     if(e){struct fb_device restored;uint32_t request=requested_refresh;requested_refresh=power_refresh_request;
@@ -1448,7 +1580,7 @@ int display_power_resume(void)
     else e=fbdev_change_commit(&power_display);
     if(!e)fbdev_change_clear();
     power_display_saved=false;power_video_valid=false;switching=false;
-    fbdev_change_end();(void)grants_display_suspend(false);changed();return e;
+    fbdev_change_end();(void)grants_display_suspend(false);changed();return power_render_console_resume(e);
 }
 
 int32_t display_syscall(struct trap_frame *tf)
@@ -1766,6 +1898,8 @@ int display_fullscreen_begin(uint16_t mode)
         klog("[display] fullscreen_refused reason=%s owner_pid=%u mode=%u",why,grants_display_pid(),mode);
         return fullscreen_windowed(-EPERM);
     }
+    int retired=render_console_retire();
+    if (retired) return fullscreen_windowed(retired);
     /* The grant suspend reserves admission and drains the last desktop
      * frame. An idle observation here would race the yielding preparation
      * and durable checkpoints below (fx-q3gl43, T23 img43). */
@@ -1880,7 +2014,10 @@ static int fullscreen_mode_apply(uint16_t mode,const uint8_t crtc[59],bool force
     if (fullscreen_native && (((m || force_bios) && !fullscreen_provider->bios_modes) ||
         (fullscreen_provider->bios_modes && mode<0x100))) {
         e=fullscreen_provider->end();
-        if (!e) {
+        /* As in recover_ladder, -ENODEV abandons native ownership. The
+         * firmware must restore/reprogram it before the guest can proceed
+         * (in particular when KMS saved its graph after destructive POST). */
+        if (!e || e==-ENODEV) {
             fullscreen_provider->complete(true);
             fullscreen_provider=0; fullscreen_native=false;
             uint8_t info[256];

@@ -24,6 +24,10 @@ static uint8_t *vram;
 static uint32_t regs[NV2D_MMIO_BYTES/4];
 static unsigned grant, pages, pins, instances, borrowed;
 static bool drm_reserved;
+static int create_error;
+static bool bios_restore_required;
+void nvvieux_display_create_error(int e) { create_error=e; }
+void nvvieux_display_bios_restore(bool needed) { bios_restore_required=needed; }
 static uint32_t model_read(void *ctx,uint32_t reg) { (void)ctx;return regs[reg/4]; }
 static void model_write(void *ctx,uint32_t reg,uint32_t v) { (void)ctx;regs[reg/4]=v; }
 static uint8_t model_read8(void *ctx,uint32_t reg) { return model_read(ctx,reg&~3u); }
@@ -46,12 +50,18 @@ void nvvieux_display_cleanup(void)
     assert(!grant && !pages && !pins && !instances && !borrowed && !(command&4));
     assert(!nv2d_mesa_fini());free(vram);vram=NULL;
 }
-int nv2d_mesa_view(struct nv2d_mesa_view *v) { (void)v;return -ENODEV; }
+int nv2d_mesa_view(struct nv2d_mesa_view *v)
+{
+    if(grant || !fbdev_get()->present)return -ENODEV;
+    *v=(struct nv2d_mesa_view){.engine=&model,.fb=*fbdev_get(),.bar0=0xfd000000,.bar1=0xe0000000,
+        .bar1_bytes=32u<<20,.vram_bytes=32u<<20,.device=0x0110};return 0;
+}
 unsigned nv2d_architecture(uint16_t id) { (void)id;return 0x10; }
 int nv2d_mesa_lend(int (*stop)(void *),void *ctx) { (void)stop;(void)ctx;return -EOPNOTSUPP; }
 int nv2d_mesa_restart(void) { return -EOPNOTSUPP; }
 void nv2d_mesa_unlend(void) { }
-bool nv2d_mesa_native_ready(const struct fb_device *f) { return !grant && f->present && f->generation==saved.generation; }
+bool nv2d_mesa_native_ready(const struct fb_device *f)
+{ if(grant || !f->present)return false;saved=*f;return true; }
 int nv2d_mesa_native_begin(struct nv2d_mesa_view *out)
 {
     const struct fb_device *f=fbdev_get();
@@ -101,7 +111,7 @@ int linuxdrm_kernel_irq_personality_status(void *ctx) { (void)ctx;return 0; }
 void fs_request_enter(struct fs_request_scope *s,const struct vfs_request *r) { (void)s;(void)r;assert(!fbdev_render3d_claimed()); }
 void fs_request_leave(struct fs_request_scope *s) { (void)s; }
 int w32_render3d_locked(int (*fn)(void *),void *arg)
-{ assert(!drm_reserved);drm_reserved=true;int e=fn(arg);drm_reserved=false;return e; }
+{ if(drm_reserved)return fn(arg);drm_reserved=true;int e=fn(arg);drm_reserved=false;return e; }
 int display_attempt_session(struct vfs *fs,const char *key,const struct pci_func *p,bool clear,bool *previous)
 { assert(fs && p && !strcmp(key,"3d-nvvieux"));if(!clear)*previous=false;return 0; }
 
@@ -111,12 +121,14 @@ struct nv_mesa { unsigned live; };
 int nv_mesa_create(const struct nv_mesa_io *ops,const struct nv_mesa_config *c,struct nv_mesa **out)
 {
     assert(!instances && !c->heap && ops->heap_acquire);
+    if(create_error)return create_error;
     volatile uint8_t *heap=NULL;assert(!ops->heap_acquire(NULL,c->heap_first,c->heap_bytes,&heap));
     *out=calloc(1,sizeof(**out));assert(*out);instances++;return 0;
 }
 int nv_mesa_destroy(struct nv_mesa *nv) { assert(instances==1 && !borrowed);free(nv);instances--;return 0; }
 int nv_mesa_unload_ready(void) { return instances ? -EBUSY : 0; }
-void nv_mesa_get_stats(const struct nv_mesa *nv,struct nv_mesa_stats *s) { (void)nv;memset(s,0,sizeof(*s));s->kms_connectors=1; }
+void nv_mesa_get_stats(const struct nv_mesa *nv,struct nv_mesa_stats *s)
+{ (void)nv;memset(s,0,sizeof(*s));s->kms_connectors=1;s->bios_restore_required=bios_restore_required; }
 int nv_mesa_kms_set(struct nv_mesa *nv,uint32_t output,uint32_t w,uint32_t h,uint32_t cpp,struct nv_mesa_scanout *out)
 {
     (void)nv;assert(!output && !borrowed);

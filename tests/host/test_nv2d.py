@@ -31,6 +31,13 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(len(names), len(set(names)))
             subprocess.run([str(binary)], check=True)
             subprocess.run([str(binary), '--same'], check=True)
+            subprocess.run([str(binary), '--console'], check=True)
+            subprocess.run([str(binary), '--dos'], check=True)
+            subprocess.run([str(binary), '--dos-post'], check=True)
+            subprocess.run([str(binary), '--sleep'], check=True)
+            subprocess.run([str(binary), '--console-post'], check=True)
+            subprocess.run([str(binary), '--console-oom'], check=True)
+            subprocess.run([str(binary), '--console-timeout'], check=True)
 
     def test_pci_contract(self):
         matches = [int(n, 16) for n in re.findall(r'\{0x10de,0x([0-9a-f]{4}),3,255\}',

@@ -46,7 +46,9 @@ struct display_mode_provider {
     uint8_t indexed_dac_bits;
     /* Reprogram an existing DOS lease without replacing its desktop snapshot. */
     int (*set_mode)(uint16_t);
-    /* The DDX makes its own firmware/native choice inside SwitchMode. */
+    /* Accept firmware-listed DOS packed tuples. The provider selects the
+     * actual native/firmware path (DDX SwitchMode or KMS probed timings).
+     * Legacy VGA modes still hand back to the firmware. */
     bool bios_modes;
     int (*set_timing)(uint16_t, const uint8_t crtc[59]);
     int (*vbe)(struct biosvm_regs *, void *, unsigned);

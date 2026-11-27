@@ -463,6 +463,7 @@ static void run(const struct chip *chip)
     assert(gpu.regs[0x1100 / 4] == (unposted ? 0x1badb002u : 0));
     struct nv_mesa_stats st;
     nv_mesa_get_stats(nv, &st);
+    assert(st.bios_restore_required==(unsigned)unposted);
     const unsigned heads = chip->chipset == 0x11 || chip->chipset == 0x17 || chip->chipset == 0x18 ||
                            chip->chipset == 0x25 || chip->chipset == 0x28 ? 2u : 1u;
     assert(st.kms_crtcs == heads);

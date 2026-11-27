@@ -136,11 +136,29 @@ Delegated display leases consider the provider before the unchanged-layout
 shortcut: firmware-to-KMS adoption and return are ownership changes even
 with identical geometry. Ordinary desktop no-ops and delegated requests
 without a provider keep the existing behavior. RGB555 inventory entries
-refuse the current RGB565-only native 16-bit output. Packed DOS modes still
-select firmware in core/display.c; the integrated evidence covers Win32
-present lease/console return, not a native DOS mode handler. Normal-render
-pre-claim POST and PM publication remain implementation work, with no
-board/tester gate.
+refuse the current RGB565-only native 16-bit output.
+
+The next Round 10 continuation adds ordinary-render console adoption before
+OPEN, through display_render3d_adopt. It drains old metadata services after
+framebuffer revocation and uses the same deferred pre-heap POST transaction.
+Every published framebuffer, including a changed native pitch, has fresh
+generation/claims; old drawable and present tokens cannot be retagged.
+Failed software preflight leaves the old service/framebuffer intact. OPEN
+always borrows the native device and cannot load under the firmware owner's
+claims. The diagnostic uses a native borrow as well. Mode, DOS, sleep and
+module hand-back retire the native console through checked original restore.
+Packed DOS tuples opt into the existing native provider route with original
+probed timings, bounded write/LFB and mode-switch/console lifetimes. Indexed
+and legacy VGA modes retain firmware routing.
+
+Cold console suspend closes all clients and BOs before platform sleep;
+resume re-creates the device with exclusive POST and fresh grants. This does
+not expose the original retained-device PCI suspend/resume entry points.
+Those entry points, external I2C monitoring drivers and ACPI/hwmon/backlight
+publication remain implementation work, with no board/tester gate. Because
+upstream saves its display graph after BIOS init, an initially unposted or
+force-POSTed device requests mediated firmware restoration on clean return;
+its post-POST graph cannot prove the previous firmware framebuffer.
 
 Round 2 adds five unmodified PM units (`nouveau_pm`, `nouveau_volt`,
 `nouveau_perf`, `nouveau_temp`, `nv04_pm`), including boot clock discovery and

@@ -1,11 +1,128 @@
 # fx-nvvieux: NV04-NV2x port continuation
 
+## Round 10 continuation: render console ownership research (2026-11-27)
+
+Rechecked the upstream [KMS helper documentation](https://docs.kernel.org/gpu/drm-kms-helpers.html),
+[PCI PM contract](https://www.kernel.org/doc/html/latest/power/pci.html),
+[Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/),
+[libdrm archive](https://dri.freedesktop.org/libdrm/) and
+[NV4 DMA pusher documentation](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html).
+Raw online v3.3 nouveau source requests returned cache misses; the pinned
+original files remain the source of the version-specific ordering. In
+nouveau_state.c:574-579,732-752, original BIOS initialization precedes
+display creation. nouveau_drv.c:169-380 suspends the display before unpinning
+and evicting VRAM; resume restores PCI/AGP before POST and mode restoration.
+The Resource Kit wrkc25_3.htm:190,330 assigns DOS video-memory management to
+the display/session owner, independently of an ordinary render surface.
+
+Decision before implementation: ordinary render preparation adopts the
+existing native KMS provider through a shared console transaction, outside
+the presenter and before the render service is used. The old framebuffer
+and 2D tail are revoked and drained before the whole-BAR BIOS borrow; the
+existing deferred heap callback establishes normal claims only after POST.
+The console publishes a fresh framebuffer generation. Old tokens are never
+retagged: stale operations must obtain fresh authority. Console adoption
+is distinct from a fullscreen present lease and ends through the provider's
+checked restore before mode, DOS, power or module hand-back transactions.
+Unsupported native layouts keep software rendering; they cannot fall through
+to ordinary initialization under live framebuffer claims. No memory budget
+or board/tester admission rule changes.
+
+Packed DOS follow-up: compared core/display.c's existing bios_modes routing
+with the [DRM ownership contract](https://docs.kernel.org/gpu/drm-uapi.html)
+and the original KMS mode helpers. The VESA-hosted VBE 3 PDF request was
+unavailable online; no newly retrieved VBE specification is claimed. Use
+the existing provider opt-in for firmware-listed packed tuples, while the
+original KMS probes select the actual timing. Native DOS leases retain
+private BO mappings (no fbdev publication), checked write/LFB callbacks
+and original restore. Indexed/legacy modes keep the existing firmware
+path, including native-to-legacy hand-back. No BIOS register entry or
+firmware pointer is fabricated for native KMS.
+
+Restore proof audit: nouveau_state.c initializes BIOS before
+nv04_display.c:171-179 saves the inherited CRTC/encoder graph. Therefore
+that graph cannot prove the pre-POST desktop on an initially unposted or
+force-POSTed board. Record the original NV04-NV2x posted predicate
+(nouveau_bios.c:6418-6440) before BIOS init. A clean native teardown of such
+a boot requests mediated firmware restoration instead of treating the
+post-POST saved graph as the old framebuffer's proof. The device and BOs
+are still fully drained before that request; uncertain teardown remains a
+quarantine and cannot authorize firmware takeover.
+
 Date: 2026-11-27. Directive: [fx-nvvieux](../directives/fx-nvvieux.md).
 Status: **partial port; K2, AGP, shared ROM/aperture and private IRQ services
 implemented; original v3.3 KMS/output units and private native scanout
 transactions, advertised native provider, borrowed GL and console return
-built and host-tested; normal-render pre-claim POST and PM publication
-remain**.
+built and host-tested; ordinary-render pre-claim console adoption, native
+packed DOS and cold console sleep/recreate implemented in the continuation;
+retained-device PCI PM and sensor/backlight/ACPI publication remain**.
+
+### Ordinary-render console implementation
+
+The kernel-private exported display_render3d_adopt transaction selects the
+bound provider, reserves/drains the desktop grant, stops the old presenter
+and revokes its framebuffer before native begin. QUERY may already have
+attached an empty service without lending the 2D engine. Native begin
+explicitly drains/detaches that service under the global DRM reservation;
+software preflight refusals leave its admission intact. The original
+deferred POST/heap/BO transaction then publishes fresh physical ownership
+and a fresh framebuffer generation. A changed native pitch is part of this
+new layout, never an edit to an issued lease. Desktop drawable creation
+prepares before issuing a new token; a generation change returns ENODEV
+so the desktop refreshes its grant. Existing tokens are never retagged.
+OPEN always uses the native drawable borrow, including services queried
+before preparation. Unsupported adoption cannot reach the former loader
+under live framebuffer claims. The diagnostic also borrows the retained
+native device; it does not initialize another one. Adoption starts the
+existing display worker and uses the verified-native first-frame wait:
+a fresh upload completes it, while its timeout records missing
+desktop repaint without an unrelated BIOS mode set.
+
+The console owner is separate from a fullscreen present provider. It is
+retained in module-reference scans and is retired before ordinary mode,
+DOS, monitor-power, sleep, self-test and module hand-back transactions.
+Its retirement stops/closes GL before reacquiring the published front and
+running original restore/destroy. An initially unposted/force-POSTed boot
+requests mediated firmware restoration after clean teardown. Failed create
+can restore firmware with a new generation; uncertain teardown keeps the
+provider/backing retained. No original vendor file or patch changed.
+
+Packed 16/32-bit DOS leases use existing provider opt-in, original probed
+KMS timings, bounded write/LFB callbacks and original mode/restore state.
+The VM's native route remains a private shadow/scanout path; no native VBE
+firmware register entry is invented. Cold console sleep drains every client
+and BO before platform power management; resume recreates native ownership
+with exclusive POST and fresh framebuffer grants, or keeps a clean software
+console. This is not retained-device nouveau PCI suspend/resume evidence.
+The five original external sensor drivers, real PCI PM services and bound
+ACPI/hwmon/backlight publication remain code work in this lane.
+
+### Continuation verification
+
+Sequential niceness-19 host checks with the authorized sandbox
+ASAN_OPTIONS=detect_leaks=0 pass the full original-driver/Mesa PCI/AGP/native
+battery on the ten discrete models, including initial POST evidence; the
+seven nv2d tests with nine actual display/fbdev/provider scenarios; eight
+display-mode tests; drawable authority/preparation; direct shared Linux DRM;
+three changed kernel-unit target compilations; 5,092 ABI layout checks; API
+reference generation/check and all 16 ledger tests. Console scenarios cover
+changed pitch/fresh generation, QUERY-only service retirement, borrowed GL,
+native DOS mode changes and post-POST native-to-VGA return, cold sleep/wake,
+mediated POST restoration, allocation refusal, native first-frame timeout,
+no-op monitor wake and refused-suspend preservation.
+
+The full K2 invocation completed 72 groups: 71 passed, one ASan syscall
+fixture link failed on its missing display_driver_bound model. Added the
+fixture lookup matching its existing adapter; the entire failed group then
+passed all 18 tests. No fresh zero-failure full-K2 invocation is claimed.
+Fresh NVIDIA.CKM is 764,512 bytes, 131 RO/four RW pages, one provider,
+232 IDs and 98 versioned imports. Loader/metadata and nm/library comparisons
+pass. All 130 original source pins and three adapted-source hashes match
+the original archive. Ledger generation is byte-idempotent and preserves
+every evidence/unknown record. Exact commands, limitations and required
+outside-sandbox LSan/H1/i386 reruns are in the report's new continuation.
+Original retained-device PCI PM and bound hwmon/ACPI/backlight remain
+implementation work; no board/tester or owner approval gate is introduced.
 
 ## Round 10 research decision (2026-11-27)
 
