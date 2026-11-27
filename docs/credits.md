@@ -94,7 +94,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux MII definitions | Linux v6.12 | GPL-2.0 WITH syscall-note | `third_party/linux-net-6.12/README.md` | image |
 
 | X.Org Intel DDX | 2.21.15 | MIT/X11 | `third_party/xf86-video-intel-2.21.15/NOTICE.txt` | build only |
-| X.Org i740 DDX | 1.3.6 | MIT/X11 | `third_party/xf86-video-i740-1.3.6/upstream/COPYING` | build only |
+| X.Org i740 DDX | 1.3.6 | MIT/X11 | `third_party/xf86-video-i740-1.3.6/upstream/COPYING` | image |
 | X.Org Matrox DDX | 2.0.1 | MIT/X11 | `third_party/xf86-video-mga-2.0.1/NOTICE.txt` | image |
 | X.Org OpenChrome DDX | 0.6.0 | MIT/X11 | `third_party/xf86-video-openchrome-0.6.0/NOTICE.txt` | image |
 | X.Org Rage 128 DDX | 6.12.1 | MIT/X11 | `third_party/xf86-video-r128-6.12.1/NOTICE.txt` | image |
@@ -276,6 +276,8 @@ this source inventory does not confer runtime hardware qualification.
 The Cirrus and NV03 DDX ports are linked by the canonical recipe; image status
 means inclusion, not archive admission or hardware qualification. Their complete
 per-file grants are retained in each upstream/COPYING alongside NOTICE.txt.
-Intel and i740 DDX candidates are host builds awaiting production admission.
+The i740 DDX is linked in the Intel graphics-family module; its source and
+COPYING accompany the release. The separate Intel DDX candidate remains a
+host build awaiting production admission.
 Historical S3V sources retain author-only notices where no grant was recovered;
 they are research material, excluded from release source archives.
