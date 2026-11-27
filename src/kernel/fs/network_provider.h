@@ -116,6 +116,7 @@ struct np_router {
     /* fx-gap61 round 3: RAP NetWkstaUserLogon on server\IPC$ (CIUKI_NETWORK_DOMAIN_LOGON). */
     int (*logon_callbacks[NP_PROVIDERS])(void *,const struct np_domain_logon *);
     struct np_cached *cache[NP_CACHE];
+    void (*identity_callbacks[NP_PROVIDERS])(void *,struct np_router *,struct np_identity);
     /* fx-gap61 w32r4: directory change notification for changes this machine
      * makes through the router (the Windows 9x IFS manager signals the changes
      * that pass through it). Called after a successful mutation, with the
@@ -136,6 +137,10 @@ void np_init(struct np_router *,struct np_host);
 void np_destroy(struct np_router *);
 int np_register(struct np_router *,const struct np_ops *,void *);
 int np_password_register(struct np_router *,const char *,int (*)(void *,const char *,const char *,const char *,const char *));
+int np_identity_register(struct np_router *,const char *,void (*)(void *,struct np_router *,struct np_identity));
+/* Router-locked calldown only. Target-server credentials never cross identities.
+ * Returns an active server connection or an unlocked password-list entry. */
+int np_target_credentials_locked(struct np_router *,struct np_identity,const char *,struct np_cached *);
 int np_password_change(struct np_router *,struct np_identity,const char *,const char *,const char *,const char *);
 /* fx-gap61 round 3 NW-12: the Windows 9x domain logon record (RAP NetWkstaUserLogon). The provider connects to
  * \\server\IPC$ with the caller's credentials, asks, disconnects, and returns script (the NETLOGON UNC of the

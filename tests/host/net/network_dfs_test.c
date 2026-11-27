@@ -28,7 +28,7 @@ struct peer {
     unsigned last_tid,data_dfs;
     unsigned logon_calls,logon_status,logon_missing;char logon_script[64],logon_user[24],logon_station[20];
 };
-static struct peer server;
+static struct peer server,other;
 static unsigned tid_index(unsigned tid) { return tid>>8; }
 /* ASCII-only UTF-16LE string at q[at] (null terminated). */
 static void ascii(const unsigned char *q,size_t at,size_t end,char *out,size_t cap)
@@ -57,6 +57,10 @@ static void reply(struct peer *s)
         w16(p+33,0);p[35]=3;w16(p+36,1);w32(p+40,32768);w32(p+48,0x1234);w32(p+52,4|8|16|64|512|0x1000);p[66]=8;
         memcpy(p+at,"\x01\x23\x45\x67\x89\xab\xcd\xef",8);data=8;
     } else if(cmd==0x73) {
+        if(s==&other) {
+            unsigned start=61+le16(q+47)+le16(q+49);if(start&1)start++;
+            char user[64];ascii(q,start,qn,user,sizeof(user));assert(!strcmp(user,"TargetUser"));
+        }
         w16(p+28,0x123);
     } else if(cmd==0x75) {
         /* TREE_CONNECT_ANDX: no password on a user-level session (PasswordLength 1), Unicode \\server\share. */
@@ -65,6 +69,7 @@ static void reply(struct peer *s)
         unsigned new_tid=0,optional=0;
         if(!strcmp(s->last_tree,"\\\\Fs1\\Root")) { assert(password==24||password==1);new_tid=TID_ROOT;optional=2; }
         else if(!strcmp(s->last_tree,"\\\\Fs1\\IPC$")) { assert(password==1);new_tid=TID_IPC; }
+        else if(!strcmp(s->last_tree,"\\\\Other\\data")) {assert(s==&other && (password==24 || password==1));new_tid=TID_DATA;}
         else if(!strcmp(s->last_tree,"\\\\Fs1\\Data")) { assert(password==1);new_tid=TID_DATA;optional=s->data_dfs?2:0; }
         else if(!strcmp(s->last_tree,"\\\\Fs1\\IPC$")||!strcmp(s->last_tree,"\\\\Pdc\\IPC$")) { new_tid=TID_IPC; }
         else if(!strcmp(s->last_tree,"\\\\Fs1\\Nest")) { assert(password==1);new_tid=TID_NEST;optional=2; }
@@ -140,8 +145,8 @@ static int recv_bytes(void *ctx,void *p,size_t n)
 { struct peer *s=ctx;size_t left=s->size-s->used;if(n>left)n=left;memcpy(p,s->rx+s->used,n);s->used+=n;return (int)n; }
 static unsigned opened,closed;
 static int transport_open(void *ctx,const struct smb_path *p,struct smb_io *io,void **owner)
-{ assert(ctx==&server && ((!strcmp(p->server,"Fs1") && !strcmp(p->share,"Root")) || (!strcmp(p->server,"Pdc") && !strcmp(p->share,"IPC$"))));*io=(struct smb_io){ctx,send_bytes,recv_bytes};*owner=ctx;opened++;return 0; }
-static void transport_close(void *ctx,void *owner) { assert(ctx==owner);closed++; }
+{ assert(ctx==&server);struct peer *peer=!strcmp(p->server,"Other")?&other:&server;assert(peer==&other || ((!strcmp(p->server,"Fs1") && !strcmp(p->share,"Root")) || (!strcmp(p->server,"Pdc") && !strcmp(p->share,"IPC$"))));*io=(struct smb_io){peer,send_bytes,recv_bytes};*owner=peer;opened++;return 0; }
+static void transport_close(void *ctx,void *owner) { assert(ctx==&server && (owner==&server || owner==&other));closed++; }
 static int transport_random(void *ctx,void *out,size_t n) { (void)ctx;memset(out,0xaa,n);return 0; }
 static int save_maps(void *ctx,struct np_identity who,const struct np_mapping *maps,unsigned count) { (void)ctx;(void)who;(void)maps;(void)count;return 0; }
 static unsigned listed;static char listed_name[64];
@@ -231,7 +236,26 @@ int main(void)
         struct np_domain_logon bad=q;bad.server="Pdc\\x";assert(np_domain_logon(r,who,&bad)==-EINVAL);
         assert(closed==opened);
     }
+    /* Cross-server referrals use ONLY this identity's target-server credentials.
+     * A different session's saved secret cannot authorize this request. */
+    memset(&server,0,sizeof(server));memset(&other,0,sizeof(other));
+    assert(!np_map(r,who,&map,"Password"));
+    const char *remote_target[]={"\\Other\\data\\sub"};
+    server.referral_len=referral(server.referral,2*13,"\\Fs1\\Root\\far",remote_target,1);
+    assert(!np_cache_set(r,(struct np_identity){who.uid,who.session+1},"\\\\Other\\data",NP_CACHE_NETWORK,"TargetUser","TargetDomain","Different"));
+    unsigned before=opened;
+    assert(np_open(r,who,"Z:\\far\\file",O_RDONLY,&info)==-EACCES && opened==before);
+    assert(!np_cache_set(r,who,"\\\\Other\\data",NP_CACHE_NETWORK,"TargetUser","TargetDomain","Different"));
+    int remote=np_open(r,who,"Z:\\far\\file",O_RDONLY,&info);assert(remote>0 && opened==before+1);
+    assert(other.opened_on==TID_DATA && !strcmp(other.last_path,"\\sub\\file"));
+    memset(bytes,0,sizeof(bytes));assert(np_io(r,who,remote,0,bytes,5,false)==5 && !strcmp(bytes,"dfs!!"));
+    assert(!np_close(r,who,remote) && other.closed_on==TID_DATA);
+    /* Removing the password list does not invalidate an already authenticated
+     * session. Logoff retires its transport and all open trees. */
+    assert(!np_cache_forget(r,who,"\\\\Other\\data",NP_CACHE_NETWORK));
+    assert(!np_stat(r,who,"Z:\\far\\file",&info));
+    np_logoff(r,who);
     vfs_network_destroy(v);free(v);assert(!allocations && opened==closed);
-    puts("PASS DFS redirector: same-server links followed as session trees (replica failover, nested links, handles on the link tree), other-server links refused without credentials, hostile referrals refused; domain logon record over its own IPC$ session (NETLOGON script confined, refused account, controller without the call)");
+    puts("PASS DFS redirector: same-server links followed as session trees (replica failover, nested links, handles on the link tree), cross-server target credentials isolated by session, remote handles, logoff cleanup, hostile referrals refused; domain logon record over its own IPC$ session (NETLOGON script confined, refused account, controller without the call)");
     return 0;
 }

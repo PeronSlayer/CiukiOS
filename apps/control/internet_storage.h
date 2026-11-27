@@ -53,6 +53,15 @@ static __attribute__((unused,noinline)) int internet_load_file(const char *path,
             size_t cap=!strcmp(line,"languages")?sizeof(parsed->languages):!strcmp(line,"user_css")?sizeof(parsed->user_css):!strcmp(line,"secure_proxy")?sizeof(parsed->secure_proxy):sizeof(parsed->proxy_exceptions);
             if(strlen(value)>=cap) { bad=1;break; }strcpy(dest,value);
         }
+        else if(!strcmp(line,"pac_url") || !strcmp(line,"dial_entry") || !strcmp(line,"cache_folder")) {
+            char *dest=!strcmp(line,"pac_url")?parsed->pac_url:!strcmp(line,"cache_folder")?parsed->cache_folder:parsed->dial_entry;
+            size_t cap=!strcmp(line,"pac_url")?sizeof(parsed->pac_url):!strcmp(line,"cache_folder")?sizeof(parsed->cache_folder):sizeof(parsed->dial_entry);
+            if(strlen(value)>=cap) {bad=1;break;}strcpy(dest,value);
+        }
+        else if(!strcmp(line,"auto_dial") || !strcmp(line,"work_offline") || !strcmp(line,"cache_check")) {
+            if(strlen(value)!=1 || *value<'0' || *value>(!strcmp(line,"cache_check")?'3':'1')) {bad=1;break;}
+            if(!strcmp(line,"auto_dial"))parsed->auto_dial=(unsigned)(*value-'0');else if(!strcmp(line,"cache_check"))parsed->cache_check=(unsigned)(*value-'0');else parsed->work_offline=(unsigned)(*value-'0');
+        }
         else if(!strcmp(line,"logon")) {
             if(strlen(value)!=4) { bad=1;break; }
             for(unsigned i=0;i<4;i++)if(value[i]!='0' && value[i]!='1')bad=1;else parsed->logon[i]=(unsigned)(value[i]-'0');
@@ -115,6 +124,8 @@ static inline int internet_save_file(const char *path,const struct cp_internet_o
         o->font_family,o->font_size,o->secure_proxy,o->secure_port,o->same_proxy,o->proxy_exceptions,o->show_pictures,
         o->play_animations,o->print_backgrounds,o->underline_links,o->address_search);
     if(added<0 || (size_t)added>=16384-(size_t)n) { free(data);errno=EFBIG;return -1; }n+=added;
+    added=snprintf(data+n,16384-(size_t)n,"pac_url=%s\ndial_entry=%s\nauto_dial=%u\nwork_offline=%u\ncache_folder=%s\ncache_check=%u\n",o->pac_url,o->dial_entry,o->auto_dial,o->work_offline,o->cache_folder,o->cache_check);
+    if(added<0 || (size_t)added>=16384-(size_t)n) {free(data);errno=EFBIG;return -1;}n+=added;
     int fd=mkstemp(temporary);if(fd<0) { free(data);return -1; }
     int error=0;size_t used=0;
     while(used<(size_t)n) { ssize_t wrote=write(fd,data+used,(size_t)n-used);if(wrote<0 && errno==EINTR)continue;if(wrote<=0) { error=wrote<0?errno:EIO;break; }used+=(size_t)wrote; }

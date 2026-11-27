@@ -283,7 +283,28 @@ static int ready(struct np_router *r,struct np_connection *c)
     if(!c->password[0]) cache_password(r,c);
     if(r->epoch==UINT32_MAX) return -EOVERFLOW;
     c->epoch=++r->epoch;
-    return c->ops->connect(c->provider,&c->mapping,c->password,&c->context);
+    int e=c->ops->connect(c->provider,&c->mapping,c->password,&c->context);
+    if(!e) for(unsigned i=0;i<NP_PROVIDERS;i++)
+        if(r->providers[i]==c->ops && r->identity_callbacks[i])
+            r->identity_callbacks[i](c->context,r,c->identity);
+    return e;
+}
+int np_target_credentials_locked(struct np_router *r,struct np_identity who,const char *target,struct np_cached *out)
+{
+    memset(out,0,sizeof(*out));
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i];
+        if(c && c->context && !c->inactive && !c->detached && same(c->identity,who) && equal_server(c->mapping.target,target)) {
+            memcpy(out->user,c->mapping.user,sizeof(out->user));memcpy(out->domain,c->mapping.domain,sizeof(out->domain));
+            memcpy(out->password,c->password,sizeof(out->password));return 0;
+        }
+    }
+    unsigned n=root_length(target);char root[260];
+    if(!n || n>=sizeof(root)) return -EINVAL;
+    memcpy(root,target,n);root[n]=0;
+    struct np_cached *entry=cache_find(r,who,root,NP_CACHE_NETWORK);
+    if(!entry) return -EACCES;
+    *out=*entry;return 0;
 }
 static int result(struct np_router *r,struct np_connection *c,int e)
 {
@@ -714,6 +735,12 @@ int np_password_register(struct np_router *r,const char *name,int (*callback)(vo
 {
     fs_lock_take(&r->lock);int e=-ENOENT;
     for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {r->password_callbacks[i]=callback;e=0;break;}
+    fs_lock_drop(&r->lock);return e;
+}
+int np_identity_register(struct np_router *r,const char *name,void (*callback)(void *,struct np_router *,struct np_identity))
+{
+    fs_lock_take(&r->lock);int e=-ENOENT;
+    for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {r->identity_callbacks[i]=callback;e=0;break;}
     fs_lock_drop(&r->lock);return e;
 }
 int np_logon_register(struct np_router *r,const char *name,int (*callback)(void *,const struct np_domain_logon *))
