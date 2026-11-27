@@ -1082,3 +1082,48 @@ with the existing raw CREG writer/reader. Preserve supported numeric type codes
 and bytes through that path; fail unsupported types through the checked scratch
 tree instead of silently changing their type. Verify saved files using the
 independent Python CREG reader as well as reloading them through the service.
+
+## Round 9 continuation: scalar QWORD and KWAJ source streams
+
+Research compares the Resource Kit's Appendix C `wrkappc_6.htm` Add Registry
+and File-List sections with Microsoft's retained [AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+and [registry type definitions](https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-value-types).
+The retained reference permits decimal/0x numeric fields and identifies QWORD;
+the current importer accepts only its eight-byte form. Add a checked 64-bit
+scalar conversion, retaining the byte-list form and the existing eight-byte
+little-endian manifest representation. Match the existing DWORD sign policy:
+optional plus, negative signed-range magnitudes, unsigned positive range;
+leading zeroes remain decimal. Reject empty, partial, overflowing and malformed
+numbers. This is NT import behavior, not evidence of Win9x QWORD support.
+Wine's [SetupAPI implementation](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/install.c)
+only special-cases scalar DWORD, so it supplies no QWORD scalar oracle. The
+named original Windows 98 DDK download remains inaccessible.
+
+Compare [LZCopy](https://learn.microsoft.com/en-us/windows/win32/api/lzexpand/nf-lzexpand-lzcopy)
+with upstream libmspack's [KWAJ reader](https://github.com/kyz/libmspack/blob/master/libmspack/mspack/kwajd.c)
+and [LZSS decoder](https://github.com/kyz/libmspack/blob/master/libmspack/mspack/lzssd.c).
+Extend the authored shared source reader to KWAJ methods 0 (stored), 1 (XOR
+0xff) and 2 (LZSS). Method 2 starts its dictionary at 4078, unlike SZDD's
+4080. Parse bounded optional headers and honor the absolute payload offset;
+embedded names/text never select a filesystem destination. When length is
+absent, stored/XOR length follows the payload extent and LZSS uses a bounded
+counting pass before allocation. Declared lengths and decoded input/output
+extents must agree. Malformed headers, truncated tokens, expansion beyond the
+existing 4 MiB bound, unknown flags/codecs and trailing declared-length data
+refuse. Keep decoder storage off the stack and preserve ordinary installed
+files, manifest versions, trusted reparse and SYSTEM journal ordering. No
+upstream implementation is copied or newly linked. CAB, KWAJ LZH/MSZIP and
+the other outstanding installer effects remain subsequent implementation.
+
+Authored host evidence covers scalar boundary/refusal vectors at all four
+roots, all 192 codec/optional-header combinations, failure injection, exact
+4 MiB decoding and one-byte overflow refusal. A separate 195-vector comparison
+matches the installed upstream libmspack byte for byte. Local staging checks
+compressed dependency INFs, exact ordinary files, trusted reparse, removal and
+source changes after preview. The joined SYSTEM fixture retains its full
+existing journal/hive/migration matrix on SZDD, and adds successful publication,
+pre-COMMIT undo and post-COMMIT replay for every new method/length combination.
+Each encoding also refuses a shortened source before BEGIN. Completed fixture
+traces are reused between encodings while retaining undo sectors and pending
+writes; no fixture or production memory cap changes. These are host facts,
+not original-driver execution or hardware evidence.

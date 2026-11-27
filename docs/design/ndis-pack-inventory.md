@@ -254,3 +254,10 @@ is retained without blocking initialization. Authored models cover exact bytes,
 typed before-images, removal and hive crash cuts. This does not change a family
 runtime result; helpers/services, Win9x loading and original-driver execution
 remain work. See the final installation decisions and lane report.
+
+The next continuation adds scalar NT QWORD fields and KWAJ stored/XOR/LZSS
+source decoding, including bounded measurement when length is absent. These
+are installer mechanisms exercised with authored input; no original package
+or hardware family acquires a new runtime result. CAB, KWAJ LZH/MSZIP and the
+remaining named destination/service/helper, Win9x and instruction work are
+still outstanding. See the final installation decisions and lane report.

@@ -256,3 +256,9 @@ representations. Unsupported metadata reads leave the output pointer and
 allocation count unchanged; initialization still validates every representable
 root value. Stored type, byte order and length survive the existing package
 transaction. The NT ABI and memory ceiling are unchanged.
+
+Scalar NT QWORD INF fields now retain the same eight raw bytes as byte-list
+QWORDs, including through trusted staging and SYSTEM recovery. This adds no
+NT NDIS parameter representation: querying such private metadata still fails
+without allocation or output changes. KWAJ stored/XOR/LZSS decoding changes
+installer media input only; installed host input remains ordinary sealed data.

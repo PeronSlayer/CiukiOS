@@ -242,3 +242,13 @@ their presence does not block initialization, and reads fail without allocation
 or partial output. Typed KEYONLY/DELVAL ignore value data while keeping the
 existing ownership restrictions. See the final installation decisions. No
 original-driver or hardware result follows from the authored host checks.
+
+The scalar/source continuation accepts decimal/0x QWORD fields into the same
+eight-byte representation. Ordinary/SZDD and KWAJ stored/XOR/LZSS media feed
+the shared decoded, hash-verified local/SYSTEM staging path; lengthless KWAJ
+LZSS is measured under the existing bound before destination allocation.
+Embedded header filenames cannot choose a destination. The package format,
+ownership/recovery ordering and runtime admission requirements are unchanged.
+CAB, KWAJ LZH/MSZIP, named destination/service/helper effects, registry links,
+Win9x loading and original runtime observations remain work. See the final
+[source decisions](ndis-driver-pack-install.md#round-9-continuation-scalar-qword-and-kwaj-source-streams).

@@ -80,6 +80,26 @@ static int hexbyte(const char *s,uint8_t *v)
     for(;*s;s++) { int c=lower(*s); if(!((c>='0'&&c<='9')||(c>='a'&&c<='f'))) return -1; x=x*16+(unsigned)(c<='9'?c-'0':c-'a'+10); }
     *v=(uint8_t)x; return 0;
 }
+/* INF numeric fields use decimal or explicit 0x, never implicit octal.
+ * Avoid host-long width, signed overflow and target runtime division helpers. */
+static int qword_number(const char *s,uint64_t *out)
+{
+    int negative=*s=='-';if(negative || *s=='+') s++;
+    unsigned base=prefix(s,"0x")?16u:10u;if(base==16) s+=2;
+    if(!*s) return -1;
+    uint64_t value=0;
+    for(;*s;s++) {
+        unsigned c=(unsigned)lower((unsigned char)*s),digit;
+        if(c>='0' && c<='9') digit=c-'0';
+        else if(c>='a' && c<='f') digit=c-'a'+10;
+        else return -1;
+        if(digit>=base || (base==16 ? value>(UINT64_MAX>>4) :
+           value>UINT64_MAX/10 || (value==UINT64_MAX/10 && digit>UINT64_MAX%10))) return -1;
+        value=value*base+digit;
+    }
+    if(negative && value>(UINT64_C(1)<<63)) return -1;
+    *out=negative?UINT64_C(0)-value:value;return 0;
+}
 /* Ndi numeric metadata is textual; preserve its signed ordering until the
  * final conversion to the private manifest's existing DWORD representation. */
 static int ndi_number(const char *s,int signed_value,int64_t *value)
@@ -421,6 +441,10 @@ static int parameter_value(struct parser *p,struct ndp_parameter *item,char **v,
             uint32_t value=(uint32_t)parsed;
             for(unsigned i=0;i<4;i++) item->data[i]=(uint8_t)(value>>(8*i));
         }
+    } else if(item->type==NDP_QWORD && n==5) {
+        uint64_t value;
+        if(qword_number(v[4],&value)) return fail(p,_("Invalid QWORD parameter."));
+        item->bytes=8;for(unsigned i=0;i<8;i++) item->data[i]=(uint8_t)(value>>(8*i));
     } else if(flags&1) {
         if(n<4 || (unsigned)(n-4)>NDP_DATA) return fail(p,_("Invalid binary parameter length."));
         item->bytes=(unsigned)(n-4); for(unsigned i=0;i<item->bytes;i++) if(hexbyte(v[i+4],&item->data[i])) return fail(p,_("Invalid binary parameter."));

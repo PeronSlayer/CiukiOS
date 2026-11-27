@@ -106,7 +106,7 @@ static const char ndtx_inf_base[]=
     "[Global]\nHKLM,Software\\JoinedNdis,Machine,0,joined\nHKCU,Software\\JoinedNdis,Personal,0,personal\n"
     "HKLM,Software\\JoinedNdis,Literal,0x20000,%SystemRoot%\\fixture.dll\n"
     "HKLM,Software\\JoinedNdis,BigEndian,0x50001,12,34,56,78\n"
-    "HKCU,Software\\JoinedNdis,WideNumber,0xb0001,ff,ee,dd,cc,bb,aa,99,88\n"
+    "HKCU,Software\\JoinedNdis,WideNumber,0xb0001,0x8899aabbccddeeff\n"
     "HKCR,JoinedNdis.File,Opaque,0x380001,00,ff,12\n";
 static char ndtx_inf[16384];
 static uint8_t ndtx_inf_source[32768];static size_t ndtx_inf_bytes;
@@ -204,7 +204,7 @@ static void ndtx_clear_hives(void)
     }
     vfs_table_destroy(t);free(t);
 }
-static void test_joined_ndis_transaction(struct snapshot_link *link)
+static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsigned codec)
 {
     ndtx_build_inf();
     ndtx_link=link;ndtx_io=(struct wr_io){NULL,ndtx_read,ndtx_write,ndtx_patch,ndtx_sync,ndtx_log};
@@ -234,9 +234,21 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     kernel_file("C:/Program Files/pack/netdrv.inf",ndtx_inf_source,ndtx_inf_bytes);
     uint8_t compressed_driver[128]={'S','Z','D','D',0x88,0xf0,0x27,0x33,'A','s'};
     size_t driver_size=sizeof(driver_bytes)-1,compressed_size=14;
-    for(unsigned i=0;i<4;i++) compressed_driver[10+i]=(uint8_t)(driver_size>>(8*i));
-    for(size_t i=0;i<driver_size;) { compressed_driver[compressed_size++]=255;
-        for(unsigned j=0;j<8 && i<driver_size;j++) compressed_driver[compressed_size++]=(uint8_t)driver_bytes[i++]; }
+    unsigned method=2;
+    if(!codec) {
+        for(unsigned i=0;i<4;i++) compressed_driver[10+i]=(uint8_t)(driver_size>>(8*i));
+    } else {
+        method=(codec-1)/2;unsigned length=(codec-1)%2;
+        const uint8_t h[14]={'K','W','A','J',0x88,0xf0,0x27,0xd1};memcpy(compressed_driver,h,14);
+        compressed_size=length?18:14;compressed_driver[8]=(uint8_t)method;
+        compressed_driver[10]=(uint8_t)compressed_size;compressed_driver[12]=(uint8_t)length;
+        if(length) for(unsigned i=0;i<4;i++) compressed_driver[14+i]=(uint8_t)(driver_size>>(8*i));
+    }
+    for(size_t i=0;i<driver_size;) {
+        if(method==2) compressed_driver[compressed_size++]=255;
+        for(unsigned j=0;j<(method==2?8u:1u) && i<driver_size;j++,i++)
+            compressed_driver[compressed_size++]=(uint8_t)driver_bytes[i]^(method==1?255:0);
+    }
     kernel_file("C:/Program Files/pack/bin/netdrv.sy_",compressed_driver,compressed_size);
     CHECK(!sys_unlink_as(&admin,"/Program Files/pack/bin/netdrv.sys"));
     const char root[]="/Program Files/pack";
@@ -254,6 +266,11 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     const char *cuts[]={NULL,"ownership-prepared","ownership-unlinked","ownership-published","next-published",
         "apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
     for(unsigned trial=0;trial<18;trial++) {
+        /* The full existing journal/hive matrix remains on SZDD. Each new
+         * codec joins real staging with success, pre-COMMIT undo and durable
+         * COMMIT replay; identical decoded inventories need no second full
+         * migration matrix. */
+        if(codec && trial!=0 && trial!=4 && trial!=6) continue;
         ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
         if(trial<10) { pack_cut_step=cuts[trial];pack_cut_hit=false; } else ndtx_apply_fail=trial-9;
         int e=ndtx_execute(slot,input,bytes);
@@ -276,7 +293,7 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     unsigned replacement_cases=0;
     struct ndp_manifest *original=malloc(sizeof(*original)),*prior=malloc(sizeof(*prior)),*observed=malloc(sizeof(*observed));
     CHECK(original && prior && observed);*original=*manifest;
-    for(unsigned mode=0;mode<5;mode++) for(unsigned cut=0;cut<6;cut++) {
+    for(unsigned mode=0;!codec && mode<5;mode++) for(unsigned cut=0;cut<6;cut++) {
         if(mode==1 && cut==1) continue;
         ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
         unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
@@ -313,5 +330,18 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
      * Recreate the original source's warmed identity after replacing it. */
     struct ciuki_file restored;CHECK(!file_image_open_as(admin.p->cwd,admin.p->subject,
         "/Program Files/pack/bin/netdrv.sys",true,&restored));restored.close(restored.cookie);
-    printf("PASS joined NDIS transaction: real broker/INF/call-99/FAT/CRG, Unicode source, captured Italian Strings, compressed driver, 192 private records, 9 outer cuts, 8 first-profile hive cuts, %u update/removal/v1-v2-v3 migration cases, both decisions, repeated restart, foreign preferences\n",replacement_cases);
+    printf("PASS joined NDIS transaction: real broker/INF/call-99/FAT/CRG, Unicode source, captured Italian Strings, compressed driver codec=%u, scalar QWORD, 192 private records, %u outer cuts, %u first-profile hive cuts, %u update/removal/v1-v2-v3 migration cases, both decisions, repeated restart, foreign preferences\n",codec,codec?2u:9u,codec?0u:8u,replacement_cases);
+}
+static void test_joined_ndis_transaction(struct snapshot_link *link)
+{
+    for(unsigned codec=0;codec<7;codec++) {
+        /* Each completed codec fixture has consumed its trace assertions.
+         * Reuse that bounded trace without changing pending writes, undo
+         * sectors or fault-injection limits for the next independent case. */
+        for(unsigned i=0;i<2;i++) {
+            CHECK(!disk[i].pending_count && !disk[i].cut && !disk[i].cut_at);
+            disk[i].events=0;
+        }
+        test_joined_ndis_transaction_codec(link,codec);
+    }
 }

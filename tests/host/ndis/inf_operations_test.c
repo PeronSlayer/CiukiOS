@@ -177,7 +177,7 @@ static void numeric_types(struct dp_plan *p)
     for(unsigned root=0;root<4;root++) {
         const char *bad[]={"0x60001,01,00", "0x70001,61,00,00,00", "0x30000,x", "0x80000,x",
             "0x50001,01,02,03", "0xb0001,01,02,03,04,05,06,07", "0xb0001,01,02,03,04,05,06,07,08,09",
-            "0xb0001,12345678", "0x380009,ff", "0x390041,00", "0x50001,00,00,00,gg"};
+            "0xb0001,18446744073709551616", "0x380009,ff", "0x390041,00", "0x50001,00,00,00,gg"};
         for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
             char line[256];snprintf(line,sizeof(line),"%s,Numeric,Value,%s\n",roots[root],bad[i]);assert(parse(p,"","",line));
         }
@@ -207,6 +207,45 @@ static void numeric_types(struct dp_plan *p)
     for(unsigned i=0;i<NDP_DATA;i++) strcat(line,",ff");strcat(line,"\n");
     assert(!parse(p,"","",line) && find(p,"adapter/","Full")->bytes==NDP_DATA);
     line[strlen(line)-1]=0;strcat(line,",00\n");assert(parse(p,"","",line));
+}
+static void scalar_qwords(struct dp_plan *p)
+{
+    static const struct { const char *text;uint8_t bytes[8]; } cases[]={
+        {"0",{0}}, {"+0",{0}}, {"-0",{0}}, {"000123",{123}},
+        {"4294967296",{0,0,0,0,1}}, {"0x0123456789abcdef",{0xef,0xcd,0xab,0x89,0x67,0x45,0x23,0x01}},
+        {"81985529216486895",{0xef,0xcd,0xab,0x89,0x67,0x45,0x23,0x01}},
+        {"0X8000000000000000",{0,0,0,0,0,0,0,0x80}},
+        {"9223372036854775807",{0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x7f}},
+        {"+18446744073709551615",{0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff}},
+        {"0xffffffffffffffff",{0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff}},
+        {"-1",{0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff}},
+        {"-9223372036854775808",{0,0,0,0,0,0,0,0x80}},
+        {"-0x8000000000000000",{0,0,0,0,0,0,0,0x80}}
+    };
+    static const char *bad[]={"", "+", "-", "0x", "+0X", "-0x", "ff", "1x", "1 2", "+ 1", "--1",
+        "0xg", "1.0", "1e3", "18446744073709551616", "0x10000000000000000",
+        "-9223372036854775809", "-0x8000000000000001", "-18446744073709551615",
+        "184467440737095516150", "0xfffffffffffffffff"};
+    static const char *roots[]={"HKR","HKLM","HKCU","HKCR"};
+    for(unsigned root=0;root<4;root++) {
+        for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+            char line[256];snprintf(line,sizeof(line),"%s,Scalar,Value,0xb4001,\"%s\"\n",roots[root],cases[i].text);
+            assert(!parse(p,"","",line));
+            const struct ndp_parameter *v=root?&p->manifest.effects[0].value:find(p,"adapter/Scalar","Value");
+            assert(v && v->type==NDP_QWORD && v->bytes==8 && !memcmp(v->data,cases[i].bytes,8));
+        }
+        for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
+            char line[256];snprintf(line,sizeof(line),"%s,Scalar,Value,0xb0001,\"%s\"\n",roots[root],bad[i]);
+            assert(parse(p,"","",line));
+        }
+        char line[256];snprintf(line,sizeof(line),"%s,Scalar,Value,0xb0001\n",roots[root]);assert(parse(p,"","",line));
+        snprintf(line,sizeof(line),"%s,Scalar,Value,0xb0001,1,2\n",roots[root]);assert(parse(p,"","",line));
+    }
+    assert(!parse(p,"HKR,,Wide,0xb0001,1\n","","HKR,,wide,0xb0003,2\n"));
+    assert(find(p,"adapter/","Wide")->data[0]==1);
+    assert(!parse(p,"HKR,,Wide,0xb0001,1\n","","HKR,,wide,0xb0021,2\n"));
+    assert(find(p,"adapter/","wide")->data[0]==2);
+    assert(!parse(p,"","","HKR,,Wide,0xb0021,2\n"));assert(!p->manifest.parameter_count);
 }
 static void private_keys(struct dp_plan *p)
 {
@@ -297,6 +336,6 @@ static void string_tokens(struct dp_plan *p)
 }
 int main(void)
 {
-    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);private_keys(p);bounds(p);string_tokens(p);free(p);
-    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens\n",checks);
+    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);scalar_qwords(p);private_keys(p);bounds(p);string_tokens(p);free(p);
+    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes and scalars, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens\n",checks);
 }

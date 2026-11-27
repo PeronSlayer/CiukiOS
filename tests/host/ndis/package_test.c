@@ -30,7 +30,7 @@ static const char inf[]=
 "HKR,,Expanded,0,%value%\nHKR,,Percent,0,100%%\nHKR,Ndi\\Params\\Speed,type,0,int\nHKR,Ndi\\Params\\Speed,min,0,1\nHKR,Ndi\\Params\\Speed,max,0,100\nHKR,Ndi\\Params\\Speed,default,0,10\n"
 "HKR,Ndi\\Params\\Mode,type,0,enum\nHKR,Ndi\\Params\\Mode,default,0,auto\nHKR,Ndi\\Params\\Mode\\enum,auto,0,Automatic\n"
 "HKR,Empty,ignored,16,ignored,data\nHKR,Metadata,Opaque,0x380001,00,ff,12\n"
-"HKR,,WideNumber,0xb0001,ff,ee,dd,cc,bb,aa,99,88\n"
+"HKR,,WideNumber,0xb0001,0x8899aabbccddeeff\n"
 "[service.params]\nHKR,Parameters,Owner,0,service-view\n"
 "[Strings.0407]\nvendor=Unrelated localized vendor\n[Strings]\nvendor=\"Synthetic Provider\"\nlabel=\"Synthetic Adapter\"\nvalue=\"quoted; token, two\"\n";
 static const char common[]="[shared.defaults]\nAddReg=shared.params\n[shared.params]\nHKR,,Shared,0x10001,7\n";
@@ -43,6 +43,18 @@ static void compressed(const char *root,const char *name,const uint8_t *data,siz
     const uint8_t header[14]={'S','Z','D','D',0x88,0xf0,0x27,0x33,'A','s'};memcpy(bytes,header,14);
     for(unsigned i=0;i<4;i++) bytes[10+i]=(uint8_t)(n>>(i*8));
     size_t at=14;for(size_t i=0;i<n;) { bytes[at++]=255;for(unsigned j=0;j<8 && i<n;j++) bytes[at++]=data[i++]; }
+    put(root,name,bytes,at);free(bytes);
+}
+static void kwaj(const char *root,const char *name,const uint8_t *data,size_t n,unsigned method,unsigned length)
+{
+    uint8_t *bytes=calloc(1,18+n+(n+7)/8);assert(bytes);
+    const uint8_t h[14]={'K','W','A','J',0x88,0xf0,0x27,0xd1};memcpy(bytes,h,14);
+    size_t at=length?18:14;bytes[8]=(uint8_t)method;bytes[10]=(uint8_t)at;bytes[12]=(uint8_t)length;
+    if(length) for(unsigned i=0;i<4;i++) bytes[14+i]=(uint8_t)(n>>(8*i));
+    for(size_t i=0;i<n;) {
+        if(method==2) bytes[at++]=255;
+        for(unsigned j=0;j<(method==2?8u:1u) && i<n;j++,i++) bytes[at++]=data[i]^(method==1?255:0);
+    }
     put(root,name,bytes,at);free(bytes);
 }
 static int count(const char *p)
@@ -183,7 +195,7 @@ static void global_registry_cases(struct dp_plan *plan,char reason[160])
     const char *bad_types[]={"HKLM,Software\\Model,Count,0x10000,one,,two",
         "HKLM,Software\\Model,Count,0x10000,,two","HKLM,Software\\Model,Count,0x10000,one,",
         "HKLM,Software\\Model,Count,0x20000,one,two","HKLM,Software\\Model,Count,0x20001,100",
-        "HKLM,Software\\Model,Count,8,one","HKLM,Software\\Model,Count,0xB0001,1"};
+        "HKLM,Software\\Model,Count,8,one","HKLM,Software\\Model,Count,0xB0001,18446744073709551616"};
     for(unsigned i=0;i<sizeof(bad_types)/sizeof(bad_types[0]);i++) {
         char *input=replace(text,"HKLM,Software\\Model,Count,0x10001,-1",bad_types[i]);changed=input;
         assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(input);
@@ -424,6 +436,24 @@ int main(int argc,char **argv)
     uint8_t decoded[256];size_t got=0;assert(!read_package(installed,"mini.sys",0,decoded,sizeof(decoded),&got) &&
                                           got==sizeof(pe) && !memcmp(decoded,pe,got));
     assert(!dp_uninstall(&device,store,reason));assert(count("/proc/self/fd")==descriptors);
+    for(unsigned method=0;method<=2;method++) for(unsigned length=0;length<=1;length++) {
+        kwaj(media,"mini.sy_",pe,sizeof(pe),method,length);
+        kwaj(media,"common.in_",(const uint8_t *)common,strlen(common),method,length);
+        assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
+        assert(other->manifest.files[other->manifest.binary].bytes==sizeof(pe));
+        assert(!dp_install(other,media,store,reason));path(installed,store,other->manifest.package);
+        assert(!dp_verify_staged(&other->manifest,read_package,installed,reason));got=0;
+        assert(!read_package(installed,"mini.sys",0,decoded,sizeof(decoded),&got) && got==sizeof(pe) && !memcmp(decoded,pe,got));
+        assert(!dp_uninstall(&device,store,reason));assert(count("/proc/self/fd")==descriptors);
+    }
+    /* A lengthless compressed file changed after preview is measured again;
+     * different decoded bytes/extent cannot publish under the original hash. */
+    uint8_t changed_pe[sizeof(pe)];memcpy(changed_pe,pe,sizeof(pe));changed_pe[sizeof(pe)-1]^=1;
+    kwaj(media,"mini.sy_",changed_pe,sizeof(changed_pe),2,0);
+    assert(dp_install(other,media,store,reason) && !count(store));
+    kwaj(media,"mini.sy_",pe,sizeof(pe)-1,2,0);
+    assert(dp_install(other,media,store,reason) && !count(store));
+    compressed(media,"mini.sy_",pe,sizeof(pe));
     /* Changed/trailing input cannot publish, and an invalid existing normal
      * spelling cannot silently choose the compressed alternative. */
     path(file,media,"mini.sy_");FILE *append=fopen(file,"ab");assert(append && fputc(0,append)!=EOF && !fclose(append));

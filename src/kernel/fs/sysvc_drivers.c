@@ -574,7 +574,7 @@ static int pack_write(void *ctx,const void *data,uint32_t bytes)
     if(!e) sha256_update(&s->hash,data,bytes);else s->error=e;
     return e;
 }
-/* The caller's ordinary/SZDD file into the stage, hashed as written. */
+/* The caller's ordinary/SZDD/KWAJ file into the stage, hashed as written. */
 static int copy_in(struct store *st, const struct sysvc_pack_ops *ops, const char *source, const struct ndp_file *file)
 {
     struct ciuki_file in;
