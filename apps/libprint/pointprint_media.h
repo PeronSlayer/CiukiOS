@@ -1,0 +1,34 @@
+/* Private source-media staging; no installation authority. SPDX-License-Identifier: MIT */
+#ifndef CIUKI_POINTPRINT_MEDIA_H
+#define CIUKI_POINTPRINT_MEDIA_H
+#include "pointprint_inf.h"
+struct pp_stage;
+/* ctx retains the initiating account/session, consented root and immutable INF
+ * inputs. snapshot re-reads/re-resolves that source, never echoes a user-owned
+ * digest as authorization. open reads one relative path beneath root, with a
+ * stable read-only handle; failed open retains none, close retires it even
+ * when reporting a remote close error. All IO honors its deadline while blocked.
+ * No callback installs, executes, follows referrals or acquires credentials. */
+struct pp_media_ops {
+    void *ctx;
+    uint64_t (*now)(void *);
+    int (*poll)(void *);
+    int (*snapshot)(void *, uint64_t deadline, struct pp_inf_plan *);
+    int (*open)(void *, const char *relative, uint64_t deadline,
+                uint32_t *handle, uint32_t *bytes, uint64_t *generation);
+    int (*read)(void *, uint32_t, uint32_t offset, void *, unsigned, uint64_t deadline);
+    int (*inspect)(void *, uint32_t, uint64_t deadline, uint32_t *bytes, uint64_t *generation);
+    int (*close)(void *, uint32_t);
+};
+/* Hash every normalized plan field and raw INF/layout hash, independent of
+ * padding/unused array slots, including every typed registry record. Also
+ * validates canonical source/dest paths and supported flags/bounds. A digest
+ * is provenance, never a trust verdict. */
+int pp_media_digest(const struct pp_inf_plan *, enum pp_peer, const char *root, uint8_t out[32]);
+/* Renames/subdirectories, raw files and SZDD method A, into new private staging.
+ * Only ENOENT permits an underscore-extension fallback. CAB/KWAJ/other methods
+ * are explicit unsupported errors. Declared sizes never replace actual limits.
+ * Rechecks plan, raw held bytes and expanded bytes; zero manifest on failure. */
+int pp_media_copy(const struct pp_inf_plan *, enum pp_peer, const char *root,
+                  const struct pp_media_ops *, struct pp_stage *, struct pp_manifest *);
+#endif

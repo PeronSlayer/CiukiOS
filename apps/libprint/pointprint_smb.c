@@ -2,10 +2,7 @@
 #include "pointprint_smb.h"
 #include "pointprint_rpc.h"
 #include "../files/smb_client.h"
-#include <errno.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
+#include "pointprint_port.h"
 int pp_smb_discover98(struct smb_client *client, const char *queue, struct pp_metadata *out)
 {
     if (!out) return -EINVAL;

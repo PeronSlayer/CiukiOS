@@ -1,6 +1,8 @@
 /* Windows 98 IFS redirector / MPR ownership model. SPDX-License-Identifier: MIT */
 #include <ciuki/abi.h>
 #include "network_provider.h"
+#include "../../../apps/libprint/pointprint.h"
+#pragma weak pp_source_file
 #ifdef FS_HOST
 #include <errno.h>
 #include <fcntl.h>
@@ -501,6 +503,16 @@ static void logoff(struct np_router *r,struct np_identity who,bool defaults)
 {
     fs_lock_take(&r->lock);
     for(unsigned i=0;i<NP_CONNECTIONS;i++) if(r->connections[i] && same(r->connections[i]->identity,who)) detach(r,i);
+    /* Private source connections are owned by their handles, outside the
+     * mapping table. Revoke their transports and secrets at logoff too. */
+    for(unsigned i=0;i<NP_HANDLES;i++)if(r->handles[i]) {
+        struct np_handle *h=r->handles[i];struct np_connection *c=h->connection;
+        if(c->detached && same(c->identity,who)) {
+            h->dead=true;
+            if(c->context) {c->ops->disconnect(c->context);c->context=0;}
+            wipe(c->password,sizeof(c->password));c->inactive=true;
+        }
+    }
     /* The password list is locked again: its copy leaves memory. */
     for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i] && r->cache[i]->uid==who.uid && r->cache[i]->session==who.session) cache_drop(r,i);
     for(unsigned i=0;defaults && i<NP_LOGONS;i++) if(r->logons[i]) {
@@ -611,6 +623,89 @@ static int open_token(struct np_router *r,struct np_identity who,const char *p,u
 }
 int np_open(struct np_router *r,struct np_identity who,const char *p,unsigned flags,struct np_info *info)
 { return open_token(r,who,p,flags,info,false); }
+int np_source_open(struct np_router *r,struct np_identity who,const char *p,struct np_info *info)
+{
+    if(!r || !info || !who.session)return -EACCES;
+    memset(info,0,sizeof(*info));
+    int e=pp_source_file ? pp_source_file(p) : -EOPNOTSUPP;
+    if(e)return e;
+    struct np_mapping *m=fs_contig_alloc(sizeof(*m));
+    struct np_credentials *secret=fs_contig_alloc(sizeof(*secret));
+    struct np_handle *h=fs_contig_alloc(sizeof(*h));
+    if(!m || !secret || !h) {
+        fs_contig_free(m,sizeof(*m));fs_contig_free(secret,sizeof(*secret));fs_contig_free(h,sizeof(*h));return -ENOMEM;
+    }
+    memset(m,0,sizeof(*m));memset(secret,0,sizeof(*secret));memset(h,0,sizeof(*h));
+    unsigned root=root_length(p);memcpy(m->target,p,root);m->target[root]=0;
+    fs_lock_take(&r->lock);
+    unsigned slot=0;while(slot<NP_HANDLES && r->handles[slot])slot++;
+    e=slot==NP_HANDLES ? -EMFILE : r->serial>=(INT32_MAX/NP_HANDLES)-1 ? -EOVERFLOW :
+        r->installed!=3 || !r->bindings ? -ENETDOWN : 0;
+    struct np_connection *c=0;
+    if(!e)e=np_target_credentials_locked(r,who,m->target,secret);
+    if(!e) {
+        memcpy(m->user,secret->user,sizeof(m->user));memcpy(m->domain,secret->domain,sizeof(m->domain));
+        e=create(r,who,m,secret->password,&c);
+    }
+    unsigned provider=0;
+    if(!e) {
+        while(provider<NP_PROVIDERS && r->providers[provider]!=c->ops)provider++;
+        e=provider==NP_PROVIDERS || !r->snapshot_callbacks[provider] ? -EOPNOTSUPP : ready(r,c);
+    }
+    if(!e) {
+        h->path=fs_contig_alloc(NP_PATH);if(!h->path)e=-ENOMEM;
+        else memcpy(h->path,p+root,strlen(p+root)+1);
+    }
+    bool opened=false;
+    if(!e) {
+        /* Only read access, sharing with readers and denying writers/deleters. */
+        e=result(r,c,c->ops->open(c->context,h->path,O_RDONLY|NP_OPEN_SHARE_VALID|(1u<<NP_OPEN_SHARE_SHIFT),&h->remote,info));
+        opened=!e;
+    }
+    if(!e) {
+        struct np_snapshot s={0};
+        e=result(r,c,r->snapshot_callbacks[provider](c->context,h->remote,&s));
+        if(!e && (s.attributes&(0x10u|0x40u|0x400u|0x1000u)))e=-EOPNOTSUPP;
+        if(!e && s.bytes>PP_FILE_BYTES)e=-EFBIG;
+        if(!e) {info->size=s.bytes;info->attributes=s.attributes;}
+    }
+    if(!e) {
+        c->detached=true;c->refs=1;h->connection=c;h->token=(++r->serial)*NP_HANDLES+slot;
+        r->handles[slot]=h;e=(int)h->token;h=0;c=0;
+    }
+    if(c) {
+        if(opened && c->context)(void)c->ops->close(c->context,h->remote);
+        release(c);
+    }
+    if(h) {fs_contig_free(h->path,NP_PATH);fs_contig_free(h,sizeof(*h));}
+    wipe(secret,sizeof(*secret));fs_contig_free(secret,sizeof(*secret));
+    fs_lock_drop(&r->lock);fs_contig_free(m,sizeof(*m));
+    if(e<0)memset(info,0,sizeof(*info));
+    return e;
+}
+int np_snapshot_register(struct np_router *r,const char *name,int (*callback)(void *,uint32_t,struct np_snapshot *))
+{
+    if(!r || !name || !callback)return -EINVAL;
+    fs_lock_take(&r->lock);int e=-ENOENT;
+    for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {
+        r->snapshot_callbacks[i]=callback;e=0;break;
+    }
+    fs_lock_drop(&r->lock);return e;
+}
+int np_handle_snapshot(struct np_router *r,struct np_identity who,int token,struct np_snapshot *out)
+{
+    if(!out)return -EINVAL;
+    memset(out,0,sizeof(*out));if(!r)return -EINVAL;
+    fs_lock_take(&r->lock);struct np_handle *h=handle(r,who,token);
+    int e=!h ? -EBADF : h->dead || !h->connection->context ? -ENOTCONN : h->directory ? -EISDIR : 0;
+    if(!e) {
+        struct np_connection *c=h->connection;unsigned i=0;
+        while(i<NP_PROVIDERS && r->providers[i]!=c->ops)i++;
+        e=i==NP_PROVIDERS || !r->snapshot_callbacks[i] ? -EOPNOTSUPP :
+            result(r,c,r->snapshot_callbacks[i](c->context,h->remote,out));
+    }
+    fs_lock_drop(&r->lock);if(e)memset(out,0,sizeof(*out));return e;
+}
 int np_open_directory(struct np_router *r,struct np_identity who,const char *p,struct np_info *info)
 { return open_token(r,who,p,0,info,true); }
 int np_handle_list(struct np_router *r,struct np_identity who,int token,np_emit emit,void *arg)
@@ -649,7 +744,8 @@ int np_io(struct np_router *r,struct np_identity who,int token,uint64_t off,void
     if(bytes && !data) return -EINVAL;
     if(off>UINT64_MAX-bytes) return -EOVERFLOW;
     fs_lock_take(&r->lock); struct np_handle *h=handle(r,who,token);
-    int e=!h ? -EBADF : h->dead ? -ENOTCONN : h->directory ? -EISDIR : result(r,h->connection,h->connection->ops->io(h->connection->context,h->remote,off,data,bytes,write));
+    int e=!h ? -EBADF : h->dead ? -ENOTCONN : h->directory ? -EISDIR : write && !h->writable ? -EBADF :
+        result(r,h->connection,h->connection->ops->io(h->connection->context,h->remote,off,data,bytes,write));
     if(write && e>0 && !(h->connection->mapping.flags&NP_PRINT)) {
         h->written=true; changed(r,h->connection,h->path,NP_CHANGE_SIZE|NP_CHANGE_LAST_WRITE);
     }
@@ -778,6 +874,58 @@ int np_domain_logon(struct np_router *r,struct np_identity id,const struct np_do
     if(r->installed!=3 || !r->bindings)e=-ENETDOWN;
     else for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && r->logon_callbacks[i]) { e=r->logon_callbacks[i](r->provider_context[i],q);break; }
     fs_lock_drop(&r->lock);return e;
+}
+int np_print_register(struct np_router *r,const char *name,int (*callback)(void *,const char *,unsigned,struct pp_metadata *))
+{
+    if(!r || !name || !callback)return -EINVAL;
+    fs_lock_take(&r->lock);int e=-ENOENT;
+    for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {
+        r->print_callbacks[i]=callback;e=0;break;
+    }
+    fs_lock_drop(&r->lock);return e;
+}
+int np_print_discover(struct np_router *r,struct np_identity who,const char *target,unsigned kind,struct pp_metadata *out)
+{
+    if(!out)return -EINVAL;
+    memset(out,0,sizeof(*out));
+    if(!r || !who.session)return -EACCES;
+    if(!target || !bounded(target,512) || target[0]!='\\' || target[1]!='\\' ||
+       (kind!=CIUKI_PRINT_DISCOVERY_NT && kind!=CIUKI_PRINT_DISCOVERY_WIN98))return -EINVAL;
+    /* Two exact components; no aliases, normalization or embedded referral. */
+    unsigned n=0,q=0;const char *p=target+2;
+    while(p[n] && p[n]!='\\')n++;
+    if(!n || n>127 || p[n]!='\\')return -EINVAL;
+    const char *queue=p+n+1;while(queue[q])q++;
+    if(!q || q>127)return -EINVAL;
+    for(unsigned i=0;i<n+1+q;i++) {
+        unsigned c=(unsigned char)p[i];
+        if(i==n)continue;
+        if(c<33 || c>=127 || c=='\\' || c=='/' || c==':' || c=='*' || c=='?' || c=='"' ||
+           c=='<' || c=='>' || c=='|' || c=='%' || c=='~')return -EINVAL;
+    }
+    if((n==1 && p[0]=='.') || (n==2 && p[0]=='.' && p[1]=='.') ||
+       (q==1 && queue[0]=='.') || (q==2 && queue[0]=='.' && queue[1]=='.'))return -EINVAL;
+    struct np_mapping *m=fs_contig_alloc(sizeof(*m));
+    struct np_credentials *secret=fs_contig_alloc(sizeof(*secret));
+    if(!m || !secret) {fs_contig_free(m,sizeof(*m));fs_contig_free(secret,sizeof(*secret));return -ENOMEM;}
+    memset(m,0,sizeof(*m));memcpy(m->target,target,n+2);memcpy(m->target+n+2,"\\IPC$",6);
+    fs_lock_take(&r->lock);int e=-ENODEV;
+    struct np_connection *c=0;
+    if(r->installed!=3 || !r->bindings)e=-ENETDOWN;
+    else if(!(e=np_target_credentials_locked(r,who,m->target,secret))) {
+        memcpy(m->user,secret->user,sizeof(m->user));memcpy(m->domain,secret->domain,sizeof(m->domain));
+        e=create(r,who,m,secret->password,&c);
+        if(!e) {
+            unsigned slot=0;while(slot<NP_PROVIDERS && r->providers[slot]!=c->ops)slot++;
+            e=slot==NP_PROVIDERS || !r->print_callbacks[slot] ? -EOPNOTSUPP : ready(r,c);
+            if(!e)e=r->print_callbacks[slot](c->context,queue,kind,out);
+        }
+    }
+    if(c)release(c);
+    wipe(secret,sizeof(*secret));fs_lock_drop(&r->lock);
+    fs_contig_free(secret,sizeof(*secret));fs_contig_free(m,sizeof(*m));
+    if(e<0)memset(out,0,sizeof(*out));
+    return e;
 }
 int np_password_change(struct np_router *r,struct np_identity id,const char *server,const char *user,const char *old,const char *replacement)
 {

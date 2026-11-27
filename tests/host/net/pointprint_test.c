@@ -35,6 +35,18 @@ static void filenames(void)
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) assert(pp_filename(bad[i], name) < 0 && !name[0]);
     assert(!pp_filename("C:\\WINDOWS\\SYSTEM\\UNIDRV.DLL", name) && !strcmp(name, "unidrv.dll"));
     assert(!pp_filename("relative/path/Model.DRV", name) && !strcmp(name, "model.drv"));
+    const char *good_sources[]={"\\\\server\\PRINTER$\\model.drv", "\\\\server\\PRINTER$\\disk\\drivers\\model.dr_",
+        "\\\\server\\print$\\win40\\0\\disk\\model.drv", "\\\\SERVER\\PRINT$\\WIN40\\0\\model.drv"};
+    for (unsigned i=0;i<sizeof(good_sources)/sizeof(*good_sources);i++) assert(!pp_source_file(good_sources[i]));
+    const char *bad_sources[]={"", "x", "\\\\server\\other\\model.drv", "\\\\server\\print$\\win40\\1\\model.drv",
+        "\\\\server\\PRINTER$\\..\\model.drv", "\\\\server\\PRINTER$\\.\\model.drv",
+        "\\\\server\\PRINTER$\\disk\\\\model.drv", "\\\\server\\PRINTER$\\DISK\\model.drv",
+        "\\\\server\\PRINTER$\\disk.\\model.drv", "\\\\server\\PRINTER$\\disk~1\\model.drv",
+        "\\\\server\\PRINTER$\\nul\\model.drv", "\\\\server\\PRINTER$\\disk/other\\model.drv",
+        "\\\\server\\PRINTER$\\disk\\kernel32.dll", "\\\\server\\PRINTER$\\disk\\MODEL.DRV"};
+    for (unsigned i=0;i<sizeof(bad_sources)/sizeof(*bad_sources);i++) assert(pp_source_file(bad_sources[i])<0);
+    char unterminated[PP_PATH];memset(unterminated,'x',sizeof(unterminated));
+    assert(pp_source_file(unterminated)==-ENAMETOOLONG);
 }
 static void trust(void)
 {

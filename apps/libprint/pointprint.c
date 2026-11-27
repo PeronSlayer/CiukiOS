@@ -2,10 +2,8 @@
  * for the period Microsoft and Samba protocol references. No vendor code.
  * SPDX-License-Identifier: MIT */
 #include "pointprint.h"
+#include "pointprint_port.h"
 #include <ciuki/sha256.h>
-#include <errno.h>
-#include <stdlib.h>
-#include <string.h>
 
 static unsigned u16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
 static uint32_t u32(const uint8_t *p) { return u16(p) | (uint32_t)u16(p + 2) << 16; }
@@ -89,6 +87,48 @@ static int source_root(const char *s, enum pp_peer peer)
     if (peer == PP_NT) return equal(share, "print$\\win40\\0") ? 0 : -EINVAL;
     if (peer == PP_WIN98) return equal(share, "printer$") || equal(share, "print$\\win40\\0") ? 0 : -EINVAL;
     return -EOPNOTSUPP; /* Bindery/NDS roots are not SMB UNC roots. */
+}
+int pp_source_file(const char *s)
+{
+    if (!s) return -EINVAL;
+    size_t n = 0;
+    while (n < PP_PATH && s[n]) n++;
+    if (n == PP_PATH) return -ENAMETOOLONG;
+    const char *base = NULL;
+    for (size_t i = 0; i < n; i++) if (s[i] == '\\') base = s + i;
+    if (!base || base == s || !base[1]) return -EINVAL;
+    size_t root_bytes = (size_t)(base - s);
+    if (root_bytes >= PP_PATH) return -ENAMETOOLONG;
+    char root[PP_PATH] = {0}, name[PP_NAME];
+    memcpy(root, s, root_bytes);
+    /* Find an allowed root prefix before validating every media directory.
+     * The server/share whitelist is unchanged; no implicit referral. */
+    char *part = root, *tail = NULL;
+    for (;;) {
+        char *end = (char *)strchr(part, '\\');
+        if (end) *end = 0;
+        int allowed = !source_root(root, PP_WIN98);
+        if (end) *end = '\\';
+        if (allowed) { tail = end; break; }
+        if (!end) return -EINVAL;
+        part = end + 1;
+    }
+    if (tail) {
+        part = tail + 1;
+        for (;;) {
+            char *end = (char *)strchr(part, '\\');
+            if (end) *end = 0;
+            int e = pp_filename(part, name);
+            if (e || strcmp(part, name)) return e ? e : -EINVAL;
+            if (!end) break;
+            part = end + 1;
+        }
+        *tail = 0;
+    }
+    int e = source_root(root, PP_WIN98);
+    if (!e) e = pp_filename(base + 1, name);
+    if (!e && strcmp(base + 1, name)) e = -EINVAL;
+    return e;
 }
 static int file_add(struct pp_metadata *m, const char *path, char *field)
 {
@@ -311,4 +351,54 @@ int pp_metadata_digest(const struct pp_metadata *m, uint8_t digest[32])
     for (unsigned i = 0; i < m->count; i++) hashtext(&h, m->files[i].name);
     sha256_final(&h, digest);
     return 0;
+}
+int pp_metadata_bound_digest(const struct pp_metadata *m, const uint8_t binding[32], uint8_t out[32])
+{
+    if (!out) return -EINVAL;
+    uint8_t digest[32]; int e = pp_metadata_digest(m, digest);
+    if (!e && binding) {
+        struct sha256_ctx h; sha256_init(&h);
+        static const char domain[] = "CiukiOS Point and Print source binding 1";
+        sha256_update(&h, domain, sizeof(domain) - 1);
+        sha256_update(&h, digest, 32); sha256_update(&h, binding, 32);
+        sha256_final(&h, digest);
+    }
+    memset(out, 0, 32);
+    if (!e) memcpy(out, digest, 32);
+    return e;
+}
+int pp_manifest_digest(const struct pp_manifest *m, uint8_t out[32])
+{
+    if (!out) return -EINVAL;
+    uint8_t digest[32];
+    int e = !m || !m->count || m->count > PP_FILES ? -EINVAL : 0;
+    uint32_t total = 0;
+    for (unsigned i = 0; !e && i < m->count; i++) {
+        uint32_t n = m->files[i].bytes;
+        if (n > PP_FILE_BYTES || n > PP_PACKAGE_BYTES - total) e = -EFBIG;
+        else total += n;
+    }
+    if (!e && total != m->bytes) e = -EINVAL;
+    if (!e) {
+        struct sha256_ctx h; sha256_init(&h);
+        static const char domain[] = "CiukiOS Point and Print package 1";
+        sha256_update(&h, domain, sizeof(domain) - 1); sha256_update(&h, m->metadata, 32);
+        hash32(&h, m->count); hash32(&h, m->bytes);
+        for (unsigned i = 0; i < m->count; i++) {
+            hash32(&h, m->files[i].bytes); sha256_update(&h, m->files[i].digest, 32);
+        }
+        sha256_final(&h, digest);
+    }
+    memset(out, 0, 32);
+    if (!e) memcpy(out, digest, 32);
+    return e;
+}
+int pp_manifest_check(const struct pp_metadata *metadata, const uint8_t binding[32], const struct pp_manifest *m)
+{
+    uint8_t digest[32]; int e = pp_metadata_bound_digest(metadata, binding, digest);
+    if (!e && (!m || m->count != metadata->count)) e = -EINVAL;
+    if (!e && memcmp(digest, m->metadata, 32)) e = -ESTALE;
+    if (!e) e = pp_manifest_digest(m, digest);
+    if (!e && memcmp(digest, m->digest, 32)) e = -ESTALE;
+    return e;
 }

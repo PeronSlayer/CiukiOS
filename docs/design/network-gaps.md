@@ -3,9 +3,21 @@
 ## Point and Print follow-up
 
 The owner's separate fx-pointprint directive has an accepted
-[design](printing-point-and-print.md) and Round 2 private discovery/copy
-components for the held-out network-printer item. Its installation, driver
-execution, NetWare and end-to-end acceptance remain open; the compatibility
+[design](printing-point-and-print.md), Round 2 session-bound discovery and
+SMB driver-share copy/staging components for the held-out network-printer item.
+Round 3 supplies private native source descriptors and the native staging adapter.
+Round 4 adds a private INF/model/media plan and tested flat-file staging bridge.
+Round 5 adds native source-media copy with subdirectories/renames and bounded
+SZDD expansion, retaining source/plan hashes; cabinet and removable-media paths
+remain open.
+Round 6 adds typed HKR AddReg source plans and an independently checked registry/
+media digest; no protected registry installation is supplied by that planner.
+Round 7 adds immutable PE/NE import/export and relocation-chain inspection, plus
+bounded dependency/forwarder resolution against a host-export oracle; production
+host binding and original printer DDI qualification remain open.
+Round 8 binds complete immutable package snapshots to retained metadata/source
+plans and manifests, with a concrete sealed-staging reader and owned-image graph.
+Installation, driver execution, NetWare and end-to-end acceptance remain open; the compatibility
 item is not complete or qualified.
 
 ## Interactive domain logon: accepted Round 2 plan

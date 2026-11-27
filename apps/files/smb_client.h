@@ -105,6 +105,13 @@ int smb_read(struct smb_client *, uint16_t, uint64_t, void *, unsigned);
 int smb_write(struct smb_client *, uint16_t, uint64_t, const void *, unsigned);
 int smb_truncate(struct smb_client *, uint16_t, uint64_t);
 int smb_stat(struct smb_client *, const char *, struct smb_info *);
+/* fx-pointprint: inspect an already held disk file, never a pathname.
+ * Last-write is returned in its raw server encoding (FILETIME on NT,
+ * packed SMB_DATE/SMB_TIME on LANMAN). It is a consistency token, not an
+ * authenticated generation. No fallback to path stat on unsupported peers.
+ * Outputs are cleared on error. Access times deliberately do not affect it. */
+int smb_file_snapshot(struct smb_client *, uint16_t fid, uint64_t *bytes,
+                      uint64_t *last_write, uint32_t *attributes);
 int smb_list(struct smb_client *, const char *, smb_emit, void *);
 int smb_shares(struct smb_client *,smb_emit,void *);
 /* fx-pointprint: typed RAP DosPrintQGetInfo level 52 on an existing IPC$

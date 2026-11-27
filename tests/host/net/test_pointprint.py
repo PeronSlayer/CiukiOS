@@ -13,6 +13,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from pointprint_download_peer import download_case
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/pointprint'
@@ -59,6 +60,63 @@ class PointPrintTests(unittest.TestCase):
                      '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                      '-I' + str(ROOT / 'src/kernel/include')]
         command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.inf_binary = OUT / 'pointprint-inf-test'
+        sources = ['tests/host/net/pointprint_inf_test.c', 'apps/libprint/pointprint_inf.c',
+                   'apps/libprint/pointprint.c', 'apps/libprint/pointprint_copy.c',
+                   'apps/libprint/pointprint_stage.c', 'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.inf_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.media_binary = OUT / 'pointprint-media-test'
+        sources = ['tests/host/net/pointprint_media_test.c', 'apps/libprint/pointprint_media.c',
+                   'apps/libprint/pointprint_inf.c', 'apps/libprint/pointprint.c',
+                   'apps/libprint/pointprint_copy.c', 'apps/libprint/pointprint_stage.c',
+                   'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.media_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.binary_audit = OUT / 'pointprint-binary-test'
+        sources = ['tests/host/net/pointprint_binary_test.c', 'apps/libprint/pointprint_binary.c',
+                   'apps/libprint/pointprint.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.binary_audit)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.binary_link = OUT / 'pointprint-link-test'
+        sources[0] = 'tests/host/net/pointprint_link_test.c'
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.binary_link)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.package_binary = OUT / 'pointprint-package-test'
+        sources = ['tests/host/net/pointprint_package_test.c', 'apps/libprint/pointprint_package.c',
+                   'apps/libprint/pointprint_package_stage.c', 'apps/libprint/pointprint_stage.c', 'apps/libprint/pointprint_binary.c',
+                   'apps/libprint/pointprint.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.package_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.router_binary = OUT / 'pointprint-router-test'
+        sources = ['tests/host/net/pointprint_router_test.c', 'src/kernel/fs/network_provider.c',
+                   'src/kernel/fs/network_print_runtime.c', 'apps/libprint/pointprint.c', 'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, '-DFS_HOST', '-DW32_HOST_MODEL', '-ffunction-sections',
+                   '-fdata-sections', '-Wl,--gc-sections', '-pthread',
+                   *(str(ROOT / source) for source in sources), '-o', str(cls.router_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.download_binary = OUT / 'pointprint-download-test'
+        sources = ['tests/host/net/pointprint_download_test.c', 'apps/files/smb_client.c',
+                   'apps/libprint/pointprint.c', 'apps/libprint/pointprint_smb.c',
+                   'apps/libprint/pointprint_rpc.c', 'apps/libprint/pointprint_copy.c',
+                   'apps/libprint/pointprint_stage.c', 'apps/libprint/pointprint_download.c',
+                   'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.download_binary)]
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
         cls.smb_binary = OUT / 'pointprint-smb-test'
@@ -419,6 +477,111 @@ class PointPrintTests(unittest.TestCase):
         self.copy_case('ok', 0)
         self.copy_case('short-positive', 0)
 
+    def test_inf_source_resolution(self):
+        from pointprint_inf_cases import inf_cases
+        inf_cases(self, self.inf_binary)
+
+    def test_binary_inspection(self):
+        from pointprint_binary_cases import binary_cases
+        binary_cases(self, self.binary_audit, OUT)
+        from pointprint_binary_cases import link_cases
+        link_cases(self, self.binary_link, OUT)
+
+    def test_source_media_copy(self):
+        from pointprint_media_cases import media_cases
+        media_cases(self, self.media_binary)
+
+    def test_package_snapshots(self):
+        from pointprint_package_cases import package_cases
+        package_cases(self, self.package_binary, OUT)
+
+    def test_smb_driver_share_download(self):
+        for dialect in ('nt', 'lanman'):
+            for fault, error in {'ok': 0, 'share-denied': errno.EACCES, 'alias-client': errno.EOPNOTSUPP,
+                                 'missing': errno.ENOENT, 'directory': errno.EOPNOTSUPP,
+                                 'short-info': errno.EPROTO, 'unsupported-info': errno.EOPNOTSUPP,
+                                 'short-file': errno.EIO, 'mutation': errno.ESTALE,
+                                 'size-change': errno.ESTALE, 'stamp-change': errno.ESTALE,
+                                 'oversize': errno.EFBIG, 'listing-change': errno.ESTALE,
+                                 'close-denied': errno.EACCES, 'cancel': errno.ECANCELED,
+                                 'deadline': errno.ETIMEDOUT}.items():
+                with self.subTest(dialect=dialect, fault=fault):
+                    download_case(self, self.download_binary, OUT, rap52, dialect=dialect, fault=fault, error=error)
+        for fault, error in {'delete-pending': errno.ESTALE, 'invalid-boolean': errno.EPROTO,
+                             'name-length': errno.EPROTO, 'reparse': errno.EOPNOTSUPP}.items():
+            with self.subTest(fault=fault):
+                download_case(self, self.download_binary, OUT, rap52, fault=fault, error=error)
+        for source in (r'\\fileserver\PRINTER$', r'\\win98\print$\win40\0'):
+            with self.subTest(source=source):
+                download_case(self, self.download_binary, OUT, rap52, source=source)
+        for fault, error in {'ok': 0, 'listing-change': errno.ESTALE, 'mutation': errno.ESTALE,
+                             'share-denied': errno.EACCES, 'cancel': errno.ECANCELED}.items():
+            with self.subTest(discovery='spoolss', fault=fault):
+                download_case(self, self.download_binary, OUT, rap52, dialect='nt-spoolss',
+                              driver_listing=driver3, fault=fault, error=error)
+
+    def test_router_session_discovery(self):
+        subprocess.run([self.router_binary], check=True, timeout=30)
+
+    def test_native_source_descriptors(self):
+        sources = ['tests/host/net/pointprint_native_test.c',
+                   'tests/host/proc/signal_legacy.c', 'tests/host/proc/media_legacy.c',
+                   'tests/host/proc/desktop_legacy.c', 'tests/host/fs/fake.c',
+                   'src/kernel/probes/f2_probes_files.c', 'src/kernel/fs/network_print_source.c',
+                   'src/kernel/fs/network_print_runtime.c', 'apps/libprint/pointprint_native.c',
+                   'apps/libprint/pointprint_copy.c', 'apps/libprint/pointprint_stage.c',
+                   'apps/libprint/pointprint.c', 'apps/libprint/pointprint_inf.c',
+                   'apps/libprint/pointprint_media.c', 'apps/libprint/pointprint_binary.c',
+                   'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
+                   'apps/libprint/pointprint_package_native.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c',
+                   'src/kernel/lib/sha256.c'] + [
+            'src/kernel/fs/' + n + '.c' for n in (
+                'fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660',
+                'network_provider', 'vfs_network')]
+        binary = OUT / 'pointprint-native-test'
+        command = ['clang', *self.flags, '-I' + str(ROOT / 'src/kernel/fs'),
+                   '-DFS_HOST', '-ffunction-sections', '-fdata-sections',
+                   '-Wl,--gc-sections', '-pthread', *(str(ROOT / source) for source in sources),
+                   '-o', str(binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+        from pointprint_binary_cases import ne
+        with tempfile.TemporaryDirectory(prefix='native-package-', dir=OUT) as tmp:
+            fixture = Path(tmp) / 'authored.drv'
+            fixture.write_bytes(ne())
+            subprocess.run([binary, str(fixture)], check=True, timeout=60)
+
+    def test_kernel_compile(self):
+        """Object-only kernel qualification; does not build a kernel/image."""
+        output = OUT / 'kernel'; output.mkdir(exist_ok=True)
+        flags = ['--target=i686-unknown-elf', '-march=pentiumpro', '-ffreestanding', '-fno-pic',
+                 '-fno-pie', '-fno-builtin', '-nostdlib', '-mno-sse', '-mno-sse2', '-mno-mmx',
+                 '-mno-80387', '-mno-red-zone', '-fno-omit-frame-pointer', '-fno-strict-aliasing',
+                 '-fstack-protector-strong', '-mstack-protector-guard=global', '-mstack-alignment=4',
+                 '-std=c17', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                 '-Wframe-larger-than=4096', '-I' + str(ROOT / 'src/kernel/include')]
+        sources = ('src/kernel/net/pointprint_metadata.c', 'src/kernel/net/pointprint_rpc.c',
+                   'src/kernel/net/pointprint_smb.c', 'src/kernel/net/smb_protocol.c',
+                   'src/kernel/fs/network_provider.c', 'src/kernel/fs/network_smb.c',
+                   'src/kernel/fs/network_print_runtime.c', 'src/kernel/fs/network_print_source.c',
+                   'src/kernel/drivers/net_dev.c', 'src/kernel/proc/fdtable.c', 'src/kernel/proc/posixpath.c')
+        defined, referenced = set(), set()
+        for source in sources:
+            obj = output / (Path(source).stem + '.o')
+            command = ['clang', *flags, '-c', str(ROOT / source), '-o', str(obj)]
+            print('COMMAND:', ' '.join(command), flush=True)
+            subprocess.run(command, check=True)
+            symbols = subprocess.check_output(['llvm-nm', '--extern-only', '--defined-only', str(obj)], text=True)
+            names = {line.split()[-1] for line in symbols.splitlines() if line.strip()}
+            self.assertFalse(defined & names, f'duplicate kernel symbols in {source}: {defined & names}')
+            defined |= names
+            undefined = subprocess.check_output(['llvm-nm', '--extern-only', '--undefined-only', str(obj)], text=True)
+            referenced |= {line.split()[-1] for line in undefined.splitlines() if line.strip()}
+        self.assertTrue({'network_print_user', 'np_print_discover', 'smb_file_snapshot',
+                         'pp_smb_discover_nt', 'pp_rpc_discover_nt', 'pp_driver_info3'} <= defined)
+        private = {name for name in referenced if name.startswith(('pp_', 'smb_', 'np_'))}
+        self.assertFalse(private - defined, f'unresolved printing/network services: {private - defined}')
+
     def test_copy_failure_cleanup(self):
         faults = {'initial-stale': errno.ESTALE, 'stale': errno.ESTALE, 'snapshot': errno.EACCES,
                   'cancel': errno.ECANCELED, 'cancel-sealed': errno.ECANCELED, 'logoff': errno.EACCES,
@@ -452,12 +615,29 @@ class PointPrintTests(unittest.TestCase):
                  '-D__CIUKIOS__=1', '-D_DEFAULT_SOURCE=1', '-D__DYNAMIC_REENT__', '-nostdinc',
                  '-isystem', str(resource), '-I' + str(ROOT / 'sdk/sysroot-overlay/include'),
                  '-I' + str(ROOT / 'src/kernel/include'), '-isystem', str(sysroot)]
+        defined, referenced = set(), set()
         for source in ('apps/libprint/pointprint.c', 'apps/libprint/pointprint_copy.c',
                        'apps/libprint/pointprint_stage.c', 'apps/libprint/pointprint_rpc.c',
-                       'apps/libprint/pointprint_smb.c', 'apps/files/smb_client.c'):
+                       'apps/libprint/pointprint_smb.c', 'apps/libprint/pointprint_download.c',
+                       'apps/libprint/pointprint_native.c', 'apps/libprint/pointprint_inf.c',
+                       'apps/libprint/pointprint_media.c', 'apps/libprint/pointprint_binary.c',
+                       'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
+                       'apps/libprint/pointprint_package_native.c',
+                       'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'apps/files/smb_client.c'):
             command = ['clang', *flags, '-c', str(ROOT / source), '-o', str(OUT / (Path(source).stem + '.o'))]
             print('COMMAND:', ' '.join(command), flush=True)
             subprocess.run(command, check=True)
+            obj = OUT / (Path(source).stem + '.o')
+            symbols = subprocess.check_output(['llvm-nm', '--extern-only', '--defined-only', str(obj)], text=True)
+            names = {line.split()[-1] for line in symbols.splitlines() if line.strip()}
+            self.assertFalse(defined & names, f'duplicate native symbols in {source}: {defined & names}')
+            defined |= names
+            symbols = subprocess.check_output(['llvm-nm', '--extern-only', '--undefined-only', str(obj)], text=True)
+            referenced |= {line.split()[-1] for line in symbols.splitlines() if line.strip()}
+        self.assertTrue({'pp_inf_resolve', 'pp_inf_metadata', 'pp_native_download',
+                         'pp_package_open', 'pp_stage_package', 'pp_native_package', 'pp_manifest_check',
+                         'pp_binary_open', 'pp_binary_export', 'pp_binary_link', 'pe_parse', 'ne_parse'} <= defined)
+        self.assertFalse({name for name in referenced if name.startswith(('pp_', 'pe_', 'ne_'))} - defined)
 
 
 if __name__ == '__main__':

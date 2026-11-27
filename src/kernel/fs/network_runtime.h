@@ -15,6 +15,12 @@ int network_mapping_control(struct vfs *,const struct security_subject *,struct 
 bool network_logon_ready(uint32_t);
 int network_logon_user(struct process *,struct vfs *,uint32_t,uint32_t);
 int network_mapping_user(struct process *,struct vfs *,uint32_t,uint32_t);
+struct ciuki_print_discovery;
+int network_print_control(struct vfs *,const struct security_subject *,struct ciuki_print_discovery *);
+int network_print_user(struct process *,struct vfs *,uint32_t,uint32_t);
+struct ciuki_print_source;
+int network_print_source_control(struct process *,struct vfs *,struct ciuki_print_source *);
+int network_print_source_user(struct process *,struct vfs *,uint32_t,uint32_t);
 int network_identity(const struct security_subject *,struct np_identity *);
 struct ciuki_network_admin;
 int network_admin_user(struct process *,struct vfs *,uint32_t,uint32_t);

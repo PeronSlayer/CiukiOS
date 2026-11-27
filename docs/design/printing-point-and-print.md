@@ -343,21 +343,25 @@ Neither condition has been triggered by the private Round 2 components.
 
 ## Lead review items and implementation sequence
 
-| Item | Decision/evidence needed before the affected implementation |
+L1-L6 were accepted by the directive's Round 2 amendment. These are the
+binding answers, not pending approval questions.
+
+| Item | Accepted decision and qualification inputs |
 | --- | --- |
-| L1 Signing | Reconcile “refusal of unsigned” in the directive with R2's three policies. Recommend preserving 0/1/2 and an explicitly chosen default, not inventing a blanket historical rule. Approve the stricter invalid-signature proposal and select verifier/trust roots; printer-specific policy behavior needs evidence. |
-| L2 Local authority | Approve the protected machine-store/admin installation path plus per-user queue projections. If automatic new-driver installation for Standard/Guest is required, review an explicit security-contract amendment rather than granting implicit SYSTEM access. |
-| L3 Driver hosting | Choose original Win9x packages for qualification, inventory PE/NE imports/DDIs/minidriver dependencies, and approve the required driver bridge within the existing hosts. Reconcile any newly required Win16 printer work with the existing Win16 phase decision. A native PCL substitute cannot close this item. |
-| L4 Network adapters | Approve spoolss, Windows 9x provider metadata and NetWare provider work as named dependencies. Obtain the exact legacy Windows 9x listing encoding and Microsoft bindery/NDS property/schema encodings from primary documentation or a controlled period peer before freezing those decoders; the high-level sources do not specify them. |
-| L5 Persistence/oracles | Approve private sidecars, protected package store and broker transaction/recovery boundary. Obtain exact Windows 9x Print registry values and an independent installation snapshot for the oracle; the high-level kit is not a complete registry schema. |
-| L6 Bounds and qualification | Review proposed work/input bounds and select independent peers/original driver evidence. No new system memory limit is proposed without target measurements. |
+| L1 Signing | Policy 0/1/2 with Windows 98 default 0. Invalid/unavailable verification is allowed at 0, warns at 1, blocks at 2; no stricter policy-0 override. Verifier/catalog trust uses period Microsoft roots. |
+| L2 Local authority | Standard and Administrator may install through the checked broker after consent; Guest may not. Downloads and vendor callbacks retain the initiating account/session. |
+| L3 Driver hosting | Win16 printer DDI inside the existing Win16 host, plus PE where supported. Qualify the owner's original HP LaserJet Unidrv/PCL and PostScript packages. A native PCL substitute does not close this gate. |
+| L4 Network adapters | NT spoolss; Win9x PRINTER$/RAP listing with Samba as working-peer reference; Microsoft Client for NetWare Networks bindery/NDS configuration. Exact NetWare property/wire schema still needs primary evidence. |
+| L5 Persistence/oracles | Protected store, private sidecars and journal/commit fence; Windows 98 Control\\Print layout. Exact registry oracle remains qualification work. |
+| L6 Bounds and qualification | Proposed parser/work bounds accepted; NT, Win9x and NetWare models. No system memory admission limit changed. |
 
 After review: first freeze provider metadata and driver-host interfaces plus
 authored failure fixtures; then implement discovery/copy and the common
 transactional installer; then connect the existing entry points, installed
 driver rendering and NetWare delivery; finally run P1–P8 and existing regressions.
 Each intermediate gap stays visible. This round ends with the design and report
-for the lead's review, as required by the directive.
+for the lead's review only in the original design round; Round 2 authorizes
+implementation and host verification.
 
 ## Round 2 implementation research and decisions
 
@@ -487,3 +491,414 @@ class/model references. No HP LaserJet/Unidrv or PSCRIPT qualification package
 was found there. No private payloads were copied or published. Original-driver
 qualification remains open; existing native PCL/PostScript output is not a
 substitute for that evidence. L1-L6 remain accepted, not pending approvals.
+
+### Continuation round 2: driver-share reads
+
+Before implementing source reads, the local Resource Kit chapter 11's remote
+installation and Windows 98/NT/NetWare server sections were reread. Microsoft's
+[Q203604](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/203/604.HTM)
+requires extracting the listed basenames under the separate driver share.
+[MS-CIFS attribute queries](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cifs/e7027383-7f8e-45a1-8e7f-81604dedd759)
+specify querying an open file by FID, rather than re-resolving its pathname.
+The [ALL_INFO layout](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cifs/162baf45-4201-4b07-a397-060e868599d7)
+and [period STANDARD layout](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cifs/a6ec7008-abfc-4322-9ed9-30ba50839a7c)
+define the NT and LANMAN responses respectively. Use TRANS2_QUERY_FILE_INFORMATION
+on the held handle; never substitute a path stat after an unsupported query.
+Retain the raw last-write timestamp as a consistency token, excluding access
+time (which reads themselves can change). The double content read remains
+necessary for coarse timestamps and is not publisher authentication.
+
+The private SMB download adapter will combine rediscovery, an independently
+authorized disk-share lease, held-handle reads, and the existing copy/staging
+engine. A lease must be supplied by the initiating session's network owner;
+the adapter accepts no password, does not borrow an origin credential for a
+referral, does not change the discovery tree, and releases only that lease.
+Every wire operation must arm the owner's blocking deadline and poll the live
+attempt. A failed acquire owns its own partial cleanup. Invalid file information,
+directories/reparse points, changed metadata/content, cancelled/stale attempts,
+and failed cleanup cannot return a sealed successful package. This private
+boundary still needs the runtime router/subject binding and is not installation
+authority or an end-to-end P1/P2 pass.
+
+The next discovery boundary is a fixed read-only `/dev/net` operation, not
+arbitrary spoolss/SMB forwarding. It derives the identity from the retained
+caller, restores that session's provider state, and creates a private IPC$
+connection with only that server's router-owned credentials. The operation
+returns bounded inert metadata or an explicit model-only result, then retires
+its private connection. It never authenticates as SYSTEM, maps a drive, creates
+a queue or installs a driver. NT and Win9x are explicit query kinds; malformed
+or wrong-environment NT data must not be hidden by trying a different listing.
+Network deadlines/cancellation use the existing filesystem request context;
+check the live subject again before returning any discovery result. This
+extends the production provider registration, without changing the existing
+file-provider positional callback layout.
+
+Implemented in this continuation: `NET_PRINT_DISCOVER` and its fixed
+`ciuki_print_discovery` record, its complete ABI oracle and generated API
+reference, the runtime subject check, private router connection, SMB provider
+registration, and shared discovery objects in the canonical kernel source
+scan. A model-only result projects only the bounded exact model/environment;
+no NT defaults/source or hidden file set can escape through that outcome.
+Large workspaces use the existing contiguous-page allocator, not an oversized
+small-heap request. No new process/VM/cache memory limit is introduced.
+
+`smb_file_snapshot` and `pp_smb_download` implement the held-FID disk reads
+described above. Authored peers exercise both spoolss and RAP rediscovery,
+separate IPC$/disk identities, NT and LANMAN disk dialects, referrals reaching
+independent authorization, actual file bytes, empty/short files, changed data,
+coarse timestamps, malformed file info, cancellation, deadlines and cleanup.
+The runtime test uses the real router and read-only control handler with a
+deterministic provider to check session-specific credentials, no new mappings,
+error cleanup, malformed requests, logoff and stale-result suppression.
+These are distinct component oracles, not one independent NT interoperability
+test or a complete Point and Print installation.
+
+The native source lease/copy binding was completed in round 3 below; the shared
+SMB adapter is not exposed to untrusted user code. Still open: INF/source
+selection and peer defaults, installer/broker recovery, UI, the verifier and
+real Win16/PE printer DDIs, and NetWare metadata/files/queue transport. P1-P8
+are not yet passed. The graphics/xddx dependency names in the continuation
+boilerplate do not describe a dependency of this printing lane.
+
+
+### Continuation round 3: native source descriptors and staging
+
+Reread R1/R2 locally, R3/R4 and Microsoft's general Point and Print document,
+the CIFS held-FID/ALL_INFO/STANDARD references above, Samba's printing guide
+and Novell's period Client 32 article before this continuation. The resulting
+decision is to keep source access read-only and distinct from the printer
+transport and machine installer. R3's listed basenames select files below the
+explicit driver root. CIFS held-FID queries remain the consistency oracle;
+no path stat, cached node time or access timestamp replaces them. Novell's
+article remains evidence of high-level setup behavior, not a Microsoft
+bindery/NDS property encoding or an implemented provider.
+
+`NET_PRINT_SOURCE` uses a fixed 33400-byte record with OPEN, SNAPSHOT and READ.
+OPEN accepts only a canonical driver-source UNC basename, obtains target-server
+credentials inside the session router, and returns an ordinary read-only,
+CLOEXEC file descriptor. The descriptor retains the initiating subject and
+uid/session; it owns a private connection absent from the mapping table.
+It denies write/delete sharing and inspects the held FID before publication.
+Only regular, online, non-reparse sources within the 8 MiB file bound pass.
+The private open flag is kernel-only and refused by public open(2).
+
+SNAPSHOT returns size, raw last-write consistency token and attributes from
+that descriptor's retained FID. READ performs a bounded positioned read, up to
+32 KiB, under the supplied remaining operation budget. Current and descriptor
+subjects and the node's original uid/session must agree and remain live.
+Each control uses a task-scoped filesystem request with a 1..20000 ms budget,
+inheriting outer cancellation/deadline. Suppress late bytes/snapshots on timeout,
+revocation or interruption. A failed OPEN completion or failed user output copy
+closes its new fd. Duplication, normal close and process teardown use the existing
+native fd lifetime; final close retires only that private connection even when
+remote CLOSE fails. Logoff retires private-source transports and wipes their
+credentials immediately, leaving dead tokens only until their owners close.
+Existing mappings are never force-disconnected by attempt cleanup.
+
+Discovery now accepts `timeout_ms` (zero selects 20000) in its fixed record;
+the record is 9756 bytes and its entire ABI oracle has been updated. This bounds
+the whole discovery exchange and rundown, in addition to individual TCP waits.
+`pp_native_discover` and `pp_native_download` are the application-side binding:
+validated listing pinned by value, rediscovery before/after copy, only listed
+source fds, two content reads, SHA-256, flush and sealed staging through the
+existing copy engine. No SMB pointer, password, arbitrary RPC or vendor callback
+crosses this native ABI. The Printers build recipe compiles these source units;
+the wizard/controller still needs to call the completed installation path.
+
+The native fixture exercises the production fd/path/syscall/source controls
+and router, with an authored provider. It checks duplicate and stale descriptors,
+read-only authority, source FIDs, cross-session refusal, private transport
+lifetime, independent target-server credentials, cancellation, revocation,
+operation budgets, failed close, user-copy rollback, logoff and unchanged mapped
+connections. The native downloader also copies authored bytes through that
+runtime into real sealed staging, including failed copy cleanup. The existing
+independent SMB/RAP/spoolss byte peers remain separate protocol evidence.
+These checks do not qualify a period Windows server or a downloaded driver.
+
+Remaining acceptance: INF/media resolution and validated peer defaults; the
+common wizard/open/drag controller; protected consent-bound installation,
+registry oracle and recovery; audited signature/catalog verification and period
+roots; complete binary/import/DDI validation; original Unidrv/PCL and PostScript
+execution through Win16/PE hosts; authenticated NetWare metadata/files/queues;
+and full P1-P8 lifetime/authority and independent period-peer evidence. No
+installed printer or executable driver is published by the source/staging code.
+
+## Round 4 source-INF decision
+
+Researched before implementation on 2026-11-27 (host `date -Is`): R1/R2 locally,
+R3/R4/R7/R8 and the upstream Samba printing guide online. Additional period
+Microsoft references: [Windows 95 Version section](https://techshelps.github.io/MSDN/DNWIN95/HTML/S734C.HTM),
+[INF syntax](https://techshelps.github.io/MSDN/SETUPAPI/devdoc/good/pdsms/setup/setupapi_5wkl.htm),
+[SetupQueueCopySection](https://techshelps.github.io/MSDN/SETUPAPI/devdoc/good/pdsms/setup/setupapi_9yni.htm),
+and [Windows 95 DestinationDirs](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S23C2.HTM).
+
+Decision: resolve supplied INF bytes and an explicitly supplied LayoutFile into
+an inert file/media plan for an exact model. Never fetch an Include/LayoutFile
+implicitly. Keep source names, disk identity, relative subdirectories and copy
+flags separate from destination basenames. System destinations use period
+LDID 11, not the later NT printer dirid 66000. String expansion, sections,
+lines, references and byte counts are bounded. Unsupported setup/registry/
+monitor actions must fail visibly, never disappear from a successful plan.
+An INF Signature string is a format identifier, never a cryptographic verdict.
+Plan/source hashes bind observed input bytes only. Installer, trust verification,
+media IO/decompression and DDI qualification remain separate required steps.
+
+`pointprint_inf.[ch]` now implements this private planning boundary. It reads
+at most 64 KiB across the INF and explicitly supplied layout, with at most 256
+sections, 2048 entries, 1023 bytes per logical line, eight expansion/reference
+levels and a bounded expansion/lookup budget. It supports quoted fields,
+escaped quotes/percent, comments and continuations; exact case-insensitive
+Manufacturer/model selection; CopyFiles lists/direct entries; shared data
+sections; canonical source/destination names; and disk/description/tag/path/
+declared-size records. Missing fields use the driver/data section name and
+driver configuration default. Conflicting inherited values are refused.
+
+The selected path accepts only the implemented directives. Round 6 extends
+AddReg as described below. Include,
+Needs, executable setup hooks, custom monitors/processors, arbitrary destinations,
+unimplemented copy flags, NT-decorated manufacturer entries and non-ASCII fail
+explicitly. Duplicate sections are refused. This is a supported subset, not a
+complete SetupAPI or original OEM package qualification. Inert unselected model
+sections grant no installation actions. All failures clear the output plan.
+The catalog basename is copied as an additional file, without a trust claim.
+
+`pp_inf_metadata` bridges only extracted flat files with unchanged source names
+into the existing bounded copy engine. Renames/subdirectories stay in the media
+plan and cannot bypass that restriction. This bridge is covered by real sealed
+staging and independent byte/hash checks, but has no connected wizard or media
+IO controller. Source planning does not turn a model-only discovery result into
+a downloadable server listing; the existing native downloader still requires
+fresh matching server metadata. The future installer must retain/reparse the
+source plan and rehash its own bytes: the copy engine's metadata manifest alone
+does not include the plan's raw INF/layout hashes or prove authorization.
+
+Round 4 has 81 authored INF/model/media/staging cases plus 4096 deterministic
+malformed-input cases under ASan/UBSan, and nine native units compile for i686
+at the 4096-byte frame limit. These are component tests; none qualify signed
+packages, original printer DDIs or completed P1-P8. Remaining work listed above
+still applies, with the supported inert source-plan subset now available.
+
+## Round 5 source-media copy decision
+
+Researched before implementation on 2026-11-27 (`date -Is`): Resource Kit
+chapter 11, Printer Drivers and Remote Installation Using Point and Print;
+[Microsoft Q203604](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/203/604.HTM),
+[LZCopy](https://learn.microsoft.com/en-us/windows/win32/api/lzexpand/nf-lzexpand-lzcopy),
+[SourceDisksNames](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-sourcedisksnames-section),
+and the upstream [Wine 10.0 LZ format reader](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernel32/lzexpand.c).
+The latter supplies a working format reference, not a claim of Windows 98
+qualification; no Wine implementation is vendored. Current Microsoft's INF
+documentation includes later NT extensions, which remain outside this subset.
+Samba's printing guide and Novell's Client 32 article were also rechecked.
+
+Decision: consume the complete inert INF media plan, preserve source paths and
+destination renames, and bind its INF/layout hashes and all media fields into
+the sealed staging manifest. Use explicit source roots and independent live
+plan snapshots; never infer a new server or installation authority from an INF.
+Only ENOENT for the exact source name permits an underscore-extension candidate.
+Support uncompressed and SZDD method A streams with bounded expanded sizes,
+streaming memory, held-handle consistency checks and exact input consumption.
+Cabinets/KWAJ, multi-cabinet traversal and other methods need separate support;
+recognizable unsupported containers must fail rather than stage archive bytes
+as an extracted driver. Source tags remain media identity data for the future
+wizard; this copier does not silently skip a missing file or apply copy flags
+to an installed System directory.
+
+Native source descriptors may read canonical subdirectories beneath the same
+PRINTER$ or print$/win40/0 roots already allowed. Every component is validated;
+no extra share, traversal, alias, device or implicit referral becomes accepted.
+The native media adapter re-reads and resolves the explicitly named INF/layout
+from that root before and after staging. A local/removable-media provider and
+the controller's source/password/retry/consent interactions remain separate.
+All resulting bytes stay private staging, without signing or DDI qualification.
+The inclusive 8 MiB native source bound permits a one-byte EOF/growth probe at
+offset 8 MiB; larger requests there and all offsets beyond it remain errors.
+This allows the existing copier to validate a file exactly at the accepted bound.
+
+`pointprint_media.[ch]` implements this private boundary, and
+`pp_native_media_download` supplies actual native descriptor IO and source-INF
+snapshots. The ordinary listing copier is unchanged at its entry point. Media
+staging additionally domain-separates the normalized metadata and complete plan
+digest; the future broker must reparse/rehash its own immutable inputs and bytes,
+not treat this user-owned manifest as publication authority. Source and expanded
+files each retain the existing 8 MiB file/32 MiB package limits. Raw source bytes
+are hashed before copying and rehashed on the held handle after each expanded
+pass, including ignored SZDD header data; expanded output keeps the copier's
+independent two-pass comparison. Source-tag validation for removable media and
+cabinet extraction are not implemented by preserving those plan fields.
+
+Round 5 component evidence comprises 112 authored media/failure cases and 4096
+deterministic malformed SZDD inputs under ASan/UBSan, independent Python hashes
+of the sealed manifest and output bytes, and the production native source/router
+fixture with INF/layout rereads, compressed-file fallback, renaming, final-source
+mutation, cancellation/logoff and descriptor cleanup. Ten native and eleven
+kernel units compile with the i686 4096-byte frame gate and symbol checks. These
+are component results; original OEM packages, period peers, installer authority,
+Win16/PE DDIs and the complete P1-P8 acceptance remain unqualified.
+
+## Round 6 implementation boundary: declarative registry planning
+
+Research before implementation: rechecked the read-only Resource Kit chapter 11
+(Printer Drivers and Remote Installation Using Point and Print) and chapter 27
+(Signature Checking on Drivers). Also rechecked R3/R4, R7/R8 and Samba's
+[printing guide](https://www.samba.org/samba/docs/old/Samba3-HOWTO/classicalprinting.html).
+The copy operation still provides neither installed printer state nor a vendor
+DDI. The existing resolver refuses every selected AddReg directive; that leaves
+even ordinary declarative OEM settings outside the supported source plan.
+
+Microsoft's [AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+defines relative-root records, type flags, no-clobber and key-only operations.
+Its later NT device-key/security/64-bit behavior is not a Windows 98 printer
+registry oracle. Microsoft's period [Windows 95 printer installation chapter](https://techshelps.github.io/MSDN/DNWIN95/HTML/S65E6.HTM)
+and R3 establish that installation/registration is a separate class-installer
+operation. Decision: extend only the inert plan with typed HKR records. The
+protected installer must determine the exact period printer-relative key and
+validate reserved values; this parser grants no choice of machine registry root.
+Registry execution and the exact 9x registry layout remain P6 work.
+
+Represent declared REG_SZ, REG_BINARY, REG_DWORD (including the four-byte binary
+form), KEYONLY and NOCLOBBER in the inert plan. Preserve operational flags for the future
+installer; never simulate their effect against the host registry. Unsupported
+types, deletes, append/overwrite-only, security sections and absolute roots
+fail explicitly. Reject ambiguous conflicting writes rather than silently
+applying source order. Bound the plan to 128 records, 255-byte relative subkeys,
+127-byte value names, 512 data bytes per record and 16 KiB data total. These are
+parser work limits, not Windows 98 limits or memory admission changes. Canonical
+relative key/value identities use ASCII case folding; string data retains case.
+No path escaping, key aliases, controls or implicit environment expansion.
+
+Do not confuse these declared types with verified Windows 98 class-installer
+output. Microsoft's [SDK header comments](https://github.com/tpn/winsdk-10/blob/master/Include/10.0.16299.0/um/SetupAPI.h)
+explicitly distinguish 16-bit Windows 95 SETUPX, which ignores the flags' high
+word, from SetupAPI. Microsoft's [audio installation example](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/setuppreferredaudiodevices)
+uses four REG_BINARY bytes for the Win98/Me path, whereas the
+[period Windows 2000 DDK setup reference](https://bitsavers.trailing-edge.com/pdf/microsoft/windows_2000/097-0002733_Windows_2000_Driver_Development_Reference_Vol_1_2000.pdf)
+describes extended types and Windows 95 compatibility. Preserve source flags
+and exact bytes; do not silently convert binary settings to DWORDs. Resolving
+the exact printer class-installer/engine translation for the required original
+packages remains part of P6's period registry oracle. No record here is an
+installed registry value, supported callback or usable-package verdict.
+
+Bind every record's key, value name, type, flags, length and exact bytes into a
+separate registry-plan digest and include it in media-plan domain version 2.
+Both caller-supplied and freshly parsed plans are validated before staging;
+metadata-only copying refuses a registry-bearing plan because its old manifest
+does not bind these actions. No public ABI or on-disk installed-printer layout
+changes. Unsigned-policy behavior, signature verification and executable
+eligibility remain separate from this declarative extension.
+
+## Round 7 binary inspection boundary
+
+Research before implementation: the Resource Kit's chapter 11 and chapter 27,
+R3/R4/R7/R8 and Samba's printing guide were rechecked. Microsoft's
+[PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+and Microsoft Press's [NE Appendix K](https://msarchive.pcjs.org/mspl13/msdos/encyclopedia/appendix-k/)
+define different import, ordinal, entry and relocation structures. The existing
+`sdk/pe/pe.c` and `sdk/win16/ne/ne.c` already implement these mechanisms;
+`sdk/win16/rt/ldr16.c` owns actual selectors, dependency binding and entry calls.
+Decision: reuse those parsers through a private immutable binary-inspection
+view, rather than treating a .DRV/.DLL suffix or an MZ header as qualification.
+No upstream implementation or Microsoft payload is copied into this lane.
+
+The inspector owns a byte snapshot and read-only parser metadata. PE mapping
+uses ordinary non-executable heap storage, never the PE allocator or entrypoint.
+The existing 32 MiB package work bound also caps an individual expanded audit
+view; it is a parser work bound, not a process/VM memory admission change.
+Require a Windows DLL (PE32 i386 GUI or NE Windows library); refuse native/NT
+subsystems, EXEs, managed images, unsupported NE policy and delayed PE imports
+that the shared import visitor cannot enumerate. A PE GUI DLL is still not
+proof of a Windows 98 printer DDI. Preserve module dependencies even when their
+import lists are empty. Preserve exact symbol spelling and ordinal identities;
+reject paths, aliases, controls, oversized names and invalid ordinal zero.
+Exports report code/data/constants/forwarders; a forwarder is an unresolved
+edge, never evidence of a callable local printer callback.
+
+Before exposure, validate both parsers' import/export records and the NE
+relocation chains on private temporary segment buffers with symbolic addresses.
+These are structural addresses only: no selector is installed, no guest code
+runs and no import is claimed resolved. The owning view remains immutable;
+caller buffers and visit records may not alter subsequent enumeration. All
+large parser/segment storage is heap allocated and released on every failure.
+
+This is an inspection mechanism, not executable admission, signature checking,
+DDI support, a dependency resolver or protected installation. The controller
+and broker must use their own immutable staged bytes, compare every file hash,
+resolve the entire graph against the actual host's named/ordinal exports,
+validate the required DDI and preserve account/session lifetime before use.
+Period HP/PS packages and P1-P8 remain required; no "usable" result is added.
+
+`pp_binary_link` now supplies graph inspection over an explicit table of those
+immutable views and a host-export oracle. Snapshots the table before callbacks;
+checks every declared module even without symbols; resolves package filenames,
+extensionless .DLL/.DRV identities and NE resident names; refuses ambiguity,
+missing names/ordinals, reserved core-file/extensionless/resident-name ownership
+and cross-format links.
+Normal dependency cycles are allowed. PE forwarders add recursively resolved
+edges (name or ordinal), with an eight-edge bound and explicit cycle refusal.
+An actual host oracle must affirm module availability and each supported export;
+there are no unconditional-success production stubs. Oracle failure/cancellation
+clears the result. A host oracle is not supplied by this component's test peer.
+The aggregate mapped-view work bound is 32 MiB; per graph there are at most
+256 module edges and 8192 imports/forwarders, reusing shared parser work limits.
+Per image, export slots are bounded to 4096, export names to 512. No raw guest
+address or executable allocation is exposed by the interface.
+
+Remaining integration: construct the graph from installer-owned staged snapshots
+and verified per-file manifest hashes; wire the authoritative PE/Win16 host
+export inventories; validate the exact original printer DDI and private DEVMODE;
+then execute only in the initiating user's helper. Passing an authored export
+oracle proves closure against that oracle alone. It cannot establish period
+driver compatibility, publisher identity, runtime rights or completed P5/P7.
+
+## Round 8 staged package snapshot decision
+
+Research before implementation: rechecked Resource Kit chapter 11's Printer
+Drivers and Remote Installation sections, chapter 27's signature policies,
+R3/R4/R7/R8, Samba's printing guide, Microsoft's PE format and NE Appendix K.
+R3 separates copying the complete listed set from AddPrinterDriver/AddPrinter.
+Decision: connect the existing sealed staging and binary inspectors through an
+owned, immutable package snapshot. Validate the expected metadata/source-plan
+binding, each file size/hash and the aggregate manifest before exposing any
+inspection result. Read all listed data/help files as well as executable files;
+inspect every MZ image and require valid images for driver/config and executable
+suffixes. Close every opened source on failure. Snapshot caller records before
+IO callbacks, enforce the existing file/package/time bounds, and construct the
+dependency graph from the owned views rather than caller-supplied image tables.
+
+The local staging adapter runs with the initiating account's ordinary read
+rights and accepts only an attempt-owned sealed stage with the exact listed
+filenames. It does not parse an on-disk manifest as authority. The expected
+manifest and optional source-plan digest must be retained independently by the
+controller; a user-provided manifest establishes no trust. File replacement
+after snapshotting cannot change retained bytes. Reusing those bytes for a
+future broker/driver host avoids reopening a checked pathname.
+
+The package reader snapshots the callback table as well as source records.
+Positive status values are refused; partial positive reads remain supported.
+Monotonic-clock rollback, per-operation overruns, whole-operation overruns and
+cancel/logoff failures clear output and retire the current handle. Parser view
+allowance is charged before each PE map/NE inspection, so multiple individually
+valid images cannot bypass the aggregate 32 MiB view-work bound. Raw retained
+files separately obey the existing 32 MiB package-byte bound. These bounds do
+not represent a system-wide physical-memory or process-admission change.
+
+The local adapter uses nonblocking, close-on-exec regular-file reads; on POSIX
+hosts it also refuses final-component symlinks. Native FAT has no symlinks.
+It polls around local IO and between chunks; it relies on the common disk stack
+for an in-flight synchronous syscall's completion/timeout, and cannot preempt
+such a syscall itself. The final controller must retain cancellable worker and
+session ownership; this helper provides no privileged traversal capability.
+
+The native download handoff pins metadata, target and native callback records
+before discovery/copy callbacks. It uses the existing private-descriptor
+downloader, snapshots its sealed stage against the retained result, then removes
+attempt-owned staging. Only the immutable package survives success. One outer
+monotonic work budget covers copy, inspection and cleanup; cancellation/logoff
+is rechecked before returning a package. Failure never removes preexisting
+staging or publishes a partial package. This still performs no installation.
+
+This mechanism supplies neither an installation broker nor a production export
+oracle. Signature policy, catalog verification, exact printer DDI checks,
+privileged publication and user/session-bound execution remain separate gates.
+Tests using authored exports cannot establish that real original printer
+drivers are supported. No rights, system memory limits or loader policy change.

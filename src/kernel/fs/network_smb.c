@@ -1,10 +1,16 @@
 /* SMB calldowns for the shared network filesystem router.
  * SPDX-License-Identifier: MIT */
-#ifndef FS_HOST
 #include <ciuki/abi.h>
-#endif
 #include "network_smb.h"
 #include "vfs_network.h"
+#include "../../../apps/libprint/pointprint_smb.h"
+/* Small filesystem-only host fixtures need not link discovery. The canonical
+ * kernel links all three shared discovery units. No successful stub fallback. */
+#pragma weak pp_smb_discover_nt
+#pragma weak pp_smb_discover98
+#ifdef FS_HOST
+#pragma weak fs_request_check
+#endif
 #ifdef FS_HOST
 #include <errno.h>
 #include <fcntl.h>
@@ -251,6 +257,11 @@ static int io(void *ctx,uint32_t fid,uint64_t off,void *p,unsigned n,bool write)
   FID_RUN(c,fid,write?smb_write(client(c),(uint16_t)fid,off,p,n):smb_read(client(c),(uint16_t)fid,off,p,n)); }
 static int flush(void *ctx,uint32_t fid)
 { struct np_smb_connection *c=ctx; begin(c); FID_RUN(c,fid,smb_flush(client(c),(uint16_t)fid)); }
+static int snapshot(void *ctx,uint32_t fid,struct np_snapshot *out)
+{
+    struct np_smb_connection *c=ctx;begin(c);
+    FID_RUN(c,fid,smb_file_snapshot(client(c),(uint16_t)fid,&out->bytes,&out->last_write,&out->attributes));
+}
 static int truncate_file(void *ctx,uint32_t fid,uint64_t n)
 { struct np_smb_connection *c=ctx; begin(c); if(client(c)->printer) return -EOPNOTSUPP; FID_RUN(c,fid,smb_truncate(client(c),(uint16_t)fid,n)); }
 /* fx-bc-nw4: set 0 is the older "attributes and a known write time". */
@@ -378,12 +389,38 @@ static int domain_logon(void *ctx,const struct np_domain_logon *q)
 }
 static const struct np_ops smb_ops={"Microsoft Windows Network",accepts,connect,disconnect,stat,list,open_file,
     close_file,io,flush,truncate_file,mutate,lock_range,volume,metadata};
+static int print_poll(void *v)
+{
+    (void)v;
+    int e;
+#ifdef FS_HOST
+    e=fs_request_check ? fs_request_check() : 0;
+#else
+    e=fs_request_check();
+#endif
+    return e==-VFS_ETIMEOUT ? -ETIMEDOUT : e==-VFS_ECANCELLED ? -ECANCELED : e;
+}
+static int print_discover(void *v,const char *queue,unsigned kind,struct pp_metadata *out)
+{
+    struct np_smb_connection *c=v;
+    int e=print_poll(c);if(e)return e;
+    begin(c);
+    if(kind==CIUKI_PRINT_DISCOVERY_NT)
+        e=pp_smb_discover_nt ? pp_smb_discover_nt(client(c),c->server,queue,print_poll,c,out) : -EOPNOTSUPP;
+    else if(kind==CIUKI_PRINT_DISCOVERY_WIN98)
+        e=pp_smb_discover98 ? pp_smb_discover98(client(c),queue,out) : -EOPNOTSUPP;
+    else return -EINVAL;
+    if(e>=0) {int checked=print_poll(c);if(checked)e=checked;}
+    return e;
+}
 int np_smb_register(struct np_router *r,struct np_smb_transport *t)
 {
     if(!t || !t->open || !t->close) return -EINVAL;
     int e=np_register(r,&smb_ops,t);
     if(!e) e=np_identity_register(r,smb_ops.name,identity);
     if(!e) e=np_password_register(r,smb_ops.name,change_password);
+    if(!e) e=np_print_register(r,smb_ops.name,print_discover);
+    if(!e) e=np_snapshot_register(r,smb_ops.name,snapshot);
     return e ? e : np_logon_register(r,smb_ops.name,domain_logon);
 }
 int vfs_network_smb_register(struct vfs *v,struct np_smb_transport *t,struct np_host host)
@@ -392,5 +429,7 @@ int vfs_network_smb_register(struct vfs *v,struct np_smb_transport *t,struct np_
     int e=vfs_network_register(v,&smb_ops,t,host);
     if(!e) e=np_identity_register(v->network,smb_ops.name,identity);
     if(!e) e=np_password_register(v->network,smb_ops.name,change_password);
+    if(!e) e=np_print_register(v->network,smb_ops.name,print_discover);
+    if(!e) e=np_snapshot_register(v->network,smb_ops.name,snapshot);
     return e ? e : np_logon_register(v->network,smb_ops.name,domain_logon);
 }

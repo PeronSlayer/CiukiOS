@@ -115,15 +115,13 @@ static int copy_file(struct work *w, const char *name, uint8_t *buffer, struct p
     }
     return e;
 }
-static void hash32(struct sha256_ctx *h, uint32_t n)
-{
-    uint8_t p[4] = {(uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16), (uint8_t)(n >> 24)};
-    sha256_update(h, p, sizeof(p));
-}
-int pp_copy_package(const struct pp_metadata *metadata, const struct pp_copy_ops *o, struct pp_manifest *out)
+int pp_copy_package_bound(const struct pp_metadata *metadata, const uint8_t binding[32],
+                          const struct pp_copy_ops *o, struct pp_manifest *out)
 {
     if (!out) return -EINVAL;
     memset(out, 0, sizeof(*out));
+    uint8_t pinned_binding[32];
+    if (binding) memcpy(pinned_binding, binding, sizeof(pinned_binding));
     int e = pp_metadata_valid(metadata);
     if (e) return e;
     if (!o || !o->now || !o->poll || !o->snapshot || !o->open || !o->read || !o->inspect || !o->close ||
@@ -148,18 +146,10 @@ int pp_copy_package(const struct pp_metadata *metadata, const struct pp_copy_ops
     for (unsigned i = 0; !e && i < m->count; i++) e = copy_file(&w, m->files[i].name, buffer, manifest, i);
     if (!e) e = snapshot(&w, scratch, manifest->metadata);
     if (!e) {
+        e = pp_metadata_bound_digest(m, binding ? pinned_binding : NULL, manifest->metadata);
         manifest->count = m->count;
-        struct sha256_ctx hash; sha256_init(&hash);
-        static const char domain[] = "CiukiOS Point and Print package 1";
-        sha256_update(&hash, domain, sizeof(domain) - 1);
-        sha256_update(&hash, manifest->metadata, 32);
-        hash32(&hash, manifest->count); hash32(&hash, manifest->bytes);
-        for (unsigned i = 0; i < manifest->count; i++) {
-            hash32(&hash, manifest->files[i].bytes);
-            sha256_update(&hash, manifest->files[i].digest, 32);
-        }
-        sha256_final(&hash, manifest->digest);
-        e = o->sink_seal(o->ctx, manifest);
+        if (!e) e = pp_manifest_digest(manifest, manifest->digest);
+        if (!e) e = o->sink_seal(o->ctx, manifest);
     }
     if (!e) e = poll(&w);
     if (e) o->sink_abort(o->ctx);
@@ -167,4 +157,8 @@ int pp_copy_package(const struct pp_metadata *metadata, const struct pp_copy_ops
 done:
     free(buffer); free(manifest); free(scratch); free(m);
     return e;
+}
+int pp_copy_package(const struct pp_metadata *metadata, const struct pp_copy_ops *o, struct pp_manifest *out)
+{
+    return pp_copy_package_bound(metadata, NULL, o, out);
 }

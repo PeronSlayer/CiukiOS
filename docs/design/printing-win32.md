@@ -3,8 +3,16 @@
 ## Point and Print implementation status
 
 The accepted [fx-pointprint design](printing-point-and-print.md) covers
-downloaded Windows 95/98 printer packages. Round 2 has private discovery/copy
-components; the printer DDI, registry installation and Win32/native dispatch
+downloaded Windows 95/98 printer packages. Round 2 has session-bound native
+discovery and tested SMB driver-share copy/staging components. Round 3 adds
+private native source descriptors and a native staging adapter; the printer
+INF/model/media planner and native source-media/SZDD staging path now have
+component coverage. Round 6 adds typed, inert HKR AddReg records and their
+complete staging binding. Round 7 adds immutable PE/NE inspection and import-graph
+validation against an explicit host export oracle. Round 8 connects sealed
+staging to complete immutable package snapshots and manifest revalidation,
+without reopening checked files during graph inspection. These components do not
+install or execute downloaded files. The printer DDI, registry installation and Win32/native dispatch
 through an installed vendor driver remain open. The native-driver boundary
 below still describes the connected runtime.
 

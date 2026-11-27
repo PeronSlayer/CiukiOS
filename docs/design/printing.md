@@ -3,9 +3,23 @@
 ## Point and Print implementation status
 
 [fx-pointprint](printing-point-and-print.md) is accepted with the Round 2
-amendments. Private NT spoolss/Windows 98 RAP discovery, copy staging and
-signing-policy components have host coverage. Installation, driver hosting,
-NetWare and the UI/controller integration remain open; the runtime exclusions
+amendments. Session-bound NT spoolss/Windows 98 RAP discovery through
+`NET_PRINT_DISCOVER`, actual SMB driver-share copy/staging and signing-policy
+components have host coverage. `NET_PRINT_SOURCE` and the native download adapter
+now connect private read-only source descriptors to sealed user staging.
+Round 4 adds a bounded INF/model/media source-plan subset and a flat-file copy
+bridge. Round 5 connects full source plans to the native descriptor copier,
+with subdirectories, renames and bounded SZDD expansion; cabinets, local/removable
+media and the wizard's source interactions still need implementation.
+Round 6 adds typed HKR AddReg planning bound into the source-media manifest;
+these records are inert and do not register a driver or printer.
+Round 7 adds immutable PE/NE import/export and relocation-chain inspection, plus
+bounded dependency/forwarder resolution against a host-export oracle; production
+host binding and original printer DDI qualification remain open.
+Round 8 connects sealed local staging to owned complete-package snapshots,
+rechecks metadata/source binding and every file/manifest hash, and builds the
+inspection graph from those retained bytes. It grants no installation rights.
+Installation, driver hosting, NetWare and UI/controller integration remain open; the runtime exclusions
 below still apply. Component tests do not establish P1-P8 acceptance.
 
 ## fx-bc review fixes

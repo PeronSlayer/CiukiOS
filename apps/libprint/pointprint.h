@@ -42,6 +42,9 @@ struct pp_metadata {
 };
 /* No locale-sensitive folding. OEM non-ASCII is an explicit unsupported input. */
 int pp_filename(const char *, char out[PP_NAME]);
+/* Whitelisted SMB driver-source root, canonical media dirs and basename.
+ * This validates a read path only; it grants neither consent nor installation. */
+int pp_source_file(const char *);
 int pp_metadata_valid(const struct pp_metadata *);
 /* Decode the relative-offset, UTF-16LE DRIVER_INFO_3 buffer, not an NDR PDU.
  * source is an independently authorized NT print$/win40/0 or Win98 PRINTER$ root.
@@ -87,7 +90,16 @@ struct pp_copy_ops {
     void (*sink_abort)(void *);
 };
 int pp_metadata_digest(const struct pp_metadata *, uint8_t digest[32]);
+/* Canonical complete-manifest checks, independent of padding/unused slots.
+ * Binding is the independently retained media-plan digest, or NULL for a
+ * server listing. Neither a digest nor a successful check grants trust. */
+int pp_metadata_bound_digest(const struct pp_metadata *, const uint8_t binding[32], uint8_t out[32]);
+int pp_manifest_digest(const struct pp_manifest *, uint8_t out[32]);
+int pp_manifest_check(const struct pp_metadata *, const uint8_t binding[32], const struct pp_manifest *);
 /* A successful copy is staged, never installed or executable. manifest is
  * returned only after sealing; policy/structural/DDI checks still follow. */
 int pp_copy_package(const struct pp_metadata *, const struct pp_copy_ops *, struct pp_manifest *);
+/* Also bind a pinned source-plan digest; inert provenance, not authority. */
+int pp_copy_package_bound(const struct pp_metadata *, const uint8_t binding[32],
+                          const struct pp_copy_ops *, struct pp_manifest *);
 #endif

@@ -1,0 +1,79 @@
+/* Inert Windows 9x printer INF source plan. SPDX-License-Identifier: MIT */
+#ifndef CIUKI_POINTPRINT_INF_H
+#define CIUKI_POINTPRINT_INF_H
+#include "pointprint.h"
+
+#define PP_INF_TEXT 1024u
+#define PP_INF_SECTIONS 256u
+#define PP_INF_LINES 2048u
+#define PP_INF_DEPTH 8u
+#define PP_INF_REGS 128u
+#define PP_INF_REG_DATA 512u
+#define PP_INF_REG_TOTAL 16384u
+
+enum pp_inf_reg_type { PP_INF_KEY = 0, PP_INF_SZ = 1, PP_INF_BINARY = 3, PP_INF_DWORD = 4 };
+/* HKR only: the future printer class installer supplies the relative root.
+ * type describes the declared INF data, not a proven Win9x stored key type:
+ * SETUPX/SetupAPI translation needs the period class-installer oracle.
+ * This record never grants a registry operation or loading a named module. */
+struct pp_inf_reg {
+    char subkey[256];
+    char name[128];
+    uint32_t type;
+    uint32_t flags;
+    uint32_t bytes;
+    uint8_t data[PP_INF_REG_DATA];
+};
+
+struct pp_inf_input {
+    const void *bytes;
+    size_t size;
+    const char *name; /* canonical basename, not a path */
+};
+struct pp_inf_file {
+    char destination[PP_NAME];
+    char source[PP_NAME];
+    char subdir[256]; /* disk path + file path, relative to consented media root */
+    uint32_t disk;
+    uint32_t flags; /* preserved CopyFiles flags, never silently applied */
+    uint32_t declared_bytes; /* 0 means unspecified; actual bytes still checked */
+    char description[128];
+    char tag[PP_NAME];
+};
+struct pp_inf_plan {
+    char model[128];
+    char section[PP_NAME];
+    char driver[PP_NAME];
+    char data[PP_NAME];
+    char config[PP_NAME];
+    char help[PP_NAME];
+    char datatype[32];
+    char catalog[PP_NAME];
+    uint8_t inf_digest[32];
+    uint8_t layout_digest[32];
+    uint32_t count;
+    struct pp_inf_file files[PP_FILES];
+    uint32_t registry_count;
+    struct pp_inf_reg registry[PP_INF_REGS];
+};
+/* Parse ASCII Windows 95/Chicago Printer INFs, exact case-insensitive model
+ * under Manufacturer. Optional layout must be the explicitly named LayoutFile.
+ * No IO, execution, registry writes, trust verdict or installation authority.
+ * Unknown directives in the selected install/data/version path fail rather
+ * than producing an incomplete plan. Typed HKR AddReg is inert plan data;
+ * other roots/types/operations, monitors/Include/Needs, OEM 3.x,
+ * NT decorations and non-ASCII need explicit extensions; none are ignored.
+ * *out is zero on every failure. Allocate this large output off the stack. */
+int pp_inf_resolve(const struct pp_inf_input *, const struct pp_inf_input *layout,
+                   const char *model, struct pp_inf_plan *out);
+/* Validate and hash only used registry records/bytes, never padding/unused
+ * slots. Noncanonical/forged/conflicting records fail; out is zero on error. */
+int pp_inf_registry_digest(const struct pp_inf_plan *, uint8_t out[32]);
+/* Bridge an extracted flat driver share into the existing copy engine. Source
+ * renames/subdirectories require the media copier and return EOPNOTSUPP here.
+ * The source root still needs its own native provider authorization. Copy
+ * flags survive in plan for the later installer; this bridge never installs.
+ * Registry-bearing plans require the complete media binding and are refused. */
+int pp_inf_metadata(const struct pp_inf_plan *, enum pp_peer, const char *source,
+                    struct pp_metadata *out);
+#endif

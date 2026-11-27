@@ -360,6 +360,15 @@ def build():
     sources["gfxdemo"] = ["../gfxdemo/main.c", "../gfxdemo/app.c", "../gfxdemo/scene.c", "../accessories/acc.c"]
     sources["printers"] = ["../printers/main.c", "../files/model.c", "../files/registry_transport.c", "../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c",
                            "../accessories/acc.c", "../accessories/viewer_model.c", "../accessories/viewer_stb.c"]
+    # fx-pointprint: native session-router discovery and private-fd staging.
+    # The installer/controller must still validate and publish the package.
+    sources["printers"] += ["../libprint/pointprint.c", "../libprint/pointprint_copy.c",
+                            "../libprint/pointprint_stage.c", "../libprint/pointprint_native.c",
+                            "../libprint/pointprint_inf.c", "../libprint/pointprint_media.c",
+                            "../libprint/pointprint_binary.c", "../../sdk/pe/pe.c", "../../sdk/win16/ne/ne.c",
+                            "../libprint/pointprint_package.c", "../libprint/pointprint_package_stage.c",
+                            "../libprint/pointprint_package_native.c",
+                            "../../src/kernel/lib/sha256.c"]
     sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../printers/spool_notify.c", "protocol.c"]   # fx-notify: print notifications
     sources["netshare"] = ["../netshare/"+name for name in ("main.c", "config.c", "secrets.c", "locks.c", "print.c", "auth.c", "metadata.c", "server.c", "browser.c", "election.c", "registration.c", "browse_client.c", "daemon.c", "ui.c")]
     sources["netshare"] += ["../accessories/acc.c", "../libprint/print.c", *["../../third_party/bearssl/src/symcipher/"+name for name in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]]

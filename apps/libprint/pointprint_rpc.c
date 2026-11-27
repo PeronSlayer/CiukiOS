@@ -2,9 +2,7 @@
  * Original bounded encoder/decoder; no generated/vendor implementation.
  * SPDX-License-Identifier: MIT */
 #include "pointprint_rpc.h"
-#include <errno.h>
-#include <stdlib.h>
-#include <string.h>
+#include "pointprint_port.h"
 
 #define FRAGMENT 4280u
 #define STUB_BYTES (PP_METADATA_BYTES + 1024u)

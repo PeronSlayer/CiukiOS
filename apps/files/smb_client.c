@@ -733,6 +733,29 @@ int smb_stat(struct smb_client *c,const char *path,struct smb_info *info)
     begin(c,8,0);r=append(c,"\4",1);if(!r)r=string(c,norm,0);if(!r)r=request(c);if(r)return r;if((r=words(c,10)))return r;
     *info=(struct smb_info){.attributes=get16(c->wire+33),.modified=server_utime(c,get32(c->wire+35)),.size=get32(c->wire+39)};return 0;
 }
+int smb_file_snapshot(struct smb_client *c,uint16_t fid,uint64_t *bytes,uint64_t *stamp,uint32_t *attributes)
+{
+    if(bytes)*bytes=0;if(stamp)*stamp=0;if(attributes)*attributes=0;
+    if(!c||!bytes||!stamp||!attributes)return -EINVAL;
+    if(!c->connected||c->dead)return -ENOTCONN;
+    if(c->ipc||c->printer)return -EOPNOTSUPP;
+    unsigned char params[4],reply[4],data[1024];unsigned pl=sizeof(reply),dl=sizeof(data);
+    put16(params,fid);put16(params+2,(c->caps&16)?0x107:1);
+    int r=trans2(c,7,params,sizeof(params),NULL,0,reply,&pl,data,&dl);if(r)return r;
+    if(c->caps&16) {
+        /* ALL_INFO has a 72-byte fixed part; the last DWORD is the byte
+         * length of its Unicode filename. Ignore the name, validate bounds. */
+        if(dl<72 || (get32(data+68)&1) || get32(data+68)>dl-72 || data[60]>1 || data[61]>1)return poison(c,-EPROTO);
+        *bytes=get64(data+48);*stamp=get64(data+16);*attributes=get32(data+32);
+        if(data[61])*attributes|=0x10;
+        /* A file being deleted cannot be a stable package source. */
+        if(data[60]) { *bytes=*stamp=0;*attributes=0;return -ESTALE; }
+    } else {
+        if(dl<22)return poison(c,-EPROTO);
+        *bytes=get32(data+12);*stamp=get32(data+8);*attributes=get16(data+20);
+    }
+    return 0;
+}
 static int path_command(struct smb_client *c,unsigned cmd,const char *path)
 {
     char norm[SMB_PATH];int r=norm_path(c,path,norm);if(r)return r;

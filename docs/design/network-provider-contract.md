@@ -4,9 +4,19 @@
 
 The accepted [fx-pointprint design](printing-point-and-print.md#network-metadata-and-source-selection)
 defines NT/Windows 95/98/NetWare discovery, session ownership and separate driver
-disk shares. Private fixed spoolss and RAP operations are implemented on an
-already authenticated SMB IPC$ client, with component host evidence. Router
-bindings, NetWare, installation and the runtime controller remain open. The
+disk shares. Fixed spoolss and RAP discovery now run through the live caller's
+router identity and a private IPC$ connection via `NET_PRINT_DISCOVER`; the
+complete fixed record has an ABI oracle. `NET_PRINT_SOURCE` opens ordinary
+read-only/CLOEXEC native descriptors on private driver-share connections, queries
+held FIDs and performs bounded positioned reads. The native application adapter
+uses these controls for sealed staging; the earlier SMB adapter remains tested.
+Source OPEN accepts canonical media subdirectories beneath the existing PRINTER$
+or print$/win40/0 roots. READ permits a one-byte EOF/growth probe at the inclusive
+8 MiB file bound; larger reads there or offsets beyond it remain errors. The
+native media adapter re-reads/resolves the explicit INF/layout before and after
+copying, binds their hashes and all media fields into the sealed manifest, and
+streams SZDD method A into renamed staging files. This is not installation.
+NetWare, installation and the runtime controller remain open. The
 existing printer byte transport does not install downloaded drivers.
 
 Round 4 adds the public MPR DLL over the same `/dev/net` session controls,

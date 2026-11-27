@@ -2939,6 +2939,82 @@ struct ciuki_network_mapping {
 };
 ```
 
+Fixed inert Point and Print discovery. Caller supplies version/size, kind
+and an exact \\server\queue; all output fields must be zero. The kernel
+uses only this live subject's server credentials, on a private IPC$ lease.
+No token, password, arbitrary RPC, installation or executable is returned.
+MODEL_ONLY has only model/environment; FILES has a bounded Win9x file set.
+Download source authorization and installation consent remain separate.
+
+```c
+#define NET_PRINT_DISCOVER 0x4309u
+#define CIUKI_PRINT_DISCOVERY_VERSION 1u
+#define CIUKI_PRINT_DISCOVERY_NT 1u
+#define CIUKI_PRINT_DISCOVERY_WIN98 2u
+#define CIUKI_PRINT_DISCOVERY_FILES 1u
+#define CIUKI_PRINT_DISCOVERY_MODEL_ONLY 2u
+struct ciuki_print_discovery {
+    uint32_t version;
+    uint32_t size;
+    uint32_t kind;
+    uint32_t result;
+    char target[512];
+    uint32_t timeout_ms;
+```
+
+0: default 20000, otherwise 1..20000
+
+```c
+uint32_t revision;
+    char model[128];
+    char environment[32];
+    char source[512];
+    char driver[64];
+    char data[64];
+    char config[64];
+    char help[64];
+    char monitor[64];
+    char datatype[32];
+    uint32_t count;
+    char files[128][64];
+};
+```
+
+Read-only driver-source operations through /dev/net. OPEN returns an
+ordinary O_RDONLY/CLOEXEC file descriptor, owned by this process; close(2)
+releases only its private connection. SNAPSHOT queries its held FID, never
+a path stat. READ is a positioned read under timeout_ms (1..20000 ms).
+fd/path/offset/bytes are input only for the corresponding operation:
+OPEN: path only; SNAPSHOT: fd only; READ: fd, offset and bytes (1..32768).
+Every other field must be zero. Outputs are fd (OPEN), file_bytes,
+last_write (opaque consistency token), attributes (OPEN/SNAPSHOT), or bytes
+and data (READ). No installation authority or signature status is returned.
+The source path is an exact print$/win40/0 or PRINTER$ root and basename.
+Descriptor and current request must retain the same live uid/session.
+
+```c
+#define NET_PRINT_SOURCE 0x430au
+#define CIUKI_PRINT_SOURCE_VERSION 1u
+#define CIUKI_PRINT_SOURCE_OPEN 1u
+#define CIUKI_PRINT_SOURCE_SNAPSHOT 2u
+#define CIUKI_PRINT_SOURCE_READ 3u
+struct ciuki_print_source {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    int32_t fd;
+    uint32_t timeout_ms;
+    uint32_t bytes;
+    uint64_t offset;
+    uint64_t file_bytes;
+    uint64_t last_write;
+    uint32_t attributes;
+    uint32_t reserved;
+    char path[576];
+    uint8_t data[32768];
+};
+```
+
 ACCOUNT prepares only after local authentication, on its worker. LOGON
 binds that attempt to the verified new session before launching programs.
 Queries/reads/finish/prompt are confined to the caller's own live session.
