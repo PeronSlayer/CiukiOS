@@ -2828,9 +2828,10 @@ int main(int argc,char **argv)
     assert(!d.menu_open && d.focus==0);
     struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};
     d.mouse_x=70; d.mouse_y=60; desk_input(&d,&e); assert(d.drag==0);   /* G4: x 40 would be the caption icon, whose click opens the window menu */
-    e.type=CIUKI_INPUT_MOTION; e.code=0; e.value=60; e.value2=60; desk_input(&d,&e);
+    /* The gate geometry below specifies pixels, not accelerated mouse counts. */
+    e.type=CIUKI_INPUT_MOTION; e.source=DESK_ACCESS_SOURCE; e.code=0; e.value=60; e.value2=60; desk_input(&d,&e);
     assert(d.shell_stage==4 && d.clients[0].frame.x==80 && d.clients[0].frame.y==DESK_TOPBAR+20+60);
-    e.type=CIUKI_INPUT_BUTTON; e.code=1; e.value=e.value2=0; desk_input(&d,&e);
+    e.type=CIUKI_INPUT_BUTTON; e.source=0; e.code=1; e.value=e.value2=0; desk_input(&d,&e);
     struct desk_box close=desk_close_box(&d.clients[0]);
     d.mouse_x=close.x+4; d.mouse_y=close.y+4; e.value=1; desk_input(&d,&e);
     assert(d.shell_stage==5 && !d.children[0].close_ns && d.clients[0].closing && d.clients[0].window); /* G3: no deadline for v2 */

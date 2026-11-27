@@ -1128,7 +1128,11 @@ class DesktopTests(unittest.TestCase):
             notices = folder / "sdk" / "licenses"
             load("fixture_freetype", ROOT / "sdk/freetype/build.py").notices(notices)
             load("fixture_tinygl", ROOT / "sdk/libgl/build.py").notices(notices)
-            with patch.object(image, "SDK", notices.parent):
+            # fx-mail round 3 added a generated Unicode notice. Generate the
+            # actual notice from the pinned archive without a target build.
+            desktop = folder / "desktop"
+            load("fixture_mail_parserutils", ROOT / "apps/mail/parserutils.py").tables(desktop / "temp/mail-parserutils")
+            with patch.object(image, "SDK", notices.parent), patch.object(image, "DESKTOP", desktop):
                 sources = image.desktop_license_payloads()
             self.assertEqual(sum(p.startswith("/system/licenses/lwip-") for p in sources), 3)
             sources["/Programs/grown.bin"] = payload
