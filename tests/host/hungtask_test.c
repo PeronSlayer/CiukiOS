@@ -468,10 +468,10 @@ static void scan_to(uint64_t until)
 static void test_session(void)
 {
     log_reset();
-    memset(&ht, 0, sizeof(ht));
+    memset(ht_storage, 0, sizeof(*ht_storage));
     g_ticks = 0;
     hungtask_start();
-    CHECK(ht.started && starts == 1 && logged("[hungtask] armed scan_ms=2000 critical_ms=10000 default_ms=120000"));
+    CHECK(ht_storage->started && starts == 1 && logged("[hungtask] armed scan_ms=2000 critical_ms=10000 default_ms=120000"));
     g_current = &worker_task;
     worker_task.state = T_RUNNING;
     session_setup();
@@ -510,7 +510,7 @@ static void test_session(void)
     CHECK(logged("[hungtask] desktop-stall pid=7 reader=desktop#40 frame_age_ms=11000 read_age_ms=-1 input_pending=3 input_wait_ms=10800 backlog=0 backlog_wait_ms=0 episode=1\n"));
     CHECK(backlog_asked == &procs[1]);
     CHECK(count(log_text, "[hungtask] dump reason=") == 1);  /* the desktop's dump waits for the gate */
-    CHECK(ht.gate.refused == 1 && ht.budget.used == 3 && ht.hung == 2);
+    CHECK(ht_storage->gate.refused == 1 && ht_storage->budget.used == 3 && ht_storage->hung == 2);
     CHECK(log_long == 0);
     /* Once per episode. */
     log_reset();
@@ -542,9 +542,9 @@ static void test_dumps(void)
     log_reset();
     wakes = 0;
     CHECK(!hungtask_sysrq_key(HT_KEY_ALT, 1) && !hungtask_sysrq_key(HT_KEY_SYSRQ, 1));
-    CHECK(hungtask_sysrq_key(HT_KEY_T, 1) && ht.requests == REQ_ALL && wakes == 1);
+    CHECK(hungtask_sysrq_key(HT_KEY_T, 1) && ht_storage->requests == REQ_ALL && wakes == 1);
     CHECK(hungtask_sysrq_key(HT_KEY_T, 0) && !hungtask_sysrq_key(HT_KEY_SYSRQ, 0) && !hungtask_sysrq_key(HT_KEY_ALT, 0));
-    ht.requests = 0;
+    ht_storage->requests = 0;
     g_ticks = 200000;
     sysrq_dump(REQ_ALL);
     CHECK(logged("[hungtask] sysrq key=t action=show-task-states\n"));
@@ -592,12 +592,12 @@ static void test_dumps(void)
     CHECK(hungtask_dump_call(&r, r.buffer) == -EINVAL);
     r.bytes = 10;
     CHECK(hungtask_dump_call(&r, 0) == -EINVAL);
-    ht.busy = true;
+    ht_storage->busy = true;
     r.bytes = 0;
     CHECK(hungtask_dump_call(&r, 0) == -EBUSY);
-    ht.busy = false;
+    ht_storage->busy = false;
     r.bytes = 16;
-    CHECK(hungtask_dump_call(&r, 0xdead0000u) == -EFAULT && user_faults == 1 && !ht.busy);
+    CHECK(hungtask_dump_call(&r, 0xdead0000u) == -EFAULT && user_faults == 1 && !ht_storage->busy);
     munmap(low, CIUKI_TASK_DUMP_TEXT_MAX);
     CHECK(log_long == 0);
 }
@@ -622,19 +622,20 @@ static void test_large_dump(void)
     CHECK(acquire());
     dump_build(MODE_ALL, g_ticks, "test");
     release();
-    CHECK(ht.sink.used < HT_DUMP_BYTES && ht.sink.truncated > 0 && ht.tasks == HT_TASKS_MAX);
-    const char *end = strstr(ht.text, "[hungtask] dump-end seq=");
+    CHECK(ht_storage->sink.used < HT_DUMP_BYTES && ht_storage->sink.truncated > 0 && ht_storage->tasks == HT_TASKS_MAX);
+    const char *end = strstr(ht_storage->text, "[hungtask] dump-end seq=");
     CHECK(end && end[strlen(end) - 1] == '\n' && !strchr(end, '\n')[1]);
     unsigned lines = 0, truncated = 0;
     CHECK(end && sscanf(end, "[hungtask] dump-end seq=%*u lines=%u truncated=%u", &lines, &truncated) == 2);
-    CHECK(lines == count(ht.text, "\n") && truncated == ht.sink.truncated);
-    CHECK(strstr(ht.text, "tasks=600 "));                    /* the header counts the ones past the table */
+    CHECK(lines == count(ht_storage->text, "\n") && truncated == ht_storage->sink.truncated);
+    CHECK(strstr(ht_storage->text, "tasks=600 "));                    /* the header counts the ones past the table */
     free(many); free(list);
     task_list = 0;
 }
 
 int main(void)
 {
+    CHECK(!hungtask_buffers_reserve());
     test_classification();
     test_episodes();
     test_desktop_model();

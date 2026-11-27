@@ -4,6 +4,7 @@
 #define CIUKI_UADDR_H
 #include <ciuki/abi.h>
 #include <ciuki/mm.h>
+#include <ciuki/ckm_export.h>
 
 enum ua_kind { UA_ANON, UA_IMAGE, UA_HEAP, UA_STACK, UA_GUARD, UA_TLS, UA_SHARED, UA_W32 };
 /* Shared backing callbacks never block; every split extent owns one ref.
@@ -15,6 +16,17 @@ struct ua_shared {
     void (*retain)(void *object);
     void (*release)(void *object);
     uint32_t (*page)(void *object, uint32_t index);
+    /* fx-gpuplat round 4 (appended; NULL for every other shared area):
+     * a device area whose pages its owner may revoke (ua_revoke_shared) and
+     * fault in again, as Linux's VM_PFNMAP|VM_IO vmas of a DRM buffer object
+     * (docs/design/gpu-platform-complete.md 13.1). With it, page() and
+     * fault() may return PTE_PCD/PTE_PWT in the frame's low bits (the
+     * page's memory type, vmm_cache_pte), page() may return 0 for an absent
+     * page, fault() runs in the faulting thread (it may sleep), returns 0
+     * with the frame or -errno (the access then faults: SIGSEGV), and the
+     * area is never pinned (ua_pin: -EFAULT, as get_user_pages refuses
+     * VM_IO|VM_PFNMAP, Linux mm/gup.c check_vma_flags). */
+    int (*fault)(void *object, uint32_t index, uint32_t *frame);
 };
 struct memory_object;
 struct ua_extent {
@@ -33,6 +45,7 @@ struct ua_extent {
     uint32_t page_index;
     struct uaddr *space;
     struct ua_extent *object_next;
+    uint32_t revokes;   /* fx-gpuplat round 4: ua_revoke_shared calls on this device area */
 };
 struct ua_pin {
     uint32_t base, end, prepared_end;
@@ -90,6 +103,13 @@ struct vfs_file_identity;
 void ua_backing_identity(struct uaddr *, uint32_t base, uint32_t bytes,
                           struct vfs_file_identity *, uint64_t generation, uint64_t page);
 int ua_munmap(struct uaddr *u, uint32_t base, uint32_t bytes);
+/* fx-gpuplat round 4: the pages of [base, base + bytes) that belong to the
+ * device areas of `object` (ua_shared.fault set) become absent; a later
+ * access faults them in again through fault(). Never waits and never
+ * allocates (interrupts off for the walk, so the caller may be any thread
+ * holding the owner's lock: Linux unmap_mapping_range). The pages revoked,
+ * or -EINVAL. */
+int ua_revoke_shared(struct uaddr *u, uint32_t base, uint32_t bytes, const void *object);
 int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot);
 int32_t ua_brk(struct uaddr *u, uint32_t end);
 /* Internal release after a thread is stopped; never bypasses I/O pins. */
@@ -108,9 +128,44 @@ void ua_unpin(struct uaddr *u, struct ua_pin *pin);
  * keeps the frame; the caller reads only while it holds the pin. */
 const void *ua_pinned_view(struct uaddr *u, const struct ua_pin *pin, uint32_t va, uint32_t *bytes);
 void ua_cancel_pins(struct uaddr *u, const struct task *task);
+/* fx-i915 round 9: long-lived pins of user memory, Linux mm/gup.c
+ * pin_user_pages_fast(FOLL_PIN | FOLL_LONGTERM) as gem/i915_gem_userptr.c
+ * takes a USERPTR object's pages (the kernel platform's user_pin,
+ * drivers/video/linuxdrm/kernel.c). ua_user_pin pins `pages` pages from the
+ * page-aligned BASE (WRITE: FOLL_WRITE, the range must be writable); every
+ * page becomes the space's own private frame (a zero or copy-on-write frame
+ * is copied first, as FOLL_PIN breaks COW) and its frame address is stored
+ * in PHYS[i]. The frames stay allocated, resident and never reused (no
+ * reclaim, no Win32 spare) until ua_user_unpin, also after their range is
+ * unmapped or the space destroyed (a pinned page outlives its mapping until
+ * unpin_user_pages). Only private object memory is pinned: a device area, a
+ * shared area, an eager frame without a backing object or a hole answers
+ * -EFAULT (get_user_pages refuses VM_IO|VM_PFNMAP); -ENOMEM; the waits of
+ * ua_pin (-EBUSY). All or nothing. ua_user_unpin may run in any task, after
+ * the space is gone. ua_user_plain: 1 when [BASE, BASE + BYTES) is memory
+ * ua_user_pin accepts (I915_USERPTR_PROBE's VMA walk), 0 otherwise. */
+struct ua_user_pin;
+int ua_user_pin(struct uaddr *u, uint32_t base, uint32_t pages, bool write, uint32_t *phys,
+                struct ua_user_pin **out);
+void ua_user_unpin(struct ua_user_pin *pin);
+int ua_user_plain(struct uaddr *u, uint32_t base, uint32_t bytes);
+/* The memory-change notifier (Linux include/linux/mmu_notifier.h): called,
+ * in the mutating task before anything changes and with no space lock held,
+ * for every range whose user memory a space is about to remove or change:
+ * munmap, mprotect, brk shrink, Win32 decommit/protect/release, a thread's
+ * own mappings, a private-copy alias of the source range (Linux notifies
+ * the COW write-protect), and the destroy (EXITING true, the whole range:
+ * exit_mmap's mmu_notifier_release). IDENTITY is ua_init's. One notifier;
+ * NULL removes it. Counts in ua_user_get_stats. */
+typedef void (*ua_user_notifier)(void *identity, uint32_t base, uint32_t end, bool exiting);
+void ua_set_user_notifier(ua_user_notifier fn);
+struct ua_user_stats {
+    uint32_t pins, unpins, refused, pages_pinned, pages_live, pages_orphaned, notifications;
+};
+void ua_user_get_stats(struct ua_user_stats *out);
 /* Supervisor transfer via direct-map backing, including original RX loads. */
-int ua_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
-int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes);
+CKM_EXPORT int ua_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
+CKM_EXPORT int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes);
 /* Permission-checked transfers. Reserve only for the copy, without a separate
  * residency pin walk; no reservation survives the return to the caller. */
 int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);

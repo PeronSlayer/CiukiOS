@@ -98,6 +98,12 @@ static int fault_close(uint32_t pid)
     struct ciuki_w32_report_args a={.header={1,sizeof(a),W32_REPORT,0},.action=W32_REPORT_CLOSE,.code=pid};
     return desk_w32_record(&a,sizeof(a))?-EIO:0;
 }
+/* fx-peimage round 2: the answer to the kernel's "insert the disk" prompt. */
+static int hard_error_answer(uint32_t id,uint32_t response)
+{
+    struct ciuki_w32_report_args a={.header={1,sizeof(a),W32_REPORT,0},.action=W32_REPORT_ANSWER,.code=id,.base=response};
+    return desk_w32_record(&a,sizeof(a))?-EIO:0;
+}
 static void fault_poll(struct desktop *d)
 {
     if(d->v3_dialog_kind||!desk_w32_fault_dialog)return;
@@ -117,7 +123,7 @@ static void fault_poll(struct desktop *d)
         }
         else fprintf(stderr,"[win32] warning check=crash-file-allocation\n");
     }
-    d->v3_fault_close=fault_close;desk_w32_fault_dialog(d,&f);
+    d->v3_fault_close=fault_close;d->v3_hard_error=hard_error_answer;desk_w32_fault_dialog(d,&f);
 }
 uint32_t desk_w32_record(void *,uint32_t);
 static uint64_t clock_ns(void)
@@ -428,7 +434,16 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     env[profile_env_add(&profile,env,2)]=NULL;
     helper=ciuki_spawn(argv[0],argv,env,maps,count,0);
     if(helper<0){result=-errno;goto done;}
-    uint64_t deadline=clock_ns()+(wait ? UINT64_C(300000000000) : UINT64_C(1500000000));
+    /* The helper owns the inherited peer ends. Retaining a parent copy
+     * would hide EOF if it exits without sending its result. */
+    close(report[1]);report[1]=-1;
+    if(pair[1]>=0){close(pair[1]);pair[1]=-1;}
+    /* A normal CreateProcess has no 1.5 s execution deadline. Cold optical
+     * metadata and a large SFX can legitimately take longer. This worker
+     * waits for the trusted helper's result or channel closure; device I/O
+     * owns its timeouts and the desktop frame thread remains runnable.
+     * The explicit --wait operation still bounds waiting for program exit. */
+    uint64_t deadline=wait ? clock_ns()+UINT64_C(300000000000) : 0;
     struct ciuki_message m;
     for(;;){
         int n=ciuki_channel_recv(report[0],&m,DONTWAIT);
@@ -437,7 +452,7 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
             result=(int32_t)desk_get32(m.data);break;
         }
         if(n==0 || (n<0 && errno!=EINTR && errno!=EAGAIN)){result=-EIO;break;}
-        if(clock_ns()>=deadline){result=-ETIMEDOUT;break;}pause_io();
+        if(deadline && clock_ns()>=deadline){result=-ETIMEDOUT;break;}pause_io();
     }
     if (result>0 && origin_slot<CIUKI_PROCESS_MAX)
         __atomic_store_n(&autoplay_pids[origin_slot],(uint32_t)result,__ATOMIC_RELEASE);
@@ -1117,7 +1132,15 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
  * HOLD session). The values of the desktop's seam are the W32R ones. */
 _Static_assert(DESK_W32_SESSION_BEGIN==W32R_SESSION_BEGIN && DESK_W32_SESSION_STATUS==W32R_SESSION_STATUS &&
                DESK_W32_SESSION_RESET==W32R_SESSION_RESET && DESK_W32_SESSION_CANCEL==W32R_SESSION_CANCEL &&
-               DESK_W32_SESSION_COMMIT==W32R_SESSION_COMMIT && DESK_W32_SESSION_HOLD==W32R_SESSION_HOLD,"G3 seam values"); /* l10n-ignore */
+               DESK_W32_SESSION_COMMIT==W32R_SESSION_COMMIT && DESK_W32_SESSION_HOLD==W32R_SESSION_HOLD &&
+               DESK_W32_REFUSING==W32R_SESSION_REFUSING && DESK_W32_FETCHED==W32R_SESSION_FETCHED &&
+               DESK_W32_UNREACHABLE==W32R_SESSION_UNREACHABLE,"G3 seam values"); /* l10n-ignore */
+/* fx-endsession: STATUS's disposition is a bit mask (w32/server.h). */
+static void w32_session_status(struct desk_w32_status *st,const struct w32r_reply *r)
+{
+    st->state=r->key; st->pid=r->count; st->hwnd=r->type;
+    st->delivered=r->disposition&(W32R_SESSION_FETCHED|W32R_SESSION_UNREACHABLE);
+}
 static int w32_session(struct desktop *d,unsigned action,uint32_t flags,struct desk_w32_status *st)
 {
     (void)d;
@@ -1129,7 +1152,7 @@ static int w32_session(struct desktop *d,unsigned action,uint32_t flags,struct d
         int e=broker_query(BR_SESSION,action,flags,0,&r,NULL,0);
         if (e) return e;
         if (action==W32R_SESSION_BEGIN) w32_session_open=1;
-        st->state=r.key; st->pid=r.count; st->hwnd=r.type; st->delivered=r.disposition;
+        w32_session_status(st,&r);
         return 0;
     }
     struct w32r_reply r;
@@ -1139,7 +1162,7 @@ static int w32_session(struct desktop *d,unsigned action,uint32_t flags,struct d
     uint32_t e=restart_call(NULL,W32R_ENDSESSION,action,flags,&r,NULL,0);
     if(e)return e==1115?-EBUSY:-EIO;
     if(action==W32R_SESSION_BEGIN)w32_session_open=1;
-    st->state=r.key;st->pid=r.count;st->hwnd=r.type;st->delivered=r.disposition;
+    w32_session_status(st,&r);
     return 0;
 }
 /* G11 (docs/design/power-policy.md): WM_POWERBROADCAST through the same

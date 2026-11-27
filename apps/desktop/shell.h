@@ -149,7 +149,8 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_VOLUME_CONTROLS /* fx-w98audit round 2: tray volume menu, Open Volume Controls */,
                  SH_ACT_LINK_DELETE /* fx-w98audit: delete an installed shortcut (arg: v3 link index) */,
                  SH_ACT_START_CLIP /* deskicons: Start item Cut (arg 1) or Copy (arg 0) */, SH_ACT_START_SHORTCUT /* deskicons: Create Shortcut on the desktop (Send To > Desktop) */,
-                 SH_ACT_START_SORT /* deskicons: Sort by Name of a Start menu folder */, SH_ACT_ACTIONS_END };
+                 SH_ACT_START_SORT /* deskicons: Sort by Name of a Start menu folder */,
+                 SH_ACT_COLLECT_LOGS /* fx-testerlogs: System Tools > Collect logs for CiukiOS */, SH_ACT_ACTIONS_END };
 _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
@@ -399,6 +400,7 @@ struct desk_shell {
     int want_save, want_wallpaper, want_mixer, want_power, want_reload, want_programs;
     /* G11: force ends programs that stop responding; standby: 1 user, 2 automatic. */
     int want_power_force, want_standby;
+    int want_power_unattended;   /* fx-endsession: the system's own end of session (struct desk_session.unattended) */
     char want_run[DESK_RUN_MAX];
     /* Wallpaper cache: full screen, rebuilt when settings or size change. */
     uint32_t *wall; uint32_t wall_w, wall_h; int wall_valid;

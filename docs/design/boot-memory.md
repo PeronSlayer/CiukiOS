@@ -1009,3 +1009,33 @@ moves to loader BSS after `sector`, so `loader_end` is `0x27841` (was
 `0x26841`); the fixed file stays 48 sectors with 2,967 free bytes. The
 menu stage's progress deadline is 5 minutes. Details:
 [startup-recovery](startup-recovery.md).
+
+## fx-vbefull amendment: firmware VBE mode information capture (2026-11-26)
+
+The loader keeps the video BIOS's complete answers for the DOS VM, which
+gives them to DOS programs from a window before the full screen that a VESA
+mode set enters ([fx-vbefull record](../validation/fx-vbefull.md)).
+A third scratch segment follows the converter index and the G30B profile
+bytes: `VBE_CAPTURE_SEG` = (`LOAD_BASE` + `1E000h`) >> 4, physical
+`3E000h`..`4603Fh`. `display_mode_copy` writes the 256-byte ModeInfoBlock
+(VBE Function 01h) of each display-table entry at entry index × 256, in the
+same step as its 12-byte record, so every entry below `mode_count` has its
+block and the scratch needs no fill. `display_controller_copy` writes the
+VbeInfoBlock's OemProductRev string (sanitised and truncated like the other
+three strings, then terminated) at offset `8000h`, the one string
+`ciuki_boot_info` has no field for. `loader_end` becomes `0x46040`
+(relative extent `1E000h` + 128 × 256 + 64); an assembly-time check keeps it
+below `80000h`. The fixed file stays 48 sectors (567 free bytes, 48 used by
+the capture code); `ciuki_boot_info` (structure, version, size, offsets) is
+unchanged.
+
+`dosboot_enter` stages a DOS kernel at `40000h`..`61000h`, which overlaps the
+capture, but it runs before `video_select` and does not return, so the
+capture is written only on the kernel path. `kmain` copies it
+(`core/vbe_firmware.c`) right after the loader progress trail, before
+`pmm_init`, when the reported extent covers it; a shorter extent (an older
+loader) leaves the DOS VM with the table entries only. The kernel accepts a
+block only when it passes the loader's own admission for the table entry of
+the same index (supported colour graphics, one plane, size, depth, memory
+model, pitch, linear flag and buffer, green mask size); the revision string
+only when it is printable ASCII with a terminator.

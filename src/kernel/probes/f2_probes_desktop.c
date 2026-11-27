@@ -140,6 +140,22 @@ static bool desktop_ledgers_equal(const struct desktop_ledger *a, const struct d
 #include "../../probes/win32_kernel32/controller.h"
 #include "../../probes/win32_core/controller.h"
 #include <ciuki/shell_probe.h>
+#include <ciuki/boot_buffers.h>
+struct native_handle_baseline {uint32_t pid;uint8_t kind[CIUKI_OPEN_MAX];};
+static struct desktop_probe_buffers {
+    struct native_handle_baseline handles[CIUKI_PROCESS_MAX];
+    struct ciuki_proc_record snapshots[11][CIUKI_PROCESS_MAX];
+    uint8_t installer_bytes[4096], restart_link_bytes[4096];
+    char title_identity[4096];
+} *desktop_probe_storage;
+#define native_handles (desktop_probe_storage->handles)
+int desktop_probe_buffers_reserve(void)
+{
+    if (desktop_probe_storage) return 0;
+    desktop_probe_storage=kpages_alloc(sizeof(*desktop_probe_storage));
+    return desktop_probe_storage ? 0 : -ENOMEM;
+}
+
 extern int supervisor_spawn_desktop_probe(struct process **out);
 extern bool probes_desktop_v3_selected(const char *,unsigned,uint32_t);
 extern int probes_crash_server(const char *, unsigned, uint32_t, bool, bool);
@@ -473,10 +489,7 @@ static bool native_proc_equal(const struct proc_ledger *a,const struct proc_ledg
 }
 /* Diagnostic only: retain kinds, never references or a tolerance in the ledger.
  * Static storage avoids putting the 64 x 128 slot map on the kernel stack. */
-static struct native_handle_baseline {
-    uint32_t pid;
-    uint8_t kind[CIUKI_OPEN_MAX];
-} native_handles[CIUKI_PROCESS_MAX];
+
 static uint8_t native_handle_kind(struct process *p, unsigned fd)
 {
     if (!p || !p->fds || !p->fds[fd].object) return 0;
@@ -508,6 +521,7 @@ static const char *native_handle_name(uint8_t kind)
 }
 static void native_handles_snapshot(void)
 {
+    if (!desktop_probe_storage) return;
     memset(native_handles,0,sizeof(native_handles));
     for (unsigned slot=0;slot<CIUKI_PROCESS_MAX;slot++) {
         struct process *p=proc_at_slot(slot);
@@ -519,6 +533,7 @@ static void native_handles_snapshot(void)
 }
 static void native_handles_record(unsigned cycle)
 {
+    if (!desktop_probe_storage) return;
     for (unsigned slot=0;slot<CIUKI_PROCESS_MAX;slot++) {
         struct process *p=proc_at_slot(slot);
         const struct native_handle_baseline *b=&native_handles[slot];
@@ -536,6 +551,7 @@ static void native_handles_record(unsigned cycle)
 }
 static int native_crash_isolation(void)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     const char *name="crash-isolation";
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
@@ -715,7 +731,7 @@ cleanup:
         /* f2-33: programs the desktop launched during a scripted interaction
          * (Task Manager, menu children) are its test children too. Collect them
          * before the desktop so they are not adopted by PID 1 past the ledger. */
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[0];
         unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for (unsigned i=0;i<listed;i++)
             if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
@@ -754,6 +770,7 @@ finished:
 static void w32_fixture_remove_tree(struct process *,struct process *);
 static int probe_w32_fixture(unsigned kind)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     bool media=kind==1,gl=kind==2;
     const char *name=gl ? "w32-gl" : media ? "w32-media" : "w32-dialogs";
     rec_emit(name,"BEGIN",0);
@@ -841,7 +858,7 @@ cleanup:
     else if (server) {
         /* The fixture and w32srv are the desktop's children: collect them
          * before the desktop so nothing is adopted past the ledger. */
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[1];
         unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for (unsigned i=0;i<listed;i++)
             if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
@@ -879,6 +896,7 @@ CIUKI_F5_PROBE("w32-gl",probe_w32_gl);
 #define BROWSER_FIXTURE_ADDRESS ((uint32_t)10 | (uint32_t)0 << 8 | (uint32_t)2 << 16 | (uint32_t)100 << 24)
 static int probe_browser(void)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     const char *name="browser";
     rec_emit(name,"BEGIN",0);
     struct probe_selection selected;
@@ -965,7 +983,7 @@ cleanup:
     if (server) {
         /* The browser is the desktop's child: collect it before the desktop
          * so nothing is adopted past the ledger (as the w32 fixtures). */
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[2];
         unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for (unsigned i=0;i<listed;i++)
             if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
@@ -986,9 +1004,10 @@ CIUKI_F6_PROBE("browser",probe_browser);
  * The registered wrappers live in f5_probes_observers.c. */
 static void w32_fixture_remove_tree(struct process *owner,struct process *server)
 {
+    if (!desktop_probe_storage) return;
     /* Capture the crash coordinator's descendants before parent exit adopts
      * them to PID 1. Stop every captured process, including on a timeout. */
-    static struct ciuki_proc_record records[CIUKI_PROCESS_MAX];
+    struct ciuki_proc_record *records=desktop_probe_storage->snapshots[3];
     static unsigned depth[CIUKI_PROCESS_MAX];
     unsigned count=proc_list_snapshot(records,CIUKI_PROCESS_MAX,0);
     memset(depth,0,sizeof(depth));
@@ -1025,7 +1044,8 @@ static void w32_fixture_remove_tree(struct process *owner,struct process *server
 }
 static int w32_fixture_restart_server(struct process *desktop)
 {
-    static struct ciuki_proc_record records[CIUKI_PROCESS_MAX];
+    if (!desktop_probe_storage) return -ENOMEM;
+    struct ciuki_proc_record *records=desktop_probe_storage->snapshots[4];
     unsigned count=proc_list_snapshot(records,CIUKI_PROCESS_MAX,0),matches=0;
     uint32_t pid=0;
     for(unsigned i=0;i<count;i++)
@@ -1153,6 +1173,7 @@ finished:
 static struct w32_upper_result upper_result;
 static int probe_w32_upper_dlls(void)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     const char *name="w32-upper-dlls";
     rec_emit(name,"BEGIN",0);
     const struct fb_device *display=fbdev_get();
@@ -1224,7 +1245,7 @@ cleanup:
     if (server) {
         /* The fixture and w32srv are the desktop's children: collect them
          * before the desktop so nothing is adopted past the ledger. */
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[5];
         unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for (unsigned i=0;i<listed;i++)
             if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));

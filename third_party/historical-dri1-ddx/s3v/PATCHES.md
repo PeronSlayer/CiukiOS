@@ -1,0 +1,20 @@
+# Upstream preservation
+
+No changes to any recovered upstream file. The snapshot covers the complete
+original family directory, including Imakefile, manual and development notes.
+It is a locally packed subset of the preserved CVS conversion, not a complete
+XFree86 distribution or an upstream release archive.
+
+The shared-record host/target oracle includes the original headers. No old
+DDX translation unit is yet selected by the production kernel. The current
+X.Org 1.10.4 2D DDX remains its mode/acceleration provider; the recovered old
+server's DRI services must be adapted through xddx before runtime admission.
+
+The complete upstream `xf86drmHash.c` and `xf86drmRandom.c` supply the old
+loader's pure data utilities to both historical modules. Only the build copy
+of the hash file changes: initialize the scatter table at HashCreate so a
+PRNG allocation failure rolls back the new table; release the temporary PRNG
+after initialization; avoid reading bucket 512 after the last iteration.
+The hash algorithm and the complete PRNG remain upstream implementations.
+`sdk/mesa-historical/libdrm_util.c` supplies the zeroing allocator/free service
+of upstream xf86drm.c without importing its OS/device-I/O personality.

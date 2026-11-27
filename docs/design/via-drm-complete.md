@@ -8,6 +8,13 @@ It completes the Linux module half of the UniChrome pair; the Mesa 7.11.2
 Evidence and the exact file list are in
 [`docs/validation/fx-viadrm.md`](../validation/fx-viadrm.md).
 
+**Current contract:** the [Round 2 integration contract](#round-2-integration-contract)
+and implementation below supersede the Round 1 switch proposals, unmapped
+SAREA restriction and open decisions in sections 4, 8 and 11. AGP is attempted
+by default, IRQ installation follows the routed board line, and the actual
+OpenChrome master now runs in UNICHROM.CKM. Earlier sections retain the
+upstream module analysis and the original proposal for comparison.
+
 ## 1. Sources
 
 | Input | Use |
@@ -268,7 +275,7 @@ reply's sequence is the request type); UniChrome (`VIA_OTHER`) refuses every
 aborted blit counts as done. None of these is a security boundary; changing
 them would change the Linux ABI the DDX and XvMC expect.
 
-## 11. Decisions needed
+## 11. Round 1 questions (answered by Round 2 below)
 
 1. Admission switches: ring follows `display3d.cfg agp=1`; a new key `irq=1`
    for the interrupt line (default polled). Lead/owner to confirm the key.
@@ -293,3 +300,120 @@ them would change the Linux ABI the DDX and XvMC expect.
 | Footprint dry run and refusal atomicity; dead regulator bounded | done | — | — |
 | Real Mesa streams through the ring end to end | not yet (Mesa replay harness and the model live in different units) | — | board |
 | Owner wiring and admission (section 11 item 4) | not done | — | board + tester logs |
+
+
+## Round 2 integration contract
+
+The lead's Round 2 decisions supersede section 11 and the switch proposals
+above. AGP is attempted by default, with the original OpenChrome master
+sequence and its 2 MiB command ring, 32 MiB allocation (the ring occupies
+the last 2 MiB), and PCI fallback. A routed PCI interrupt is installed
+without a configuration key. Missing lines use polling; actual device
+failures are bounded and recorded. No additional admission gate is added.
+
+UNICHROM.CKM contains both the PIO owner and the complete VIA module.
+OpenChrome 0.6.0 via_dri.c supplies the in-kernel master initialization
+and ring calls, adapted only at the libdrm/platform boundary. The shared
+DRM client's lifetime and authenticated control transport continue to
+protect all user entry points. The SAREA, including the lock words, is
+mapped using ua_map_shared device backing; only that allocation is exposed,
+never MMIO, the command ring or another client's buffers. Close revokes
+and releases mappings before the module and pages can be destroyed.
+
+Engine handover quiesces the ring before native 2D/PIO, transfers,
+self-check, mode changes and DOS entry. Failed stop retains the command
+memory, interrupt binding and owner mappings. Mesa's existing shared
+DRM_WAIT_VBLANK transport reaches uc_via_wait_vblank and irqEnabled
+reflects the module's usable interrupt/polling service. A host replay must
+send commands produced by the actual Mesa driver through the module and
+compare the executed ring stream to the submitted stream.
+
+Research: the Linux 6.1.100 sources pinned in section 1, OpenChrome's
+VIADRIAgpInit / VIADRIKernelInit / VIADRIIrqInit / VIADRIRingBufferInit,
+and the integrated shared mapping/vblank services were compared. The
+[upstream OpenChrome source](https://sources.debian.org/src/xserver-xorg-video-openchrome/1%3A0.6.0-4/src/via_dri.c)
+places the ring last in a 32 MiB allocation and excludes it from the public
+AGP map. The [Linux IRQ helper documentation](https://www.kernel.org/doc/html/v4.19/gpu/drm-internals.html)
+requires preinstall, request_irq and postinstall in that order. Resource
+Kit wrkc26_5.htm defaults acceleration to Full and permits independent
+fallback; wrkc24_3.htm describes software drawing and generic-display
+fallback. These sources support attempting available upstream paths and
+retaining software/PIO on a contained refusal.
+
+
+### Round 2 implementation and lifecycle
+
+`UNICHROM.CKM` now links `via_drm.o`, `via_ddx.o` and the existing owner.
+The former contains the complete Linux VIA module; the latter compiles the
+unchanged OpenChrome 0.6.0 `via_dri.c`. Its `VIADRIKernelInit`,
+`VIADRIIrqInit` and `VIADRIRingBufferInit/Cleanup` execute through libdrm
+callbacks onto `uc_via_*` and the shared agpgart service. Native DRM
+registration replaces the X protocol/GLX screen registration. The separate
+OpenChrome 2D/XVideo provider's admission remains with its own lane.
+
+OpenChrome's `agpMem = AGP_SIZE / 1024` is a **32 MiB total allocation**.
+`VIADRIAgpInit` subtracts its 2 MiB command buffer before creating the
+public heap: 30 MiB public, ring at offset 30 MiB. The platform maps those
+ranges separately and never exposes either to an untrusted client. It
+attempts AGP for the existing `agp=auto` / `agp=1` settings; the existing
+explicit `agp=0` uses PCI. No new configuration key is introduced.
+
+`via_platform.c` supplies the same owner's checked register access, zeroed
+page runs, page-descriptor pins for their entire lifetime, DMA translations,
+uncached AGP mappings, clock/sleep and log. Pin generations are the display
+owner's generation. The shared DRI1 kernel platform owns the routed IRQ
+claim and callback lifetime; VIA's unchanged handler owns its interrupt
+sources and cooked vblank count. Missing routes poll; installation faults
+are logged before polling. A refused physical detach retains the platform
+and blocks owner stop/unload until the chain releases it.
+
+Native drawing synchronizes the command ring before engine access. The
+Mesa owner routes ring submissions, FLUSH and DMA blits through the same
+presenter transaction as PIO: save native registers, submit, quiesce,
+restore HC/2D state, check guards, release the presenter. PIO fallback
+within a ring transaction shares that transaction. Mode change and DOS
+handoff stop the master before revoking MMIO or returning the heap. A lost
+ring or an expired STOP retains the aperture, AGP binding and pinned runs;
+it cannot become CPU-safe from a busy-bit check alone.
+
+The shared `drm/shared_map.c` maps only the authenticated client's 8 KiB
+SAREA through `ua_map_shared`, with the existing MAP/UNMAP records and
+legacy offset zero. It checks every supervisor RAM PTE, rejects executable
+or partial mappings, and never accepts a BAR or ring offset. VM callbacks
+live in the kernel. Client close removes its original area; inherited or
+split aliases keep the client and backing alive until their references end.
+The mapper never follows an exited process's stale address-space pointer.
+Mesa contexts on one device share this mapping and unmap it once at the
+last context's destruction. Legacy PIO providers can still refuse mapping;
+a real mapping/allocation failure ends context creation.
+
+The mapped DRI hardware-lock word spans several Mesa ioctls. The copied
+ioctl entry saves and restores that word while enforcing its own file and
+device exclusion; clearing it after a call breaks Mesa's next batch. Decoder
+futex words remain in the shared SAREA. The current XVideo profile has no
+libchromeXvMC caller; that conditional userspace port belongs with the DDX
+video frontend when it is connected, and no XvMC capability is advertised.
+
+Mesa's existing `dri_platform.c` wait now reaches this owner's
+`uc_via_wait_vblank`; `irqEnabled` reflects a successful installed-service
+query, including the polled service. Swap interval uses the existing shared
+helper. WAIT_VBLANK is `DRM_UNLOCKED`: it holds a file reference while it
+sleeps, not the device/engine lock, and keeps its deadline locally. Other
+threads can draw during the wait; a close with an active waiter is busy.
+The upstream three-second timeout and five-second off delay remain.
+
+The complete Mesa replay checks every executed command word after removing
+only upstream NOP and regulator-jump padding. Each AGP run submits 12,002
+buffers across six wraps, with both a physical-line model and polling;
+the PCI run verifies fallback. The production owner fixture uses the actual
+master/module for ring control, PIO/native handover, shared vblank dispatch
+and reverse teardown. Kernel-platform and shared-VM models cover pins,
+lease checks, AGP ranges, IRQ detach refusal and mapping lifetimes.
+Background close removes only the intact original SAREA extent: partial or
+inherited aliases retain the client until their VM references end, and a
+reused virtual address is never unmapped as though it still held the SAREA.
+The final release callback publishes completion before close may free its
+kernel mapping record. This applies the Linux 6.1
+[reference-lifetime rule](https://www.kernel.org/doc/html/v6.1/core-api/kref.html):
+an object stays alive through its last release operation, including work
+performed after the count reaches zero.

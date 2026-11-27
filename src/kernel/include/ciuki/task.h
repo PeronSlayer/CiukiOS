@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 #include "mm.h"
 #include "arch.h"
 #include "sync.h"
@@ -219,6 +220,14 @@ struct task {
 };
 
 extern struct task *g_current;
+/* fx-kmod K2 (KM4: a read-only accessor rather than a mutable data export):
+ * the running task, for module code (the render3d probe workers compare a
+ * task with it before reaping). Hosted builds read the data inline. */
+#if __STDC_HOSTED__
+static inline struct task *task_current(void) { return g_current; }
+#else
+CKM_EXPORT struct task *task_current(void);
+#endif
 extern uint32_t g_quantum_ticks;
 extern uint32_t g_task_count;
 extern uint64_t g_task_switches;   /* user task -> different user task, by preemption */
@@ -226,13 +235,13 @@ extern uint64_t g_idle_ticks;      /* timer ticks taken while the idle task ran 
 extern volatile bool g_need_resched;
 
 void sched_init(void);
-struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio);
+CKM_EXPORT_RETAINS(task, none) struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio);
 struct task *task_create_user(const char *name, enum task_prio prio, uint32_t entry, uint32_t esp,
                               uint32_t eax, uint32_t ebx, uint32_t ecx);
 __attribute__((noreturn)) void sched_start(void);
 extern uint64_t g_switch_target;
-void task_start(struct task *t);
-void task_set_class(struct task *t, enum task_prio prio);
+CKM_EXPORT void task_start(struct task *t);
+CKM_EXPORT void task_set_class(struct task *t, enum task_prio prio);
 /* Kernel-only translation result; callers enforce elevation authority. */
 void task_set_base(struct task *t, enum task_prio prio, unsigned level);
 void task_set_inherited(struct task *t, unsigned priority);
@@ -320,9 +329,9 @@ void sched_charge_runtime(struct task *t, uint64_t cycles, uint64_t cycles_per_m
 void cpu_account(void) __attribute__((weak));
 void schedule(void);
 void sched_tick(void);
-void task_yield(void);
+CKM_EXPORT void task_yield(void);
 bool task_yield_process(void); /* fx-scperf round 2: yields only while a thread of the same process is ready */
-void kpreempt_point(void); /* IF=1, outside IRQ/unsafe publication sections */
+CKM_EXPORT void kpreempt_point(void); /* IF=1, outside IRQ/unsafe publication sections */
 static inline void kpreempt_hold(void) { if (g_current) g_current->preempt_holds++; }
 static inline void kpreempt_release(void) { if (g_current) g_current->preempt_holds--; }
 /* Only traverse with interrupts disabled; no pointer survives that section. */
@@ -342,10 +351,10 @@ void cpu_inherit(const struct task *from, const struct task *to, unsigned level,
 void cpu_audio_producer(const struct task *t, unsigned boosts, unsigned over_budget,
                         uint64_t cycles) __attribute__((weak));
 /* fx-hungdump: never inlined, so the wait record names its caller. */
-void task_sleep_ms(uint32_t ms) __attribute__((noinline));
+CKM_EXPORT void task_sleep_ms(uint32_t ms) __attribute__((noinline));
 __attribute__((noreturn)) void task_exit(int code);
 void task_kill(struct task *t, int code);
-void task_reap(struct task *t);    /* frees a zombie */
+CKM_EXPORT void task_reap(struct task *t);    /* frees a zombie */
 bool task_alive(const struct task *t);
 
 /* fpu */

@@ -3,6 +3,7 @@
 #ifndef CIUKI_BOOTLOG_H
 #define CIUKI_BOOTLOG_H
 #include "folder_path.h"
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -140,7 +141,7 @@ void bootlog_resume_drain(void);
 /* Thread context, with no storage or USB reservation held. Request a captured
  * byte watermark from the storage task and wait with cancellation/deadline;
  * the caller never performs disk I/O. queued includes a pending commit token. */
-int bootlog_sync(bool (*cancel)(void *), void (*pause)(void *), void *);
+CKM_EXPORT int bootlog_sync(bool (*cancel)(void *), void (*pause)(void *), void *);
 /* Request the current watermark without waiting or doing VFS work. Returns
  * -EAGAIN while durability is unconfirmed (also when no sink is active).
  * A pending request still receives an eventual storage-task commit. */
@@ -148,11 +149,19 @@ int bootlog_try_sync(void);
 /* EBUSY: sink still owned, no shutdown change. Other errors: sink retired;
  * the original diagnostic error remains available through snapshot. */
 int bootlog_shutdown(void);
-void bootlog_snapshot(struct bootlog_stats *);
+CKM_EXPORT void bootlog_snapshot(struct bootlog_stats *);
 /* Read-only report snapshot. At most 4096 pending bytes, oldest first; no
  * allocation, VFS or producer changes. Position is the current disk write
  * point (ring-aware), not the preallocated file's physical end. */
 bool bootlog_report_snapshot(uint32_t *position, uint32_t *dropped,
                              char *pending, size_t capacity, size_t *length);
 void bootlog_reset(void); /* quiescent, detached only; host reboot fixture */
+/* fx-testerlogs: Startup menu 2 "Logged (start with diagnostic logging)"
+ * (boot_info.h cbi_diagnostic_logging: the verbose producers are on). Every
+ * admitted record latches an immediate drain (no 10 s statistic coalescing),
+ * so the most verbose records reach the disk before a hang; eviction keeps
+ * its classes (under saturation the oldest diagnostics go first, the newest
+ * stay). Sizes stay bounded by the RAM queue, the ring and its segments. */
+void bootlog_set_diagnostic(bool on);
+bool bootlog_diagnostic(void);
 #endif

@@ -62,6 +62,11 @@ struct gl_context {
   void *mesa_private;
   unsigned capability; /* Private, read-only driver capability context. */
   unsigned mesa_selected; /* Provider selection is permanent for this HGLRC. */
+  /* fx-voodoo12 round 3: a context of WineD3D's second adapter, the 3D
+   * add-in board (gl_caps_context_board, gl_board_context): served only by
+   * the board's module, never by the primary adapter's or the software
+   * provider. */
+  unsigned board_adapter;
   struct gl_hw_context *hardware;
   unsigned hardware_failed; /* Permanent for this HGLRC, including resize/rebind. */
   const char *path_reason;
@@ -188,6 +193,11 @@ void gl_render_size(unsigned *, unsigned *);
 void gl_release_present(struct gl_context *);
 BOOL gl_present(struct gl_context *, int);
 struct gl_context *gl_current(void);
+void *gl_wgl_extension(const char *);
+int gl_swap_wait(struct gl_context *);
+void gl_swap_completed(struct gl_context *);
+void gl_swap_shutdown(void);
+
 void gl_error(struct gl_context *, unsigned);
 void *gl_alloc(unsigned);
 void gl_dealloc(void *);

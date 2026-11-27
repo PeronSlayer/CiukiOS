@@ -21,7 +21,7 @@
 #define INTEL_WAIT_US 50000u
 #define INTEL_POLL_LIMIT 100000u
 
-/* Per-chip evidence gate; see intel-ring-gtt-reservation.md, Amendments 1 and 2. */
+/* Upstream chip programming data; admission uses this boot's functional checks. */
 struct intel_chip {
     uint16_t device, bridge;
     bool gen2;
@@ -57,13 +57,12 @@ struct intel_engine {
     struct accel_ops ops;
     uint32_t *memory;
     uint32_t physical, gpu, tail, seq, pgtbl;
-    /* Optional renderer backing produced/pinned by this same 2D owner.
-     * It precedes the ring in both the contiguous allocation and aperture.
-     * saved_heap is preallocated outside presenter; never a stack array. */
-    uint32_t heap_physical, heap_gpu, heap_pages, *saved_heap;
     unsigned entries, first;
     uint32_t saved_ptes[INTEL_DMA_PAGES], saved_ring[4], saved_hws;
-    bool mapped, touched, active, quarantined, cpu_safe, pending, stopped;
+    /* fx-i915: the engine is leased to the Linux i915 port (handover);
+     * the registers it found there, which the port must put back. */
+    uint32_t handed_hws, handed_hwstam, handed_first, handed_pages;
+    bool mapped, touched, active, quarantined, cpu_safe, pending, stopped, handed;
     const char *reason;
     uint64_t operations, waits, fallbacks;
     int (*pause)(void *);
@@ -77,9 +76,24 @@ int intel_engine_stop(struct intel_engine *);
 /* Presenter held; one overall deadline. Genuine FILL/COPY and pixel readback,
  * restoring scanout bytes only after completion/idle has proved CPU safety. */
 int intel_engine_selfcheck(struct intel_engine *, uint64_t deadline);
-int intel_engine_heap(struct intel_engine *, uint32_t physical, unsigned pages, uint32_t *saved);
 int intel_engine_idle(struct intel_engine *, uint64_t deadline);
-int intel_engine_submit3d(struct intel_engine *, const uint32_t *, unsigned, uint64_t deadline);
+/* Leases the engine to the Linux v6.1.100 i915 port (docs/design/
+ * f7-family-intel-gen2-gen3.md, "Hand-over"; round 3, lead decision 2):
+ * proves the ring idle, stops it and restores every register and GTT entry
+ * (intel_engine_stop), then reports the window (the longest run of invalid
+ * GTT entries below the owner's own: the aperture Linux's GEM would manage
+ * less the firmware's, the scanout's and this owner's entries) and the
+ * HWS_PGA and HWSTAM values the port must put back. Gen2 and (fx-i915
+ * round 5) gen3; HWSTAM is 16 bits on gen2, 32 on gen3. While handed,
+ * start and every 2D operation refuse; stop is a no-op. */
+struct intel_handover {
+    uint32_t window_first, window_pages, hws, hwstam, pgtbl;
+};
+int intel_engine_handover(struct intel_engine *, struct intel_handover *);
+/* After the port's destroy returned 0: checks that the port put back the
+ * window entries and HWS_PGA/HWSTAM, then starts the 2D ring again and runs
+ * the 2D self-check. A refusal leaves the engine handed (not started). */
+int intel_engine_takeback(struct intel_engine *, uint64_t deadline);
 void intel_engine_quarantine(struct intel_engine *, const char *);
 extern const struct display_driver intel2d_gen2_driver, intel2d_gen3_driver;
 #endif

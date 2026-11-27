@@ -119,6 +119,8 @@ struct ata_device {
  * Synthetic channels have native=false: no PIC, registry or physical I/O.
  * Setup/rearming is exclusively for a fresh synthetic device or boot. */
 struct ata_channel {
+    struct sata_native_port *sata; /* private native SATA transport, no syscall ABI */
+    bool sata_sff; /* combined PATA/ATAPI channel delegated to the F1 transport */
     struct ata_chipset chipset;
     const struct pci_func *pci;
     const struct ata_addin_ops *addin_ops;

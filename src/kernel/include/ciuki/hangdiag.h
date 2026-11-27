@@ -22,6 +22,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <ciuki/ckm_export.h>
 
 /* ---- hard lockup (NMI) ---- */
 #define HD_HARD_THRESH_MS 10000u     /* Linux watchdog_thresh = 10 s */
@@ -152,7 +153,7 @@ void hangdiag_nmi(struct trap_frame *);        /* vector 2, before anything else
 void hangdiag_soft_lockup(const struct trap_frame *, bool first); /* sched_watchdog */
 void hangdiag_touch(void);                     /* a legitimate long IF-off section */
 void hangdiag_phase(enum hd_phase, const char *detail);
-void hangdiag_event(enum hd_event, const char *source, const char *reason); /* store only */
+CKM_EXPORT void hangdiag_event(enum hd_event, const char *source, const char *reason); /* store only */
 void hangdiag_note_3d(void);                   /* a Render3D call ran */
 void hangdiag_note_dos(void);                  /* a full-screen DOS VM ran */
 void hangdiag_suspend(void);                   /* before firmware sleep */
@@ -177,7 +178,7 @@ bool hangdiag_previous(struct hd_prev *);
  * the length written, 0 for nothing. A driver registers it when it maps its
  * registers (the Savage 2D owner does). */
 typedef int (*hd_display_report)(char *out, size_t cap, bool live);
-void hangdiag_display_reporter(hd_display_report);
+CKM_EXPORT_RETAINS(hangdiag, hangdiag_display_reporter) void hangdiag_display_reporter(hd_display_report);
 /* fx-hangdiag2 round 2: the same signature for the USB topology workers'
  * state (usb_core.c usb_worker_report: phase and its age, wait site,
  * reservation; plain words, live unused), registered by usb_init (declared

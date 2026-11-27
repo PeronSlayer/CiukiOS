@@ -31,6 +31,11 @@ static int send(void *opaque,cm_exchange exchange,struct ciuki_w32_render3d_args
 int cm_unichrome_wire_control(void *opaque,cm_exchange exchange,unsigned command,void *data,size_t bytes)
 {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CONTROL,.resource=command};
+    if(command==CIUKI_DRM_IOCTL_MAP || command==CIUKI_DRM_IOCTL_UNMAP) {
+        uint32_t expected=command==CIUKI_DRM_IOCTL_MAP ? sizeof(struct ciuki_drm_map) : sizeof(struct ciuki_drm_unmap);
+        if(!data || bytes!=expected) return -22;
+        return send(opaque,exchange,&a,data,(uint32_t)bytes,NULL,0);
+    }
     if(command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER) {
         if(bytes!=sizeof(drm_via_cmdbuffer_t)) return -22;
         const drm_via_cmdbuffer_t *b=data;

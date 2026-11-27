@@ -3,14 +3,14 @@
   "archive_sha256": "2621acaa1c78e4abdb24bdd163230cc577e61276936d6aa6e3180582142f0343",
   "banks": [
     {
-      "bytes": 148398306,
+      "bytes": 26966862,
       "drum_bank": 128,
-      "file": "FluidR3_GM.sf2",
+      "file": "FluidR3_GM.sf3",
       "gm_programs": 128,
       "license": "MIT",
       "presets": 189,
       "samples": 74098056,
-      "sha256": "74594e8f4250680adf590507a306655a299935343583256f3b722c48a1bc1cb0"
+      "sha256": "8ccb4592436ce88e20a5f8eca7cd3db5a96300eab454ca63ce76442d6284668e"
     },
     {
       "bytes": 18726708,
@@ -24,5 +24,19 @@
     }
   ],
   "recipe": "box-decimate-s16-factor-8-v1",
-  "schema": 1
+  "schema": 1,
+  "sf3": {
+    "converter": "ciuki-sf3encode-v1; Xiph.Org libVorbis 1.3.7; quality=0.6; serial=1128879435; gain=0dB",
+    "converter_sha256": "1fdb2647485bbaf22d40adb1e268c8b4fec93527ee69b0955becc7abfdba5e54",
+    "gain_db": 0,
+    "input_sha256": "74594e8f4250680adf590507a306655a299935343583256f3b722c48a1bc1cb0",
+    "libraries": {
+      "ogg": "1.3.6",
+      "vorbis": "1.3.7",
+      "vorbisenc": "1.3.7"
+    },
+    "output_sha256": "8ccb4592436ce88e20a5f8eca7cd3db5a96300eab454ca63ce76442d6284668e",
+    "quality": 0.6,
+    "serial": 1128879435
+  }
 }

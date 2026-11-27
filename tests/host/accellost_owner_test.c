@@ -37,6 +37,12 @@
 
 /* fx-bootmap: these owners hold their 3D state behind a pointer that the
  * qualification allocates; the fixture supplies the record. */
+/* fx-kmod K2: a settled owner stop asks a waiting qualification worker to
+ * leave (render3d_probe_worker.h bg_exit_request, unichrome3d_owner.c
+ * probe_exit_request), which wakes its queue. This model queues no worker,
+ * so the wake is never reached; counted to prove it. */
+static unsigned accellost_wakes;
+void kwait_wake_all(struct kwait *q) { (void)q; accellost_wakes++; }
 #if defined(LOST_UNICHROME) || defined(LOST_VMWARE)
 static __typeof__(*device) accellost_device;
 #define DEV (*device)
@@ -147,11 +153,22 @@ int display_attempt_marker(struct vfs *v,const char *id,uint16_t vendor,uint16_t
  * These callbacks must remain unreachable from the lost-stop path. */
 void kpreempt_point(void) { abort(); }
 const struct render3d_backend *tdfx3d_backend(void) { abort(); }
+#endif
+/* The other families' retained allocation callbacks have the same ASan
+ * requirement. No backend selection or allocation belongs to lost stop. */
+#if defined(LOST_RADEON)
+const struct render3d_backend *radeon3d_backend(void) { abort(); }
+#elif defined(LOST_MATROX)
+const struct render3d_backend *matrox3d_backend(void) { abort(); }
+#elif defined(LOST_SIS)
+const struct render3d_backend *sis3d_backend(void) { abort(); }
+#elif defined(LOST_UNICHROME)
+const struct render3d_backend *uc3d_backend(void) { abort(); }
+#endif
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner)
 { (void)bytes; (void)owner; abort(); }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner)
 { (void)p; (void)bytes; (void)owner; abort(); }
-#endif
 
 int main(void)
 {
@@ -227,6 +244,7 @@ int main(void)
     assert(accellost_takeovers==4 && accellost_releases==4 && claims[0]<0 && claims[1]<0);
     assert(accellost_resources[1].state==RS_RELEASED && accellost_resources[2].state==RS_RELEASED);
 #endif
+    assert(!accellost_wakes);   /* fx-kmod K2: no worker queued, no exit request woke one */
     puts("PASS charged lost owner: unsafe EIO (claims kept quarantined), idle stop 0 takes its quarantined claims back "
          "through the registry's takeover and releases them (fx-q3exit round 2), service and its memory retained");
     return 0;

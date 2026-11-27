@@ -22,6 +22,9 @@ import zlib
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 sys.path.insert(0, str(ROOT / "tests/host/desktop"))
 from frame_review import capture
 FONTS = ROOT / "assets/fonts/liberation"
@@ -559,7 +562,7 @@ class FontTests(unittest.TestCase):
         subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-pthread", *icons.defines(),
                         "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "src/kernel/include"),
-                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *self.ft.includes(), *(str(ROOT / s) for s in sources), str(self.ft_library), "-lm", "-o", str(binary)], check=True, env=self.env)
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *CONTROL_INCLUDES, *self.ft.includes(), *(str(ROOT / s) for s in sources), str(self.ft_library), "-lm", "-o", str(binary)], check=True, env=self.env)
         frame = self.folder / "fonts.xrgb"
         result = subprocess.run([binary, FONTS, frame], check=True, capture_output=True, text=True, env=self.env)
         self.assertIn("PASS control fonts", result.stdout)
@@ -592,7 +595,7 @@ class FontTests(unittest.TestCase):
         subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                         "-D_POSIX_C_SOURCE=200809L", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                         "-pthread", *icons.defines(), "-I", str(ROOT / "apps/control"),
-                        "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "sdk/win32/include"),
+                        "-I", str(ROOT / "src/kernel/include"), *CONTROL_INCLUDES,
                         "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *self.ft.includes(),
                         *(str(ROOT / s) for s in sources), str(self.ft_library), "-lm", "-o", str(binary)],
                        check=True, env=self.env)

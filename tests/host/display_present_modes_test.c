@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Actual Win32 grant/revoke + display service + fbdev transactions, with
  * firmware/driver/hardware boundaries supplied by the existing host fixture. */
 #define DISPLAY_PRESENT_MODE_TEST

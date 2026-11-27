@@ -27,6 +27,9 @@ struct chip {
     uint64_t triangles, vertices, draw_commands, fills, nops, blits, texture_words, packets, chunks;
     uint64_t dropped_seen;  /* swapbufferCMD/overlay writes that reached the chip */
     uint64_t register_writes[3][256], wax_writes[64];
+    uint64_t tmu1_addressed; /* fx-tdfxold: register writes naming TMU1 (chip mask bit 2) */
+    uint64_t tmu1_index[256]; /* ... per register index, with the masks seen */
+    uint32_t tmu1_masks;
     uint64_t now;
 };
 static struct chip *chip_model;
@@ -77,6 +80,7 @@ static void chip_register(int wax, uint32_t chipmask, uint32_t index, uint32_t v
     if (!chipmask || (chipmask & 1u)) { c->fbi[index] = value; c->register_writes[0][index]++; }
     if (!chipmask || (chipmask & 2u)) { c->tmu[0][index] = value; c->register_writes[1][index]++; }
     if (!chipmask || (chipmask & 4u)) { c->tmu[1][index] = value; c->register_writes[2][index]++; }
+    if (chipmask & 4u) { c->tmu1_addressed++; c->tmu1_index[index]++; c->tmu1_masks |= 1u << chipmask; }
     if (index == 0x20 || index == 0x40 || index == 0xa8) c->draw_commands++;
     if (index == 0x49) c->fills++;
     if (index == 0x48) c->nops++;

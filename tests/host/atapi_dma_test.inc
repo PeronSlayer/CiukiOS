@@ -211,7 +211,7 @@ static void pdma_identity(struct packet_fake *f, uint16_t udma, uint16_t cable)
 static int pdma_identify(struct packet_fake *f, enum ata_family family, bool attach)
 {
     struct ata_channel *c=&f->disk.channel; struct ata_device *d=&c->devices[1];
-    memset(&chip_model,0,sizeof(chip_model)); memset(pci,0,sizeof(pci)); npci=2;
+    memset(&chip_model,0,sizeof(chip_model)); memset(pci,0,MAX_PCI*sizeof(*pci)); npci=2;
     pci[0]=(struct pci_func){.bus=0,.dev=31,.fn=1,.class_code=1,.subclass=1,.command=5,.prog_if=0x80,
         .bar={0,0,0,0,0xc001}};
     pci[1]=(struct pci_func){.class_code=6,.subclass=1,.dev=7};

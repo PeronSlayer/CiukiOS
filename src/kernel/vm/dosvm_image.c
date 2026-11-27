@@ -30,6 +30,8 @@
  *   itself still advance the pinned version and void the result.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/cpu.h>
 #include <ciuki/abi.h>
 #include <ciuki/sha256.h>
@@ -92,12 +94,17 @@ static struct {
     char expected[65], sha[65];
     const char *source;
     struct sha256_ctx hash;
-    struct vfs_table table;
+    struct vfs_table *table;
     int fd;
     bool table_ready;
     uint32_t buffer; /* physical 64 KiB block, IV_BLOCK_PAGES pages */
     bool test; /* host harness: no task, the test drives dosvm_image_step */
 } iv = {.fd = -1};
+int dos_image_buffers_reserve(void)
+{
+    if (!iv.table) iv.table=kpages_alloc(sizeof(*iv.table));
+    return iv.table ? 0 : -ENOMEM;
+}
 
 /* Game removal (held) or the storage shutdown preflight (quiesced) keeps
  * new checks out. */
@@ -215,9 +222,9 @@ static void version_pin(struct vfs_file_version *version)
 {
     for (unsigned attempt = 0; attempt < 3; attempt++) {
         struct vfs_version_pin pin = {0};
-        int e = vfs_version_pin(&iv.table, iv.fd, version, &pin);
+        int e = vfs_version_pin(iv.table, iv.fd, version, &pin);
         if (!e) { pin_set(pin); return; }
-        if (e != -FS_EAGAIN || vfs_handle_version(&iv.table, iv.fd, version)) {
+        if (e != -FS_EAGAIN || vfs_handle_version(iv.table, iv.fd, version)) {
             klog("[dosvm] image verify pin error=%d", e);
             return;
         }
@@ -226,9 +233,9 @@ static void version_pin(struct vfs_file_version *version)
 }
 static void finish(uint32_t state, int error, const char *source)
 {
-    if (iv.fd >= 0) (void)vfs_close(&iv.table, iv.fd);
+    if (iv.fd >= 0) (void)vfs_close(iv.table, iv.fd);
     iv.fd = -1;
-    if (iv.table_ready) vfs_table_destroy(&iv.table);
+    if (iv.table_ready) vfs_table_destroy(iv.table);
     iv.table_ready = false;
     if (iv.buffer) for (unsigned i = 0; i < IV_BLOCK_PAGES; i++) pmm_free(iv.buffer + i * PAGE_SIZE);
     iv.buffer = 0;
@@ -269,13 +276,13 @@ static bool begin(void)
     iv.started = g_ticks;
     pin_drop(); /* the previous result's version */
     struct vfs_file_version version;
-    int e = !s || !s->ready || s->stopped ? -FS_EIO : vfs_table_init(&s->vfs, &iv.table, 2);
+    int e = !iv.table ? -FS_ENOMEM : !s || !s->ready || s->stopped ? -FS_EIO : vfs_table_init(&s->vfs, iv.table, 2);
     const char *step = "storage";
-    if (!e) { iv.table_ready = true; step = "base-open"; iv.fd = vfs_open(&iv.table, IMAGE_BASE, VFS_READ, VFS_DENY_WRITE, 0); }
+    if (!e) { iv.table_ready = true; step = "base-open"; iv.fd = vfs_open(iv.table, IMAGE_BASE, VFS_READ, VFS_DENY_WRITE, 0); }
     if (!e && iv.fd < 0) e = iv.fd;
-    if (!e) { step = "base-version"; e = vfs_handle_version(&iv.table, iv.fd, &version); }
+    if (!e) { step = "base-version"; e = vfs_handle_version(iv.table, iv.fd, &version); }
     if (!e) version_pin(&version);
-    if (!e) { step = "base-sidecar"; e = sidecar_read(&iv.table, iv.expected); }
+    if (!e) { step = "base-sidecar"; e = sidecar_read(iv.table, iv.expected); }
     if (e) {
         klog("[dosvm] image verify result=failed step=%s error=%d", step, e);
         finish(CIUKI_DOSVM_IMAGE_FAILED, e, "background");
@@ -295,15 +302,15 @@ static bool begin(void)
         if (match) report("verified");
         return false;
     }
-    if (stamp_valid(&iv.table, &iv.version, iv.expected)) {
+    if (stamp_valid(iv.table, &iv.version, iv.expected)) {
         memcpy(iv.sha, iv.expected, 65); iv.at = iv.size;
-        dosvm_game_digest_publish(&iv.table, iv.fd, &iv.version, iv.sha);
+        dosvm_game_digest_publish(iv.table, iv.fd, &iv.version, iv.sha);
         finish(CIUKI_DOSVM_IMAGE_VERIFIED, 0, "stamp");
         report("verified");
         return false;
     }
     uint64_t position = 0;
-    e = vfs_seek(&iv.table, iv.fd, 0, VFS_SEEK_SET, &position);
+    e = vfs_seek(iv.table, iv.fd, 0, VFS_SEEK_SET, &position);
     if (!e && position) e = -FS_EIO;
     if (!e) { iv.buffer = pmm_alloc_contig(IV_BLOCK_PAGES); if (!iv.buffer) e = -FS_ENOMEM; }
     if (e) {
@@ -329,10 +336,10 @@ static struct vfs_request iv_request = {.deadline = UINT64_MAX / 2, .now = iv_no
 static bool urgent(void);
 static int block_read(void *block, uint32_t amount, size_t *got)
 {
-    if (urgent()) return vfs_read(&iv.table, iv.fd, block, amount, got);
+    if (urgent()) return vfs_read(iv.table, iv.fd, block, amount, got);
     struct fs_request_scope scope;
     fs_request_enter(&scope, &iv_request);
-    int e = vfs_read(&iv.table, iv.fd, block, amount, got);
+    int e = vfs_read(iv.table, iv.fd, block, amount, got);
     fs_request_leave(&scope);
     return e;
 }
@@ -376,7 +383,7 @@ static bool step_block(void)
     }
     uint8_t binary[32]; struct vfs_file_version after;
     sha256_final(&iv.hash, binary); sha256_hex(binary, iv.sha);
-    int e = vfs_handle_version(&iv.table, iv.fd, &after);
+    int e = vfs_handle_version(iv.table, iv.fd, &after);
     if (stop_requested()) return false;
     if (e || !vfs_file_version_equal(&after, &iv.version)) {
         /* Deny-write holds the bytes; a raw change still voids the result. */
@@ -385,10 +392,10 @@ static bool step_block(void)
         finish(CIUKI_DOSVM_IMAGE_UNCHECKED, e ? e : -FS_EAGAIN, "hash");
         return false;
     }
-    dosvm_game_digest_publish(&iv.table, iv.fd, &iv.version, iv.sha);
+    dosvm_game_digest_publish(iv.table, iv.fd, &iv.version, iv.sha);
     bool match = !memcmp(iv.sha, iv.expected, 64);
     if (match) {
-        int written = stamp_write(&iv.table, &iv.version, iv.sha);
+        int written = stamp_write(iv.table, &iv.version, iv.sha);
         if (written) klog("[dosvm] image stamp write error=%d", written);
     } else mismatch_record();
     finish(match ? CIUKI_DOSVM_IMAGE_VERIFIED : CIUKI_DOSVM_IMAGE_MISMATCH, 0, "hash");
@@ -438,7 +445,8 @@ static void verifier_main(void *arg)
 bool dosvm_image_step(void) { return iv.busy ? step_block() : begin(); }
 void dosvm_image_test_mode(void)
 {
-    memset(&iv, 0, sizeof(iv)); iv.fd = -1; iv.test = true;
+    struct vfs_table *table=iv.table;
+    memset(&iv, 0, sizeof(iv)); iv.table=table; iv.fd = -1; iv.test = true;
     kwait_init(&iv.wake); kwait_init(&iv.done);
 }
 

@@ -88,21 +88,64 @@ int w32_shim_list(const char *s,struct ciuki_w32_compat *out) {
     *out=c;return 1;
 }
 /* fx-hlplay-gl: an entry's registry-once value stays in the input text; the
- * entry keeps its offset and length, so this parser's frame stays small. */
-struct entry {char exe[128],hash[65];uint32_t stamp,image,bytes,keys,reg_at,reg_len;struct ciuki_w32_compat settings;};
+ * entry keeps its offset and length, so this parser's frame stays small.
+ * fx-peimage round 2: the Windows compatibility attributes (apphelp
+ * SdbGetFileAttributes) as keys: CheckSum (IMAGE_OPTIONAL_HEADER.CheckSum,
+ * SDB PE_CHECKSUM), bin-file-version / bin-product-version (VS_FIXEDFILEINFO,
+ * SDB BIN_FILE_VERSION / BIN_PRODUCT_VERSION, four decimal parts a.b.c.d)
+ * and the version resource strings under their VS_VERSIONINFO names
+ * (CompanyName, FileDescription, FileVersion, InternalName,
+ * OriginalFilename, ProductName, ProductVersion; compared case-insensitively,
+ * values kept in the text like registry-once). */
+#define KEY_STAMP 1u
+#define KEY_IMAGE 2u
+#define KEY_SIZE 4u
+#define KEY_SHA256 8u
+#define KEY_SHIMS 16u
+#define KEY_REGISTRY 32u
+#define KEY_CHECKSUM 64u
+#define KEY_FILE_VERSION 128u
+#define KEY_PRODUCT_VERSION 256u
+#define KEY_STRING(i) (512u << (i))
+#define KEY_STRINGS (KEY_STRING(W32_SHIM_STRINGS) - KEY_STRING(0))
+#define KEY_HEADER (KEY_STAMP | KEY_IMAGE | KEY_CHECKSUM | KEY_FILE_VERSION | KEY_PRODUCT_VERSION | KEY_STRINGS)
+#define KEY_IDENTITY (KEY_HEADER | KEY_SIZE | KEY_SHA256)
+const char *const w32_shim_string_names[W32_SHIM_STRINGS]={"CompanyName","FileDescription","FileVersion",
+    "InternalName","OriginalFilename","ProductName","ProductVersion"};
+struct entry {char exe[128],hash[65];uint32_t stamp,image,bytes,keys,reg_at,reg_len,checksum,file_version[2],product_version[2];
+    uint32_t str_at[W32_SHIM_STRINGS],str_len[W32_SHIM_STRINGS];struct ciuki_w32_compat settings;};
 static const char *base_name(const char *s){const char *b=s;for(;*s;s++)if(*s=='/'||*s=='\\')b=s+1;return b;}
 static int same_registry(const char *a,const uint8_t *b,uint32_t n){
     if(w32_strlen(a)!=n)return 0;
     for(uint32_t i=0;i<n;i++)if((uint8_t)a[i]!=b[i])return 0;
     return 1;
 }
+/* A string key's value (text, len) against the identity's string. */
+static int same_string(const uint8_t *text,uint32_t len,const char *value){
+    if(w32_strlen(value)!=len)return 0;
+    for(uint32_t i=0;i<len;i++){unsigned x=text[i],y=(uint8_t)value[i];
+        if(x>='A'&&x<='Z')x+=32;if(y>='A'&&y<='Z')y+=32;if(x!=y)return 0;}
+    return 1;
+}
+static int header_mismatch(const struct entry *e,const uint8_t *text,const struct w32_shim_identity *id){
+    if(((e->keys&KEY_STAMP)&&e->stamp!=id->timestamp)||((e->keys&KEY_IMAGE)&&e->image!=id->image_size))return 1;
+    if((e->keys&KEY_CHECKSUM)&&(!(id->attributes&W32_SHIM_ID_CHECKSUM)||e->checksum!=id->checksum))return 1;
+    if((e->keys&(KEY_FILE_VERSION|KEY_PRODUCT_VERSION))&&!(id->attributes&W32_SHIM_ID_VERSION))return 1;
+    if((e->keys&KEY_FILE_VERSION)&&(e->file_version[0]!=id->file_version[0]||e->file_version[1]!=id->file_version[1]))return 1;
+    if((e->keys&KEY_PRODUCT_VERSION)&&(e->product_version[0]!=id->product_version[0]||e->product_version[1]!=id->product_version[1]))return 1;
+    for(unsigned i=0;i<W32_SHIM_STRINGS;i++)
+        if((e->keys&KEY_STRING(i))&&(!(id->attributes&W32_SHIM_ID_STRINGS)||!same_string(text+e->str_at[i],e->str_len[i],id->strings[i])))return 1;
+    return 0;
+}
 static int match_entry(const struct entry *e,const uint8_t *text,const struct w32_shim_identity *id,struct w32_shim_match *m) {
-    if(!(e->keys&16)||!(e->keys&15))return 0;
-    if(!w32_stricmp(e->exe,base_name(id->exe))&&(e->keys&8)&&w32_stricmp(e->hash,id->sha256))m->conflicts++;
-    if(w32_stricmp(e->exe,base_name(id->exe))||
-        ((e->keys&1)&&e->stamp!=id->timestamp)||((e->keys&2)&&e->image!=id->image_size)||
-        ((e->keys&4)&&e->bytes!=id->file_size)||((e->keys&8)&&w32_stricmp(e->hash,id->sha256)))return 1;
-    uint32_t rank=e->keys&8?4:(e->keys&3)==3?3:e->keys&3?2:1;
+    if(!(e->keys&KEY_SHIMS)||!(e->keys&KEY_IDENTITY))return 0;
+    /* A demand-paged image has no SHA-256 (fx-peimage round 2): a sha256 key
+     * neither matches it nor counts as a conflict. */
+    if(!w32_stricmp(e->exe,base_name(id->exe))&&(e->keys&KEY_SHA256)&&id->sha256[0]&&w32_stricmp(e->hash,id->sha256))m->conflicts++;
+    if(w32_stricmp(e->exe,base_name(id->exe))||header_mismatch(e,text,id)||
+        ((e->keys&KEY_SIZE)&&e->bytes!=id->file_size)||((e->keys&KEY_SHA256)&&(!id->sha256[0]||w32_stricmp(e->hash,id->sha256))))return 1;
+    /* sha256 4; two or more header attributes 3; one 2; file-size alone 1. */
+    uint32_t header=e->keys&KEY_HEADER,rank=e->keys&KEY_SHA256?4:header&(header-1)?3:header?2:1;
     if(m->rank){
         const uint8_t *a=(const void *)&m->settings,*b=(const void *)&e->settings;
         unsigned differ=!same_registry(m->registry,text+e->reg_at,e->reg_len);
@@ -140,25 +183,119 @@ static int parse(const void *input,uint32_t bytes,const struct w32_shim_identity
         char *v=p;while(*v&&*v!='=')v++;if(!*v)return 0;
         char *tail=v;while(tail>p&&(tail[-1]==' '||tail[-1]=='\t'))tail--;*tail=0;v++;
         while(*v==' '||*v=='\t')v++;
-        unsigned bit=!w32_strcmp(p,"TimeDateStamp")?1:!w32_strcmp(p,"SizeOfImage")?2:
-            !w32_strcmp(p,"file-size")?4:!w32_strcmp(p,"sha256")?8:!w32_strcmp(p,"shims")?16:
-            !w32_strcmp(p,"registry-once")?32:0;
+        unsigned bit=!w32_strcmp(p,"TimeDateStamp")?KEY_STAMP:!w32_strcmp(p,"SizeOfImage")?KEY_IMAGE:
+            !w32_strcmp(p,"file-size")?KEY_SIZE:!w32_strcmp(p,"sha256")?KEY_SHA256:!w32_strcmp(p,"shims")?KEY_SHIMS:
+            !w32_strcmp(p,"registry-once")?KEY_REGISTRY:!w32_strcmp(p,"CheckSum")?KEY_CHECKSUM:
+            !w32_strcmp(p,"bin-file-version")?KEY_FILE_VERSION:!w32_strcmp(p,"bin-product-version")?KEY_PRODUCT_VERSION:0;
+        for(unsigned i=0;!bit&&i<W32_SHIM_STRINGS;i++)if(!w32_strcmp(p,w32_shim_string_names[i]))bit=KEY_STRING(i);
         if(!bit||(e.keys&bit))return 0;e.keys|=bit;
-        if(bit==16){if(!w32_shim_list(v,&e.settings))return 0;}
-        else if(bit==32){
+        if(bit==KEY_SHIMS){if(!w32_shim_list(v,&e.settings))return 0;}
+        else if(bit&KEY_STRINGS){
+            /* The line is a byte copy of the text from START. */
+            unsigned i=0;while(KEY_STRING(i)!=bit)i++;
+            uint32_t len=w32_strlen(v);if(!len||len>=W32_SHIM_STRING_MAX)return 0;
+            e.str_at[i]=start+(uint32_t)(v-line);e.str_len[i]=len;
+        }
+        else if(bit&(KEY_FILE_VERSION|KEY_PRODUCT_VERSION)){
+            uint32_t part[4],*out=bit==KEY_FILE_VERSION?e.file_version:e.product_version;
+            for(unsigned i=0;i<4;i++){
+                char *q=v;while(*q>='0'&&*q<='9')q++;
+                char end=*q;*q=0;
+                if(q==v||(end!=(i<3?'.':0))||!number(v,&part[i])||part[i]>65535)return 0;
+                v=q+1;
+            }
+            out[0]=part[0]<<16|part[1];out[1]=part[2]<<16|part[3];
+        }
+        else if(bit==KEY_REGISTRY){
             /* The line is a byte copy of the text from START. */
             uint32_t len=w32_strlen(v);
             if(!w32_shim_registry_valid(v,len))return 0;
             e.reg_at=start+(uint32_t)(v-line);e.reg_len=len;
         }
-        else if(bit==8){
+        else if(bit==KEY_SHA256){
             if(w32_strlen(v)!=64)return 0;
             for(unsigned i=0;i<64;i++){unsigned c=(uint8_t)v[i];if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')))return 0;}
             w32_copy(e.hash,v,65);
-        }else if(!number(v,bit==1?&e.stamp:bit==2?&e.image:&e.bytes))return 0;
+        }else if(!number(v,bit==KEY_STAMP?&e.stamp:bit==KEY_IMAGE?&e.image:bit==KEY_CHECKSUM?&e.checksum:&e.bytes))return 0;
     }
     if(entries&&!match_entry(&e,text,id,m))return 0;
     return 1;
+}
+/* ---- fx-peimage round 2: the version resource fields of the identity ----
+ * VS_VERSIONINFO as Microsoft documents it (VS_VERSIONINFO, VS_FIXEDFILEINFO,
+ * StringFileInfo, StringTable, String, VarFileInfo, Var): each block is
+ * wLength, wValueLength, wType (1: text, wValueLength in WCHARs), a
+ * NUL-terminated UTF-16 key, padding to 32 bits, the value, padding, the
+ * children. The strings come from the StringTable of the first
+ * VarFileInfo\Translation entry (the language and code page
+ * GetFileVersionInfo users query), else the first table. A copy cut at
+ * W32_COMPAT_VERSION_BYTES ends every block at its end. */
+struct vblock {uint32_t end,key,key_chars,value,value_bytes,children;};
+static uint32_t v16(const uint8_t *d,uint32_t at){return d[at]|(uint32_t)d[at+1]<<8;}
+static uint32_t v32(const uint8_t *d,uint32_t at){return v16(d,at)|v16(d,at+2)<<16;}
+static int vblock(const uint8_t *d,uint32_t at,uint32_t end,struct vblock *b){
+    if(at>end||end-at<6)return 0;
+    uint32_t len=v16(d,at),vlen=v16(d,at+2),type=v16(d,at+4);
+    if(len<6||type>1)return 0;
+    b->end=len<end-at?at+len:end;
+    uint32_t k=at+6;b->key=k;
+    while(k+2<=b->end&&v16(d,k))k+=2;
+    if(k+2>b->end)return 0;
+    b->key_chars=(k-b->key)/2;
+    b->value=(k+2+3)&~3u;if(b->value>b->end)b->value=b->end;
+    b->value_bytes=type?vlen*2:vlen;if(b->value_bytes>b->end-b->value)b->value_bytes=b->end-b->value;
+    b->children=(b->value+b->value_bytes+3)&~3u;if(b->children>b->end)b->children=b->end;
+    return 1;
+}
+static uint32_t vnext(const struct vblock *b){return (b->end+3)&~3u;}
+static int vkey(const uint8_t *d,const struct vblock *b,const char *name){
+    uint32_t n=w32_strlen(name);if(b->key_chars!=n)return 0;
+    for(uint32_t i=0;i<n;i++){unsigned c=v16(d,b->key+2*i),x=(uint8_t)name[i];
+        if(c>='A'&&c<='Z')c+=32;if(x>='A'&&x<='Z')x+=32;if(c!=x)return 0;}
+    return 1;
+}
+static void vtext(const uint8_t *d,const struct vblock *b,char *out){
+    uint32_t n=0;
+    for(uint32_t i=0;i+1<b->value_bytes&&n+1<W32_SHIM_STRING_MAX;i+=2){
+        unsigned c=v16(d,b->value+i);if(!c)break;out[n++]=c>=32&&c<127?(char)c:'?';}
+    while(n&&out[n-1]==' ')n--;out[n]=0;
+}
+void w32_shim_version_info(const void *data,uint32_t bytes,struct w32_shim_identity *id){
+    const uint8_t *d=data;struct vblock root,b,c;
+    id->attributes&=~(W32_SHIM_ID_VERSION|W32_SHIM_ID_STRINGS);
+    w32_fill(id->strings,0,sizeof(id->strings));
+    w32_fill(id->file_version,0,sizeof(id->file_version));w32_fill(id->product_version,0,sizeof(id->product_version));
+    if(!d||!vblock(d,0,bytes,&root)||!vkey(d,&root,"VS_VERSION_INFO"))return;
+    if(root.value_bytes>=52&&v32(d,root.value)==0xfeef04bdu){
+        id->file_version[0]=v32(d,root.value+8);id->file_version[1]=v32(d,root.value+12);
+        id->product_version[0]=v32(d,root.value+16);id->product_version[1]=v32(d,root.value+20);
+        id->attributes|=W32_SHIM_ID_VERSION;
+    }
+    char want[9]={0};
+    for(uint32_t at=root.children;vblock(d,at,root.end,&b);at=vnext(&b)){
+        if(!vkey(d,&b,"VarFileInfo"))continue;
+        for(uint32_t k=b.children;vblock(d,k,b.end,&c);k=vnext(&c))
+            if(vkey(d,&c,"Translation")&&c.value_bytes>=4&&!want[0]){
+                static const char hex[]="0123456789abcdef";
+                uint32_t pair=v16(d,c.value)<<16|v16(d,c.value+2);
+                for(unsigned i=0;i<8;i++)want[i]=hex[(pair>>(28-4*i))&15];
+            }
+    }
+    uint32_t table=0;int found=0;
+    for(uint32_t at=root.children;vblock(d,at,root.end,&b);at=vnext(&b)){
+        if(!vkey(d,&b,"StringFileInfo"))continue;
+        for(uint32_t k=b.children;vblock(d,k,b.end,&c);k=vnext(&c)){
+            if(!found){table=k;found=1;}
+            if(want[0]&&vkey(d,&c,want)){table=k;found=2;break;}
+        }
+        if(found==2)break;
+    }
+    struct vblock strings;
+    if(!found||!vblock(d,table,root.end,&strings))return;
+    id->attributes|=W32_SHIM_ID_STRINGS;
+    for(uint32_t at=strings.children;vblock(d,at,strings.end,&b);at=vnext(&b))
+        for(unsigned i=0;i<W32_SHIM_STRINGS;i++)
+            if(!id->strings[i][0]&&vkey(d,&b,w32_shim_string_names[i]))vtext(d,&b,id->strings[i]);
 }
 /* OUT is all zero unless the whole database is valid. */
 int w32_shim_parse(const void *input,uint32_t bytes,const struct w32_shim_identity *id,struct w32_shim_match *out) {

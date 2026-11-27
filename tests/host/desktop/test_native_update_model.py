@@ -13,6 +13,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     result = importlib.util.module_from_spec(spec)
@@ -88,7 +91,7 @@ class NativeUpdateModelTests(unittest.TestCase):
                     extra = [*gl.includes(), str(gl.host(sanitize=True)), "-Wl,--wrap=gfx_cube", "-Wl,--wrap=gfx_sprites"]
                 if name in ("control", "charmap"):
                     ft = module("native_model_ft", ROOT / "sdk/freetype/build.py")
-                    extra = [*ft.includes(), str(ft.host())]
+                    extra = [*CONTROL_INCLUDES, *ft.includes(), str(ft.host())]
                 binary = work / name
                 command = [*flags, "-DCASE_" + name.upper(), "-Wl,--wrap=poll", "-Wl,--wrap=clock_gettime", "-Wl,--gc-sections", "-Wl,--wrap=memcmp", "-Wl,--wrap=du_fill",
                            str(ROOT / "tests/host/desktop/native_update_model_test.c"), *objects,

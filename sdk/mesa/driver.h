@@ -34,6 +34,24 @@ struct cm_driver {
      * gl_present_source with source 0 on a window drawable). 0: no such
      * path, the window keeps the upstream route. */
     uint32_t window_present;
+
+    /* fx-gpuplat round 2 (docs/design/gpu-platform-complete.md 7.2): the
+     * family's memory is GEM buffer objects of a whole Linux DRM module,
+     * reached only through display.ioctl (the libdrm personality of the
+     * Gallium module, sdk/gallium/cg_drm.h). The kernel layout reports no
+     * card heap, texture heap, AGP heap or aperture (all zero), so the
+     * device keeps no RAM images, has no upload/span path and nothing to
+     * replay. 0: the classic DRI1 device. */
+    uint32_t buffer_objects;
+    /* -1 queries support; nonnegative sets the DRI drawable interval. */
+    int (*swap_interval)(void *,int);
+    int (*wait_swap)(void *);
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10), optional:
+     * nonzero once the device's DRI1 module page-flipped the client's planes
+     * (cm_display.page_flip, Mesa's FLIP instead of the swap blit): every
+     * swap then shows its frame itself and the kernel refuses PRESENT. */
+    int (*flipped)(void *);
+
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);

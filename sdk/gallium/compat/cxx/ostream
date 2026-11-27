@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <ostream> of the i686 profiles' C++ subset (README.md):
+// a character output stream over a C FILE (cerr: stderr), formatted with
+// the C library's printf conversions; setw applies to the next output only.
+#ifndef CIUKI_CXX_OSTREAM
+#define CIUKI_CXX_OSTREAM
+#include <iosfwd>
+namespace std {
+class ostream {
+    int stream; /* 1: stdout, 2: stderr */
+    int pending_width = 0;
+    void put(const char *format, ...) __attribute__((format(printf, 2, 3)));
+public:
+    constexpr explicit ostream(int which) noexcept : stream(which) {}
+    ostream &width(int w) noexcept { pending_width = w; return *this; }
+    ostream &operator<<(const char *s);
+    ostream &operator<<(char c);
+    ostream &operator<<(signed char c) { return *this << (char)c; }
+    ostream &operator<<(unsigned char c) { return *this << (char)c; }
+    ostream &operator<<(bool b) { return *this << (int)b; }
+    ostream &operator<<(short v) { return *this << (int)v; }
+    ostream &operator<<(unsigned short v) { return *this << (unsigned)v; }
+    ostream &operator<<(int v);
+    ostream &operator<<(unsigned v);
+    ostream &operator<<(long v);
+    ostream &operator<<(unsigned long v);
+    ostream &operator<<(long long v);
+    ostream &operator<<(unsigned long long v);
+    ostream &operator<<(double v);
+    ostream &operator<<(float v) { return *this << (double)v; }
+    ostream &operator<<(const void *p);
+    ostream &operator<<(ostream &(*manipulator)(ostream &)) { return manipulator(*this); }
+    ostream &flush();
+};
+ostream &endl(ostream &);
+struct __ciuki_setw { int width; };
+inline __ciuki_setw setw(int w) { return {w}; }
+inline ostream &operator<<(ostream &os, __ciuki_setw w) { return os.width(w.width); }
+}
+#endif

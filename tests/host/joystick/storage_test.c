@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Real native INI adapter, injected VFS faults and resource ledger.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../desktop/replay_base.h"

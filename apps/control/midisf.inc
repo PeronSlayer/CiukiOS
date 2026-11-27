@@ -27,7 +27,7 @@ static const char *sf_error(int error)
     case -EEXIST: return _("A SoundFont with this file name is already installed.");
     case -ENOMEM: return _("Not enough free memory to load this SoundFont.");
     case -EFBIG: return _("This SoundFont is larger than the synthesizer accepts (192 MB).");
-    case -EINVAL: return _("This file is not a valid SoundFont 2 bank.");
+    case -EINVAL: return _("This file is not a valid SoundFont 2 or 3 bank.");
     case -ENOSPC: return _("Not enough disk space to install this SoundFont.");
     default: return _("SoundFont operation failed. Check access, file format and free memory.");
     }
@@ -151,7 +151,8 @@ static int sf_event(struct cp_app *a,const struct du_event *e)
         build(a);return 1;
     }
     if(e->id==CP_SF_ADD) {
-        const struct du_file_filter filter={_("SoundFont banks (*.sf2)"),"*.sf2"};
+        static struct du_file_filter filter; /* the asynchronous dialog retains it */
+        filter=(struct du_file_filter){_("SoundFont banks (*.sf2;*.sf3)"),"*.sf2;*.sf3"};
         const struct du_file_options o={.flags=DU_FILE_FILE_MUST_EXIST|DU_FILE_PATH_MUST_EXIST,.title=_("Add SoundFont"),
             .folder="/",.filters=&filter,.filter_count=1,.default_ext="sf2"};
         du_file_open(a->ui,CP_SF_FILE,&o);return 1;
@@ -163,7 +164,7 @@ static int sf_event(struct cp_app *a,const struct du_event *e)
     }
     return 0;
 }
-/* Files' "Install SoundFont" (and opening a .sf2): the MIDI tab, then a
+/* Files' "Install SoundFont" (and opening a .sf2/.sf3): the MIDI tab, then a
  * confirmation naming the file; the bank goes to the user's own folder. */
 static void sf_install_prompt(struct cp_app *a,const char *path)
 {

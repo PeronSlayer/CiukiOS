@@ -14,6 +14,8 @@
  * the walk, from copies, because klog may wait for serial-queue room.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/hungtask.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
@@ -35,7 +37,7 @@ enum ht_mode { MODE_ALL, MODE_BLOCKED };
 struct ht_sink { char *buf; size_t cap, used; unsigned lines, truncated; };
 struct ht_event_rec { uint32_t id, generation, threshold; uint8_t kind; uint64_t ms; };
 
-static struct {
+static struct ht_storage {
     struct kwait wake;
     volatile uint32_t requests;
     struct ht_sysrq sysrq;
@@ -53,7 +55,12 @@ static struct {
     unsigned tasks, blocked, dependent;
     char report[HT_REPORT_BYTES];
     struct task *order[HT_TASKS_MAX];
-} ht;
+} *ht_storage;
+int hungtask_buffers_reserve(void)
+{
+    if (!ht_storage) ht_storage=kpages_alloc(sizeof(*ht_storage));
+    return ht_storage ? 0 : -ENOMEM;
+}
 
 /* ---- snapshots ---- */
 static void copy_name(char out[16], const char *s)
@@ -185,47 +192,47 @@ static void task_lines(struct ht_sink *s, const struct ht_view *v, uint64_t now,
 static bool acquire(void)
 {
     uint32_t f = irq_save();
-    bool ok = !ht.busy;
-    if (ok) ht.busy = true;
+    bool ok = !ht_storage->busy;
+    if (ok) ht_storage->busy = true;
     irq_restore(f);
     return ok;
 }
 static void release(void)
 {
     uint32_t f = irq_save();
-    ht.busy = false;
+    ht_storage->busy = false;
     irq_restore(f);
 }
 
-/* The whole dump into ht.text (Linux show_state_filter: every task, or the
+/* The whole dump into ht_storage->text (Linux show_state_filter: every task, or the
  * blocked ones only). Holding busy; no scheduling point. */
 static void dump_build(enum ht_mode mode, uint64_t now, const char *reason)
 {
     static struct ht_view v;
     static char line[HT_LINE_MAX + 1];
-    struct ht_sink *s = &ht.sink;
-    *s = (struct ht_sink){ ht.text, sizeof(ht.text), 0, 0, 0 };
-    ht.text[0] = 0;
+    struct ht_sink *s = &ht_storage->sink;
+    *s = (struct ht_sink){ ht_storage->text, sizeof(ht_storage->text), 0, 0, 0 };
+    ht_storage->text[0] = 0;
     unsigned n = 0, more = 0;
     for (struct task *t = sched_tasks(); t; t = t->all_next) {
         if (t->prio == P_IDLE) continue;
-        if (n < HT_TASKS_MAX) ht.order[n++] = t; else more++;
+        if (n < HT_TASKS_MAX) ht_storage->order[n++] = t; else more++;
     }
-    ht.tasks = ht.blocked = ht.dependent = 0;
+    ht_storage->tasks = ht_storage->blocked = ht_storage->dependent = 0;
     for (unsigned i = n; i-- > 0;) {
-        view_task(ht.order[i], &v, false);
-        ht.tasks++;
-        if (v.state == T_BLOCKED) ht.blocked++;
-        if (ht_dependent(&v)) ht.dependent++;
+        view_task(ht_storage->order[i], &v, false);
+        ht_storage->tasks++;
+        if (v.state == T_BLOCKED) ht_storage->blocked++;
+        if (ht_dependent(&v)) ht_storage->dependent++;
     }
-    uint32_t seq = ++ht.sequence;
+    uint32_t seq = ++ht_storage->sequence;
     size_t k = (size_t)ksnprintf(line, sizeof(line),
         "[hungtask] dump reason=%s seq=%u tasks=%u blocked=%u dependent=%u now_ms=%llu hung=%u stalls=%u",
-        reason, seq, ht.tasks + more, ht.blocked, ht.dependent, (unsigned long long)now, ht.hung, ht.desk.episodes);
+        reason, seq, ht_storage->tasks + more, ht_storage->blocked, ht_storage->dependent, (unsigned long long)now, ht_storage->hung, ht_storage->desk.episodes);
     sink_line(s, line, k < sizeof(line) ? k : sizeof(line) - 1);
     /* Oldest first (the list holds the newest task first). */
     for (unsigned i = n; i-- > 0;) {
-        view_task(ht.order[i], &v, true);
+        view_task(ht_storage->order[i], &v, true);
         if (mode == MODE_BLOCKED && !ht_dependent(&v)) continue;
         task_lines(s, &v, now, line);
     }
@@ -236,10 +243,10 @@ static void dump_build(enum ht_mode mode, uint64_t now, const char *reason)
 }
 static void auto_dump(uint64_t now, const char *reason)
 {
-    if (!ht_dump_auto_ok(&ht.gate, now)) return;
-    if (!acquire()) { ht.busy_refused++; return; }
+    if (!ht_dump_auto_ok(&ht_storage->gate, now)) return;
+    if (!acquire()) { ht_storage->busy_refused++; return; }
     dump_build(MODE_ALL, now, reason);
-    emit_text(ht.text, ht.sink.used);
+    emit_text(ht_storage->text, ht_storage->sink.used);
     release();
 }
 
@@ -253,8 +260,8 @@ static void report_hung(const struct ht_event_rec *e, uint64_t now)
     static char line[HT_LINE_MAX + 1];
     struct task *t = find_task(e->id, e->generation);
     if (!t) return;
-    struct ht_sink s = { ht.report, sizeof(ht.report), 0, 0, 0 };
-    ht.report[0] = 0;
+    struct ht_sink s = { ht_storage->report, sizeof(ht_storage->report), 0, 0, 0 };
+    ht_storage->report[0] = 0;
     view_task(t, &v, true);
     char chain[HT_CHAIN_MAX * 24 + 8];
     size_t at = 0;
@@ -272,14 +279,14 @@ static void report_hung(const struct ht_event_rec *e, uint64_t now)
     }
     size_t k = (size_t)ksnprintf(line, sizeof(line),
         "[hungtask] blocked task=%s#%u pid=%u tid=%u for_ms=%llu threshold_ms=%u chain=%s report=%u",
-        v.name, v.id, v.pid, v.tid, (unsigned long long)e->ms, e->threshold, links ? chain : "none", ht.hung);
+        v.name, v.id, v.pid, v.tid, (unsigned long long)e->ms, e->threshold, links ? chain : "none", ht_storage->hung);
     sink_line(&s, line, k < sizeof(line) ? k : sizeof(line) - 1);
     task_lines(&s, &v, now, line);
     for (unsigned i = 0; i < links; i++) {
         view_task(chain_tasks[i], &v, true);
         task_lines(&s, &v, now, line);
     }
-    emit_text(ht.report, s.used);
+    emit_text(ht_storage->report, s.used);
 }
 static void report_unblocked(const struct ht_event_rec *e)
 {
@@ -290,10 +297,10 @@ static void report_unblocked(const struct ht_event_rec *e)
 }
 static void report_suppressed(void)
 {
-    if (!ht.budget.suppressed && !ht.lost_events) return;
-    klog("[hungtask] suppressed reports=%u lost=%u dumps_refused=%u busy=%u", ht.budget.suppressed,
-         ht.lost_events, ht.gate.refused, ht.busy_refused);
-    ht.budget.suppressed = 0; ht.lost_events = 0;
+    if (!ht_storage->budget.suppressed && !ht_storage->lost_events) return;
+    klog("[hungtask] suppressed reports=%u lost=%u dumps_refused=%u busy=%u", ht_storage->budget.suppressed,
+         ht_storage->lost_events, ht_storage->gate.refused, ht_storage->busy_refused);
+    ht_storage->budget.suppressed = 0; ht_storage->lost_events = 0;
 }
 
 /* The desktop's liveness from the kernel side (ht_desktop_check). */
@@ -305,30 +312,30 @@ static void desktop_scan(uint64_t now)
     if (!reader) return;
     const struct proc_thread *th = proc_thread_for(reader);
     const struct process *p = th ? th->process : 0;
-    struct ht_desktop_sample s = { .now = now, .last_frame = ht.last_frame, .last_input = ht.last_input };
+    struct ht_desktop_sample s = { .now = now, .last_frame = ht_storage->last_frame, .last_input = ht_storage->last_input };
     s.input_pending = input_pending_age ? input_pending_age(now, &s.input_age) : 0;
     s.backlog = channel_process_backlog && p ? channel_process_backlog(p, now, &s.backlog_age) : 0;
     uint64_t progress = s.last_frame > s.last_input ? s.last_frame : s.last_input;
-    enum ht_desk_event e = ht_desktop_check(&ht.desk, &s, HT_DESKTOP_MS);
+    enum ht_desk_event e = ht_desktop_check(&ht_storage->desk, &s, HT_DESKTOP_MS);
     if (e == HT_DESK_RECOVERED) {
         klog("[hungtask] desktop-recovered after_ms=%llu episode=%u",
-             (unsigned long long)(progress > ht.desk.since ? progress - ht.desk.since : 0), ht.desk.episodes);
+             (unsigned long long)(progress > ht_storage->desk.since ? progress - ht_storage->desk.since : 0), ht_storage->desk.episodes);
         return;
     }
-    if (e != HT_DESK_STALL || !ht_budget_take(&ht.budget, now)) return;
+    if (e != HT_DESK_STALL || !ht_budget_take(&ht_storage->budget, now)) return;
     report_suppressed();
-    struct ht_sink out = { ht.report, sizeof(ht.report), 0, 0, 0 };
-    ht.report[0] = 0;
+    struct ht_sink out = { ht_storage->report, sizeof(ht_storage->report), 0, 0, 0 };
+    ht_storage->report[0] = 0;
     view_task(reader, &v, true);
     size_t k = (size_t)ksnprintf(line, sizeof(line),
         "[hungtask] desktop-stall pid=%u reader=%s#%u frame_age_ms=%lld read_age_ms=%lld input_pending=%u input_wait_ms=%llu backlog=%u backlog_wait_ms=%llu episode=%u",
         p ? p->pid : 0, v.name, v.id,
         s.last_frame ? (long long)(now - s.last_frame) : -1LL,
         s.last_input ? (long long)(now - s.last_input) : -1LL,
-        s.input_pending, (unsigned long long)s.input_age, s.backlog, (unsigned long long)s.backlog_age, ht.desk.episodes);
+        s.input_pending, (unsigned long long)s.input_age, s.backlog, (unsigned long long)s.backlog_age, ht_storage->desk.episodes);
     sink_line(&out, line, k < sizeof(line) ? k : sizeof(line) - 1);
     task_lines(&out, &v, now, line);
-    emit_text(ht.report, out.used);
+    emit_text(ht_storage->report, out.used);
     auto_dump(now, "desktop");
 }
 
@@ -348,7 +355,7 @@ static void scan(uint64_t now)
         if (e == HT_NONE) continue;
         if (n == HT_EVENTS_MAX) {
             if (e == HT_HUNG) t->ht.reported = false;   /* reported at a later scan */
-            else ht.lost_events++;
+            else ht_storage->lost_events++;
             continue;
         }
         ev[n++] = (struct ht_event_rec){ t->id, t->generation, threshold, (uint8_t)e, ms };
@@ -356,9 +363,9 @@ static void scan(uint64_t now)
     bool dump = false;
     for (unsigned i = 0; i < n; i++) {
         if (ev[i].kind == HT_UNBLOCKED) { report_unblocked(&ev[i]); continue; }
-        if (!ht_budget_take(&ht.budget, now)) continue;
+        if (!ht_budget_take(&ht_storage->budget, now)) continue;
         report_suppressed();
-        ht.hung++;
+        ht_storage->hung++;
         report_hung(&ev[i], now);
         dump = true;
     }
@@ -371,23 +378,23 @@ static void sysrq_dump(uint32_t request)
     uint64_t now = g_ticks;
     bool all = request & REQ_ALL;
     klog("[hungtask] sysrq key=%c action=%s", all ? 't' : 'w', all ? "show-task-states" : "show-blocked-tasks");
-    if (!ht_dump_log_ok(&ht.gate, now)) { klog("[hungtask] dump refused reason=rate"); return; }
-    if (!acquire()) { ht.busy_refused++; klog("[hungtask] dump refused reason=busy"); return; }
+    if (!ht_dump_log_ok(&ht_storage->gate, now)) { klog("[hungtask] dump refused reason=rate"); return; }
+    if (!acquire()) { ht_storage->busy_refused++; klog("[hungtask] dump refused reason=busy"); return; }
     dump_build(all ? MODE_ALL : MODE_BLOCKED, now, all ? "sysrq-t" : "sysrq-w");
-    emit_text(ht.text, ht.sink.used);
+    emit_text(ht_storage->text, ht_storage->sink.used);
     release();
 }
 
-static bool requested(void *arg) { (void)arg; return ht.requests != 0; }
+static bool requested(void *arg) { (void)arg; return ht_storage->requests != 0; }
 static void worker(void *arg)
 {
     (void)arg;
     uint64_t next = g_ticks + HT_SCAN_MS;
     for (;;) {
-        if (!ht.requests && !deadline_passed(next)) kwait_wait_until(&ht.wake, requested, 0, next);
+        if (!ht_storage->requests && !deadline_passed(next)) kwait_wait_until(&ht_storage->wake, requested, 0, next);
         uint32_t f = irq_save();
-        uint32_t request = ht.requests;
-        ht.requests = 0;
+        uint32_t request = ht_storage->requests;
+        ht_storage->requests = 0;
         irq_restore(f);
         if (request & REQ_ALL) sysrq_dump(REQ_ALL);
         else if (request & REQ_BLOCKED) sysrq_dump(REQ_BLOCKED);
@@ -401,47 +408,49 @@ static void worker(void *arg)
 /* ---- entry points ---- */
 void hungtask_start(void)
 {
-    if (ht.started) return;
-    kwait_init(&ht.wake);
-    ht.worker = task_create_kernel("hungtask", worker, 0, P_DEVICE);
-    if (!ht.worker) { klog("[hungtask] start failed error=nomem"); return; }
-    ht.started = true;
-    task_start(ht.worker);
+    if (!ht_storage || ht_storage->started) return;
+    kwait_init(&ht_storage->wake);
+    ht_storage->worker = task_create_kernel("hungtask", worker, 0, P_DEVICE);
+    if (!ht_storage->worker) { klog("[hungtask] start failed error=nomem"); return; }
+    ht_storage->started = true;
+    task_start(ht_storage->worker);
     klog("[hungtask] armed scan_ms=%u critical_ms=%u default_ms=%u desktop_ms=%u sysrq=alt+sysrq+t/w",
          HT_SCAN_MS, HT_CRITICAL_MS, HT_DEFAULT_MS, HT_DESKTOP_MS);
 }
-void hungtask_desktop_frame(void) { ht.last_frame = g_ticks; }
-void hungtask_desktop_input(void) { ht.last_input = g_ticks; }
+void hungtask_desktop_frame(void) { if (ht_storage) ht_storage->last_frame = g_ticks; }
+void hungtask_desktop_input(void) { if (ht_storage) ht_storage->last_input = g_ticks; }
 bool hungtask_sysrq_key(uint16_t code, int32_t value)
 {
+    if (!ht_storage) return false;
     uint32_t f = irq_save();
-    enum ht_sysrq_action a = ht_sysrq_key(&ht.sysrq, code, value);
+    enum ht_sysrq_action a = ht_sysrq_key(&ht_storage->sysrq, code, value);
     if (a == HT_SYSRQ_DUMP_ALL || a == HT_SYSRQ_DUMP_BLOCKED) {
-        ht.requests |= a == HT_SYSRQ_DUMP_ALL ? REQ_ALL : REQ_BLOCKED;
-        if (ht.started) kwait_wake_irq(&ht.wake, false);
+        ht_storage->requests |= a == HT_SYSRQ_DUMP_ALL ? REQ_ALL : REQ_BLOCKED;
+        if (ht_storage->started) kwait_wake_irq(&ht_storage->wake, false);
     }
     irq_restore(f);
     return a != HT_SYSRQ_PASS;
 }
 int hungtask_dump_call(struct ciuki_task_dump *r, uint32_t user_buffer)
 {
-    if (!ht.started) return -ENOSYS;
+    if (!ht_storage) return -ENOMEM;
+    if (!ht_storage->started) return -ENOSYS;
     if ((r->flags & ~(CIUKI_TASK_DUMP_BLOCKED | CIUKI_TASK_DUMP_LOG)) || r->reserved[0] || r->reserved[1] ||
         r->bytes > CIUKI_TASK_DUMP_TEXT_MAX || (r->bytes && !user_buffer)) return -EINVAL;
-    if (!acquire()) { ht.busy_refused++; return -EBUSY; }
+    if (!acquire()) { ht_storage->busy_refused++; return -EBUSY; }
     uint64_t now = g_ticks;
     bool blocked = r->flags & CIUKI_TASK_DUMP_BLOCKED;
     dump_build(blocked ? MODE_BLOCKED : MODE_ALL, now, blocked ? "remote-w" : "remote-t");
-    uint32_t used = (uint32_t)ht.sink.used;
+    uint32_t used = (uint32_t)ht_storage->sink.used;
     uint32_t copy = r->bytes > used ? used + 1 : r->bytes;   /* with the NUL when it fits */
-    int e = copy ? copy_to_user(user_buffer, ht.text, copy) : 0;
+    int e = copy ? copy_to_user(user_buffer, ht_storage->text, copy) : 0;
     r->bytes = copy > used ? used : copy;
     r->total = used;
-    r->tasks = ht.tasks; r->blocked = ht.dependent;
-    r->hung = ht.hung; r->stalls = ht.desk.episodes;
-    if (ht.sink.truncated || r->bytes < used) r->flags |= CIUKI_TASK_DUMP_TRUNCATED;
-    if (!e && (r->flags & CIUKI_TASK_DUMP_LOG) && ht_dump_log_ok(&ht.gate, now)) {
-        emit_text(ht.text, ht.sink.used);
+    r->tasks = ht_storage->tasks; r->blocked = ht_storage->dependent;
+    r->hung = ht_storage->hung; r->stalls = ht_storage->desk.episodes;
+    if (ht_storage->sink.truncated || r->bytes < used) r->flags |= CIUKI_TASK_DUMP_TRUNCATED;
+    if (!e && (r->flags & CIUKI_TASK_DUMP_LOG) && ht_dump_log_ok(&ht_storage->gate, now)) {
+        emit_text(ht_storage->text, ht_storage->sink.used);
         r->flags |= CIUKI_TASK_DUMP_LOGGED;
     }
     release();

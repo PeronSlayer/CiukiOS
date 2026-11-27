@@ -3,6 +3,7 @@
 #ifndef CIUKI_BIOSVM_H
 #define CIUKI_BIOSVM_H
 #include <ciuki/v86.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 struct task;
 struct kwait;
 
@@ -84,7 +85,7 @@ void biosvm_last_failure(struct biosvm_failure *out);
  * No allowlist widening for biosvm_call or DOS guests. */
 /* Initialize VM dependencies before LFB revocation; switch claims video
  * resources after acceleration stops, then releases on completed calls. */
-int biosvm_video_prepare(void);
+CKM_EXPORT int biosvm_video_prepare(void);
 /* Display recovery only. Serialize stopped firmware access handoff to the
  * qualified reset owner; reset must establish hardware idle and release its
  * claims. Success arms one full readback transaction before lease release.

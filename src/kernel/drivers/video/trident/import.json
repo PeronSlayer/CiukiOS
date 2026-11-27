@@ -1,33 +1,79 @@
 {
-  "component": "Linux Trident Blade/XP engine",
-  "upstream": "https://github.com/torvalds/linux",
-  "revision": "v6.12",
-  "destination": "src/kernel/drivers/video/trident/engine.c",
+  "component": "Complete X.Org Trident Blade/CyberBlade DDX",
+  "revision": "1.4.0",
+  "upstream": "https://www.x.org/releases/individual/driver/xf86-video-trident-1.4.0.tar.xz",
+  "archive_sha256": "7f76219ca7d7dc6061aa3c2aa59bc2a63895b8e6217e413ce315949f57b0189b",
   "sources": [
     {
-      "path": "drivers/video/fbdev/tridentfb.c",
-      "blob": "516cf2a187575da096f233591fb35bb6f7c23d7b",
-      "license": "GPL-2.0-only",
-      "scope": "Blade and XP initialization, fill and copy register sequences; PCI engine dispatch"
+      "path": "src/blade_exa.c",
+      "sha256": "28bc4e1c206f200a61296cce5f27f013cce439dea874bc3a8ffd6fba5033d3fe"
     },
     {
-      "path": "include/video/trident.h",
-      "blob": "5ccc0d6a070c7c9c53fd131817c0bcaddb80a925",
-      "license": "GPL-2.0",
-      "scope": "Register offsets, ROP values and PCI constants"
+      "path": "src/blade_xaa.c",
+      "sha256": "990051f336f39de291efad7cf8f6d71bd269eaa0b364fd7545ed36953d79a7f6"
+    },
+    {
+      "path": "src/image_xaa.c",
+      "sha256": "c7da0a9f56f7d5ba26f558264349a11a60a7bb81b400ba64c38e582a343b58c8"
+    },
+    {
+      "path": "src/tgui_xaa.c",
+      "sha256": "6f4d29f502b0c9412ab1d932739761d5b25cad0c655137d3d2e459426bf083c9"
+    },
+    {
+      "path": "src/trident_bank.c",
+      "sha256": "a8f1e9e0d5d2504fcfe64f3e5706ad4bfe7dd393fed101afec7dd69b1552a09b"
+    },
+    {
+      "path": "src/trident_dac.c",
+      "sha256": "41257052ae10fc4e728ea9552b1b4e85036ad4012102459b19e9b8ebf735a5eb"
+    },
+    {
+      "path": "src/trident_dga.c",
+      "sha256": "5871fa901e2665570c97b13242dff3aeae1b6c468f0a9a8954c4d7c94f2075a0"
+    },
+    {
+      "path": "src/trident_driver.c",
+      "sha256": "8dc89e5682f3777d6e5e0a9b064c000c4e2f1ddfb3512b83e9dabcac652b0e60"
+    },
+    {
+      "path": "src/trident_i2c.c",
+      "sha256": "b5c476c8c589e213894d75a3aa42f155570d995deb21db6566a2b4b144800d37"
+    },
+    {
+      "path": "src/trident_pll.c",
+      "sha256": "1457d045c3cc0cde69e2ed3646032389edb6d417f8194411103372498a31d394"
+    },
+    {
+      "path": "src/trident_shadow.c",
+      "sha256": "45c2a07fab55248593b2572cca6129317e4397bb6210f02820b5c3a2e21b4c8a"
+    },
+    {
+      "path": "src/trident_tv.c",
+      "sha256": "bb889854aa4d7e44816a08f5dd85285508902bce32792ac17d157b523a6760c2"
+    },
+    {
+      "path": "src/trident_video.c",
+      "sha256": "82f5e6618e47d4feaf87f6c63c1ebb69b77c2a80ef14adf6631edf968cdfb061"
+    },
+    {
+      "path": "src/tvga_dac.c",
+      "sha256": "eb0e5ded050777a05cb0626a0d47e59420fb1757b54c8ab74ae4d0c9f5dec90e"
+    },
+    {
+      "path": "src/xp_xaa.c",
+      "sha256": "84b3c3754ba0ae23fa57009be1b6100913604f8dddcffad894ca0589a534f34e"
+    },
+    {
+      "path": "src/xp4_exa.c",
+      "sha256": "f188aeb79ac049ecb1adfe31a9942aac89406235dfab504a1d474af1f7314e30"
+    },
+    {
+      "path": "src/xp4_xaa.c",
+      "sha256": "d89103b7a280a7fa6a3917659d07bc41c34fdd608df6645c6163f259e3adb64e"
     }
   ],
-  "adaptation": [
-    "Native Ciuki lifecycle, resource ownership and UC MMIO glue",
-    "Bounded sliced waits, no timeout reset and idle-proved CPU safety",
-    "Checked RGB565/XRGB8888 geometry and explicit XP byte-pitch encoding",
-    "Native-only activation comparison with swdib and durable attempt file"
-  ],
-  "reference_only": {
-    "upstream": "https://gitlab.freedesktop.org/xorg/driver/xf86-video-trident",
-    "mirror": "https://github.com/freedesktop-unofficial-mirror/xorg__driver__xf86-video-trident",
-    "revision": "64c02f307d7146641adf65e31bcaa2d1238479e7",
-    "paths": ["src/xp_accel.c", "src/blade_accel.c", "src/trident_driver.c", "src/trident_dac.c", "src/trident_accel.c"]
-  },
-  "notice": "docs/licenses/trident-blade-NOTICES.txt"
+  "adaptation": "third_party/xf86-video-trident-1.4.0/PATCHES.md",
+  "server": "xorg-server 1.7.7, shared xddx",
+  "render3d": "NOT_IMPLEMENTED; source archaeology remains separate"
 }

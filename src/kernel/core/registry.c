@@ -1,9 +1,12 @@
-/* Resource registry: legacy reservations before PCI, read-only PCI
- * inventory through configuration mechanism #1 (no BAR sizing, no
- * activation), transactional claims that fail without side effects on
- * overlap (docs/design/device-firmware-ownership.md).
+/* Resource registry: legacy reservations before PCI, the PCI inventory
+ * through configuration mechanism #1 (no activation; since fx-gpuplat
+ * round 5 every BAR of a type-0 function is sized once at enumeration,
+ * pci_size_bars, and published by pci_bar_bytes), transactional claims
+ * that fail without side effects on overlap
+ * (docs/design/device-firmware-ownership.md).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
 #include <ciuki/cpu.h>
 #include <ciuki/registry.h>
 #include <ciuki/arch.h>
@@ -11,20 +14,41 @@
 #include <ciuki/timing.h>
 #include <ciuki/irq_budget.h>
 #include <ciuki/init.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
+#ifndef ENOENT
+#define ENOENT 2   /* CiukiOS errno (abi.h): irq_chain_remove's "not a member", fx-legacydrm round 3 */
+#endif
 
 #define MAX_RES 64
 #define MAX_PCI 32
 
-static struct resource res[MAX_RES];
+static struct resource *res;
 static unsigned nres;
 static uint32_t inventory_generation;
 static bool inventory_truncated;
 static bool idle_proven[MAX_RES];
-static const char *takeover_owner[MAX_RES];
+/* fx-kmod KM10.7.1 rule 1 (copy on retain): claim owners, takeover successors
+ * and IRQ members keep bounded copies of the names callers supply, so a
+ * module's strings are never read after the call. resource.owner points at
+ * the slot's own res_owner[] copy. A longer name shows `~` last. */
+#define OWNER_BYTES 32u
+static char res_owner[MAX_RES][OWNER_BYTES];
+static char takeover_owner[MAX_RES][OWNER_BYTES];
 static uint32_t takeover_revision[MAX_RES];
 static struct registry_stats counters;
-static struct pci_func pci[MAX_PCI];
+static struct pci_func *pci;
 static unsigned npci;
+/* fx-gpuplat round 5: the BAR sizes measured at enumeration (pci_size_bars),
+ * beside pci[] so struct pci_func (and the inventory copies owners keep on
+ * their stacks) keep their size. Round 6 (lead decision 1): every function
+ * as Linux pci_read_bases sizes it (type 0: six BARs and the ROM; type 1:
+ * two BARs and the ROM; type 2: one BAR), and each resource's flags as
+ * __pci_read_base leaves them (Linux include/linux/ioport.h values).
+ * Index PCI_BAR_ROM is the expansion ROM. */
+static uint32_t pci_bar_size[MAX_PCI][PCI_BAR_SLOTS];
+static uint32_t pci_bar_flag[MAX_PCI][PCI_BAR_SLOTS];
+static unsigned pci_bars_sized, pci_roms_sized;
 static bool irq_claim_attached(int h, gen_t generation);
 static void irq_quarantine_claim(int h, gen_t generation);
 static bool same_owner(const char *a, const char *b);
@@ -51,6 +75,7 @@ bool registry_valid(int h, gen_t generation)
 static int claim(enum res_type type, uint32_t start, uint32_t end, const char *owner,
                  bool share, enum res_state state)
 {
+    if (!res) return -ENOMEM;
     if (type > RES_MMIO || (int)type < 0 || end <= start || !owner || !*owner ||
         (type == RES_PORT && end > 0x10000) ||
         (type == RES_IRQ && (end > 16 || end - start != 1)) ||
@@ -59,7 +84,7 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
     uint32_t f = irq_save();
     unsigned slot = nres;
     bool takeover = false;
-    const char *retained_peer = 0;
+    char retained_peer[OWNER_BYTES] = "";
     for (unsigned i = 0; i < nres; i++) {
         if (slot == nres && res[i].state == RS_RELEASED)
             slot = i;
@@ -67,16 +92,17 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
                             !same_owner(owner,res[i].owner) && irq_line_accepts_peer(start);
         bool shared = share && res[i].shareable && start == res[i].start && end == res[i].end &&
                       (res[i].state == RS_CLAIMED || res[i].state == RS_ACTIVE || retained_irq) && state == RS_CLAIMED;
-        if (shared && retained_irq && res[i].type == type) retained_peer=res[i].owner;
+        if (shared && retained_irq && res[i].type == type) ksync_copy_text(retained_peer,sizeof(retained_peer),res[i].owner);
         if (overlaps(&res[i], type, start, end) && state == RS_CLAIMED && !share &&
-            res[i].state == RS_QUARANTINED && takeover_owner[i] &&
+            res[i].state == RS_QUARANTINED && takeover_owner[i][0] &&
             same_owner(owner, takeover_owner[i]) && start == res[i].start && end == res[i].end) {
             slot = i;
             takeover = true;
             continue;
         }
         if (overlaps(&res[i], type, start, end) && !shared) {
-            const char *old_owner = res[i].owner;
+            char old_owner[OWNER_BYTES];
+            ksync_copy_text(old_owner, sizeof(old_owner), res[i].owner);
             counters.conflicts++;
             irq_restore(f);
             klog("[registry] conflict: %s wants %u:%x-%x held by %s reason=overlap",
@@ -93,9 +119,10 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
         irq_restore(f);
         return -ENOSPC;
     }
-    res[slot] = (struct resource){ type, start, end, owner, generation, state, share };
+    ksync_copy_text(res_owner[slot], OWNER_BYTES, owner);
+    res[slot] = (struct resource){ type, start, end, res_owner[slot], generation, state, share };
     idle_proven[slot] = false;
-    takeover_owner[slot] = 0;
+    takeover_owner[slot][0] = 0;
     if (slot == nres)
         nres++;
     if (takeover) counters.releases++;
@@ -104,7 +131,7 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
     if (state == RS_CLAIMED)
         counters.claims++;
     irq_restore(f);
-    if (retained_peer)
+    if (retained_peer[0])
         klog("[registry] stage=irq-member-admit irq=%u owner=%s retained=%s",start,owner,retained_peer);
     return (int)slot;
 }
@@ -133,7 +160,8 @@ int registry_claim_reserved(int h, gen_t generation, const char *owner)
         irq_restore(f);
         return -ENOSPC;
     }
-    res[h].owner = owner;
+    ksync_copy_text(res_owner[h], OWNER_BYTES, owner);
+    res[h].owner = res_owner[h];
     res[h].generation = next;
     res[h].state = RS_CLAIMED;
     inventory_generation++;
@@ -169,7 +197,7 @@ int registry_quarantine(int h, gen_t generation)
         counters.quarantines++;
         irq_quarantine_claim(h, generation);
     }
-    takeover_owner[h] = 0;
+    takeover_owner[h][0] = 0;
     takeover_revision[h]++;
     irq_restore(f);
     return 0;
@@ -196,7 +224,7 @@ int registry_offer_takeover(int h, gen_t generation, const char *successor,
     if (matches(h, generation) && res[h].state == RS_QUARANTINED &&
         takeover_revision[h] == revision) {
         e = idle ? 0 : -EFAULT;
-        if (idle) { takeover_owner[h] = successor; inventory_generation++; }
+        if (idle) { ksync_copy_text(takeover_owner[h], OWNER_BYTES, successor); inventory_generation++; }
     }
     irq_restore(f);
     return e;
@@ -279,12 +307,14 @@ unsigned registry_check_leaks(const char *owner)
     for (unsigned i = 0; i < nres; i++) {
         uint32_t f = irq_save();
         struct resource r = res[i];
-        bool leaked = same_owner(r.owner, owner) &&
+        char name[OWNER_BYTES];
+        ksync_copy_text(name, sizeof(name), r.owner);
+        bool leaked = same_owner(name, owner) &&
             (r.state == RS_CLAIMED || r.state == RS_ACTIVE || r.state == RS_QUIESCING);
         irq_restore(f);
         if (!leaked) continue;
         klog("[registry] leaked-claim owner=%s range=%u:%x-%x state=%d generation=%u",
-             r.owner, r.type, r.start, r.end, (int)r.state, r.generation);
+             name, r.type, r.start, r.end, (int)r.state, r.generation);
         leaks++;
     }
     return leaks;
@@ -304,8 +334,8 @@ void registry_inventory(struct registry_inventory_copy *out)
     out->function_count = npci;
     out->truncated = inventory_truncated;
     out->generation = inventory_generation;
-    memcpy(out->resources, res, nres * sizeof(res[0]));
-    memcpy(out->functions, pci, npci * sizeof(pci[0]));
+    if (nres) memcpy(out->resources, res, nres * sizeof(res[0]));
+    if (npci) memcpy(out->functions, pci, npci * sizeof(pci[0]));
     irq_restore(f);
 }
 
@@ -322,6 +352,26 @@ const struct resource *registry_get(unsigned i) { return i < nres ? &res[i] : 0;
 unsigned pci_count(void) { return npci; }
 const struct pci_func *pci_get(unsigned i) { return i < npci ? &pci[i] : 0; }
 
+static int pci_index(const struct pci_func *f)
+{
+    if (!f) return -1;
+    for (unsigned i = 0; i < npci; i++)
+        if (pci[i].bus == f->bus && pci[i].dev == f->dev && pci[i].fn == f->fn) return (int)i;
+    return -1;
+}
+
+uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
+{
+    int i = pci_index(f);
+    return i >= 0 && bar < PCI_BAR_SLOTS ? pci_bar_size[i][bar] : 0;
+}
+
+uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar)
+{
+    int i = pci_index(f);
+    return i >= 0 && bar < PCI_BAR_SLOTS ? pci_bar_flag[i][bar] : 0;
+}
+
 static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
 {
     uint32_t f = irq_save();
@@ -330,6 +380,171 @@ static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
     uint32_t v = inl(0xCFC);
     irq_restore(f);
     return v;
+}
+
+/* Configuration mechanism #1 dword and word writes (PCI Local Bus 3.0
+ * 3.2.2.3.2; a word at offset 2 of the dword is data port 0CFEh, as Linux
+ * arch/x86/pci/direct.c pci_conf1_write does it); only pci_size_bars calls
+ * them, with interrupts off. */
+static void pci_write(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t v)
+{
+    outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) | ((uint32_t)fn << 8) | (off & 0xFC));
+    outl(0xCFC, v);
+}
+static void pci_write16(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t v)
+{
+    outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) | ((uint32_t)fn << 8) | (off & 0xFC));
+    cpu_outw((uint16_t)(0xCFC + (off & 2)), v);
+}
+
+/* drivers/pci/probe.c pci_size (Linux v6.1.100): the lowest set bit of the
+ * significant bits the BAR answered with; 0 when nothing is decoded or the
+ * answer is inconsistent with the base. */
+static uint64_t bar_size(uint64_t base, uint64_t maxbase, uint64_t mask)
+{
+    uint64_t size = mask & maxbase;
+    if (!size) return 0;
+    size &= ~(size - 1);
+    if (base == maxbase && ((base | (size - 1)) & mask) != mask) return 0;
+    return size;
+}
+
+/* Linux v6.1.100 include/uapi/linux/pci_regs.h 109-119: the BAR masks. */
+#define BAR_MEM_MASK 0xFFFFFFF0u        /* PCI_BASE_ADDRESS_MEM_MASK (~0x0fUL) */
+#define BAR_IO_MASK 0xFFFFFFFCu         /* PCI_BASE_ADDRESS_IO_MASK (~0x03UL) */
+#define BAR_ROM_MASK 0xFFFFF800u        /* PCI_ROM_ADDRESS_MASK (~0x7ffU) */
+#define BAR_DECODE_ENABLE 0x0003u       /* PCI_COMMAND_DECODE_ENABLE: MEMORY | IO (probe.c 165) */
+
+/* drivers/pci/probe.c decode_bar (v6.1.100 lines 133-163): the resource
+ * flags of a BAR's low bits; 1M and unknown memory types are 32-bit. */
+static uint32_t decode_bar(uint32_t bar)
+{
+    if (bar & 1u) return (bar & 3u) | PCI_RES_IO;
+    uint32_t flags = (bar & 15u) | PCI_RES_MEM;
+    if (flags & 8u) flags |= PCI_RES_PREFETCH;
+    if ((bar & 6u) == 4u) flags |= PCI_RES_MEM_64;
+    return flags;
+}
+
+/* drivers/pci/probe.c __pci_read_base (v6.1.100 lines 177-320), for one
+ * BAR (rom false) or the expansion ROM (rom true, pci_bar_mem32 with
+ * PCI_ROM_ADDRESS_MASK): with decode turned off around the sizing writes
+ * unless the function is mmio_always_on (lines 187-195 and 250-251; a word
+ * write of the command register, never its status half), the register
+ * written with its value ORed with the mask (all ones for a BAR, 194-197),
+ * read back and restored; all ones read back is no BAR (PCI_POSSIBLE_ERROR,
+ * 205-213); a 64-bit memory BAR's upper dword sized the same way (240-248).
+ * *size: pci_size (lines 111-131) of the answer, 0 when it cannot be sized
+ * or when a 32-bit kernel cannot use it (264-281: a 64-bit BAR larger than
+ * 4 GiB, or above 4 GiB: Linux marks it UNSET on a 32-bit bus address);
+ * *flags: the resource flags Linux leaves (0 on failure, line 309).
+ * Returns 1 for a 64-bit BAR (the next register was its upper half). */
+static int pci_read_base(const struct pci_func *p, bool always_on, uint8_t pos, bool rom, uint32_t *size,
+                         uint32_t *flags)
+{
+    uint32_t f = irq_save();             /* no log line, no interrupt while decode is off */
+    uint16_t orig_cmd = 0;
+    if (!always_on) {
+        orig_cmd = (uint16_t)pci_read(p->bus, p->dev, p->fn, 0x04);
+        if (orig_cmd & BAR_DECODE_ENABLE)
+            pci_write16(p->bus, p->dev, p->fn, 0x04, (uint16_t)(orig_cmd & ~BAR_DECODE_ENABLE));
+    }
+    uint32_t mask = rom ? BAR_ROM_MASK : 0xFFFFFFFFu;
+    uint32_t l = pci_read(p->bus, p->dev, p->fn, pos);
+    pci_write(p->bus, p->dev, p->fn, pos, l | mask);
+    uint32_t sz = pci_read(p->bus, p->dev, p->fn, pos);
+    pci_write(p->bus, p->dev, p->fn, pos, l);
+    if (sz == 0xFFFFFFFFu) sz = 0;
+    if (l == 0xFFFFFFFFu) l = 0;
+    uint64_t l64, sz64, mask64;
+    uint32_t res_flags = *flags;         /* the ROM's flags come from pci_read_bases */
+    if (!rom) {
+        res_flags = decode_bar(l) | PCI_RES_SIZEALIGN;
+        if (res_flags & PCI_RES_IO) {
+            l64 = l & BAR_IO_MASK;
+            sz64 = sz & BAR_IO_MASK;
+            mask64 = BAR_IO_MASK & 0xFFFFu;       /* IO_SPACE_LIMIT of x86 */
+        } else {
+            l64 = l & BAR_MEM_MASK;
+            sz64 = sz & BAR_MEM_MASK;
+            mask64 = BAR_MEM_MASK;
+        }
+    } else {
+        if (l & 1u) res_flags |= PCI_RES_ROM_ENABLE;
+        l64 = l & BAR_ROM_MASK;
+        sz64 = sz & BAR_ROM_MASK;
+        mask64 = BAR_ROM_MASK;
+    }
+    uint32_t upper = 0;
+    if (res_flags & PCI_RES_MEM_64) {
+        uint8_t hi = (uint8_t)(pos + 4);
+        upper = pci_read(p->bus, p->dev, p->fn, hi);
+        pci_write(p->bus, p->dev, p->fn, hi, 0xFFFFFFFFu);
+        uint32_t hsz = pci_read(p->bus, p->dev, p->fn, hi);
+        pci_write(p->bus, p->dev, p->fn, hi, upper);
+        l64 |= (uint64_t)upper << 32;
+        sz64 |= (uint64_t)hsz << 32;
+        mask64 |= 0xFFFFFFFF00000000ull;
+    }
+    if (!always_on && (orig_cmd & BAR_DECODE_ENABLE)) pci_write16(p->bus, p->dev, p->fn, 0x04, orig_cmd);
+    irq_restore(f);
+    uint64_t bytes = sz64 ? bar_size(l64, sz64, mask64) : 0;
+    if (!bytes) res_flags = 0;           /* fail: (probe.c 254-262, 308-309) */
+    else if ((res_flags & PCI_RES_MEM_64) && bytes > 0x100000000ull) {
+        res_flags |= PCI_RES_UNSET | PCI_RES_DISABLED;   /* larger than 4 GiB (probe.c 265-273) */
+        bytes = 0;
+    } else if ((res_flags & PCI_RES_MEM_64) && upper) {
+        res_flags |= PCI_RES_UNSET;      /* above 4 GiB on a 32-bit bus address (probe.c 275-281) */
+        bytes = 0;
+    }
+    *size = bytes < 0x100000000ull ? (uint32_t)bytes : 0;
+    *flags = res_flags;
+    return (res_flags & PCI_RES_MEM_64) ? 1 : 0;
+}
+
+/* Linux arch/x86/pci/fixup.c 568-579 pci_invalid_bar (v6.1.100): devices
+ * whose BARs are not compliant; pci_read_bases sizes none of them. */
+static bool non_compliant_bars(const struct pci_func *p)
+{
+    static const uint16_t ids[] = { 0x2fc0, 0x6f60, 0x6fa0, 0x6fc0, 0xa1ec, 0xa1ed, 0xa26c, 0xa26d };
+    if (p->vendor != 0x8086) return false;
+    for (unsigned i = 0; i < ARRAY_SIZE(ids); i++) if (p->device == ids[i]) return true;
+    return false;
+}
+
+/* fx-gpuplat round 5 (fx-nv30 amendment 7), round 6 (lead decision 1:
+ * every device, exactly as Linux; gpu-platform-complete.md 16.1): each
+ * function is sized once, here, as Linux v6.1.100 drivers/pci/probe.c
+ * pci_setup_device (1821-1985) calls pci_read_bases (322-345): a normal
+ * header six BARs and the ROM at 30h (1898-1902; not a function whose class
+ * says PCI-PCI bridge, 1899-1900, which Linux ignores), a PCI-PCI bridge two
+ * BARs and the ROM at 38h (1950-1958), a CardBus bridge one BAR (1968-1972,
+ * only with the CardBus class); none for a non-compliant device (326-327).
+ * mmio_always_on: a host bridge (drivers/pci/quirks.c 197-208
+ * quirk_mmio_always_on, an early class fixup that runs before the sizing,
+ * probe.c 1874-1875). It is also how Windows 98's PCI bus enumerator learns
+ * each device's resource requirements for the Configuration Manager
+ * (Windows 98 Resource Kit ch. 28, "Configuration Manager"). */
+static void pci_size_bars(const struct pci_func *p, uint32_t size[PCI_BAR_SLOTS], uint32_t flags[PCI_BAR_SLOTS])
+{
+    uint8_t type = p->header_type & 0x7F;
+    uint16_t class16 = (uint16_t)(p->class_code << 8 | p->subclass);
+    unsigned howmany;
+    uint8_t rom;
+    if (type == 0 && class16 != 0x0604) { howmany = 6; rom = 0x30; }
+    else if (type == 1) { howmany = 2; rom = 0x38; }
+    else if (type == 2 && class16 == 0x0607) { howmany = 1; rom = 0; }
+    else return;
+    if (non_compliant_bars(p)) return;
+    bool always_on = class16 == 0x0600;
+    for (unsigned pos = 0; pos < howmany; pos++) {
+        flags[pos] = 0;
+        pos += (unsigned)pci_read_base(p, always_on, (uint8_t)(0x10 + (pos << 2)), false, &size[pos], &flags[pos]);
+    }
+    if (rom) {
+        flags[PCI_BAR_ROM] = PCI_RES_MEM | PCI_RES_PREFETCH | PCI_RES_READONLY | PCI_RES_SIZEALIGN;
+        (void)pci_read_base(p, always_on, rom, true, &size[PCI_BAR_ROM], &flags[PCI_BAR_ROM]);
+    }
 }
 
 bool registry_smi_snapshot(struct registry_smi *out)
@@ -393,9 +608,15 @@ static void pci_scan(void)
                 p->class_code = cr >> 24;
                 p->header_type = (pci_read(bus, dev, fn, 0x0C) >> 16) & 0xFF;
                 p->command = pci_read(bus, dev, fn, 0x04) & 0xFFFF;
-                if ((p->header_type & 0x7F) == 0) {
+                /* Round 6: every header type, as Linux (pci_size_bars). The
+                 * inventory's bar[] values stay those of type-0 functions. */
+                if ((p->header_type & 0x7F) == 0)
                     for (int b = 0; b < 6; b++)
                         p->bar[b] = pci_read(bus, dev, fn, 0x10 + b * 4);
+                pci_size_bars(p, pci_bar_size[p - pci], pci_bar_flag[p - pci]);
+                for (int b = 0; b < 6; b++) pci_bars_sized += pci_bar_size[p - pci][b] != 0;
+                pci_roms_sized += pci_bar_size[p - pci][PCI_BAR_ROM] != 0;
+                if ((p->header_type & 0x7F) == 0) {
                     uint32_t ss = pci_read(bus, dev, fn, 0x2C);
                     p->sub_vendor = ss & 0xFFFF;
                     p->sub_device = ss >> 16;
@@ -437,8 +658,13 @@ __attribute__((no_stack_protector)) void registry_init(void)
     dma_init();
     nres = 0;
     npci = 0;
+    pci_bars_sized = 0;
+    pci_roms_sized = 0;
+    memset(pci_bar_size, 0, sizeof(pci_bar_size));
+    memset(pci_bar_flag, 0, sizeof(pci_bar_flag));
     inventory_truncated = false;
     memset(&counters, 0, sizeof(counters));
+    if (!res) return;
     static const struct { uint32_t s, e; const char *o; } legacy[] = {
         { 0x20, 0x22, "pic" }, { 0xA0, 0xA2, "pic" },
         { 0x40, 0x44, "timer" }, { 0x61, 0x62, "timer/speaker" },
@@ -466,7 +692,8 @@ __attribute__((no_stack_protector)) void registry_init(void)
     /* PCI BIOS reported configuration mechanism #1 (AL bit 0). */
     if ((g_boot.pci_bios & 1) && ((g_boot.pci_bios >> 8) & 1))
         pci_scan();
-    klog("[registry] %u reservations, %u PCI functions (read-only)", nres, npci);
+    klog("[registry] %u reservations, %u PCI functions, %u BARs sized, %u ROMs sized", nres, npci, pci_bars_sized,
+         pci_roms_sized);
 }
 
 /* PCI 3.0 2.2.6 / ICH3-M 5.7.4.7-9: each level INTx member clears its
@@ -475,13 +702,13 @@ __attribute__((no_stack_protector)) void registry_init(void)
  * a healthy worker continuation unmasks once afterwards (usb-contract.md). */
 struct irq_member {
     irq_chain_handler_t handler;
-    const char *owner;
+    char owner[OWNER_BYTES];            /* copy, KM10.7.1 rule 1 */
     int handle;
     gen_t generation;
     struct irq_budget budget;
-    uint32_t pending_token;
+    uint32_t pending_token, thread_token;
 };
-static struct irq_chain {
+struct irq_chain {
     struct irq_member members[IRQ_CHAIN_MAX];
     struct irq_chain_stats stats;
     unsigned next;
@@ -491,10 +718,21 @@ static struct irq_chain {
     char detached[IRQ_CHAIN_MAX][32];
     uint64_t budget_us, budget_work_us;
     uint32_t budget_site;
-} chains[16];
+};
+static struct irq_chain *chains;
+int registry_buffers_reserve(void)
+{
+    if (res) return 0;
+    struct registry_buffers {struct resource resources[MAX_RES];struct pci_func functions[MAX_PCI];struct irq_chain irq[16];};
+    struct registry_buffers *storage=kpages_alloc(sizeof(*storage));
+    if (!storage) return -ENOMEM;
+    res=storage->resources;pci=storage->functions;chains=storage->irq;
+    return 0;
+}
 
 bool irq_chain_pending(unsigned irq,int handle,gen_t generation,uint32_t token)
 {
+    if (!chains) return false;
     if(irq>=16 || !token) return false;
     struct irq_chain *c=&chains[irq];
     if(!c->servicing || c->executing_slot<0 || c->executing_slot>=(int)IRQ_CHAIN_MAX) return false;
@@ -506,6 +744,7 @@ bool irq_chain_pending(unsigned irq,int handle,gen_t generation,uint32_t token)
 
 bool irq_chain_resolve_pending(unsigned irq,int handle,gen_t generation,uint32_t token,bool recognized)
 {
+    if (!chains) return false;
     if(irq>=16 || !token) return false;
     uint32_t f=irq_save();
     struct irq_chain *c=&chains[irq];
@@ -523,6 +762,7 @@ bool irq_chain_resolve_pending(unsigned irq,int handle,gen_t generation,uint32_t
 
 static bool irq_line_accepts_peer(unsigned irq)
 {
+    if (!chains) return false;
     /* A retained member is not exclusive ownership of a still-used line.
      * Do not resurrect an empty/unsafe line or the quarantined owner. */
     return irq<16 && chains[irq].stats.participants && !chains[irq].stats.quarantined;
@@ -530,6 +770,7 @@ static bool irq_line_accepts_peer(unsigned irq)
 
 static bool irq_claim_attached(int h, gen_t generation)
 {
+    if (!chains) return false;
     if (res[h].type != RES_IRQ)
         return false;
     struct irq_chain *c = &chains[res[h].start];
@@ -542,11 +783,18 @@ static bool irq_claim_attached(int h, gen_t generation)
 
 static bool same_owner(const char *a, const char *b)
 {
-    return a && b && strncmp(a, b, strlen(a) + 1) == 0;
+    if (!a || !b) return false;
+    /* Both sides through the stored form, so a name longer than a copy
+     * compares equal to its own truncated copy. */
+    char x[OWNER_BYTES], y[OWNER_BYTES];
+    ksync_copy_text(x, sizeof(x), a);
+    ksync_copy_text(y, sizeof(y), b);
+    return strncmp(x, y, OWNER_BYTES) == 0;
 }
 
 static void chain_mask(unsigned irq)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     if (!c->masked) {
         pic_mask(irq);
@@ -554,8 +802,56 @@ static void chain_mask(unsigned irq)
     }
 }
 
+static bool chain_threads_pending(const struct irq_chain *c)
+{
+    for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++)
+        if (c->members[i].handler && c->members[i].thread_token) return true;
+    return false;
+}
+static void chain_thread_rearm(unsigned irq)
+{
+    struct irq_chain *c = &chains[irq];
+    if (!c->servicing && !c->stats.deferred && !c->stats.quarantined && c->stats.participants &&
+        c->masked && !chain_threads_pending(c)) {
+        pic_unmask(irq);
+        c->masked = false;
+    }
+}
+bool irq_chain_thread_hold(unsigned irq, const char *owner, uint32_t token)
+{
+    if (!chains || irq >= 16 || !owner || !token) return false;
+    struct irq_chain *c = &chains[irq];
+    if (!c->servicing || c->executing_slot < 0 || c->executing_slot >= (int)IRQ_CHAIN_MAX ||
+        c->stats.quarantined) return false;
+    struct irq_member *m = &c->members[c->executing_slot];
+    if (!m->handler || !same_owner(m->owner, owner) || !registry_valid(m->handle, m->generation) ||
+        (m->thread_token && m->thread_token != token)) return false;
+    m->thread_token = token;
+    c->pending = true;
+    chain_mask(irq); /* before trap.c sends EOI */
+    return true;
+}
+bool irq_chain_thread_complete(unsigned irq, const char *owner, uint32_t token, bool recognized)
+{
+    if (!chains || irq >= 16 || !owner || !token) return false;
+    uint32_t f = irq_save();
+    struct irq_chain *c = &chains[irq];
+    for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++) {
+        struct irq_member *m = &c->members[i];
+        if (!m->handler || !same_owner(m->owner, owner) || m->thread_token != token) continue;
+        m->thread_token = 0;
+        if (recognized) c->stats.async_handled++; else c->stats.async_unclaimed++;
+        chain_thread_rearm(irq);
+        irq_restore(f);
+        return true;
+    }
+    irq_restore(f);
+    return false;
+}
+
 static void chain_detached_report(void *arg)
 {
+    if (!chains) return;
     unsigned irq = (unsigned)(uintptr_t)arg;
     struct irq_chain *c = &chains[irq];
     uint32_t f = irq_save();
@@ -577,6 +873,7 @@ static void chain_detached_report(void *arg)
 
 static void chain_detach(unsigned irq, unsigned slot)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     struct irq_member *m = &c->members[slot];
     if (!m->handler) return;
@@ -587,7 +884,7 @@ static void chain_detach(unsigned irq, unsigned slot)
     /* IRQ removal only unpublishes. A later thread-context add initializes
      * the complete slot, including its strike history. */
     m->handler = 0;
-    m->owner = 0;
+    m->owner[0] = 0;
     c->stats.participants--;
     /* Reporting never changes the PIC transaction. On a full work ring the
      * retained names are retried by the next pass/continuation. */
@@ -599,6 +896,7 @@ static void chain_detach(unsigned irq, unsigned slot)
 
 static void chain_quarantine(unsigned irq)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     chain_mask(irq);
     if (c->stats.quarantined)
@@ -615,6 +913,7 @@ static void chain_quarantine(unsigned irq)
 
 static void irq_quarantine_claim(int h, gen_t generation)
 {
+    if (!chains) return;
     if (res[h].type != RES_IRQ) return;
     unsigned irq = res[h].start;
     struct irq_chain *c = &chains[irq];
@@ -626,6 +925,7 @@ static void irq_quarantine_claim(int h, gen_t generation)
 
 static void chain_service(unsigned irq, bool hard_irq)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     struct irq_stamp start = irq_budget_stamp();
     c->servicing = true;
@@ -683,6 +983,7 @@ static void chain_service(unsigned irq, bool hard_irq)
 
 static void chain_finish(unsigned irq)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     if(c->pending) {
         c->stats.pending_passes++;
@@ -701,6 +1002,7 @@ static void chain_finish(unsigned irq)
 
 static void chain_resume(void *arg)
 {
+    if (!chains) return;
     unsigned irq = (unsigned)(uintptr_t)arg;
     struct irq_chain *c = &chains[irq];
     if (c->next < IRQ_CHAIN_MAX && !c->stats.quarantined) {
@@ -724,7 +1026,7 @@ static void chain_resume(void *arg)
     }
     uint32_t f = irq_save();
     c->stats.deferred = false;
-    if (!c->stats.quarantined && c->stats.participants && c->masked) {
+    if (!c->stats.quarantined && c->stats.participants && c->masked && !chain_threads_pending(c)) {
         pic_unmask(irq);
         c->masked = false;
     }
@@ -733,6 +1035,7 @@ static void chain_resume(void *arg)
 
 static void chain_irq(struct trap_frame *tf)
 {
+    if (!chains) return;
     unsigned irq = tf->vector - 0x20;
     struct irq_chain *c = &chains[irq];
     if (c->stats.quarantined || c->stats.deferred)
@@ -763,6 +1066,7 @@ static void chain_irq(struct trap_frame *tf)
 
 int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
 {
+    if (!chains) return -ENOMEM;
     /* These are the chipset-routable legacy PCI lines. No ELCR mutation. */
     if (irq >= 16 || irq == 0 || irq == 1 || irq == 2 || irq == 8 || irq == 13 ||
         !handler || !owner || !*owner || !(read_eflags() & 0x200) || !g_cpu_tsc || !g_tsc_per_ms)
@@ -794,8 +1098,9 @@ int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
     for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++) {
         if (c->members[i].handler || c->detached[i][0])
             continue;
-        c->members[i] = (struct irq_member){ .handler=handler, .owner=owner,
+        c->members[i] = (struct irq_member){ .handler=handler,
             .handle=h, .generation=res[h].generation };
+        ksync_copy_text(c->members[i].owner, OWNER_BYTES, owner);
         c->stats.participants++;
         irq_set_handler(irq, chain_irq);
         if (!c->stats.deferred && c->stats.participants == 1) {
@@ -811,6 +1116,7 @@ int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
 
 int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owner)
 {
+    if (!chains) return -ENOMEM;
     if (irq >= 16 || !handler || !owner || !(read_eflags() & 0x200))
         return -EINVAL;
     struct irq_chain *c = &chains[irq];
@@ -829,15 +1135,36 @@ int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owne
          * member. Existing deferral/quarantine masks retain ownership. */
         if (!--c->stats.participants)
             irq_set_handler(irq, 0);
+        chain_thread_rearm(irq);
         irq_restore(f);
         return 0;
     }
     irq_restore(f);
-    return -EINVAL;
+    /* fx-legacydrm round 3 (lead decision 7): not a member, distinct from
+     * the refusals above. The callback is unpublished: never added, already
+     * removed, or detached by chain_detach (a quarantined line or claim). A
+     * caller that saw a refused removal can recover on this answer: nothing
+     * can call its handler again. */
+    return -ENOENT;
+}
+
+/* KM10.7: members whose handler lies in [lo, hi). Owners are copies. */
+unsigned irq_chain_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    if (!chains) return 0;
+    uint32_t f = irq_save();
+    for (unsigned irq = 0; irq < 16; irq++)
+        for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++)
+            n += chains[irq].members[i].handler &&
+                 ksync_addr_in((uintptr_t)chains[irq].members[i].handler, lo, hi);
+    irq_restore(f);
+    return n;
 }
 
 bool irq_chain_snapshot(unsigned irq, struct irq_chain_stats *out)
 {
+    if (!chains) return false;
     if (irq >= 16 || !out)
         return false;
     uint32_t f = irq_save();
@@ -847,6 +1174,7 @@ bool irq_chain_snapshot(unsigned irq, struct irq_chain_stats *out)
 }
 void irq_chain_spurious(unsigned irq)
 {
+    if (!chains) return;
     if (irq >= 16) return;
     uint32_t f = irq_save();
     chains[irq].stats.spurious++;

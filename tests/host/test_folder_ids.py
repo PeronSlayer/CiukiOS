@@ -45,6 +45,9 @@ RETAINED = {
                              'profile-relative',
     'src/kernel/fs/sysvc_jobs.c': 'DOSBOOT.CFG is a pinned anchor file',
     'src/kernel/core/system_settings.c': 'HWPROF.CFG is a pinned loader input',
+    'src/kernel/core/kmod_request.c': 'fx-kmod KM10.2: the driver control request persists Disable and driver '
+                                      'overrides in HWPROF.CFG, the pinned loader input call 99 writes (the '
+                                      'spelling of fs/sysvc.h SYSVC_HWPROFILES)',
     'src/kernel/include/ciuki/system_settings.h': 'SYSTEM_HW_PATH (a pinned loader input) and SYSTEM_PERF_PATH are '
                                                   'the Control Panel\'s layout-0 literals; it spells the latter '
                                                   'with sdk/private/machine_folders.h at its I/O sites (round 2)',

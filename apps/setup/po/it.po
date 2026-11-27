@@ -215,6 +215,42 @@ msgid "CiukiOS is not installed. Nothing has been written to the disk.\n\nExit S
 msgstr "CiukiOS non è installato. Sul disco non è stato scritto nulla.\n\nUscire dall'installazione e riavviare il computer?"
 
 #: apps/setup/app.c
+#, c-format
+msgid "Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."
+msgstr "Salvataggio di CIUKILOG.ZIP sull'unità USB: %u%%. Esc annulla."
+
+#: apps/setup/app.c
+#, c-format
+msgid "Collecting logs: %u%%, part %u of %u. Esc cancels."
+msgstr "Raccolta dei registri: %u%%, parte %u di %u. Esc annulla."
+
+#: apps/setup/app.c
+msgid "Preparing the log collection..."
+msgstr "Preparazione della raccolta dei registri..."
+
+#: apps/setup/app.c apps/setup/pages.c
+msgid "Collect logs to USB"
+msgstr "Raccogli registri su USB"
+
+#: apps/setup/app.c
+#, c-format
+msgid "CIUKILOG.ZIP will hold the logs of the installed system, its hardware report and Setup's records. User and computer names, addresses, file names in user folders and anything typed are removed first. Nothing is sent anywhere.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"
+msgstr "CIUKILOG.ZIP conterrà i registri del sistema installato, il suo rapporto hardware e i registri dell'installazione. Prima vengono rimossi nomi di utenti e computer, indirizzi, nomi dei file nelle cartelle degli utenti e tutto ciò che è stato digitato. Nulla viene inviato.\n\nDimensione prevista: circa %u KB (al massimo %u KB) su %c:.\n\nRaccogliere i registri ora?"
+
+#: apps/setup/app.c
+msgid "Collect"
+msgstr "Raccogli"
+
+#: apps/setup/app.c apps/setup/rescue.c
+msgid "Collection cancelled: nothing was saved on the USB drive."
+msgstr "Raccolta annullata: sull'unità USB non è stato salvato nulla."
+
+#: apps/setup/app.c
+#, c-format
+msgid "\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."
+msgstr "\n\nAprire %s e seguire il link alla pagina delle segnalazioni. Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema. Si può usare un altro computer con accesso a Internet. Nulla viene inviato automaticamente."
+
+#: apps/setup/app.c
 msgid "Cancel installation"
 msgstr "Annulla installazione"
 
@@ -1151,8 +1187,9 @@ msgid "Remove the CD and restart. The first boot finishes the hardware setup."
 msgstr "Rimuovere il CD e riavviare. Il primo avvio completa la configurazione dell'hardware."
 
 #: apps/setup/pages.c
-msgid "The rescue console reads the disks without writing to them. Copy logs to USB saves SETUP.LOG, SETUP.STATE, HARDWARE.TXT and the boot log of an installed system to the first USB drive."
-msgstr "La console di ripristino legge i dischi senza scrivervi. Copia registri su USB salva SETUP.LOG, SETUP.STATE, HARDWARE.TXT e il registro di avvio di un sistema installato nella prima unità USB."
+#, c-format
+msgid "The rescue console reads the disks without writing to them. Collect logs to USB shows the size, then saves CIUKILOG.ZIP on the first USB drive. Names, addresses and typed text are removed. Cancel or Esc stops it, saving nothing. Open %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. Nothing is sent automatically."
+msgstr "La console di ripristino legge i dischi senza scriverli. Raccogli registri su USB mostra la dimensione, poi salva CIUKILOG.ZIP sulla prima unità USB. Nomi, indirizzi e testo digitato vengono rimossi. Annulla o Esc interrompe senza salvare nulla. Aprire %s e seguire il link alla pagina delle segnalazioni. Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema. Nulla viene inviato automaticamente."
 
 #: apps/setup/pages.c
 msgid "Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page."
@@ -1411,10 +1448,6 @@ msgstr "CD di installazione"
 #: apps/setup/pages.c
 msgid ", read-only"
 msgstr ", sola lettura"
-
-#: apps/setup/pages.c
-msgid "Copy logs to USB"
-msgstr "Copia registri su USB"
 
 #: apps/setup/pages.c
 msgid "Save report to USB"
@@ -1806,34 +1839,39 @@ msgid "Hardware report saved to %c:\\HARDWARE.TXT."
 msgstr "Rapporto hardware salvato in %c:\\HARDWARE.TXT."
 
 #: apps/setup/rescue.c
-msgid "Cannot create the dated USB rescue directory."
-msgstr "Impossibile creare la cartella di ripristino datata sull'unità USB."
+msgid "Not enough memory to collect the logs."
+msgstr "Memoria insufficiente per raccogliere i registri."
 
 #: apps/setup/rescue.c
-msgid "The dated rescue directory already exists; keep that export or use another USB volume."
-msgstr "La cartella di ripristino datata esiste già; conservare quell'esportazione o usare un altro volume USB."
-
-#: apps/setup/rescue.c
-#, c-format
-msgid "Cannot create the USB rescue directory (error %d)."
-msgstr "Impossibile creare la cartella di ripristino sull'unità USB (errore %d)."
+msgid "No installed CiukiOS disk was found: nothing to collect."
+msgstr "Non è stato trovato alcun disco con CiukiOS installato: non c'è nulla da raccogliere."
 
 #: apps/setup/rescue.c
 #, c-format
-msgid "Cannot copy %s (error %d)."
-msgstr "Impossibile copiare %s (errore %d)."
+msgid "The logs of the installed system cannot be listed (error %d)."
+msgstr "Impossibile elencare i registri del sistema installato (errore %d)."
 
 #: apps/setup/rescue.c
 #, c-format
-msgid "Cannot read %s (error %d). %u logs saved."
-msgstr "Impossibile leggere %s (errore %d). Registri salvati: %u."
+msgid "Cannot save %s on the USB drive (error %d)."
+msgstr "Impossibile salvare %s sull'unità USB (errore %d)."
 
 #: apps/setup/rescue.c
 #, c-format
-msgid "Cannot copy %s to USB (error %d)."
-msgstr "Impossibile copiare %s su USB (errore %d)."
+msgid "Logs collected in %s (%u KB); %u parts could not be read, see MANIFEST.TXT."
+msgstr "Registri raccolti in %s (%u KB); non è stato possibile leggere %u parti, vedere MANIFEST.TXT."
 
 #: apps/setup/rescue.c
 #, c-format
-msgid "%u logs copied to %s; %u unavailable. ATA disks were read only."
-msgstr "%u registri copiati in %s; %u non disponibili. I dischi ATA sono stati solo letti."
+msgid "Logs collected in %s (%u KB)."
+msgstr "Registri raccolti in %s (%u KB)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "The logs are too large for the rescue console (error %d)."
+msgstr "I registri sono troppo grandi per la console di ripristino (errore %d)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Collecting the logs failed (error %d)."
+msgstr "Raccolta dei registri non riuscita (errore %d)."

@@ -1,5 +1,5 @@
 /* Provisional F6 device seam; reconcile with network-contract.md at F6-00.
- * Sources: docs/validation/f6-01-nic-drivers.md. No imported driver code.
+ * Sources: docs/validation/f6-01-nic-drivers.md; forcedeth-contract.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_NET_H
 #define CIUKI_NET_H
@@ -55,6 +55,8 @@ struct net_stats {
 /* Static device contexts and queue storage remain pinned even on quarantine.
  * Public layout permits register models to exercise production drivers. */
 struct netif {
+    /* Private shared-hardware endpoint, owned by its parent's mutex. */
+    struct netif *sibling;
     const struct netif_driver *driver;
     struct net_io io;
     struct pci_func pci;
@@ -96,6 +98,12 @@ struct netif {
      * network worker still owns copied queues and public state records. */
     void *driver_context;
     bool external_owner;
+    bool isa,isa_stopped;
+    unsigned isa_dma;
+    int isa_claims[3];
+    gen_t isa_generations[3];
+    void *isa_cookie;
+    int (*isa_restore)(void *);
     bool suspended, sleep_running;
     uint16_t sleep_command;
     bool (*power_ready)(struct netif *);
@@ -107,6 +115,8 @@ int net_e100_media(struct netif *, unsigned, unsigned);
 int net_e1000_media(struct netif *, unsigned, unsigned);
 extern const struct netif_driver net_e100, net_rtl8139, net_ne2000;
 extern const struct netif_driver net_e1000, net_pcnet, net_tulip, net_3c90x, net_rhine;
+extern const struct netif_driver net_forcedeth;
+extern const struct netif_driver net_r8169;
 uint32_t net_read(struct netif *, unsigned reg, unsigned width);
 void net_write(struct netif *, unsigned reg, uint32_t value, unsigned width);
 void net_dma_barrier(void);
@@ -117,6 +127,12 @@ void net_tx_complete(struct netif *, unsigned slot, bool ok);
 /* Thread context, IF=1. Attach is also the register-model boundary; claims,
  * DMA allocation, PCI admission, init, start and rollback are production. */
 int netif_attach(struct netif *, const struct pci_func *, const struct net_io *);
+/* ISA leases are established before activation. Restore runs only after
+ * donor stop and IRQ revocation, before any lease is released. */
+int netif_attach_isa(struct netif *,const struct netif_driver *,unsigned,unsigned,
+                     const struct net_io *,void *,int (*)(void *),int (*)(void *));
+struct netif *netif_publish_sibling(struct netif *,const struct netif_driver *,
+                                   const uint8_t[6],void (*)(struct netif *,const char *));
 int netif_transmit(struct netif *, gen_t, const void *, unsigned length);
 int netif_promiscuous(struct netif *, gen_t, bool);
 int netif_stop(struct netif *);

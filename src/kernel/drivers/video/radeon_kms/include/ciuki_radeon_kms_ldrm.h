@@ -1,0 +1,335 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-r300 rounds 3-4: the radeon family's additions to the shared Linux
+ * v6.1.100 service layer (src/kernel/drivers/video/linuxdrm,
+ * docs/design/gpu-platform-complete.md sections 4-5 and 12).
+ *
+ * The radeon units compile against the shared headers: <ciuki_linuxdrm.h>
+ * (types, allocation, locks, waits, time, work, RCU, user copies, files,
+ * round 3: pages, DMA, io mappings, interrupts) and the upstream DRM, TTM,
+ * dma-fence, dma-resv, firmware and agp_backend headers vendored in
+ * third_party/linux-drm-6.1.100/include. Since round 4 TTM
+ * (drivers/gpu/drm/ttm), the page/DMA service, the AGP seam, request_irq
+ * and request_firmware are the layer's; round 3's thin TTM adapter and the
+ * family's DMA, firmware and interrupt glue are gone (design
+ * f7-family-radeon-r300.md section 12).
+ *
+ * What this header adds is what the layer does not provide, each
+ * implemented by the radeon glue (../port.c, ../excluded.c):
+ *  - small linux/ services the radeon units use and the layer's header
+ *    does not carry (byte order, strlcpy, wait-queue internals, ...);
+ *  - PCI: the owner's function as struct pci_dev, configuration space,
+ *    ROM image, MSI refusal (doc 4.1: the owner's identity, no discovery);
+ *  - register access: the lent register window through the owner's
+ *    validity-checked accessors (design section 3.2);
+ *  - declarations of the userptr, display, I2C, ACPI, switcheroo and PM
+ *    paths that radeon_mode.h and the BIOS units name (decision D4: never
+ *    run; their functions are bound to the not-admitted trap).
+ * Nothing here redefines a service of the shared header. */
+#ifndef CIUKI_RADEON_KMS_LDRM_H
+#define CIUKI_RADEON_KMS_LDRM_H
+#include <ciuki_linuxdrm.h>
+/* Linux forced-threaded IRQ shape for the serialized CiukiOS device step:
+ * default primary wakes the worker; the unchanged Radeon handler is its
+ * thread function. The shared level line is held until it completes. */
+#undef request_irq
+#define request_irq(irq, h, f, n, d) ldrm_request_threaded_irq((irq), NULL, (h), (f) | IRQF_ONESHOT, (n), (d))
+#include <linux/kref.h>
+#include <linux/list.h>
+#include <linux/dma-fence.h>
+#include <linux/dma-resv.h>
+#include <linux/iosys-map.h>
+#include <drm/drm_gem.h>
+#include <drm/drm_vma_manager.h>
+
+/* ---- small services of linux/ the shared header does not carry yet; each
+ * is the upstream definition (single CPU, little-endian x86) ------------- */
+/* include/linux/byteorder/generic.h on a little-endian CPU (the value
+ * conversions are the layer's since its round 4; these pointer forms are
+ * not there yet) */
+#define le16_to_cpup(p) (*(const u16 *)(p))
+#define le32_to_cpup(p) (*(const u32 *)(p))
+static inline u32 be32_to_cpup(const __be32 *p)
+{ const u8 *v = (const void *)p; return (u32)v[0] << 24 | (u32)v[1] << 16 | (u32)v[2] << 8 | v[3]; }
+/* lib/string.c strlcpy: copies at most size-1 bytes, always terminates,
+ * returns strlen(src). */
+static inline size_t strlcpy(char *dest, const char *src, size_t size)
+{
+    size_t ret = strlen(src);
+    if (size) { size_t len = ret >= size ? size - 1 : ret; memcpy(dest, src, len); dest[len] = '\0'; }
+    return ret;
+}
+/* sprintf is the layer's (lib/vsprintf.c semantics, since its round 4);
+ * only the display path names it (connector names), which is not admitted. */
+/* asm/cpufeature.h: radeon_device_is_virtual (radeon_device.c) asks for
+ * the hypervisor bit. The baseline machines are bare metal and QEMU has no
+ * R300/R4xx device (design section 7), so the answer is "no". */
+#define X86_FEATURE_HYPERVISOR (4 * 32 + 31)
+static inline bool boot_cpu_has(int feature) { (void)feature; return false; }
+/* drm_probe_helper.h (hot-plug: display path, not admitted) */
+struct drm_device;
+void drm_helper_hpd_irq_event(struct drm_device *dev);
+/* kernel/workqueue.c: without CONFIG_WQ_POWER_EFFICIENT the power-efficient
+ * queues are the ordinary system queues. */
+#define system_power_efficient_wq system_wq
+#define system_freezable_power_efficient_wq system_wq
+/* include/linux/wait.h */
+static inline void __add_wait_queue(struct wait_queue_head *wq_head, struct wait_queue_entry *wq_entry)
+{ list_add(&wq_entry->entry, &wq_head->head); }
+static inline void __remove_wait_queue(struct wait_queue_head *wq_head, struct wait_queue_entry *wq_entry)
+{ (void)wq_head; list_del(&wq_entry->entry); }
+/* asm-generic atomic64 on one CPU */
+static inline s64 atomic64_xchg(atomic64_t *v, s64 n) { s64 o = v->counter; v->counter = n; return o; }
+/* kernel/locking/rwsem.c trylocks on the layer's rwsem record: a held
+ * writer fails them (on one thread that writer is the caller). */
+static inline int down_read_trylock(struct rw_semaphore *s) { if (s->writer) return 0; s->readers++; return 1; }
+static inline int down_write_trylock(struct rw_semaphore *s)
+{ if (s->writer || s->readers) return 0; s->writer = 1; return 1; }
+
+/* ---- the radeon platform (../port.c, ../ciuki_radeon_kms.h) -------------- */
+u32 ciuki_radeon_kms_readl(const volatile void __iomem *addr);
+void ciuki_radeon_kms_writel(u32 value, volatile void __iomem *addr);
+u8 ciuki_radeon_kms_readb(const volatile void __iomem *addr);
+void ciuki_radeon_kms_writeb(u8 value, volatile void __iomem *addr);
+
+/* ---- MMIO: the owner's lent register mapping (design section 3.2) --------
+ * ioremap is the layer's (only inside the owner's BARs, at the owner's
+ * mapping: BAR2 is the lent register window, BAR0 the VRAM aperture). Every
+ * register access inside the lent window goes through the owner's
+ * validity-checked accessors, so the layer's plain readl/writel are
+ * redirected; accesses elsewhere (the aperture: TTM copies, the PCIE GART
+ * table) stay plain, as on Linux. */
+#undef readl_relaxed
+#undef writel_relaxed
+#undef ioread32
+#undef iowrite32
+#define readl(a) ciuki_radeon_kms_readl(a)
+#define writel(v, a) ciuki_radeon_kms_writel((v), (a))
+#define readb(a) ciuki_radeon_kms_readb(a)
+#define writeb(v, a) ciuki_radeon_kms_writeb((v), (a))
+#define readl_relaxed(a) ciuki_radeon_kms_readl(a)
+#define writel_relaxed(v, a) ciuki_radeon_kms_writel((v), (a))
+#define ioread32(a) ciuki_radeon_kms_readl(a)
+#define iowrite32(v, a) ciuki_radeon_kms_writel((v), (a))
+#define mmiowb() wmb()
+
+/* asm/set_memory.h set_memory_uc/wb: radeon_gart.c changes the GART table's
+ * caching for the RS400/RS480/RS690/RS740 IGPs only (radeon_gart.c 80-84,
+ * 105-109), which are outside the frozen list: bound to the not-admitted
+ * trap (../build.py), never reached by an admitted family. */
+int set_memory_uc(unsigned long addr, int numpages);
+int set_memory_wb(unsigned long addr, int numpages);
+/* EFI: the 1998-2004 baseline boots by BIOS only. */
+#define EFI_BOOT 0
+static inline bool efi_enabled(int feature) { (void)feature; return false; }
+/* swiotlb, IOMMU: none on the baseline (the layer maps directly and
+ * refuses a page above the mask, never bounces). */
+static inline bool is_swiotlb_active(struct device *dev) { (void)dev; return false; }
+static inline unsigned int swiotlb_max_segment(void) { return 0; }
+struct iommu_domain;
+static inline struct iommu_domain *iommu_get_domain_for_dev(struct device *dev) { (void)dev; return NULL; }
+
+/* USERPTR adapters over the shared process-memory pin service. */
+#define FOLL_WRITE 0x01
+struct sg_page_iter { struct scatterlist *sg; unsigned int sg_pgoffset, __nents; int __pg_advance; };
+struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr);
+long get_user_pages(unsigned long start, unsigned long nr_pages, unsigned int gup_flags, struct page **pages,
+                    struct vm_area_struct **vmas);
+int sg_alloc_table_from_pages(struct sg_table *sgt, struct page **pages, unsigned int n_pages, unsigned int offset,
+                              unsigned long size, gfp_t gfp_mask);
+void sg_free_table(struct sg_table *table);
+void release_pages(struct page **pages, int nr);
+bool __sg_page_iter_next(struct sg_page_iter *piter);
+void __sg_page_iter_start(struct sg_page_iter *piter, struct scatterlist *sglist, unsigned int nents,
+                          unsigned long pgoffset);
+struct page *sg_page_iter_page(struct sg_page_iter *piter);
+#define for_each_sgtable_page(sgt, piter, pgoffset) \
+    for (__sg_page_iter_start((piter), (sgt)->sgl, (sgt)->orig_nents, pgoffset); __sg_page_iter_next(piter);)
+#ifndef untagged_addr
+static inline unsigned long untagged_addr(unsigned long addr) { return addr; }
+#endif
+struct mmu_interval_notifier;
+static inline void mmu_notifier_synchronize(void) {}
+
+/* ---- PCI: the owner's function (no discovery) ----------------------------- */
+struct dev_pm_ops {
+    int (*suspend)(struct device *); int (*resume)(struct device *); int (*freeze)(struct device *);
+    int (*thaw)(struct device *); int (*poweroff)(struct device *); int (*restore)(struct device *);
+    int (*runtime_suspend)(struct device *); int (*runtime_resume)(struct device *); int (*runtime_idle)(struct device *);
+};
+struct dev_pm_domain { struct dev_pm_ops ops; };
+/* struct pci_bus, struct pci_dev, struct resource, the IORESOURCE_* flags,
+ * to_pci_dev and pci_resource_start/len/flags are the layer's (round 6,
+ * gpu-platform-complete.md lead decision 3: one PCI vocabulary); device.c
+ * fills resource[] from the owner's BARs. */
+#define PCI_ANY_ID (~0u)
+/* include/linux/pci_ids.h (Linux v6.1.100): the vendors the radeon units
+ * name (radeon_agp.c's host-bridge quirk table, radeon_device.c). */
+#define PCI_VENDOR_ID_ATI 0x1002
+#define PCI_VENDOR_ID_IBM 0x1014
+#define PCI_VENDOR_ID_DELL 0x1028
+#define PCI_VENDOR_ID_ASUSTEK 0x1043
+#define PCI_VENDOR_ID_SONY 0x104d
+#define PCI_VENDOR_ID_APPLE 0x106b
+#define PCI_VENDOR_ID_VIA 0x1106
+#define PCI_VENDOR_ID_INTEL 0x8086
+#define PCI_FUNC(devfn) ((devfn) & 0x07)
+#define PCI_SLOT(devfn) (((devfn) >> 3) & 0x1f)
+#define PCI_DEVFN(s, f) ((((s) & 0x1f) << 3) | ((f) & 0x07))
+#define PCI_CAP_ID_AGP 0x02
+#define PCI_CAP_ID_EXP 0x10
+struct pci_device_id { u32 vendor, device, subvendor, subdevice, class, class_mask; kernel_ulong_t driver_data; };
+static inline void *pci_get_drvdata(struct pci_dev *p) { return p->dev.driver_data; }
+static inline void pci_set_drvdata(struct pci_dev *p, void *d) { p->dev.driver_data = d; }
+void pci_set_master(struct pci_dev *p);
+void pci_clear_master(struct pci_dev *p);
+int pci_save_state(struct pci_dev *p);
+void pci_restore_state(struct pci_dev *p);
+int pci_find_capability(struct pci_dev *p, int cap);
+int pci_read_config_byte(const struct pci_dev *p, int where, u8 *v);
+int pci_read_config_word(const struct pci_dev *p, int where, u16 *v);
+int pci_read_config_dword(const struct pci_dev *p, int where, u32 *v);
+int pci_write_config_byte(const struct pci_dev *p, int where, u8 v);
+int pci_write_config_word(const struct pci_dev *p, int where, u16 v);
+int pci_write_config_dword(const struct pci_dev *p, int where, u32 v);
+static inline int pci_is_pcie(struct pci_dev *p) { return pci_find_capability(p, PCI_CAP_ID_EXP) != 0; }
+static inline int pci_domain_nr(struct pci_bus *b) { (void)b; return 0; }
+typedef int pci_power_t;
+#define PCI_D0 ((pci_power_t)0)
+#define PCI_D3hot ((pci_power_t)3)
+#define PCI_D3cold ((pci_power_t)4)
+void __iomem *pci_iomap(struct pci_dev *p, int bar, unsigned long max);
+void pci_iounmap(struct pci_dev *p, void __iomem *addr);
+int pci_enable_device(struct pci_dev *p);
+void pci_disable_device(struct pci_dev *p);
+int pci_set_power_state(struct pci_dev *p, pci_power_t state);
+static inline bool pci_is_thunderbolt_attached(struct pci_dev *p) { (void)p; return false; }
+int pci_enable_msi(struct pci_dev *p);
+void pci_disable_msi(struct pci_dev *p);
+#define PCI_DEVICE_ID_ATI_RADEON_QY 0x5159
+/* The expansion ROM image of the owner's function (pci_map_rom, the
+ * platform's rom service: the legacy VGA shadow or the ROM BAR copy). */
+void __iomem *pci_map_rom(struct pci_dev *pdev, size_t *size);
+void pci_unmap_rom(struct pci_dev *pdev, void __iomem *rom);
+/* Registration (replaced by the layer's bind, doc 4.1): declared so
+ * radeon_drv.c compiles unchanged; module_init/module_exit reference
+ * nothing, so the pci_driver path is never emitted. */
+struct pci_driver {
+    const char *name;
+    const struct pci_device_id *id_table;
+    int (*probe)(struct pci_dev *dev, const struct pci_device_id *id);
+    void (*remove)(struct pci_dev *dev);
+    void (*shutdown)(struct pci_dev *dev);
+    struct { const struct dev_pm_ops *pm; } driver;
+};
+int pci_register_driver(struct pci_driver *drv);
+void pci_unregister_driver(struct pci_driver *drv);
+static inline void pci_ignore_hotplug(struct pci_dev *dev) { (void)dev; }
+#ifndef module_init
+#define module_init(fn)
+#define module_exit(fn)
+#endif
+/* linux/pm_runtime.h, linux/console.h: no runtime PM, no fbcon. */
+static inline void pm_runtime_put_noidle(struct device *d) { (void)d; }
+static inline void pm_runtime_get_noresume(struct device *d) { (void)d; }
+static inline int pm_runtime_get_sync(struct device *d) { (void)d; return 0; }
+static inline void pm_runtime_mark_last_busy(struct device *d) { (void)d; }
+static inline int pm_runtime_put_autosuspend(struct device *d) { (void)d; return 0; }
+static inline void pm_runtime_forbid(struct device *d) { (void)d; }
+static inline void pm_runtime_allow(struct device *d) { (void)d; }
+static inline void pm_runtime_use_autosuspend(struct device *d) { (void)d; }
+static inline void pm_runtime_set_autosuspend_delay(struct device *d, int delay) { (void)d; (void)delay; }
+static inline int pm_runtime_set_active(struct device *d) { (void)d; return 0; }
+static inline void pm_runtime_enable(struct device *d) { (void)d; }
+static inline void pm_runtime_disable(struct device *d) { (void)d; }
+static inline int pm_runtime_autosuspend(struct device *d) { (void)d; return 0; }
+#define DPM_FLAG_NO_DIRECT_COMPLETE (1u << 1)
+static inline void dev_pm_set_driver_flags(struct device *d, u32 flags) { (void)d; (void)flags; }
+static inline void console_lock(void) {}
+static inline void console_unlock(void) {}
+/* VGA arbiter and switcheroo: one legacy GPU per machine in the baseline. */
+#define VGA_RSRC_NONE 0x00
+#define VGA_RSRC_LEGACY_IO 0x01
+#define VGA_RSRC_LEGACY_MEM 0x02
+#define VGA_RSRC_LEGACY_MASK (VGA_RSRC_LEGACY_IO | VGA_RSRC_LEGACY_MEM)
+#define VGA_RSRC_NORMAL_IO 0x04
+#define VGA_RSRC_NORMAL_MEM 0x08
+enum vga_switcheroo_state { VGA_SWITCHEROO_OFF, VGA_SWITCHEROO_ON, VGA_SWITCHEROO_NOT_FOUND };
+struct vga_switcheroo_client_ops {
+    void (*set_gpu_state)(struct pci_dev *dev, enum vga_switcheroo_state);
+    void (*reprobe)(struct pci_dev *dev);
+    bool (*can_switch)(struct pci_dev *dev);
+    void (*gpu_bound)(struct pci_dev *dev, int id);
+};
+int vga_client_register(struct pci_dev *pdev, unsigned int (*set_decode)(struct pci_dev *pdev, bool state));
+static inline void vga_client_unregister(struct pci_dev *pdev) { (void)pdev; }
+int vga_switcheroo_register_client(struct pci_dev *dev, const struct vga_switcheroo_client_ops *ops,
+                                   bool driver_power_control);
+void vga_switcheroo_unregister_client(struct pci_dev *dev);
+int vga_switcheroo_init_domain_pm_ops(struct device *dev, struct dev_pm_domain *domain);
+void vga_switcheroo_fini_domain_pm_ops(struct device *dev);
+static inline bool vga_switcheroo_handler_flags(void) { return false; }
+static inline int vga_switcheroo_process_delayed_switch(void) { return 0; }
+static inline bool vga_switcheroo_client_probe_defer(struct pci_dev *pdev) { (void)pdev; return false; }
+static inline bool vga_default_device_unused(void) { return false; }
+
+/* ---- tracepoints: compiled out (the layer's CONFIG_TRACEPOINTS=n) -------- */
+#ifndef TRACE_EVENT
+#define TP_PROTO(args...) args
+#define TP_ARGS(args...) args
+#define TP_STRUCT__entry(args...)
+#define TP_fast_assign(args...)
+#define TP_printk(args...)
+#define TRACE_EVENT(name, proto, args, tstruct, assign, print) static inline void trace_##name(proto) {}
+#define DECLARE_EVENT_CLASS(name, proto, args, tstruct, assign, print)
+#define DEFINE_EVENT(template, name, proto, args) static inline void trace_##name(proto) {}
+#endif
+
+/* ---- asm/unaligned.h (x86: unaligned loads are plain) -------------------- */
+static inline u16 get_unaligned_le16(const void *p) { u16 v; memcpy(&v, p, 2); return v; }
+static inline u32 get_unaligned_le32(const void *p) { u32 v; memcpy(&v, p, 4); return v; }
+static inline void put_unaligned_le16(u16 v, void *p) { memcpy(p, &v, 2); }
+static inline void put_unaligned_le32(u32 v, void *p) { memcpy(p, &v, 4); }
+
+/* ---- list_sort (lib/list_sort.c: a stable merge sort) --------------------- */
+typedef int (*list_cmp_func_t)(void *, const struct list_head *, const struct list_head *);
+void list_sort(void *priv, struct list_head *head, list_cmp_func_t cmp);
+
+/* ---- hashtable.h, interval_tree.h (types only: radeon_vm.c and the
+ * userptr notifier are excluded) ----------------------------------------- */
+struct interval_tree_node { struct rb_node rb; unsigned long start, last, __subtree_last; };
+#define DECLARE_HASHTABLE(name, bits) struct hlist_head name[1 << (bits)]
+
+/* ---- AGP (round 4): CONFIG_AGP is set by the layer (its agp_* API over the
+ * agpgart port's seam, gpu-platform-complete.md 12.4); radeon_agp.c is
+ * compiled with its upstream body. radeon.agpmode=-1 (the v6.1.100 default)
+ * still moves AGP boards to the PCI GART (radeon_device.c 1342). The layer's
+ * agp_copy_info fills agp_kern_info.device with the seam's host bridge
+ * (gpuplat round 5, D17), which radeon_agp_head_info reads (radeon_agp.c
+ * 210-211, the host-bridge quirk table); round 4's interposition is gone
+ * (round 6). AGP CPU access: radeon_ttm_io_mem_reserve maps GTT objects
+ * through the aperture unless the bridge reports cant_use_aperture
+ * (radeon_agp.c 155); the layer maps no aperture (12.3), so the CiukiOS
+ * bridge seam reports it set (design 12.4). */
+#include <linux/agp_backend.h>
+
+/* ---- I2C, backlight, ACPI, misc device types the display paths embed -----
+ * struct i2c_adapter, i2c_msg, i2c_client, i2c_board_info and
+ * i2c_new_client_device are the layer's (its round 4 i2c core). */
+struct i2c_algo_bit_data {
+    void *data;
+    void (*setsda)(void *, int);
+    void (*setscl)(void *, int);
+    int (*getsda)(void *);
+    int (*getscl)(void *);
+    int (*pre_xfer)(struct i2c_adapter *);
+    void (*post_xfer)(struct i2c_adapter *);
+    int udelay, timeout;
+};
+struct backlight_device;
+struct card_info;
+struct cs_section_def;
+struct platform_device;
+struct acpi_bus_event;
+
+#include "ciuki_radeon_kms_kms.h"
+#endif

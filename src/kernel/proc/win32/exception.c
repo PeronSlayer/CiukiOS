@@ -96,15 +96,31 @@ bool w32_continue(struct proc_thread *t, struct trap_frame *tf, struct ciuki_w32
     return true;
 }
 
+/* fx-peimage: a page of a demand-paged image that cannot be read raises
+ * STATUS_IN_PAGE_ERROR (ntstatus.h 0xC0000006), as on Windows NT when the
+ * image's medium is gone or the paging read fails: information[0] read or
+ * write, [1] the address, [2] the underlying status (Microsoft
+ * EXCEPTION_RECORD): STATUS_NO_SUCH_DEVICE (0xC000000E) for a removed or
+ * changed medium or a dismounted volume, STATUS_INSUFFICIENT_RESOURCES
+ * (0xC000009A) without memory, else STATUS_IO_DEVICE_ERROR (0xC0000185). */
+#define W32_EXCEPTION_IN_PAGE 0xC0000006u
 bool w32_fault(struct trap_frame *tf, uint32_t address)
 {
     struct proc_thread *t = proc_thread_for(g_current);
     if (!t || t->process->personality != PROC_WIN32) return false;
+    uint32_t in_page = 0;
     if(tf->vector==14 && w32_view_contains(t->process->memory,address)){
         bool entered=t->in_syscall;t->in_syscall=true;
         int error=w32_view_access(t->process->memory,address,!!(tf->err&2));
+        /* fx-peimage round 2: the paged image's disk is gone: "insert the
+         * disk" (Retry/Cancel); Retry with the disk back reads the page. */
+        while(error==-ENXIO && t->process->state==PROC_LIVE && w32_view_paged(t->process->memory,address) &&
+              !w32_paged_media_prompt(t,address))
+            error=w32_view_access(t->process->memory,address,!!(tf->err&2));
         t->in_syscall=entered;
         if(!error || t->process->state!=PROC_LIVE)return true;
+        if (error != -EFAULT && w32_view_paged(t->process->memory, address))
+            in_page = error == -ENXIO ? 0xC000000Eu : error == -ENOMEM ? 0xC000009Au : 0xC0000185u;
     }
     struct ciuki_w32_context ctx;
     w32_context_capture(&ctx, tf); fpu_w32_export(t->task, &ctx);
@@ -124,7 +140,13 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
         (uint16_t)ctx.floating.control, (uint16_t)ctx.floating.status, mxcsr), .address = tf->eip };
     if (sysenter) exc.code = W32_EXCEPTION_ILLEGAL;
     if (tf->vector == 3 && exc.address) exc.address--; /* resume context remains post INT3 */
-    if (tf->vector == 14) {
+    if (tf->vector == 14 && in_page) {
+        exc.code = W32_EXCEPTION_IN_PAGE;
+        exc.count = 3; exc.information[0] = !!(tf->err & 2); exc.information[1] = address;
+        exc.information[2] = in_page;
+        t->task->fault_cr2 = address;
+        klog("[win32] in-page pid=%u tid=%u address=%08x status=%08x", t->process->pid, t->tid, address, in_page);
+    } else if (tf->vector == 14) {
         bool retry;
         exc.code = w32_guard_fault(t, address, &retry);
         if (retry) return true;

@@ -274,6 +274,10 @@ struct savage3d_device {
     uint32_t generation;
     uint32_t texture_bytes;
     bool qualified, probing, locked, lost;
+    /* fx-savagefam: admitted as X.Org admits DRI (savage3d_owner.c
+     * family_admission), without the SuperSavage's native probe: the Mesa
+     * path only (docs/design/savage-family-3d.md section 3). */
+    bool upstream;
     /* The saved state and reset hook outlive submit's stack. Only the
      * display worker resumes this retained drawing claim. */
     struct savage3d_saved_state mesa_saved;
@@ -400,6 +404,11 @@ struct savage3d_device {
 };
 int savage3d_mode_heap(const struct savage2d *, const struct fb_device *, uint32_t,
                        struct render3d_extent *, uint32_t *required);
+/* fx-savagefam: the same off-screen extent for a chip the X.Org DDX runs DRI
+ * on other than the SuperSavage; required = three tiled planes at the mode
+ * (SavageCheckAvailableRamFor3D), their guards and the minimum texture pool. */
+int savage3d_family_heap(const struct savage2d *, const struct fb_device *, uint32_t,
+                         struct render3d_extent *, uint32_t *);
 /* Source-complete positive qualification, entered only after claims and a
  * fresh durable operation marker. All scratch is inside device.heap. */
 int savage3d_probe(struct savage3d_device *);
@@ -409,6 +418,11 @@ int savage3d_fullsize_probe(struct savage3d_device *, struct render3d_service *)
 void savage3d_bind_vfs(struct vfs *);
 void savage3d_boot_diagnostic(struct savage2d *, const struct fb_device *);
 void savage3d_desktop_presented(uint32_t);
+/* fx-kmod K2: s3savage_driver.qualification_report (display_driver.h): the
+ * background qualification as bounded copies; called under the binding's
+ * entry, never by name from built-in code. */
+struct display_3d_report;
+void savage3d_qualification_report(struct display_3d_report *);
 /* fx-q3cpu round 8: the shadow=1 status area's fallback edit of
  * display3d.cfg (shadow one notch down, 1 -> auto, the other keys kept);
  * owner.c calls it weakly. */

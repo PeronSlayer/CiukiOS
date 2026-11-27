@@ -124,16 +124,16 @@ static int trial(int argc, char **argv)
     printf("trial=written\n%s", text);
     return 0;
 }
-/* fx-agpport: `ciuki-update display3d [agp=0|1] [present_overlap=0|1]`
+/* fx-agpport: `ciuki-update display3d [agp=auto|0|1] [present_overlap=0|1]`
  * rewrites C:\SYSTEM\SETTINGS\display3d.cfg through the SYSTEM setting
  * service (administrators, as `trial`); a key not given keeps its current
- * value (default 0). Read at the next boot ([settings] display3d ...).
+ * value (AGP default auto, overlap 0). Read at the next boot.
  * fx-q3cpu round 6: [shadow=auto|0|1], X.Org's Option "ShadowStatus" for the
  * Savage shadow status page (default auto, which is not written, so the file
  * stays valid for kernels that predate the key; system_settings.h). */
 static int display3d(int argc, char **argv)
 {
-    char values[2] = { '0', '0' };
+    const char *values[2] = { "auto", "0" };
     static const char *const keys[] = { "agp", "present_overlap" };
     static const char *const shadows[] = { "auto", "0", "1" };
     const char *shadow = shadows[0];
@@ -146,8 +146,9 @@ static int display3d(int argc, char **argv)
             for (unsigned k = 0; k < 2; k++) {
                 size_t kl = strlen(keys[k]);
                 if (n == kl + 2 && !strncmp(line, keys[k], kl) && line[kl] == '=' && (line[kl + 1] == '0' || line[kl + 1] == '1'))
-                    values[k] = line[kl + 1];
+                    values[k] = line[kl + 1] == '1' ? "1" : "0";
             }
+            if (!strcmp(line, "agp=auto")) values[0] = "auto";
             for (unsigned i = 0; i < 3; i++)
                 if (!strncmp(line, "shadow=", 7) && !strcmp(line + 7, shadows[i])) shadow = shadows[i];
         }
@@ -158,22 +159,23 @@ static int display3d(int argc, char **argv)
         for (unsigned k = 0; k < 2; k++) {
             size_t kl = strlen(keys[k]);
             if (!strncmp(argv[i], keys[k], kl) && argv[i][kl] == '=' && (argv[i][kl + 1] == '0' || argv[i][kl + 1] == '1') && !argv[i][kl + 2]) {
-                values[k] = argv[i][kl + 1]; known = true;
+                values[k] = argv[i][kl + 1] == '1' ? "1" : "0"; known = true;
             }
         }
+        if (!strcmp(argv[i], "agp=auto")) { values[0] = "auto"; known = true; }
         for (unsigned v = 0; v < 3; v++)
             if (!strncmp(argv[i], "shadow=", 7) && !strcmp(argv[i] + 7, shadows[v])) { shadow = shadows[v]; known = true; }
         if (!known) return 2;
     }
     bool explicit_shadow = strcmp(shadow, shadows[0]) != 0;
     char text[80];
-    snprintf(text, sizeof(text), "agp=%c\npresent_overlap=%c\n%s%s%s", values[0], values[1],
+    snprintf(text, sizeof(text), "agp=%s\npresent_overlap=%s\n%s%s%s", values[0], values[1],
              explicit_shadow ? "shadow=" : "", explicit_shadow ? shadow : "", explicit_shadow ? "\n" : "");
     if (ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_DISPLAY3D, text, strlen(text))) {
         printf("display3d=refused error=%d\n", errno);
         return 1;
     }
-    printf("display3d=written (next boot)\nagp=%c\npresent_overlap=%c\nshadow=%s\n", values[0], values[1], shadow); /* l10n-ignore: machine-readable CLI record */
+    printf("display3d=written (next boot)\nagp=%s\npresent_overlap=%s\nshadow=%s\n", values[0], values[1], shadow); /* l10n-ignore: machine-readable CLI record */
     return 0;
 }
 int main(int argc, char **argv)

@@ -2,6 +2,8 @@
 /* Backend selection and cyclic DMA ownership.
  * References: docs/design/f4-audio-second-set.md. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #include "../probes/play_observer.h"
 #pragma weak play_runtime_audio_discard
 #pragma weak audio_midi_active
@@ -32,7 +34,12 @@ struct playback_aux {
     uint64_t output,played,non_silent,drain_since;
     int error;bool pending,asleep,admitted;
 };
-static struct playback_aux auxiliary[AUDIO_AUX_MAX];
+static struct playback_aux *auxiliary;
+int audio_aux_buffers_reserve(void)
+{
+    if (!auxiliary) auxiliary=kpages_alloc(AUDIO_AUX_MAX*sizeof(*auxiliary));
+    return auxiliary ? 0 : -ENOMEM;
+}
 static unsigned auxiliary_count;
 static const char *backend_owner(struct audio_dma_device *d){return d->playback_owner[0]?d->playback_owner:d->name;}
 static void backend_dma_shutdown(struct audio_dma_device *);
@@ -217,7 +224,8 @@ int audio_dma_publish(struct audio_dma_device *d, const struct audio_frame *pcm)
         unsigned advance = e ? (elapsed * rate + 999) / 1000 : 0;
         unsigned distance = (slot * AUDIO_QUANTUM + AUDIO_HW_SLOTS * AUDIO_QUANTUM - d->last_frame) %
             (AUDIO_HW_SLOTS * AUDIO_QUANTUM);
-        bool owned = slot == d->last_frame / AUDIO_QUANTUM || distance <= advance + AUDIO_QUANTUM;
+        unsigned prefetch=emu10k1_kind(d->kind)?emu10k1_prefetch_frames(d):AUDIO_QUANTUM;
+        bool owned = slot == d->last_frame / AUDIO_QUANTUM || distance <= advance + prefetch;
         irq_restore(flags);
         if (owned) return -EAGAIN;
     }
@@ -228,6 +236,7 @@ int audio_dma_publish(struct audio_dma_device *d, const struct audio_frame *pcm)
             target[2*i+1]=(uint8_t)(((int32_t)pcm[i].right+32768)/256);
         }
     }else memcpy(d->pcm + slot * AUDIO_QUANTUM, pcm, AUDIO_QUANTUM * sizeof(*pcm));
+    if(emu10k1_kind(d->kind)){int e=emu10k1_publish(d,slot,pcm);if(e)return e;}
     __asm__ volatile("" ::: "memory");
     uint32_t flags = irq_save(); s->published++; irq_restore(flags);
     return 0;
@@ -288,16 +297,15 @@ static bool backend_irq(unsigned irq, const char *owner)
     for(unsigned i=0;!d && i<auxiliary_count;i++)if(auxiliary[i].device.ops && auxiliary[i].device.state.irq==irq && !strncmp(backend_owner(&auxiliary[i].device),owner,64))d=&auxiliary[i].device;
     if(!d)return false;
     uint64_t begin = ktime_cycles();
-    /* DS-XG may finish its last bank while shutdown sleeps for busy-clear.
-     * Its callback owns the mapped device until detach and must acknowledge
-     * that source even after READY is revoked, without rearming MODE. */
-    bool stopping_ymf = d->kind == AUDIO_YMFPCI && d->irq_attached;
-    if ((!d->state.ready && !d->proving && !stopping_ymf) || !d->ops->ack(d)) return false;
+    /* READY gates playback, not source acknowledgement. Every attached
+     * member retains its registers/context until detach, including shutdown,
+     * suspend/resume and quarantine (docs/design/fx-irqack.md). */
+    if ((!d->state.ready && !d->proving && !d->irq_attached) || !d->ops->ack(d)) return false;
     if((d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->midi_irq_only)return true;
     d->state.irqs++;
     /* IRQ cannot sleep. An exhausted cyclic buffer is inhibited using only
      * the immediate register operations in ack(); service then proves stop. */
-    if (!d->proving && d->state.running) {
+    if (d->state.ready && !d->proving && d->state.running && d->kind != AUDIO_CS46XX) {
         int e=audio_dma_progress(d);
         if (e && e!=-EAGAIN) { d->inhibited = true; d->ops->inhibit(d); }
     }
@@ -343,6 +351,27 @@ static int backend_codec_restore(struct audio_dma_device *d)
     for (unsigned i = 0; i < 4; i++) { unsigned at = order[i]; e = write(d, regs[at], d->codec_saved[at]); if (e) return e; }
     d->codec_changed = false; return 0;
 }
+/* Resume rebuilds the complete headless controller after the shared IRQ
+ * membership is drained. Pins and BAR/IRQ claims stay with the same owner. */
+static int backend_controller_rebuild(struct audio_dma_device *d)
+{
+    if(d->ops!=&audioroute_native_ops)return 0;
+    if(d->state.quarantine)return -EIO;
+    if(d->irq_attached) {
+        int e=irq_chain_remove(d->state.irq,backend_irq,backend_owner(d));
+        if(e)return e;d->irq_attached=false;
+    }
+    int e=backend_codec_restore(d);
+    if(!e)e=audioroute_native_release(d);
+    return e;
+}
+static int backend_controller_attach(struct audio_dma_device *d)
+{
+    if(d->ops!=&audioroute_native_ops || d->irq_attached)return 0;
+    int e=irq_chain_add(d->state.irq,backend_irq,backend_owner(d));
+    if(!e)d->irq_attached=true;
+    return e;
+}
 void audio_backend_shutdown(void)
 {
     playback_aux_shutdown();
@@ -361,7 +390,7 @@ void audio_backend_shutdown(void)
 }
 static void backend_dma_shutdown(struct audio_dma_device *d)
 {
-    if((d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->midi_owner)es137x_midi_close(d,d->midi_owner);
+    if(d->midi_owner)es137x_midi_close(d,d->midi_owner);
     d->state.ready = false;
     bool unsafe = d->state.quarantine;
     uint64_t previous_deadline=d->activation_deadline;
@@ -383,7 +412,7 @@ static void backend_dma_shutdown(struct audio_dma_device *d)
     if (!unsafe && (d==&audio_dma ? audio_lines_restore() : 0)) unsafe = true;
     if (!unsafe && backend_codec_restore(d)) unsafe = true;
     if (!unsafe && d->kind == AUDIO_YMFPCI && ymfpci_release(d)) unsafe = true;
-    if (!unsafe && d->touched && d->voice_restore && d->voice_restore(d)) unsafe = true;
+    if (!unsafe && (d->touched || d->audioroute) && d->voice_restore && d->voice_restore(d)) unsafe = true;
     if (!unsafe && d->touched && d->kind != AUDIO_SB16) {
         if (d->kind != AUDIO_YMFPCI && d->link_changed) audio_pci_write(&d->io, &d->pci, 0x41, d->saved_link, 1);
         if (d->kind != AUDIO_YMFPCI && d->legacy_changed) audio_pci_write(&d->io, &d->pci, 0x42, d->saved_legacy, 1);
@@ -428,33 +457,45 @@ static void backend_dma_shutdown(struct audio_dma_device *d)
         for (unsigned i=0;i<AUDIO_HW_BYTES/PAGE_SIZE;i++) { mm_free(d->cmi.phys+i*PAGE_SIZE,MM_DMA); audio.commitment_pages--; }
         d->cmi.phys=0; d->cmi.pcm=0;
     }
-    if (d->kind == AUDIO_YMFPCI) d->touched = false; /* MMIO is revoked; clean teardown is idempotent. */
+    if (d->kind == AUDIO_YMFPCI || crystal_kind(d->kind) || audiomore_mmio(d->kind) || emu10k1_kind(d->kind) || d->ops==&audioroute_native_ops) d->touched = false; /* Clean teardown is idempotent. */
 }
 static int backend_dma_init(struct audio_dma_device *d)
 {
     if (d->state.quarantine) return -EIO;
     kmutex_init(&d->register_lock);
-    int e = d->kind == AUDIO_YMFPCI ?
+    int e = (d->kind == AUDIO_YMFPCI || crystal_kind(d->kind) || audiomore_mmio(d->kind)) ?
         backend_claim(d, 0, RES_MMIO, d->mmio_phys, d->mmio_phys + d->bytes, false) :
         backend_claim(d, 0, RES_PORT, d->base, d->base + d->bytes, false);
-    if (!e && d->kind == AUDIO_YMFPCI) {
+    if (!e && (d->kind == AUDIO_YMFPCI || crystal_kind(d->kind) || audiomore_mmio(d->kind))) {
         d->mmio = vmm_map_mmio(d->mmio_phys, d->bytes, true);
         if (!d->mmio) { d->reason = "mmio_mapping_failed"; e = -ENOMEM; }
     }
+    if (!e && d->ops==&audioroute_native_ops && d->audioroute_nam_bytes)
+        e=backend_claim(d,7,RES_PORT,d->audioroute_nam,d->audioroute_nam+d->audioroute_nam_bytes,false);
+    if (!e && crystal_kind(d->kind))
+        e=backend_claim(d,7,RES_MMIO,d->pci.bar[1],d->pci.bar[1]+(d->kind==AUDIO_CS4281 ? 0x10000 : 0x40000),false);
     if (!e && d->kind == AUDIO_SB16) {
-        /* Assignment registers are read before reset or DMA writes. */
-        audio_hw_write(d, 4, 0x80, 1); unsigned irq = audio_hw_read(d, 5, 1);
-        audio_hw_write(d, 4, 0x81, 1); unsigned dma = audio_hw_read(d, 5, 1);
-        if (irq != 2 || dma != 0x22 || (d->io.read(d->io.cookie, 0x4d0, 1) & 0x20)) {
-            d->reason = "isa_resources_unqualified"; e = -ENODEV;
-        }
         if (!e) e = backend_claim(d, 2, RES_DMA, 1, 2, false);
         if (!e) e = backend_claim(d, 3, RES_DMA, 5, 6, false);
     }
     if (!e) e = backend_claim(d, 1, RES_IRQ, d->state.irq, d->state.irq + 1u, d->kind != AUDIO_SB16);
+    if (!e && d->kind == AUDIO_SB16) {
+        d->voice_restore=audiomore_sb16_restore;
+        e=audiomore_sb16_configure(d);
+        /* PnP activation requires the same exclusive leases as the jumpered
+         * path, before either resource-register reads or DSP/DMA writes. */
+        if(!e) {
+            audio_hw_write(d,4,0x80,1);unsigned irq=audio_hw_read(d,5,1);
+            audio_hw_write(d,4,0x81,1);unsigned dma=audio_hw_read(d,5,1);
+            if(irq!=2 || dma!=0x22 || (d->io.read(d->io.cookie,0x4d0,1)&0x20)) {
+                d->reason="isa_resources_unqualified";e=-ENODEV;
+            }
+        }
+    }
     if (!e) {
         d->dma_pages=(maestro_kind(d->kind) ? MAESTRO_ARENA_BYTES : AUDIO_HW_BYTES)/PAGE_SIZE;
-        d->phys = d->kind == AUDIO_SB16 || maestro_kind(d->kind) || d->kind >= AUDIO_TRIDENT_DX ? pmm_alloc_dma_run(d->dma_pages,d->kind >= AUDIO_TRIDENT_DX ? 1 : d->dma_pages) : pmm_alloc_contig(d->dma_pages);
+        d->phys = d->ops==&audioroute_native_ops || d->kind == AUDIO_SB16 || d->kind==AUDIO_SOLO1 || maestro_kind(d->kind) || ((d->kind >= AUDIO_TRIDENT_DX && d->kind <= AUDIO_ALI5451) || d->kind==AUDIO_SIS7018) || d->kind == AUDIO_MAESTRO3 ?
+            pmm_alloc_dma_run(d->dma_pages,((d->kind >= AUDIO_TRIDENT_DX && d->kind <= AUDIO_ALI5451) || d->kind==AUDIO_SIS7018) || d->kind == AUDIO_MAESTRO3 ? 1 : d->dma_pages) : pmm_alloc_contig(d->dma_pages);
         if (!d->phys) e = -ENOMEM;
         else {
             mm_claim(d->phys,d->dma_pages,MM_DMA); memset(P2V(d->phys),0,d->dma_pages*PAGE_SIZE);
@@ -462,20 +503,20 @@ static int backend_dma_init(struct audio_dma_device *d)
             audio.commitment_pages += d->dma_pages;
         }
     }
-    if (!e && d->kind >= AUDIO_TRIDENT_DX && d->phys > audio_voice_mask(d) - (AUDIO_HW_BYTES - 1))
+    if (!e && ((d->kind >= AUDIO_TRIDENT_DX && d->kind <= AUDIO_ALI5451) || d->kind==AUDIO_SIS7018) && d->phys > audio_voice_mask(d) - (AUDIO_HW_BYTES - 1))
         e = -ENOMEM;
     if (!e) e = backend_claim(d, 4, RES_MMIO, d->phys, d->phys + d->dma_pages*PAGE_SIZE, false);
-    if (!e && (d->kind == AUDIO_VIA686 || d->kind == AUDIO_VIA8233 || emu10k1_kind(d->kind) || d->kind == AUDIO_YMFPCI)) {
-        d->desc_pages = emu10k1_kind(d->kind) ? emu10k1_aux_pages(d->kind) : 1;
+    if (!e && d->ops!=&audioroute_native_ops && (d->kind == AUDIO_VIA686 || d->kind == AUDIO_VIA8233 || d->kind == AUDIO_YMFPCI || d->kind==AUDIO_CS46XX)) {
+        d->desc_pages = d->kind==AUDIO_CS46XX ? 2 : 1;
         d->desc_phys = d->desc_pages == 1 ? pmm_alloc() : pmm_alloc_contig(d->desc_pages);
         if (!d->desc_phys) e = -ENOMEM;
         else { mm_claim(d->desc_phys,d->desc_pages,MM_DMA); d->desc = P2V(d->desc_phys);
                memset(d->desc, 0, d->desc_pages*PAGE_SIZE); audio.commitment_pages+=d->desc_pages;
                e = backend_claim(d, 5, RES_MMIO, d->desc_phys, d->desc_phys + d->desc_pages*PAGE_SIZE, false); }
     }
-    uint32_t dma_mask = d->kind==AUDIO_SB16 ? 0xffffffu :
+    uint32_t dma_mask = d->kind==AUDIO_SB16 || d->kind==AUDIO_SOLO1 ? 0xffffffu :
                         emu10k1_kind(d->kind) ? emu10k1_dma_mask(d->kind) :
-                        d->kind >= AUDIO_TRIDENT_DX ? audio_voice_mask(d) : UINT32_MAX;
+                        ((d->kind >= AUDIO_TRIDENT_DX && d->kind <= AUDIO_ALI5451) || d->kind==AUDIO_SIS7018) || d->kind == AUDIO_MAESTRO3 ? audio_voice_mask(d) : UINT32_MAX;
     if (!e && (d->phys>dma_mask-(AUDIO_HW_BYTES-1) ||
         (d->desc_phys && d->desc_phys>dma_mask-(d->desc_pages*PAGE_SIZE-1)))) e=-ENOMEM;
     if (!e && d->kind == AUDIO_CMIPCI) {
@@ -499,8 +540,8 @@ static int backend_dma_init(struct audio_dma_device *d)
         e=mm_pin(&d->playback_pins[0]);
         if (!e && d->desc_phys) {
             d->playback_pins[1]=(struct mm_pin){.generation=generation,.first_pfn=d->desc_phys/PAGE_SIZE,
-                .pages=d->desc_pages,.address_mask=dma_mask,.alignment=emu10k1_kind(d->kind) ? PAGE_SIZE : d->kind==AUDIO_YMFPCI ? 256 : 8,
-                .direction=(emu10k1_kind(d->kind) || d->kind==AUDIO_YMFPCI) ? MM_PIN_BIDIRECTIONAL : MM_PIN_TO_DEVICE};
+                .pages=d->desc_pages,.address_mask=dma_mask,.alignment=emu10k1_kind(d->kind) ? PAGE_SIZE : d->kind==AUDIO_CS46XX ? PAGE_SIZE : d->kind==AUDIO_YMFPCI ? 256 : 8,
+                .direction=(emu10k1_kind(d->kind) || d->kind==AUDIO_YMFPCI || d->kind==AUDIO_CS46XX) ? MM_PIN_BIDIRECTIONAL : MM_PIN_TO_DEVICE};
             e=mm_pin(&d->playback_pins[1]);
         }
         if (!e && d->cmi.phys) {
@@ -513,6 +554,7 @@ static int backend_dma_init(struct audio_dma_device *d)
         d->activation_deadline=audio_hw_deadline(d,7000);
         e = d->ops->prepare(d); audio.backend_touched = d->touched;
     }
+    if(!e)e=backend_controller_attach(d);
     if (!e) e = audio_dma_prove(d);
     if (!e && d->kind == AUDIO_CMIPCI) e=cmipci_capture_prove(d);
     if (!e && d->kind == AUDIO_CMIPCI)
@@ -520,7 +562,7 @@ static int backend_dma_init(struct audio_dma_device *d)
     if (!e) {
         d->state.ready = true;
         if (d->kind == AUDIO_SB16) { irq_set_handler(5, backend_isa_irq); d->irq_attached = true; pic_unmask(5); }
-        else { e = irq_chain_add(d->state.irq, backend_irq, backend_owner(d)); d->irq_attached = !e; }
+        else if(!d->irq_attached) { e = irq_chain_add(d->state.irq, backend_irq, backend_owner(d)); d->irq_attached = !e; }
     }
     d->activation_deadline=0; /* rollback has its own bounded stop budget */
     if (e) {
@@ -549,24 +591,29 @@ int audio_backend_init(void)
     /* Quarantined DMA retains its original owner; never select a fallback. */
     if (audio.quarantined || audio_dma.state.quarantine) { audio.reason = "stop_unproved"; return -EIO; }
     dma_selected = false; backend_selected = true;
-    int e = ac97_init();
-    if (e != -ENODEV || ac97.pci.vendor) {
-        if (!e) ac97_capture_attach();
-        audio.backend_name = "ac97"; audio.backend_pci = ac97.pci; audio.backend_touched = ac97.touched;
-        audio.master_in_codec = !ac97.software_master;
-        return e;
-    }
+    int e;
     struct audio_dma_device *d = &audio_dma; memset(d, 0, sizeof(*d));
     for (unsigned i = 0; i < 8; i++) d->claims[i] = -1;
     d->io = (struct ac97_io){0,backend_read_io,backend_write_io,backend_now,backend_sleep};
-    for (unsigned i = 0; i < pci_count(); i++) {
+    /* Preserve Intel-family priority while using the complete controller. */
+    for(unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);enum audio_backend_kind kind;
+        if(audioroute_native_match(p,&kind) && kind==AUDIO_ICH && system_admit(system_pci_id(p->bus,p->dev,p->fn),"ac97")) {
+            d->kind=kind;d->ops=&audioroute_native_ops;d->name="ac97";d->pci=*p;
+            d->command=p->command;d->state.irq=p->irq_line;break;
+        }
+    }
+    for (unsigned i = 0; !d->ops && i < pci_count(); i++) {
         const struct pci_func *p = pci_get(i);
         if (es137x_match(p, &d->kind)) { d->ops = &es137x_ops; d->name = "es137x"; d->bytes = 64; }
-        else if (via82xx_match(p, &d->kind)) { d->ops = &via82xx_ops; d->name = "via82xx"; d->bytes = 256; }
+        else if (via82xx_match(p, &d->kind)) { d->ops = &audioroute_native_ops; d->name = "via82xx"; d->bytes = 256; }
         else if (maestro_match(p, &d->kind)) { d->ops = &maestro_ops; d->name = "ess1978"; d->bytes = 256; }
-        else if (emu10k1_match(p, &d->kind)) { d->ops = &emu10k1_ops; d->name = "emu10k1"; d->bytes = 32; }
+        else if (audiomore_match(p,&d->kind)) { d->ops=&audiomore_ops; d->name=d->kind==AUDIO_SOLO1 ? "solo1" : "vortex"; d->bytes=d->kind==AUDIO_SOLO1 ? 64 : 4096; }
+        else if (maestro3_match(p, &d->kind)) { d->ops = &maestro3_ops; d->name = "maestro3"; d->bytes = 256; }
+        else if (emu10k1_match(p, &d->kind)) { d->ops = &emu10k1_ops; d->name = "emu10k1"; d->bytes = emu10k1_io_bytes(p); }
         else if (cmipci_match(p, &d->kind)) { d->ops = &cmipci_ops; d->name = "cmipci"; d->bytes = 256; }
         else if (ymfpci_match(p, &d->kind)) { d->ops = &ymfpci_ops; d->name = "ymfpci"; d->bytes = 0x8000; }
+        else if (crystal_match(p, &d->kind)) { d->ops=&crystal_ops; d->name=d->kind==AUDIO_CS4281 ? "cs4281" : "cs46xx"; d->bytes=4096; }
         else if (trident_match(p, &d->kind)) { d->ops = &trident_ops; d->name = "trident"; d->bytes = 256; }
         else if (ali5451_match(p, &d->kind)) { d->ops = &ali5451_ops; d->name = "ali5451"; d->bytes = 256; }
         else continue;
@@ -575,10 +622,16 @@ int audio_backend_init(void)
         audio.backend_name=d->name; audio.backend_pci=d->pci; break;
     }
     if (!d->ops && !system_admit(0x50001, "sb16")) return -ENODEV;
-    if (!d->ops) { d->kind = AUDIO_SB16; d->ops = &sb16_ops; d->name = "sb16"; d->base = 0x220; d->bytes = 16; d->state.irq = 5; }
-    else if (d->kind == AUDIO_YMFPCI) {
+    if (!d->ops) {
+        int pnp=audiomore_isapnp_init(&d->io);
+        if(pnp && pnp!=-ENODEV){audio.reason="isapnp_enumeration_failed";return pnp;}
+        d->kind = AUDIO_SB16; d->ops = &sb16_ops; d->name = "sb16"; d->base = 0x220; d->bytes = 16; d->state.irq = 5; }
+    else if(d->ops==&audioroute_native_ops) {
+        e=audioroute_native_resources(d);if(e) {audio.reason=d->reason;return e;}
+    }
+    else if (d->kind == AUDIO_YMFPCI || crystal_kind(d->kind) || audiomore_kind(d->kind)) {
         audio.backend_name = d->name; audio.backend_pci = d->pci;
-        e = ymfpci_resources(d);
+        e = audiomore_kind(d->kind) ? audiomore_resources(d) : crystal_kind(d->kind) ? crystal_resources(d) : ymfpci_resources(d);
         if (e) { audio.reason = d->reason; return e; }
     } else {
         uint32_t base = d->pci.bar[0] & ~(uint32_t)(d->bytes - 1);
@@ -648,7 +701,7 @@ bool audio_backend_resume_ready(void)
         }
         return !audio.quarantined;
     }
-    if (!audio.ready || audio.quarantined) return false;
+    if (!audio.ready || audio.quarantined || audiomore_awe_ready(&audio_dma)) return false;
     return dma_selected ? audio_dma.state.ready && !audio_dma.state.quarantine &&
         audio_dma.ops && audio_dma.ops->prepare && audio_dma.ops->halt : ac97.ready && !ac97.quarantine;
 }
@@ -662,7 +715,7 @@ int audio_backend_suspend(void)
         /* External instruments retain notes across host sleep. Silence the
          * UART and cancel its unsent suffix before revoking READY/IRQ work;
          * retain the logical stream owner for resume. */
-        if((d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->midi_owner) {
+        if(d->midi_owner) {
             const void *owner=d->midi_owner;
             es137x_midi_close(d,owner);d->midi_owner=owner;
         }
@@ -676,11 +729,12 @@ int audio_backend_suspend(void)
             if (!e) d->capture.running = false;
             kmutex_unlock(&d->register_lock);
         }
-        if (!e && d->emu.capture_running) e = emu10k1_capture_stop(d);
         if (!e && d->cmi.running) e = cmipci_capture_stop(d);
         if (!e) e = audio_dma_stop(d);
         if (e) { d->state.quarantine=true; d->ops->inhibit(d); }
         else e = d->ops->mute(d, true);
+        if(!e && audiomore_kind(d->kind))e=audiomore_power_save(d);
+        if(!e && emu10k1_kind(d->kind))e=emu10k1_power_suspend(d);
         d->state.ready=false;
     } else {
         e = ac97_stop(&ac97);
@@ -700,8 +754,10 @@ int audio_backend_resume(void)
         struct audio_dma_device *d = &audio_dma;
         d->state.ready = false;
         d->activation_deadline = audio_hw_deadline(d, 7000);
+        e=backend_controller_rebuild(d);
         d->codec_saved_count = 0;
-        e = d->state.quarantine ? -EIO : d->ops->prepare(d);
+        if(!e)e = d->state.quarantine ? -EIO : d->ops->prepare(d);
+        if(!e)e=backend_controller_attach(d);
         if (!e) e = audio_dma_prove(d);
         /* Firmware defaults are not the boot owner's original context. */
         memcpy(d->codec_saved, sleep_dma.codec_saved, sizeof(d->codec_saved));
@@ -723,7 +779,7 @@ int audio_backend_resume(void)
         d->cmi.saved=sleep_dma.cmi.saved;
         d->activation_deadline = 0;
         if (!e) { d->state.ready = true; e = audio_backend_master(&audio.master); }
-        if(!e && (d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->midi_owner) {
+        if(!e && d->midi_owner) {
             const void *owner=d->midi_owner;d->midi_owner=0;e=es137x_midi_open(d,owner);
         }
         if (!e && maestro_kind(d->kind)) e=maestro_power_resume(d);
@@ -741,7 +797,6 @@ int audio_backend_resume(void)
             }
             kmutex_unlock(&d->register_lock);
         }
-        if (!e && sleep_dma.emu.capture_running) e = emu10k1_capture_start(d, sleep_dma.emu.capture_rate);
         if (!e && sleep_dma.cmi.running) e = cmipci_capture_start(d, sleep_dma.cmi.rate);
         if (e) {
             d->state.ready = false; d->state.quarantine = true; d->ops->inhibit(d);

@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production transmitter + wait queue with a clocked 38400 8N1 16550.
  * Fake CPU/PIC/ports only. The mutex models UP IRQ exclusion, not SMP.
  * Deterministic cost model: 1 us/port access, 64 copied wire bytes/us.

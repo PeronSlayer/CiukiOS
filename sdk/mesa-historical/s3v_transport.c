@@ -1,0 +1,237 @@
+/* SPDX-License-Identifier: MIT
+ * Adapt the original two-buffer protocol to the shared libdrm personality.
+ * The owner must consume/copy a send before returning success. This client
+ * never owns device DMA storage and never releases or resets a kernel lease.
+ * There are no client polling loops: each request is one bounded owner call.
+ */
+#include "s3v_context.h"
+#include "imports.h"
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+
+static int fail(s3vContextPtr ctx, int error)
+{
+    if (!ctx->transport_error) {
+        ctx->transport_error = error < 0 ? error : -EIO;
+        if (ctx->glCtx)
+            _mesa_error(ctx->glCtx, GL_INVALID_OPERATION, "historical s3v transport");
+    }
+    return ctx->transport_error;
+}
+
+/* The original converter writes pairs of 16-bit texels. Preflight ALL dirty
+ * levels before allocation/LRU work, then again with the selected block,
+ * before CPU locking or writes. This checks declared RAM extents only; the
+ * kernel owner must independently check its resources and generation. */
+int gpuhist_s3v_texture_check(s3vContextPtr ctx, s3vTextureObjectPtr t)
+{
+    if (ctx->transport_error) return ctx->transport_error;
+    __DRIscreenPrivate *screen = ctx->driScreen;
+    s3vScreenPtr gpu = ctx->s3vScreen;
+    if (!screen || !gpu || !t || !screen->pFB || screen->fbSize <= 0 ||
+        ((uintptr_t)screen->pFB & 3u) ||
+        (uintptr_t)screen->pFB > UINTPTR_MAX - (unsigned)screen->fbSize ||
+        gpu->texOffset < 0 || gpu->textureSize <= 0 ||
+        (uint64_t)gpu->texOffset + (unsigned)gpu->textureSize > (unsigned)screen->fbSize ||
+        t->totalSize <= 0 || t->totalSize > gpu->textureSize ||
+        t->texelBytes != 2 || t->firstLevel < 0 ||
+        t->lastLevel < t->firstLevel || t->lastLevel >= S3V_TEX_MAXLEVELS)
+        return fail(ctx, -EINVAL);
+    uint64_t base = (unsigned)gpu->texOffset;
+    unsigned size = (unsigned)t->totalSize;
+    if (t->MemBlock) {
+        if (t->MemBlock->ofs < 0 || t->MemBlock->size < t->totalSize ||
+            (uint64_t)(unsigned)t->MemBlock->ofs + (unsigned)t->MemBlock->size >
+                (unsigned)gpu->textureSize)
+            return fail(ctx, -EINVAL);
+        base += (unsigned)t->MemBlock->ofs;
+        if (t->BufAddr != base) return fail(ctx, -EINVAL);
+    }
+    unsigned levels = (unsigned)(t->lastLevel - t->firstLevel + 1);
+    for (unsigned i = 0; i < levels; ++i) {
+        const struct gl_texture_image *image = t->image[i].image;
+        if (!(t->dirty_images & (1u << i)) || !image || !image->Data) continue;
+        if (image->Width <= 0 || image->Height <= 0 || t->image[i].offset < 0)
+            return fail(ctx, -EINVAL);
+        uint64_t pixels = (uint64_t)(unsigned)image->Width * (unsigned)image->Height;
+        if (pixels > INT_MAX || (pixels & 1u)) return fail(ctx, -EINVAL);
+        unsigned components;
+        switch (t->image[i].internalFormat) {
+        case GL_RGB: case 3: components = 3; break;
+        case GL_RGBA: case 4: components = 4; break;
+        case GL_LUMINANCE_ALPHA: components = 2; break;
+        case GL_LUMINANCE: case GL_INTENSITY: case GL_ALPHA: components = 1; break;
+        default: return fail(ctx, -EINVAL); /* Original CI path uses an absolute pointer. */
+        }
+        uint64_t dest = (base + (unsigned)t->image[i].offset + 7u) & ~UINT64_C(7);
+        if (dest - base > size || pixels * 2 > size - (dest - base) ||
+            pixels * components > UINTPTR_MAX - (uintptr_t)image->Data)
+            return fail(ctx, -EINVAL);
+    }
+    return 0;
+}
+
+int gpuhist_s3v_control(s3vContextPtr ctx, unsigned command)
+{
+    if (ctx->transport_error) return ctx->transport_error;
+    /* Original s3v_drm.h: command base 0x40, reset/lock/flush/unlock.
+     * No generic raw ioctl or privileged map is reachable from this client. */
+    if (command != 1 && command != 10 && command != 11 && command != 12)
+        return fail(ctx, -EINVAL);
+    int error = drmCommandNone(ctx->driFd, command);
+    return error ? fail(ctx, error) : 0;
+}
+
+int gpuhist_s3v_cpu_begin(s3vContextPtr ctx)
+{
+    gpuhist_s3v_flush(ctx);
+    if (ctx->transport_error) return ctx->transport_error;
+    return gpuhist_s3v_control(ctx, 11);
+}
+
+int gpuhist_s3v_span_begin(s3vContextPtr ctx, struct gl_renderbuffer *rb)
+{
+    if (ctx->transport_error) return ctx->transport_error;
+    __DRIscreenPrivate *screen = ctx->driScreen;
+    __DRIdrawablePrivate *draw = ctx->driDrawable;
+    driRenderbuffer *buffer = (driRenderbuffer *)rb;
+    if (!screen || !draw || !buffer || !screen->pFB || screen->fbSize <= 0 ||
+        screen->fbWidth <= 0 || screen->fbHeight <= 0 ||
+        (uintptr_t)screen->pFB > UINTPTR_MAX - (unsigned)screen->fbSize ||
+        draw->x < 0 || draw->y < 0 || draw->w <= 0 || draw->h <= 0 ||
+        (uint64_t)(unsigned)draw->x + (unsigned)draw->w > (unsigned)screen->fbWidth ||
+        (uint64_t)(unsigned)draw->y + (unsigned)draw->h > (unsigned)screen->fbHeight ||
+        draw->numClipRects < 0 || (draw->numClipRects && !draw->pClipRects) ||
+        (uint64_t)(unsigned)draw->numClipRects * sizeof(*draw->pClipRects) >
+            UINTPTR_MAX - (uintptr_t)draw->pClipRects ||
+        buffer->offset < 0 || (buffer->cpp != 2 && buffer->cpp != 4) ||
+        ((uintptr_t)screen->pFB & (buffer->cpp - 1u)) ||
+        ((unsigned)buffer->offset & (buffer->cpp - 1u)))
+        return fail(ctx, -EINVAL);
+    uint64_t row, pitch, start = (unsigned)buffer->offset;
+    if (rb->InternalFormat == GL_DEPTH_COMPONENT16) {
+        if (buffer->cpp != 2) return fail(ctx, -EINVAL);
+        row = pitch = (uint64_t)(unsigned)draw->w * 2;
+    } else if (rb->InternalFormat == GL_RGBA) {
+        row = (uint64_t)(unsigned)draw->w * (unsigned)buffer->cpp;
+        if (buffer->backBuffer) {
+            if (draw->w > INT_MAX - 31) return fail(ctx, -EINVAL);
+            pitch = ((unsigned)draw->w + 31u) & ~31u;
+            pitch *= (unsigned)buffer->cpp;
+        } else {
+            pitch = (uint64_t)(unsigned)screen->fbWidth * (unsigned)buffer->cpp;
+            start += (uint64_t)(unsigned)draw->x * (unsigned)buffer->cpp +
+                     (unsigned)draw->y * pitch;
+        }
+    } else return fail(ctx, -EINVAL);
+    if (pitch > INT_MAX || start + ((unsigned)draw->h - 1u) * pitch + row >
+        (unsigned)screen->fbSize)
+        return fail(ctx, -EINVAL);
+    /* Templates turn absolute clips into drawable-local coordinates. Reject
+     * an overbroad clip before it can admit an out-of-surface read/write. The
+     * loader owns this array; its allocation is not proven by this guard. */
+    for (int i = 0; i < draw->numClipRects; ++i) {
+        const drm_clip_rect_t *clip = &draw->pClipRects[i];
+        if (clip->x1 < draw->x || clip->y1 < draw->y ||
+            clip->x2 < clip->x1 || clip->y2 < clip->y1 ||
+            (unsigned)clip->x2 > (unsigned)draw->x + (unsigned)draw->w ||
+            (unsigned)clip->y2 > (unsigned)draw->y + (unsigned)draw->h)
+            return fail(ctx, -EINVAL);
+    }
+    return gpuhist_s3v_cpu_begin(ctx);
+}
+
+int gpuhist_s3v_dma_init(s3vContextPtr ctx)
+{
+    if (ctx->transport_error) return ctx->transport_error;
+    drmBufMapPtr map = ctx->s3vScreen->bufs;
+    if (!map || !map->list || map->count < 2) return fail(ctx, -EINVAL);
+    for (unsigned i = 0; i < 2; ++i) {
+        int index = -1, bytes = 0;
+        drmDMAReq request = {0};
+        request.context = ctx->hHWContext;
+        request.flags = S3V_DMA_GET_FLAGS;
+        request.request_count = 1;
+        request.request_size = S3V_DMA_BUF_SZ;
+        request.request_list = &index;
+        request.request_sizes = &bytes;
+        int error = drmDMA(ctx->driFd, &request);
+        if (error) return fail(ctx, error);
+        if (!request.granted_count) return fail(ctx, -EBUSY);
+        if (request.granted_count != 1 || index < 0 || index >= map->count ||
+            bytes != S3V_DMA_BUF_SZ) return fail(ctx, -EINVAL);
+        drmBufPtr buffer = &map->list[index];
+        if (buffer->idx != index || buffer->total < bytes || !buffer->address ||
+            ((uintptr_t)buffer->address & 3u) ||
+            (uintptr_t)buffer->address > UINTPTR_MAX - (unsigned)bytes)
+            return fail(ctx, -EINVAL);
+        if (i) {
+            uintptr_t first = (uintptr_t)ctx->_buf[0], next = (uintptr_t)buffer->address;
+            if (index == ctx->bufIndex[0] ||
+                (next < first + (unsigned)bytes && first < next + (unsigned)bytes))
+                return fail(ctx, -EINVAL);
+        }
+        ctx->bufIndex[i] = index;
+        ctx->_buf[i] = buffer->address;
+    }
+    ctx->_bufNum = 0;
+    ctx->buf = ctx->_buf[0];
+    ctx->bufSize = S3V_DMA_BUF_SZ / sizeof(unsigned);
+    ctx->bufCount = 0;
+    ctx->packet_remaining = 0;
+    return 0;
+}
+
+void gpuhist_s3v_out(s3vContextPtr ctx, unsigned value)
+{
+    if (ctx->transport_error) return;
+    if (!ctx->packet_remaining || !ctx->buf) {
+        fail(ctx, -EINVAL);
+        return;
+    }
+    *ctx->buf++ = value;
+    --ctx->packet_remaining;
+}
+
+void gpuhist_s3v_flush(s3vContextPtr ctx)
+{
+    if (ctx->transport_error) return;
+    if (ctx->packet_remaining || ctx->bufCount < 0 || ctx->bufCount > ctx->bufSize) {
+        fail(ctx, -EINVAL);
+        return;
+    }
+    if (!ctx->bufCount) return;
+    /* Size conversion stays local: failed sends retain the staging data,
+     * count and active buffer. A failed context cannot retry or emit more. */
+    int bytes = ctx->bufCount * (int)sizeof(unsigned);
+    int index = ctx->bufIndex[ctx->_bufNum];
+    drmDMAReq request = {0};
+    request.context = ctx->hHWContext;
+    request.send_count = 1;
+    request.send_list = &index;
+    request.send_sizes = &bytes;
+    request.flags = S3V_DMA_SEND_FLAGS;
+    int error = drmDMA(ctx->driFd, &request);
+    if (error) { fail(ctx, error); return; }
+    ctx->_bufNum = !ctx->_bufNum;
+    ctx->buf = ctx->_buf[ctx->_bufNum];
+    ctx->bufCount = 0;
+}
+
+void gpuhist_s3v_reserve(s3vContextPtr ctx, unsigned reg, unsigned length)
+{
+    if (ctx->transport_error) return;
+    if (!length || length >= 0x10000u || ctx->bufSize <= 0 ||
+        length + 1 > (unsigned)ctx->bufSize || ctx->bufCount < 0 ||
+        ctx->bufCount > ctx->bufSize || ctx->packet_remaining) {
+        fail(ctx, -EINVAL);
+        return;
+    }
+    if (length + 1 > (unsigned)(ctx->bufSize - ctx->bufCount))
+        gpuhist_s3v_flush(ctx);
+    if (ctx->transport_error) return;
+    ctx->bufCount += length + 1;
+    ctx->packet_remaining = length + 1;
+    gpuhist_s3v_out(ctx, (length & 0xffffu) | ((reg & 0xfffcu) << 14));
+}

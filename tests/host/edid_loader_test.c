@@ -9,7 +9,12 @@
 #include <x86emu.h>
 #include <ciuki/boot_info.h>
 #include <ciuki/indexed_palette.h>
-static unsigned char memory[0x40000];
+#include "../../src/kernel/core/vbe_firmware.c" /* fx-vbefull: the kernel's reader of the loader's capture */
+/* fx-vbefull: the loader's VBE capture lies at 3E000h..4603Fh. */
+static unsigned char memory[0x50000];
+#define CAPTURE 0x3e000u
+static uint8_t returned[256][256]; /* the fake firmware's last ModeInfoBlock per mode number */
+static const char revision_text[]="Rev\x07 2.1";
 static unsigned attempts[4][4],caps[4],selected,scenario;
 static unsigned returned_cf;
 static unsigned mode_queries[256],text_sets,linear_sets;
@@ -41,6 +46,8 @@ static int intr(x86emu_t *e,u8 number,unsigned type)
             p[5]=scenario==21 ? 1 : 3;p[4]=scenario==21 ? 2 : 0;
             p[16]=0x00;p[17]=0x30; /* mode list at 3000:0000 */
             p[18]=64;
+            p[30]=0x00;p[31]=0x09;p[32]=0x00;p[33]=0x30; /* OemProductRevPtr 3000:0900 */
+            memcpy(memory+0x30900,revision_text,sizeof(revision_text));
         } else if (ax==0x4f01) {
             assert(port>=0x100 && port<0x200);mode_queries[port-0x100]++;
             uint8_t *p=memory+address;memset(p,0,256);
@@ -52,6 +59,14 @@ static int intr(x86emu_t *e,u8 number,unsigned type)
                 p[0]|=0x80;p[43]=0xe0;p[50]=0x20;p[51]=3;
             }
             if (scenario==20 && port==0x103) e->x86.R_AX=0x014f;
+            /* fx-vbefull: fields the 12-byte table entry never carried, and
+             * the reserved tail, differ per mode: the capture must be the
+             * whole block of the right mode. */
+            p[1]=(uint8_t)(0x04|((port&1) ? 0x10 : 0)); /* D10 triple buffering, D12 dual start */
+            p[29]=p[52]=p[53]=(uint8_t)(port&7);
+            uint32_t clock=100000000u+port;memcpy(p+62,&clock,4);
+            for (unsigned i=66;i<256;i++) p[i]=(uint8_t)(port+i);
+            memcpy(returned[port-0x100],p,256);
         } else if (ax==0x4f02) {
             assert(bx&0x4000);linear_sets++;e->x86.R_AX=0x014f;
         } else if (ax==3) text_sets++;
@@ -145,6 +160,9 @@ int main(int argc,char **argv)
     assert(inventory->display.mode_count==1 && inventory->display.modes[0].id==0x160 &&
            inventory->display.modes[0].pitch==672 && !inventory->display.modes[0].linear);
     assert(!inventory->display.modes[0].green_size); /* indexed: no mask */
+    /* fx-vbefull: the entry's complete ModeInfoBlock is kept beside it. */
+    assert(!memcmp(memory+CAPTURE,mode,256));
+    assert(vbe_capture_block_matches(&inventory->display.modes[0],0x300,memory+CAPTURE));
     puts("PASS fx-dosvideo assembled loader: banked-only indexed mode retained independently of desktop validation, exact BIOS ID and padded pitch");
     /* fx-hlplay round 5: a direct-colour entry records its green mask size:
      * LinGreenMaskSize (56) for an LFB mode of VBE 3.0, GreenMaskSize (33)
@@ -164,6 +182,13 @@ int main(int argc,char **argv)
         memcpy(memory+0x20000+candidate,&lid,2);run(copy);
         assert(inventory->display.mode_count==1 && inventory->display.modes[0].id==lid &&
                inventory->display.modes[0].green_size==greens[g].want);
+        /* fx-vbefull: the captured block is the entry's own, green mask
+         * included; a block whose mask field differs is not. */
+        assert(!memcmp(memory+CAPTURE,mode,256));
+        assert(vbe_capture_block_matches(&inventory->display.modes[0],greens[g].vbe,memory+CAPTURE));
+        unsigned field=greens[g].vbe>=0x300 && (greens[g].attributes&0x80) ? 56 : 33;
+        memory[CAPTURE+field]^=3;
+        assert(!vbe_capture_block_matches(&inventory->display.modes[0],greens[g].vbe,memory+CAPTURE));
     }
     puts("PASS fx-hlplay assembled loader: direct-colour inventory entries carry the green mask size (VBE 3.0 linear or banked/VBE 2.0 field)");
     memset(base_edid+1,255,6);base_edid[8]=0x4c;base_edid[9]=0x2d;
@@ -256,7 +281,46 @@ int main(int argc,char **argv)
             assert(mode_queries[1]==(scenario==19 ? 2u : 4u) && mode_queries[2]==2 && mode_queries[3]==2);
             if (scenario==19) assert(b->display.modes[CBI_DISPLAY_MAX-1].id==0x17f); /* DOS keeps 102h even though the desktop rejects its window */
         }
+        /* fx-vbefull: every table entry has the firmware's whole block at
+         * its index, and the product revision string follows the blocks
+         * (printable ASCII, the control character replaced, terminated). */
+        for (unsigned i=0;i<b->display.mode_count;i++)
+            assert(!memcmp(memory+CAPTURE+256*i,returned[b->display.modes[i].id-0x100],256));
+        assert(!strcmp((const char *)memory+CAPTURE+CBI_DISPLAY_MAX*256,"Rev? 2.1"));
+        /* The kernel's reader accepts exactly those blocks... */
+        assert(vbe_firmware_capture(b,memory+CAPTURE,VBE_CAPTURE_BYTES)==b->display.mode_count);
+        for (unsigned i=0;i<b->display.mode_count;i++) {
+            const uint8_t *block=dos_video_firmware_info(b->display.modes[i].id);
+            assert(block && !memcmp(block,returned[b->display.modes[i].id-0x100],256));
+        }
+        assert(!dos_video_firmware_info(0x1ff) && !strcmp(dos_video_firmware_revision(),"Rev? 2.1"));
+        /* ...and refuses what is not the entry's own block: another mode's
+         * geometry, a pitch or a linear flag that differs, a short extent,
+         * a boot without a VBE controller block. */
+        if (scenario==16) {
+            uint8_t *first=memory+CAPTURE,keep[256];memcpy(keep,first,256);
+            first[18]^=1;
+            assert(vbe_firmware_capture(b,memory+CAPTURE,VBE_CAPTURE_BYTES)==b->display.mode_count-1);
+            assert(!dos_video_firmware_info(b->display.modes[0].id) && dos_video_firmware_info(b->display.modes[1].id));
+            memcpy(first,keep,256);first[16]^=4;
+            assert(vbe_firmware_capture(b,memory+CAPTURE,VBE_CAPTURE_BYTES)==b->display.mode_count-1);
+            memcpy(first,keep,256);first[0]|=0x80;first[43]=0xe0;
+            assert(vbe_firmware_capture(b,memory+CAPTURE,VBE_CAPTURE_BYTES)==b->display.mode_count-1);
+            memcpy(first,keep,256);
+            assert(!vbe_firmware_capture(b,memory+CAPTURE,VBE_CAPTURE_BYTES-1) && !dos_video_firmware_info(b->display.modes[1].id));
+            assert(!dos_video_firmware_revision());
+            uint32_t flags=b->flags;b->flags&=~CBI_F_VBE_CTRL_VALID;
+            assert(!vbe_firmware_capture(b,memory+CAPTURE,VBE_CAPTURE_BYTES));
+            b->flags=flags;
+            /* Scratch of a loader without the capture (never written). */
+            static uint8_t stale[VBE_CAPTURE_BYTES];
+            assert(!vbe_firmware_capture(b,stale,VBE_CAPTURE_BYTES) && !dos_video_firmware_revision());
+            memory[CAPTURE+CBI_DISPLAY_MAX*256+3]=7; /* not the loader's sanitised string */
+            assert(vbe_firmware_capture(b,memory+CAPTURE,VBE_CAPTURE_BYTES)==b->display.mode_count &&
+                   !strcmp(dos_video_firmware_revision(),""));
+        }
     }
+    puts("PASS fx-vbefull assembled loader: the firmware's complete ModeInfoBlock of every display-table entry (128 at capacity) and the product revision string captured; the kernel reader accepts them and refuses a foreign block (geometry, pitch, linear flag, green mask), a short extent and unwritten scratch");
     puts("PASS assembled loader: DDC/panel/palette, windowed validation/export; complete video_select linear/second-pass loops, duplicates, rejected/failed queries, table capacity, text return and VBE 1.2 refusal");
     return 0;
 }

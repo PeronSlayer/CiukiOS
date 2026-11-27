@@ -2,8 +2,6 @@
 #include "kernel_engine_tdfx.c"
 #elif defined(GL_KERNEL_FAMILY_I810)
 #include "i810_engine.c"
-#elif defined(GL_KERNEL_FAMILY_I830)
-#include "intel_h1.c"
 #elif defined(GL_KERNEL_FAMILY_RAGE128)
 #include "rage128_engine.c"
 #elif defined(GL_KERNEL_FAMILY_MATROX)
@@ -481,7 +479,7 @@ void gl_savage_end(unsigned w,unsigned h,unsigned frame,unsigned gpu_draws,uint6
 
 #endif /* family engine selection */
 
-#if defined(GL_KERNEL_FAMILY_TDFX) || defined(GL_KERNEL_FAMILY_I810) || defined(GL_KERNEL_FAMILY_I830) || \
+#if defined(GL_KERNEL_FAMILY_TDFX) || defined(GL_KERNEL_FAMILY_I810) || \
     defined(GL_KERNEL_FAMILY_RAGE128) || defined(GL_KERNEL_FAMILY_MATROX) || defined(GL_KERNEL_FAMILY_MACH64) || \
     defined(GL_KERNEL_FAMILY_VMWARE) || defined(GL_KERNEL_FAMILY_SIS300) || defined(GL_KERNEL_FAMILY_UNICHROME) || \
     defined(GL_KERNEL_FAMILY_RADEON)

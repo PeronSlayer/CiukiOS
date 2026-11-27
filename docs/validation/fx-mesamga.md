@@ -134,3 +134,18 @@ was run by the implementer.
   `test_mesa_mga.py` now skips only common symbols in the sanitizer namespaces
   (`___asan_`, `__asan_`, `__odr_asan`); every other strong definition is still
   rejected when duplicated.
+
+## Amendment 2026-11-25 (fx-legacydrm round 6): the retained primary DMA
+
+Decision record and sources: `docs/design/mesa-drm-port.md` L.12.2. A Mesa client's
+requests now append to a primary ring kept running between requests
+(`matrox/mesa_dma.c`: the original `mga_dma.c` flush, wrap and freelist compiled
+over the real MMIO, guard `CIUKI_MGA_DRM_FREELIST` in
+`third_party/linux-dri1-drm/mga/PATCHES.md`); VERTEX, INDICES and ILOAD data go to
+four 64 KiB DMA buffers of the original freelist aged by the primary head. The
+claim is parked between requests and released by the display worker's poll after
+20 ms (or a mode change), by PRESENT, transfers, guards, close and another
+client's open. A Mesa glFinish waits for its own fence's SOFTRAP (a contained
+upstream gap: `mga_driver_fence_wait` answers one fence early). New log lines:
+`[3d] matrox-mesa ring start result=<errno>`, `[3d] matrox-mesa release
+result=<errno>`. Real G200/G400 evidence is still needed.

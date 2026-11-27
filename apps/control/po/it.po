@@ -1902,7 +1902,7 @@ msgstr "Cambia driver della scheda..."
 msgid "Adapter default"
 msgstr "Predefinita della scheda"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/voodoo_page.inc
 msgid "Refresh rate:"
 msgstr "Frequenza di aggiornamento:"
 
@@ -4570,6 +4570,10 @@ msgid "the startup test has not completed"
 msgstr "il test di avvio non è ancora completato"
 
 #: apps/control/display.c
+msgid "the hardware draws only the pointer"
+msgstr "l'hardware disegna solo il puntatore"
+
+#: apps/control/display.c
 msgid "no compatible hardware driver"
 msgstr "nessun driver hardware compatibile"
 
@@ -4626,6 +4630,11 @@ msgstr "3D / OpenGL: accelerazione hardware disponibile"
 #: apps/control/display.c
 msgid "3D / OpenGL: software rendering; hardware has not passed qualification"
 msgstr "3D / OpenGL: rendering software; hardware non qualificato"
+
+#: apps/control/display.c
+#, c-format
+msgid "3D / OpenGL: software rendering: %s"
+msgstr "3D / OpenGL: rendering software: %s"
 
 #: apps/control/display.c
 msgid " (native)"
@@ -7019,8 +7028,8 @@ msgid "This SoundFont is larger than the synthesizer accepts (192 MB)."
 msgstr "Questo SoundFont supera la dimensione accettata dal sintetizzatore (192 MB)."
 
 #: apps/control/midisf.inc
-msgid "This file is not a valid SoundFont 2 bank."
-msgstr "Il file non è un banco SoundFont 2 valido."
+msgid "This file is not a valid SoundFont 2 or 3 bank."
+msgstr "Il file non è un banco SoundFont 2 o 3 valido."
 
 #: apps/control/midisf.inc
 msgid "Not enough disk space to install this SoundFont."
@@ -7120,8 +7129,8 @@ msgid "Master gain:"
 msgstr "Guadagno generale:"
 
 #: apps/control/midisf.inc
-msgid "SoundFont banks (*.sf2)"
-msgstr "Banchi SoundFont (*.sf2)"
+msgid "SoundFont banks (*.sf2;*.sf3)"
+msgstr "Banchi SoundFont (*.sf2;*.sf3)"
 
 #: apps/control/midisf.inc
 msgid "Add SoundFont"
@@ -9038,3 +9047,83 @@ msgstr "Elimina utente"
 #: apps/control/users.inc
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
+
+#: apps/control/voodoo_page.inc
+msgid "The 3D board settings could not be read; the defaults are shown."
+msgstr "Impossibile leggere le impostazioni della scheda 3D; vengono mostrati i valori predefiniti."
+
+#: apps/control/voodoo_page.inc
+msgid "OpenGL"
+msgstr "OpenGL"
+
+#: apps/control/voodoo_page.inc
+msgid "Use the 3D board for:"
+msgstr "Usa la scheda 3D per:"
+
+#: apps/control/voodoo_page.inc
+msgid "Full-screen programs"
+msgstr "Programmi a schermo intero"
+
+#: apps/control/voodoo_page.inc
+msgid "Full-screen and windowed programs"
+msgstr "Programmi a schermo intero e in finestra"
+
+#: apps/control/voodoo_page.inc
+msgid "No programs"
+msgstr "Nessun programma"
+
+#: apps/control/voodoo_page.inc
+msgid "Refresh rate"
+msgstr "Frequenza di aggiornamento"
+
+#: apps/control/voodoo_page.inc
+msgid "Resolution:"
+msgstr "Risoluzione:"
+
+#: apps/control/voodoo_page.inc
+msgid "Program default"
+msgstr "Predefinita del programma"
+
+#: apps/control/voodoo_page.inc
+#, c-format
+msgid "%u Hz"
+msgstr "%u Hz"
+
+#: apps/control/voodoo_page.inc
+msgid "Gamma correction"
+msgstr "Correzione gamma"
+
+#: apps/control/voodoo_page.inc
+msgid "Wait for vertical sync in Glide programs"
+msgstr "Attendi la sincronizzazione verticale nei programmi Glide"
+
+#: apps/control/voodoo_page.inc
+msgid "Wait for vertical sync in Glide, OpenGL and Direct3D programs"
+msgstr "Attendi la sincronizzazione verticale nei programmi Glide, OpenGL e Direct3D"
+
+#: apps/control/voodoo_page.inc
+msgid "All resolutions:"
+msgstr "Tutte le risoluzioni:"
+
+#: apps/control/voodoo_page.inc
+msgid "Wait for vertical sync in Direct3D programs"
+msgstr "Attendi la sincronizzazione verticale nei programmi Direct3D"
+
+#: apps/control/voodoo_page.inc
+msgid "The 3D board shows full-screen 3D through its pass-through cable. Changes apply to programs started afterwards."
+msgstr "La scheda 3D mostra il 3D a schermo intero attraverso il cavo pass-through. Le modifiche valgono per i programmi avviati in seguito."
+
+#: apps/control/voodoo_page.inc
+msgid "Only administrators can change the 3D board settings."
+msgstr "Solo gli amministratori possono modificare le impostazioni della scheda 3D."
+
+#: apps/control/voodoo_page.inc
+msgid "The 3D board settings could not be saved."
+msgstr "Impossibile salvare le impostazioni della scheda 3D."
+
+#: apps/control/voodoo_page.inc
+msgid "3D board settings saved."
+msgstr "Impostazioni della scheda 3D salvate."
+
+msgid "Pointer &acceleration:"
+msgstr "&Accelerazione puntatore:"

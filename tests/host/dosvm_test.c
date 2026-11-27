@@ -129,6 +129,23 @@ int dos_video_hardware_available(uint16_t number)
 static int simulated_file_cleanup,simulated_file_error;
 int dosvm_file_destroy(struct dosvm *v) { v->info.cleanup_error=simulated_file_cleanup; return simulated_file_error; }
 #include "dosvm_fullscreen_seams.inc"
+/* fx-vbefull: the loader's boot capture of the firmware's mode information
+ * (core/vbe_firmware.c in the kernel): the fake firmware's own block of each
+ * table entry, and its product revision string. Off for a loader without it. */
+static bool fs_capture;
+static const char *fs_capture_revision="";
+const uint8_t *dos_video_firmware_info(uint16_t number)
+{
+    static uint8_t block[CBI_DISPLAY_MAX][256];
+    if (!fs_capture || !edid_inventory || !(g_boot.flags&CBI_F_VBE_CTRL_VALID)) return NULL;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        if (g_boot.display.modes[i].id!=number) continue;
+        fs_bios_mode_info(dos_video_firmware_mode(number),block[i]);
+        return block[i];
+    }
+    return NULL;
+}
+const char *dos_video_firmware_revision(void) { return fs_capture ? fs_capture_revision : NULL; }
 static bool allocation_fails(void) { return ++allocation_calls == fail_at; }
 /* Deterministic work accounting, enabled only for the F0-41 replay. */
 static bool creation_cost_enabled, creation_cost_points;
@@ -292,9 +309,24 @@ void klog_wire(const char *fmt, ...)
 }
 
 static unsigned boot_cancel_logs; /* fx-sessionr3 A: "[dosvm] boot cancelled" */
+static char area_runtime_log[256], area_proof_log[256];
+/* fx-vbefull: the two records acc-dos-extenders waits for at gw-vesa and
+ * pmw-vesa (scripts/test/dos_extender_matrix.py), in order of emission. */
+static char fs_mode_records[8][96];
+static unsigned fs_mode_record_count;
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (!strncmp(fmt,"[dosvm] fullscreen=1 vm=",24) || !strncmp(fmt,"[dosvm] fullscreen_mode vm=",27)) {
+        va_list ap;va_start(ap,fmt);
+        int n=vsnprintf(fs_mode_records[fs_mode_record_count++%ARRAY_SIZE(fs_mode_records)],96,fmt,ap);va_end(ap);
+        CHECK(n>0 && n<96); /* and the common "[dosvm]" bookkeeping below */
+    }
+    if(!strncmp(fmt,"[dosarea] ",10) || !strncmp(fmt,"[dosproof] ",11)) {
+        char *out=!strncmp(fmt,"[dosarea] ",10) ? area_runtime_log:area_proof_log;
+        va_list ap;va_start(ap,fmt);int n=vsnprintf(out,256,fmt,ap);va_end(ap);
+        CHECK(n>0 && n<256);return;
+    }
     if (!strncmp(fmt, "[dosvm] boot cancelled", 22)) { boot_cancel_logs++; return; }
     CHECK(strncmp(fmt, "[dos-output]", 12)); /* never protected UART admission */
     if (strstr(fmt, "[dosvm] compat rte200 ")) {
@@ -1174,6 +1206,34 @@ static int port_handler(struct dosvm *v, uint16_t port, unsigned width, bool wri
 { CHECK(v && port==0x300 && width==4 && !write && arg==(void *)7); *value=0xBEEF; return 0; }
 static struct dosvm *waiting;
 static void enqueue_key(void) { CHECK(dosvm_keyboard(dosvm_key(waiting),0x1E61)); sleep_hook=0; }
+static void test_area_runtime_records(void)
+{
+    struct dosvm *v=create();CHECK(!dosvm_boot(v));
+    line(v,"AREAIDLE BEGIN");
+    CHECK(dosvm_input_focus(v->info.key,true));
+    g_ticks+=1000;line(v,"AREAIDLE TICK");CHECK(!v->area_runtime.background_ticks);
+    CHECK(dosvm_input_focus(v->info.key,false));
+    g_ticks+=1000;line(v,"AREAIDLE TICK");
+    v->fullscreen_pause=true;g_ticks+=1000;line(v,"AREAIDLE TICK");
+    CHECK(v->area_runtime.background_ticks==1);
+    v->fullscreen_pause=false;g_ticks+=1000;line(v,"AREAIDLE TICK");
+    v->idle.count[DOSVM_IDLE_16]=100;line(v,"AREAIDLE POLL");
+    v->idle.count[DOSVM_IDLE_16]++;line(v,"AREAIDLE PASS");
+    CHECK(strstr(area_runtime_log,"result=pass background_ticks=2 idle16=1 sensitivity=50"));
+    CHECK(strstr(area_proof_log,"fixture=AREAIDLE result=pass"));
+    line(v,"AREAIDLE PASS");CHECK(strstr(area_runtime_log,"result=fail"));
+    line(v,"AREAIDLE BEGIN");line(v,"AREAIDLE POLL");
+    line(v,"AREAIDLE PASS");CHECK(strstr(area_runtime_log,"result=fail"));
+    const char *names[]={"AREAIN","AREALFN"};
+    for(unsigned i=0;i<ARRAY_SIZE(names);i++) {
+        char text[32];snprintf(text,sizeof(text),"%s PASS",names[i]);line(v,text);
+        CHECK(strstr(area_proof_log,names[i]) && strstr(area_proof_log,"result=pass"));
+        snprintf(text,sizeof(text),"%s FAIL",names[i]);line(v,text);
+        CHECK(strstr(area_proof_log,names[i]) && strstr(area_proof_log,"result=fail"));
+    }
+    destroy(v,true);empty();
+    puts("PASS cx5 production DOS record routing: focus/pause/idle deltas, missing progress and replay refusal");
+}
 static void test_lifecycle_records(void)
 {
     struct dosvm *v=create(); struct dosvm_key expired=dosvm_key(v); CHECK(dosvm_boot(v)==0 && v->info.state==DOSVM_BOOTING && !(v->frame.tf.eflags&0x3000));
@@ -1524,7 +1584,9 @@ static void test_t23dosperf(void) {}
 #include "dosvm_duke3daudio_test.inc"
 #include "dosvm_descent2_test.inc"  /* fx-descent2 r2: MPU lean reads, HMI SB16 exit, abnormal-end reset */
 #include "dosvm_doswinlag_test.inc"
+#include "dosvm_pmwvesa_test.inc" /* fx-pmwvesa: the shell's input wait is DOS's INT 28h, not the keyboard-peek count */
 #include "dosvm_dosvideo_test.inc"
+#include "dosvm_vbefull_test.inc" /* fx-vbefull: discovery answered from the firmware's boot capture */
 #ifndef OPLPOLL_HEAD_BASELINE
 #include "dosvm_dosvideo2_test.inc" /* fx-dosvideo r2: trap-entry PIT runs, stutter records */
 #else
@@ -1540,12 +1602,13 @@ int main(void)
         test_duke_audio_startup();test_duke_audio_dpmi_irq();test_duke_audio_exec_chain();
         printf("fx-duke3daudio checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
     }
+    if (getenv("CIUKI_VM_PMWVESA")) { test_pmwvesa_batch(); printf("fx-pmwvesa checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSWINLAG")) {
-        test_doswinlag(); test_idle(); test_video_presenter();
+        test_doswinlag(); test_pmwvesa_batch(); test_idle(); test_video_presenter();
         free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_DOSVIDEO")) {
-        test_dosvideo();test_dosvideo_r2();test_dosarea_hooked();printf("fx-dosvideo checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
+        test_dosvideo();test_vbefull();test_dosvideo_r2();test_dosarea_hooked();printf("fx-dosvideo checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
     }
     if (getenv("CIUKI_VM_DUKE3DSVGA")) {
         test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
@@ -1713,7 +1776,7 @@ int main(void)
     test_maximum_creation();
     test_maximum_teardown();
     test_vga_transaction_bound();
-    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_ems_wc2(); test_devices(); test_audio(); test_dpmi(); test_dpmichain(); test_dpmi21(""); test_dos_mouse(); test_war2cur();
+    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_area_runtime_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_ems_wc2(); test_devices(); test_audio(); test_dpmi(); test_dpmichain(); test_dpmi21(""); test_dos_mouse(); test_war2cur();
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_rte200();
 #endif
@@ -1799,6 +1862,7 @@ int main(void)
     test_dospm();
     test_idle();
     test_doswinlag();
+    test_pmwvesa_batch();
     test_fullscreen_transport();
     test_fullscreen_service();
     test_fullscreen_dpmi_refusal();

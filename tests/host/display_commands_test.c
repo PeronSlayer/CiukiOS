@@ -1,6 +1,7 @@
 /* Literal Part C goldens plus the production registry/presenter fake adapter.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_DRIVER_NO_MAIN
+#define DISPLAY_DRIVER_FAKE_LOADER 1   /* fx-kmod K2: the adapter is a manifest stub reached through the fake loader */
 #include "display_driver_test.c"
 #undef main
 #include <assert.h>

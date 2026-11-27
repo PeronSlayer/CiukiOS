@@ -35,17 +35,33 @@ static void memory_write(void *ctx,uint32_t offset,uint32_t value,unsigned bytes
     else *(volatile uint32_t *)p=value;
 }
 static int enter(void *ctx,uint32_t generation)
-{ (void)ctx; return fbdev_render3d_enter(generation); }
-static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+{
+    (void)ctx;
+    int e=fbdev_render3d_enter(generation);
+    if (!e && device.engine && device.engine->ddx_lend) {
+        e=device.engine->ddx_lend(device.engine,true);
+        if(e) fbdev_render3d_leave();
+    }
+    return e;
+}
+static void leave(void *ctx)
+{
+    (void)ctx;
+    if(device.engine && device.engine->ddx_lend && device.engine->ddx_lend(device.engine,false)) {
+        device.lost=true; device.engine->cpu_safe=false;
+        sis_quarantine(device.engine,"render3d_fault");
+    }
+    fbdev_render3d_leave();
+}
 static bool safe_extent(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *m=&g_boot.e820[i];
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *m=&bootinfo_get()->e820[i];
         if (m->length>UINT64_MAX-m->base) return false;
         if (m->type==CBI_E820_RAM && first<m->base+m->length && (uint64_t)first+bytes>m->base) return false;
     }
-    return !(first<g_boot.kernel_end && (uint64_t)first+bytes>g_boot.kernel_start);
+    return !(first<bootinfo_get()->kernel_end && (uint64_t)first+bytes>bootinfo_get()->kernel_start);
 }
 static void available_heap(const struct fb_device *fb,struct render3d_extent *heap,
                            uint32_t *free_bytes,uint32_t *largest_bytes)
@@ -95,7 +111,19 @@ static void lost_notify(void *ctx)
     (void)ctx;
     for (unsigned i=0;i<1;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
 }
+static int sis3d_owner_stop_run(struct sis_engine *engine);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
+ * stop that settled (0) asks the queued qualification worker to leave
+ * (render3d_probe_worker.h bg_exit_request: a store and a wake, no wait;
+ * this runs under the presenter). A refusal keeps the worker queued. The
+ * task is joined outside the presenter (bg_join, the display class's stop). */
 int sis3d_owner_stop(struct sis_engine *engine)
+{
+    int e=sis3d_owner_stop_run(engine);
+    if (!e) (void)bg_exit_request();
+    return e;
+}
+static int sis3d_owner_stop_run(struct sis_engine *engine)
 {
     if (bg.control.active) return -EBUSY;
     if (device.engine!=engine) return 0;
@@ -251,12 +279,12 @@ static void fullsize_diagnostic(struct render3d_service **scratch)
 }
 static bool token(void)
 {
-    for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i=0;i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned first=i;
-        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
-               g_boot.options[i]!='\r' && g_boot.options[i]!='\n' && g_boot.options[i]!='\t') i++;
-        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) return true;
-        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] && bootinfo_get()->options[i]!=' ' &&
+               bootinfo_get()->options[i]!='\r' && bootinfo_get()->options[i]!='\n' && bootinfo_get()->options[i]!='\t') i++;
+        if (i-first==8 && !memcmp(bootinfo_get()->options+first,"3d=probe",8)) return true;
+        if (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     return false;
 }
@@ -275,7 +303,7 @@ static void qualification(void *arg)
     struct render3d_extent heap={0};
     struct fb_device scanout=fb ? *fb : (struct fb_device){0};
     scanout.size=render3d_scanout_bytes(fb);
-    int e=sis3d_mode_heap(engine,fb ? &scanout : 0,g_boot.display.vram_bytes,&heap,&required);
+    int e=sis3d_mode_heap(engine,fb ? &scanout : 0,bootinfo_get()->display.vram_bytes,&heap,&required);
     uint32_t free_bytes=0,largest_bytes=0;
     if (heap.bytes && fb) {
         available_heap(fb,&heap,&free_bytes,&largest_bytes);
@@ -287,7 +315,7 @@ static void qualification(void *arg)
         !fb || fb->phys!=(pci->bar[0]&~15u) || fb->phys>UINT32_MAX-heap.first ||
         !safe_extent(fb->phys+heap.first,heap.bytes))) { e=-ENODEV; reason="identity_heap"; }
     klog("[3d] probe phase=preflight driver=sis300 vram=%u scanout=%u cursor=%u free_vram=%u largest_vram=%u required=%u host_free_pages=%u host_reserved_pages=%u",
-        g_boot.display.vram_bytes,fb ? fb->size : 0,engine->cursor_offset,
+        bootinfo_get()->display.vram_bytes,fb ? fb->size : 0,engine->cursor_offset,
         free_bytes,largest_bytes,required,pmm_free_count(),pmm_total_usable()-pmm_free_count());
     bool pinned=false;
     if (!e) { e=bg_prepare(fb->generation); pinned=!e; reason="presenter_pin"; }
@@ -388,3 +416,17 @@ void sis3d_boot_diagnostic(struct sis_engine *engine,const struct fb_device *fb)
     pending_engine=engine; pending_fb=*fb;
     reported=bg_queue("sis300",fb->generation,qualification,0,engine->io.now,engine->io.ctx);
 }
+/* fx-kmod K2 (KM10.5): SIS.CKM's exit returns the 3D owner's linear heap window once its claim is released. */
+void sis3d_module_release(void)
+{
+    if (linear || claims[0]>=0) return;
+    if (linear_window) vmm_release_mmio(linear_window,linear_capacity);
+    linear_window=0; linear_capacity=0;
+}
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.5 step 9):
+ * the join of the qualification worker for the family module's exit, which
+ * may sleep (never under the presenter): the worker is asked to leave if it
+ * still waits, awaited and reaped (render3d_probe_worker.h bg_join). 0, or
+ * -ETIMEDOUT with the task kept, which the unload's task scan then finds. */
+int sis3d_probe_join(void);
+int sis3d_probe_join(void) { return bg_join(1000); }

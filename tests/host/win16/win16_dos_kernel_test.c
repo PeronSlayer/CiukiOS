@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* fx-wormsinst: the kernel's Win16 DOS frontend (src/kernel/proc/win32/win16_dos.c)
  * on the host, over the real dos_file bridge, the real FAT/VFS and real
  * descriptor values as the kernel's LDT holds them for a Win16 task.

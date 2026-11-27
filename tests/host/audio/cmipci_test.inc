@@ -49,7 +49,7 @@ static uint32_t cmi_model_read(void *cookie,uint16_t port,unsigned width)
 {
     struct cmi_model *h=cookie;
     if (port==0xcfc) return h->cfg[(h->cfg_address&255)/4];
-    if (port==0x4d0 || port==0x4d1) return 255;
+    if (port==0x4d0 || port==0x4d1) return port==0x4d0 ? 0xf8 : 0xde;
     CHECK(port>=audio_dma.base && port+width<=audio_dma.base+256);
     unsigned off=port-audio_dma.base;
     if (h->disconnected) return width==1 ? 255 : width==2 ? 65535 : UINT32_MAX;
@@ -159,6 +159,25 @@ static void cmi_dispose_quarantine(void)
     audio.commitment_pages=0;
     cmi_pins=cmi_unpins=0; memset(backend_pins,0,sizeof(backend_pins));
 }
+static void cmi_irq_not_ready(void)
+{
+    struct audio_dma_device *d=&audio_dma;
+    bool ready=d->state.ready;
+    d->state.ready=false;
+    CHECK(d->irq_attached && !d->proving);
+    uint32_t serial=cmi_model_reg(&cmi_hw,0xc,4), control=cmi_model_reg(&cmi_hw,0,4);
+    cmi_model_store(&cmi_hw,0x10,1,4);
+    CHECK(backend_irq(11,d->name) && !(cmi_model_reg(&cmi_hw,0x10,4)&1));
+    CHECK(!backend_irq(11,d->name));
+    CHECK(cmi_model_reg(&cmi_hw,0xc,4)==serial && cmi_model_reg(&cmi_hw,0,4)==control);
+    d->irq_attached=false;
+    unsigned writes=cmi_hw.writes;
+    cmi_model_store(&cmi_hw,0x10,1,4);
+    CHECK(!backend_irq(11,d->name) && cmi_hw.writes==writes && (cmi_model_reg(&cmi_hw,0x10,4)&1));
+    d->irq_attached=true;
+    CHECK(backend_irq(11,d->name) && !(cmi_model_reg(&cmi_hw,0x10,4)&1));
+    d->state.ready=ready;
+}
 static void test_cmipci(void)
 {
     unsigned baseline=pages_used;
@@ -174,6 +193,7 @@ static void test_cmipci(void)
         CHECK(cmipci_match(&d->pci,&kind) && kind==AUDIO_CMIPCI);
         uint8_t saved[256]; memcpy(saved,cmi_hw.mixer,256);
         CHECK(!backend_dma_init(d) && d->state.ready && !d->state.running && !d->cmi.running);
+        cmi_irq_not_ready(); /* READY revoked before shutdown's halt */
         CHECK(d->cmi.model==(k<2 ? 0 : k==5 ? 55 : k==6 ? 37 : k==7 ? 33 : 39));
         CHECK(pages_used==baseline+16 && audio.commitment_pages==16 && cmi_pins==2 && !cmi_unpins && audio.caps.backend==12 && audio.caps.output_rate==48000);
         CHECK(cmi_hw.starts[0]==1 && cmi_hw.starts[1]==1 && !cmi_hw.legacy_writes);
@@ -216,7 +236,10 @@ static void test_cmipci(void)
         memset(captured,0x5a,sizeof(captured)); cmi_model_sleep(&cmi_hw,171);
         CHECK(cmipci_capture_read(d,captured)==-EIO && d->cmi.failed && captured[0].left==0x5a5a);
         unsigned sleep_pages=pages_used; uint32_t sleep_phys=d->phys;
-        CHECK(!audio_backend_suspend() && !audio_backend_resume());
+        CHECK(!audio_backend_suspend());
+        cmi_irq_not_ready(); /* suspended, resources and member retained */
+        CHECK(!audio_backend_resume());
+        cmi_irq_not_ready(); /* resume before READY publication */
         CHECK(d->state.ready && d->phys==sleep_phys && pages_used==sleep_pages);
         audio_backend_shutdown();
         CHECK(!audio.quarantined && pages_used==baseline && !audio.commitment_pages && cmi_unpins==2 && !(cmi_hw.cfg[1]&4));

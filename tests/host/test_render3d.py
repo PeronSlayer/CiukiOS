@@ -292,7 +292,7 @@ class RenderTests(unittest.TestCase):
         # desktop's stale revalidation, game 2's QUERY before its lease's 2D
         # activation): the worker answers at once, admission_pending says
         # transient until the lease's activation is reported and admitted.
-        for variant in range(1,88):
+        for variant in range(1,92):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -426,7 +426,7 @@ class RenderTests(unittest.TestCase):
             'i810': 'i8103d_backend',
             'unichrome': 'uc3d_backend',
             'rage128': 'r1283d_backend',
-            'nv2d': 'render3d_nouveau_backend',  # fx-mesanv: DRM-only, admits after the hardware probe
+            'nv2d': 'family_backend',  # runtime architecture dispatch to classic or NV30 DRM
         }
         found=set()
         for folder in expected:
@@ -437,9 +437,16 @@ class RenderTests(unittest.TestCase):
             if folder in mesa_backends:
                 self.assertRegex(source, r'render_family\s*=\s*\{\s*(?:/\*.*?\*/\s*)?'
                     r'\.status=R3D_UNQUALIFIED,[^}]*\.backend\s*=\s*'+mesa_backends[folder]+r'\s*\}')
+            if folder=='nv2d':
+                self.assertIn('board_port==NV2D_3D_NV61',source)
+                self.assertIn('nv2d_nv61_backend()',source)
+                self.assertIn('return render3d_nouveau_backend();',source)
             if folder=='intel2d':
-                self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,')
-                self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_NOT_IMPLEMENTED\}')
+                self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')
+                # fx-i915 round 5: gen3 registers the same DRM-only backend
+                # (the i915 module through intel2d/i915_platform.c), which
+                # admits nothing until this boot's hardware probe passed.
+                self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')
                 self.assertIn('.render3d=&family,',source)
                 self.assertIn('intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)}',source)
                 self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
@@ -472,8 +479,15 @@ class RenderTests(unittest.TestCase):
         new += ['src/kernel/core/'+n for n in ('render3d_transport.c','display_present.c','display.c')]
         new += ['src/kernel/proc/win32/'+n for n in ('syscall.c','records.c')]
         objects=[]
+        # fx-kmod K2: the shared X server's units (xddx/build.py server_sources:
+        # xserver.c, server.c, ...) build only with the server recipe's flags and
+        # include paths (scripts/build_kernel.py xddx_server_objects);
+        # tests/host/test_xddx.py SharedServerTests compiles them so.
+        server_units={Path(p).resolve() for p in
+                      runpy.run_path(str(ROOT/'src/kernel/drivers/video/xddx/build.py'))['server_sources']()}
         for rel in sorted(set(changed+new)):
             if not rel.startswith('src/kernel/') or not rel.endswith('.c') or not (ROOT/rel).is_file(): continue
+            if (ROOT/rel).resolve() in server_units: continue
             # fx-powerdisp: src/kernel/acpi/*.c build only with the ACPICA
             # recipe flags (scripts/build_kernel.py); tests/host/acpi/
             # compile_target.py compiles every one of them with those flags.
@@ -494,12 +508,24 @@ class RenderTests(unittest.TestCase):
             # run by scripts/build_kernel.py); test_mesa_radeon.py
             # kernel_objects and test_nouveau_port.py kernel_object compile
             # the radeon2d and nv2d ones so, test_mesa_tdfx.py and
-            # test_mesa_mach64.py the others.
+            # test_mesa_mach64.py the others; fx-i915: tests/host/
+            # test_i915_port.py kernel_object compiles intel2d/i915/ so;
+            # fx-i915 round 4: the shared Linux DRM layer's library units
+            # (linuxdrm/build.py GLUE and upstream) likewise, by
+            # test_linuxdrm.py and every whole-module runner (adapter.c and
+            # kernel.c are ordinary kernel files and stay here).
             if rel.startswith(tuple('src/kernel/drivers/video/'+d for d in
-                                    ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/'))): continue
+                                    ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/','intel2d/i915/'))): continue
+            if rel.startswith('src/kernel/drivers/video/linuxdrm/') and rel.rsplit('/',1)[1] not in ('adapter.c','kernel.c'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
+            extra=[]
+            if rel.startswith('src/kernel/drivers/video/xddx/'):
+                # Shared X server units need their own dialect/header view,
+                # with the same stack bound as the production recipe.
+                recipe=runpy.run_path(str(VIDEO/'xddx/build.py'))
+                extra=[*recipe['server_flags'](env['KERNEL_FRAME_LIMIT']),*recipe['server_includes']()]
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
-                            '-c',str(ROOT/rel),'-o',str(obj)],check=True)
+                            *extra,'-c',str(ROOT/rel),'-o',str(obj)],check=True)
             objects.append(obj)
         # No FPU/SIMD in new renderer objects, and no duplicated public symbols.
         definitions={}

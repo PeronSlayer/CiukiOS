@@ -1,0 +1,1696 @@
+# ATI Radeon R300/R350/RV350/RV380 and R420/R423/RV410: complete hardware 3D (fx-r300)
+
+Status: contract, round 1 (2026-11-25). Directive [fx-r300](../directives/fx-r300.md), lane 9 of the
+hardware matrix (`build/codex/cxhwmatrix-report.md`, row "Radeon R300/R4xx" and the "Exact graphics
+upstream inputs" table). This document is written before the code, as the directive's contract-first rule
+requires; later rounds amend it with new dated sections and never rewrite a decision.
+
+AGENTS.md rule 3 (owner decision 2026-11-14) applies: the 3D driver is the complete upstream Mesa driver for
+the chip, which for R300/R4xx lives only in Gallium (Mesa 7.11.2's classic `r300` DRI driver is the obsolete
+predecessor and is not used), with its complete Linux DRM module; 2D stays with the X.Org/native owner;
+CiukiOS writes only platform glue and lists every change to upstream code. The R100/R200 DRI1 port
+(`src/kernel/drivers/video/radeon2d/mesa*`, Linux v4.4 `radeon_cp.c`) is **not** reused: it excludes R300+
+by construction (`third_party/linux-dri1-drm/radeon/UPSTREAM.json` "excluded") and its verifier does not
+know the R300 register file.
+
+## 1. Upstream inputs (pins, hashes, location)
+
+| Input | Exact source | SHA-256 | In the tree |
+| --- | --- | --- | --- |
+| Linux radeon KMS module | [linux-6.1.tar.xz](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.tar.xz) + [patch-6.1.100.xz](https://cdn.kernel.org/pub/linux/kernel/v6.x/patch-6.1.100.xz) = stable v6.1.100 ([tree](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon?h=v6.1.100)) | archive `2ca1f17051a430f6fed1196e4952717507171acfd97d96577212502703b25deb`, patch `6b901fd4fb2d20d305f982bc6feb5f1f92c6161752c15bb808c4ef080b173a95` (both as listed in kernel.org `sha256sums.asc`, which lists the full `linux-6.1.100.tar.xz` as `b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9`) | `third_party/linux-radeon-6.1.100/` (100 files, per-file `SHA256SUMS`, `UPSTREAM.json`) |
+| CP microcode | linux-firmware `radeon/R300_cp.bin`, `radeon/R420_cp.bin` at commit `2b2c1f39d7ae274bfe56d829e62d3993249e3a82` ([tree](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/radeon)) | `c3e2184f…0d524fe5`, `76ca2621…7b54ca14` (full values in `SHA256SUMS`) | `third_party/linux-firmware/radeon/` beside R100/R200; WHENCE section MIT, AMD 2007–2009 |
+| Gallium r300 + radeon winsys (MG21) | [mesa-21.3.9.tar.xz](https://archive.mesa3d.org/older-versions/21.x/mesa-21.3.9.tar.xz) | `91fe6f20339884e37a7c47bfba42fb1cd397512c9ed5ad423de369f047cd8b5c` | round 1: `third_party/mesa-21.3.9-r300/` (125 files); **since round 2 (2026-11-25, section 10.2) the shared `third_party/mesa-21.3.9`** (fx-gpuplat's tree, `UPSTREAM.json`), the second copy removed |
+| libdrm_radeon surface allocator | [libdrm-2.4.110.tar.xz](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz) | `eecee4c4b47ed6d6ce1a9be3d6d92102548ea35e442282216d47d05293cf9737` | `third_party/libdrm-2.4.110-radeon/` (`radeon/radeon_surface.[ch]`, `include/drm/radeon_drm.h`, `libdrm_macros.h`) |
+| 2D | X.Org [xf86-video-ati 6.14.6](https://www.x.org/releases/individual/driver/xf86-video-ati-6.14.6.tar.bz2) | `aa5286b3…df86bec36` | lane fx-ddx-radeon; the native owner `radeon2d` stays authoritative until then |
+| Hardware documentation | AMD [R5xx Acceleration v1.5](https://xorg.freedesktop.org/docs/AMD/old/R5xx_Acceleration_v1.5.pdf) (CP chapter 5, applicable to R3xx/R4xx per its section 1.4) and [R3xx 3D Register Reference](https://xorg.freedesktop.org/docs/AMD/old/R3xx_3D_Registers.pdf) | `39a442f8…700b89`, `f85be577…72c7cb5` | read-only references; not vendored |
+
+The Linux tree was reconstructed from the two kernel.org archives (the stable patch filtered to the DRM and AGP
+paths, applied with `patch -p1`, no reject) and three files (`r100.c`, `radeon_cs.c`, `radeon.h`) were compared
+byte-exact with `git.kernel.org/.../stable/linux.git/plain/<path>?h=v6.1.100`. The import selection rule, the
+excluded units and the `mkregtable` build step are recorded in `third_party/linux-radeon-6.1.100/UPSTREAM.json`.
+Every change to an upstream byte is listed in that directory's `PATCHES.md` (round 1: none).
+
+Mesa's Gallium core (state tracker, auxiliary, util, tgsi, draw, cso, pipe-loader target helpers) is **not** in
+this lane: fx-gpuplat imports it once for every Gallium family (`docs/design/gpu-platform-complete.md`, when
+published). This lane adds only the R300 pipe driver and its winsys on top of it.
+
+## 2. Frozen device list
+
+The admitted devices are exactly the entries of Linux v6.1.100 `include/drm/drm_pciids.h` `radeon_PCI_IDS`
+whose family is `CHIP_R300`, `CHIP_R350`, `CHIP_RV350`, `CHIP_RV380`, `CHIP_R420`, `CHIP_R423` or `CHIP_RV410`
+(93 entries). These are the families `radeon_asic_init` binds to `r300_asic`, `r300_asic_pcie` and `r420_asic`
+(`radeon_asic.c` 2346–2365) and for which `r100_cp_init_microcode` loads `R300_cp.bin` (R300/R350/RV350/RV380)
+or `R420_cp.bin` (R420/R423/RV410) (`r100.c` 1030–1042). The table itself is the single source of truth: the
+owner reads the family and flags (`RADEON_IS_MOBILITY`, `RADEON_NEW_MEMMAP`) from the upstream header, as the
+R100/R200 port does with its v4.4 copy.
+
+| Linux family | Entries | Bus | GART used by upstream defaults | Microcode |
+| --- | --- | --- | --- | --- |
+| R300 (9500/9700, FireGL X1/Z1) | 8 | AGP | PCI GART (`r100_pci_gart_*`): `radeon.agpmode=-1` is the 6.1 default and `radeon_device_init` calls `radeon_agp_disable` (`radeon_device.c` 1342–1344, `radeon_asic.c` 155–177) | R300 |
+| R350 (9800, FireGL X2) | 8 | AGP | PCI GART | R300 |
+| RV350 (9550/9600/9600XT, Mobility 9600/9700) | 13 | AGP | PCI GART | R300 |
+| RV380 (X300/X550/X600, Mobility X300/X600) | 15 | PCIe | PCIE GART (`rv370_pcie_gart_*`, table in VRAM) | R300 |
+| R420 (X800 AGP) | 15 | AGP | PCI GART | R420 |
+| R423 (X800/X850 PCIe) | 22 | PCIe | PCIE GART | R420 |
+| RV410 (X700, Mobility X700) | 12 | PCIe | PCIE GART | R420 |
+
+Out of scope, reported truthfully as "no hardware 3D in this lane": the IGPs RS400/RS480/RS600/RS690/RS740
+(`rs400_asic`/`rs600_asic`/`rs690_asic`: their own GART and memory controller), every R500 (`CHIP_RV515` and
+later, `rv515_asic`/`r520_asic`), and secondary PCI functions (they are not display controllers). The R300/R4xx
+families above are the ones the directive names ("R300..R420/R423"); RV410 rides the same `r420_asic` path and
+microcode. **Decision needed (D1):** the matrix asks for a date cut-off; the late-2004/early-2005 refreshes in the
+Linux R420/R423 groups (X800 XL/X850, IDs `554d`–`5550`, `5d4c`–`5d52`) are included here because Linux treats
+them identically, unless the lead removes them.
+
+**Display owner gap.** The native 2D owner `radeon2d` (`src/kernel/drivers/video/radeon2d/driver.c`
+`RADEON_CHIPS`, from Linux v6.12 `radeonfb_pci_table`) matches 55 of these 93 IDs, with no group mismatch. The
+other 38 (`3151 3152 3155 4155 4a4f 4a54 4b48–4b4c 5462 554c–5550 564a 564b 564f 5652 5653 5657 5d48–5d4a
+5d4c–5d50 5d52 5e48 5e4a–5e4d 5e4f`) have no native display owner, so no handover is possible and they stay on
+VBE plus the software renderer until `radeon2d` (or the fx-ddx-radeon owner) admits them (**decision D2**).
+
+## 3. Architecture
+
+```
+application (OpenGL 1.x/2.x through WGL/opengl32, Win32 or native)
+  -> Mesa 21.3.9 Gallium core (fx-gpuplat: st/mesa, cso, util, tgsi, draw)
+  -> r300 pipe driver (drivers/r300, its shader compiler)
+  -> radeon DRM winsys (winsys/radeon/drm) + libdrm_radeon radeon_surface
+  -> CiukiOS libdrm personality (fx-gpuplat: drmIoctl/drmCommandWriteRead/drmGetVersion on a private fd)
+  == /dev/dri/card0, CIUKI_SYS_DEVCTL W32_RENDER3D, CIUKI_R3D_DRM CONTROL_REF (copied, one drm_ioctl copy-in/out)
+  -> Linux v6.1.100 drm_ioctl semantics -> radeon_ioctls_kms (radeon_drv.c 548–592), unchanged handlers
+  -> radeon KMS core: GEM/TTM objects, CS parser + r300_cs_parse checker, IB pool, fences, CP ring
+  -> R300/R4xx command processor (microcode from R300_cp.bin / R420_cp.bin), PCI or PCIE GART, VRAM
+```
+
+The kernel module runs on the device the native owner already holds: no second PCI claim, no second register
+mapping, one display owner (section 6). User space never receives a physical address, an MMIO mapping or a
+register write path; everything reaching the engine passes the upstream CS checker.
+
+### 3.1 Kernel units (compiled unchanged)
+
+Round 1 compiles these upstream units unchanged with the kernel's CFLAGS against the family's Linux service
+headers (`src/kernel/drivers/video/radeon_kms/include/`, family-local until fx-gpuplat publishes the shared
+ones): `r100.c`, `r200.c`, `r300.c`, `r420.c`, `radeon_asic.c`, `radeon_device.c`, `radeon_gart.c`,
+`radeon_irq_kms.c`, `radeon_ring.c`, `radeon_ib.c`, `radeon_fence.c`, `radeon_sa.c`, `radeon_semaphore.c`,
+`radeon_sync.c`, `radeon_cs.c`, plus the generated `r100_reg_safe.h`, `rn50_reg_safe.h`, `r200_reg_safe.h`,
+`r300_reg_safe.h`, `r420_reg_safe.h` (upstream `mkregtable.c` run on `reg_srcs/<family>` at build time, exactly
+the Makefile rule). Build flags: Linux's warning set (suppressions only) and Linux's own
+`-fno-delete-null-pointer-checks` (`radeon_cs.c` 551–552 forms `&fpriv->vm` from the NULL `driver_priv` of a
+pre-Cayman file before it tests `RADEON_CS_USE_VM`). Later rounds add, in this order, the memory manager units
+over fx-gpuplat's TTM/GEM (`radeon_object.c`, `radeon_ttm.c`, `radeon_gem.c`, `radeon_prime.c`), the KMS core
+(`radeon_kms.c`, `radeon_drv.c` on fx-gpuplat's DRM dispatcher; `params.c` then goes away), the BIOS units
+(`radeon_bios.c`, `radeon_combios.c`, `radeon_atombios.c`, `atom.c`, `radeon_clocks.c`) and `radeon_pm.c`/
+`radeon_agp.c` as decisions D4–D6 allow, and the display units only if the lead hands mode setting to this
+module (decision D4).
+
+**Symbol classes.** Every undefined symbol of the compiled units belongs to one class, and an unclassified one
+fails the build (`build.py classify`): *excluded* (481 at round 1: the R500/R600+/IGP/UVD/VCE/VM/DPM functions
+`radeon_asic.c`'s tables name; bound to `ciuki_radeon_kms_excluded`), *not admitted* (46: the BIOS, display,
+PM, AGP, GEM front-end and self-test units of later rounds; bound to `ciuki_radeon_kms_not_admitted`),
+*shared* (33: fx-gpuplat's TTM/GEM/dma-fence/dma-resv and `radeon_object.c`/`radeon_ttm.c`'s API over them),
+*libc* (5). Both traps record a fault (the owner quarantines `radeon2d`) and return `-ENODEV`.
+
+### 3.2 What replaces Linux registration (glue) versus excluded feature paths
+
+| Linux mechanism | CiukiOS replacement (glue only) |
+| --- | --- |
+| `pci_driver` probe, `drm_dev_register`, minor/fd | the render3d backend nominated by `radeon2d` (one owner), the shared DRM dispatcher's client (`src/kernel/drivers/video/drm/`), `/dev/dri/card0` |
+| `ioremap(BAR2)`, `RREG32/WREG32` | `ioremap` of BAR2 returns `radeon2d`'s own mapping and every access inside it goes through `radeon2d`'s accessors (`owner.h` `read/write`, validity-checked); never a second claim. Other `readl/writel` addresses are kernel mappings Linux made itself (kmapped VRAM such as the PCIE GART table) and are accessed directly |
+| `request_firmware("radeon/R300_cp.bin")` | the FIRMWARE folder (ID 62, `C:/System/firmware`): the owner reads `R300_cp.bin`/`R420_cp.bin` at prepare time and serves whichever name upstream requests; size checks stay upstream's |
+| `dma_alloc_coherent`, `alloc_page` (GART table, dummy page) | pinned, contiguous, below-1-GiB pages (`mm_pin`), as the R100/R200 and r128 ports |
+| `request_irq` | the handler is recorded and called from the owner's poll (`radeon_kms_poll`) and from every wait tick, as if its line fired: `radeon_irq_kms_init` (which `r300_startup` requires) succeeds without a PCI interrupt line; the real line is decision D5 |
+| `wait_event_*` on `fence_queue` | the platform's wait re-evaluates the upstream condition each scheduler tick until the upstream timeout (Linux allows spurious re-evaluation); each tick runs the polled handler and due work |
+| `schedule_delayed_work` (fence lockup checks, hot-plug) | 16 work slots run by the owner's poll, never concurrently with another module call |
+| `drm_global_mutex`, `rdev->exclusive_lock` | the render3d service reservation and the fx-q3exit lifetime exclusion; the upstream rw-semaphore is kept inside the module |
+| TTM/GEM/dma-resv/dma-fence | fx-gpuplat's shared services (`docs/design/gpu-platform-complete.md`); not forked here |
+
+Excluded feature paths, each a refusal with a record, never a silent stub: KMS mode setting, connectors,
+encoders, I²C/DDC, backlight, hot-plug, page flip, vblank counters (one display owner: `radeon2d`/VBE now, the
+whole ATI DDX later); power management (`radeon_pm.c` clock changes) and hwmon; debugfs, tracepoints,
+`radeon_test`/`radeon_benchmark` module options; `vga_switcheroo`, ACPI/ATPX; userptr (`GEM_USERPTR`, needs an
+MMU notifier); `GEM_VA` (Cayman+ only upstream). `radeon_asic.c`'s tables for excluded families point at one
+excluded-family function at link time; `radeon_asic_init` is reached only for an admitted family, so that
+function is unreachable and records `[3d] radeon-kms excluded asic` if it ever runs.
+
+### 3.3 Ioctl surface
+
+The handlers are the upstream ones (`radeon_drv.c` 576–592). The winsys (`radeon_drm_winsys.c`, `_bo.c`,
+`_cs.c`) uses: `DRM_IOCTL_VERSION` (requires major 2, minor >= 12; 6.1 reports 2.50), `RADEON_INFO`
+(DEVICE_ID, NUM_GB_PIPES, NUM_Z_PIPES, ACCEL_WORKING2, WANT_HYPERZ, WANT_CMASK, MAX_SCLK, GPU_RESET_COUNTER,
+TIMESTAMP, VRAM_USAGE/GTT_USAGE, ...), `GEM_INFO`, `GEM_CREATE`, `GEM_MMAP`, `GEM_SET_DOMAIN`, `GEM_WAIT_IDLE`,
+`GEM_BUSY`, `GEM_SET_TILING`/`GET_TILING`, `GEM_OP`, `CS`, and the generic `GEM_CLOSE`, `GEM_FLINK`/`GEM_OPEN`
+and PRIME handle calls. The legacy DRI1 numbers already answer `drm_invalid_op` upstream. Hyper-Z
+(`RADEON_INFO_WANT_HYPERZ`) is one process at a time upstream (`radeon_kms.c` `rdev->hyperz_filp`); kept.
+
+### 3.4 Memory and CPU mappings
+
+Upstream domains are kept: VRAM (`TTM_PL_VRAM`) and GTT (`TTM_PL_TT`) through the PCI GART (AGP and PCI
+boards, table in pinned system RAM, `r100_pci_gart_init`) or the PCIE GART (`rv370_pcie_gart_init`, table in
+VRAM). `radeon_gart_size` keeps its upstream default (512 MiB of GPU address space; the PCI GART table is
+512 KiB of contiguous RAM, pages are populated only on bind) unless the lead sets the module parameter for small
+machines (decision D6).
+
+The display owner's VRAM (scanout at offset 0, `radeon2d`'s off-screen cache rows and its cursor page) is held
+out of the TTM VRAM manager by kernel buffer objects pinned at those offsets before the first client, the same
+mechanism upstream uses for `stolen_vga_memory` (`radeon_ttm.c` 712–727). The manager never hands those pages
+to a client.
+
+`GEM_MMAP` returns a fake offset; Linux then maps GTT pages, or VRAM through the BAR aperture, into the caller.
+CiukiOS clients never receive MMIO mappings (`docs/design/mesa-drm-port.md`), so the CPU mapping policy is
+fx-gpuplat's to define once for every family. R300's requirement: the winsys maps buffers persistently
+(`radeon_bo_do_map` keeps `bo->u.real.ptr`) and relies on `GEM_WAIT_IDLE`/`GEM_BUSY` for coherence. Proposed
+(decision D3, for fx-gpuplat): GTT buffers are mapped from their system pages (upstream semantics); a mapped
+VRAM buffer is migrated to GTT at fault time instead of mapping the aperture (the GTT placement that
+`radeon_bo_fault_reserve_notify` already falls back to when CPU-visible VRAM cannot take the buffer; making it
+the only answer is a CiukiOS policy, not upstream behaviour, and is listed as such).
+
+### 3.5 Command submission and the checker
+
+`radeon_cs_ioctl` copies the chunks once (the transport's `drm_user_copy` stands for `copy_from_user`), looks up
+relocations, validates placements, and runs `r300_cs_parse` (`r300.c`): every type-0 register write is checked
+against `r300_reg_safe_bm`/`r420_reg_safe_bm` (generated from `reg_srcs/r300`, `reg_srcs/r420`), every buffer
+address comes from a relocation, `r100_cs_track_check` bounds colour/depth/texture/vertex footprints against the
+relocated objects, and type-3 packets are limited to the upstream list. Only a fully checked IB is scheduled
+(`radeon_ib_schedule`: `PACKET0(RADEON_CP_IB_BASE, 1)` with the IB's GPU address and length, then the fence).
+Ciuki adds no rule of its own to the checker and removes none.
+
+## 4. Command processor bring-up (upstream sequence)
+
+`r300_startup`/`r420_startup` are run as upstream, inside one owner section: `r100_set_common_regs`,
+`r300_mc_program`, clock startup, `r300_gpu_init` (pipes), GART enable (PCIE or PCI), `r100_enable_bm` (R300/
+R350/RV350), `radeon_wb_init`, `radeon_fence_driver_start_ring`, `r100_cp_init(rdev, 1 MiB)`:
+`r100_cp_init_microcode` (the file name per family above), `r100_cp_load_microcode` (`CP_ME_RAM_ADDR` = 0, then
+one `CP_ME_RAM_DATAH`/`CP_ME_RAM_DATAL` pair per 40-bit word, auto-increment: AMD R5xx Acceleration 5.12),
+`radeon_ring_init`, `CP_RB_CNTL`/`CP_RB_BASE`/`CP_RB_RPTR_ADDR`/`SCRATCH_ADDR`/`SCRATCH_UMSK` (5.9),
+`CP_CSQ_MODE`/`CP_CSQ_CNTL` (5.8 step 7), `r300_ring_start`, `r100_ring_test` (a scratch register written through
+a type-0 packet), then `radeon_ib_pool_init` and `r100_ib_test` (the same check through an indirect buffer, 5.10).
+A failure leaves the CP disabled (`r100_cp_disable`) and the device back with `radeon2d`.
+
+## 5. Bounded failure and fallback
+
+- No new panic path: upstream `BUG_ON`/`WARN_ON` in the compiled units map to a record and a quarantine of the
+  3D service (the service header's `BUG_ON` never halts the kernel).
+- A firmware load failure, a ring test failure or an IB test failure leaves acceleration off as upstream does
+  (`accel_working = false`; `radeon_cs_ioctl` then answers `-EBUSY`; host-tested); the owner withdraws the 3D
+  service for the boot, the display stays with `radeon2d`, then VBE, and GL falls back to the software renderer.
+- GPU reset: a lockup seen by the fence code (`radeon_fence_check_lockup` sets `needs_reset`) makes
+  `radeon_cs_ioctl` call `radeon_gpu_reset` (`radeon_cs_handle_lockup`), which runs `r300_asic_reset` and the
+  ASIC resume (`r300_resume` -> `r300_startup`). That is upstream behaviour (AGENTS.md rule 2) and round 1 does
+  not intercept it; whether it is admitted on a live desktop, with a failed reset ending in quarantine, or the
+  owner quarantines at the first lockup instead, is **decision D7** (it needs board evidence either way).
+- Every client buffer and the ring are released only after an idle proof (fence or `r100_gui_wait_for_idle`), as
+  the existing owners do; a failed proof retains the memory.
+
+## 6. Owner handover with radeon2d
+
+`radeon2d` stays the PCI, register, framebuffer and cursor owner. The R300/R4xx KMS owner
+(`src/kernel/drivers/video/radeon_kms/owner.c`) is a guest of that owner, as the R100/R200 Mesa owner is of
+`radeon3d_owner.c`:
+
+1. **Identity.** `radeon_kms_identify` (the upstream table, filtered to the frozen families) admits only the
+   devices of section 2; R100/R200 IDs return `-EOPNOTSUPP` and stay with the DRI1 port; IGP/R500 IDs too.
+2. **Prepare** (`radeon_kms_owner_prepare`). The BIOS memory layout must already place VRAM at BAR0
+   (`MC_FB_LOCATION` start = aperture base): `r300_mc_init` places VRAM there (`radeon_vram_location` with
+   `base = mc.aper_base`) and `r300_mc_program` rewrites `MC_FB_LOCATION` inside `r100_mc_stop/resume`, so only
+   then does the live VBE scanout stay where it is (decision D8; otherwise the 3D service is not offered, as the
+   R100/R200 platform refuses a moved `MC_FB_LOCATION`). The FIRMWARE folder's `R300_cp.bin`/`R420_cp.bin` are
+   read; a file that is empty, larger than the ME RAM or not a multiple of 8 bytes is not offered.
+3. **Enter.** One presenter 3D section (`fbdev_render3d_enter`, as mesalock) with the 2D engine's idle proof;
+   the 2D context registers are saved (the R300 subset of `saved_2d` plus `RB2D_DSTCACHE_MODE` and the R300
+   cache bits `radeon2d` programs). The CP starts (section 4); upstream `r100_cp_init` enables bus mastering
+   (`pci_set_master`), and the owner's leave disables it again (`radeon2d` is admitted with it off).
+4. **Submit.** In round 1/2 every CS is synchronous for the desktop: the section ends only after the IB's fence
+   signalled, then the 2D registers are restored and the 2D engine re-proved idle, exactly as the R100/R200 owner
+   restores around every CP use. (A parked, asynchronous claim with CPU desktop frames, the Savage model of
+   fx-anim3d/fx-gldemo2, is a later round.)
+5. **Leave/stop.** `radeon2d`'s `runtime_stop` calls `radeon_kms_owner_stop()` (weak) before it releases its
+   claims: refused (`-EBUSY`) while a client is open or the CP is running; otherwise the owner drops its references
+   to the lent mapping. Closing the last client stops the CP (`r100_cp_disable`, upstream), waits for idle,
+   disables bus mastering, restores the 2D context and returns the engine.
+6. **Lost.** Any MMIO access while the lent mapping is no longer valid (generation changed, engine quarantined)
+   marks the session lost; the owner quarantines `radeon2d`'s engine (`radeon_engine_quarantine`) as the R100/R200
+   platform does, so the next mode change falls back to VBE.
+
+## 7. Evidence plan
+
+| Piece | Evidence | Who |
+| --- | --- | --- |
+| Source pins, hashes, mkregtable output | host (`tests/host/test_radeon_kms.py`) | implementer |
+| CP microcode load, ring start, ring test, IB test, fences, `r300_cs_parse` accept/reject | host: the unchanged upstream units against a register/CP model built from AMD R5xx Acceleration chapter 5 | implementer |
+| Kernel compile of the upstream units with kernel CFLAGS, symbol boundary | host compile | implementer |
+| Handover protocol (identity, firmware, stop refusal, lost) | host (owner logic against a fake `radeon2d`) | implementer |
+| Real CP execution, GART, fences, lockup handling | **real board only**: QEMU's `ati-vga` models R100/RV100 2D (`ati.c` disclaims 3D), it has no R300 CP | lead, boards: one AGP R300/R350/RV350, one AGP R420, one PCIe RV380/R423/RV410 |
+| Full GL (Mesa r300 through WGL) | host replay through the real driver and checker (after fx-gpuplat), then boards | lead |
+| OEM/mobility variants | tester logs (PCI ID, family, firmware hash, ring/IB test result, CS reject counters) | lead |
+
+## 8. Rounds
+
+1. This contract; source import with hashes; the upstream CP/ring/IB/fence/CS units compiled unchanged against
+   the family Linux service headers; host tests of microcode load, ring/IB submission, fences and the checker
+   against a CP model; the `radeon2d` handover logic and its host test. No kernel link and no admission (the TTM/
+   GEM services are fx-gpuplat's).
+2. Memory manager units over fx-gpuplat's TTM/GEM; the device core (`radeon_device.c`/`radeon_kms.c`) with the
+   excluded paths; `CS` end to end on the host; the image installs `R300_cp.bin`/`R420_cp.bin`.
+3. Gallium r300 + winsys + libdrm_radeon surface through fx-gpuplat's core and WGL; host GL replay through the
+   checker.
+4. Admission behind `radeon2d` (one display owner), board evidence, then the asynchronous claim.
+
+## 9. Decisions requested from the lead
+
+- D1 date cut-off for X800 XL/X850 refreshes in the Linux R420/R423 groups (section 2).
+- D2 the 38 frozen IDs without a native display owner (section 2).
+- D3 CPU mapping of buffer objects (section 3.4), shared with every fx-gpuplat consumer.
+- D4 whether the radeon KMS display paths ever replace `radeon2d`/the ATI DDX for mode setting.
+- D5 the PCI interrupt line for fences (polled wait in round 1).
+- D6 `radeon_gart_size` on small-memory machines (upstream default 512).
+- D7 GPU reset on lockup versus quarantine.
+- D8 whether a BIOS layout with VRAM not at BAR0 is refused (round 1) or `r300_mc_program`'s relocation of the
+  live scanout is admitted with `radeon2d` reprogramming its base afterwards.
+
+## 10. Round 2 (2026-11-25)
+
+Directive amendment "Round 2" of [fx-r300](../directives/fx-r300.md) (lead, 02:34). This section records
+what round 2 decided and built; sections 1–9 stay the round-1 record (section 1's Mesa row and section 3.4's
+display reservation are superseded where 10.2 and 10.6 say so).
+
+### 10.1 Decisions applied
+
+| Decision (lead, round 2) | How round 2 applies it |
+| --- | --- |
+| D1 include the late-2004/2005 X800 XL/X850 refreshes | the frozen list stays the 93 Linux entries (section 2); the Gallium lane admits the same 93 IDs (10.2) |
+| D2 the 38 IDs without a `radeon2d` owner stay VBE-only until the ATI 6.14.6 DDX owns 2D | `radeon2d` untouched; nothing in this lane extends it |
+| D3 GTT pages mapped, a mapped VRAM buffer migrates to GTT at fault time, no aperture mapping for clients | `radeon_kms_map` (10.5) |
+| D4 the ATI DDX keeps modes; admit the BIOS-table units `r300_init` needs, not the KMS display path | `radeon_bios.c`, `radeon_combios.c`, `radeon_atombios.c`, `atom.c`, `radeon_clocks.c` compiled unchanged and reached through upstream `radeon_device_init`; `radeon_modeset_init` is never called; connector/encoder/I2C/backlight functions those units name are bound to the not-admitted trap (10.4) |
+| D5 the real PCI interrupt line through the shared IRQ service, polled delivery as fallback | `request_irq` uses the platform's `irq_claim` (10.7) |
+| D6 GART 64 MiB by default, configurable | `radeon_kms_params.gartsize_mib` = 64 sets `radeon.gartsize` before upstream `radeon_check_arguments` (10.8) |
+| D7 GPU reset on lockup as upstream under the quarantine policy | upstream `radeon_gpu_reset` runs; `radeon_kms_ioctl` counts resets and quarantines on failure or past a limit (10.9) |
+| D8 (round 1) VRAM not at BAR0 | unchanged: refused by the owner's prepare (section 6 step 2) |
+
+### 10.2 Gallium r300 and radeon winsys from the shared tree
+
+The r300 pipe driver, its shader compiler, the radeon DRM winsys and upstream's `libgalliumvl_stub` are built
+from fx-gpuplat's `third_party/mesa-21.3.9` by the shared recipe `sdk/gallium/build.py` (libraries `libr300`,
+`libradeonwinsys`, `libgalliumvl_stub`: 62 units), with libdrm 2.4.110's `radeon_surface.c` unchanged. They
+were derived from Mesa's own meson build with `-Dgallium-drivers=swrast,r300`; re-deriving the 14 core
+libraries from that build gives the committed core entries unchanged (host profile, units, 49 generators,
+vendor list), and `derive_manifest.py` now refuses a manifest whose core differs. The 122 files round 1 pinned
+that a build or test reads are in the shared tree with the same SHA-256 (checked by
+`tests/host/test_radeon_kms.py` against round 1's `SHA256SUMS` at HEAD); `third_party/mesa-21.3.9-r300/` is
+removed. Glue: `sdk/gallium/r300.c` (`cg_r300_family`, CG_FAMILY_R300 = 11; screen from the unchanged
+`radeon_drm_winsys_create(fd, config, r300_screen_create)`), `sdk/gallium/drm_thin.[ch]` (thin libdrm
+personality until fx-gpuplat's, gpu-platform-complete.md 7.4). Details, Mesa defects found and decisions:
+`build/codex/r300-gallium-notes.md`, gpu-platform-complete.md section 12 (section 11 until the round-3 merge with gpuplat round 2).
+
+### 10.3 Kernel units and the thin service adapters
+
+Compiled unchanged in addition to round 1's 15: `radeon_object.c`, `radeon_ttm.c`, `radeon_gem.c`,
+`radeon_prime.c`, `radeon_kms.c`, `radeon_bios.c`, `radeon_combios.c`, `radeon_atombios.c`, `atom.c`,
+`radeon_clocks.c`, `radeon_agp.c` (CONFIG_AGP not set: empty upstream bodies), and `radeon_drv.c` included by
+`device.c` for its static `radeon_ioctls_kms[]` and `kms_driver` (its `module_param` variables replace round
+1's `params.c`). Every undefined symbol is classified: 486 excluded-family, 45 not admitted, 8 libc, 0 shared.
+
+fx-gpuplat has not published TTM/GEM/dma-fence services yet, so round 2 implements thin adapters with the
+upstream semantics of each function, family-local, to be replaced by the shared compiled upstream services:
+
+| Adapter | Upstream it stands for | Deliberate differences |
+| --- | --- | --- |
+| `radeon_kms/fence.c` | `drivers/dma-buf/dma-fence.c`, `dma-resv.c` | no RCU (one kernel thread in the module at a time); `dma_resv_get_singleton` answers only for at most one unsignalled fence |
+| `radeon_kms/ttm.c` | `drivers/gpu/drm/ttm/` (`ttm_bo.c`, `ttm_bo_util.c`, `ttm_tt.c`, `ttm_resource.c`, `ttm_range_manager.c`, `ttm_sys_manager.c`, `ttm_device.c`, `ttm_pool.c`, `ttm_execbuf_util.c`) | sorted node list instead of `drm_mm` (first fit; last fit for TOPDOWN); the VRAM manager allocates only inside the owner's 3D heap (10.6); a `ttm_tt` is one pinned contiguous DMA block within a page budget (kmap without vmap, no swap); ghost-object pipelining replaced by a bounded wait; eviction skips busy reserved objects (upstream `-EBUSY` answer); the Linux VM fault entry points (`ttm_bo_vm_*`, `drm_gem_ttm_mmap`) refuse (D3 replaces them) |
+| `radeon_kms/gem.c` | `drm_gem.c`, `drm_vma_manager.c`, `drm_prime.c` | handle array per client (lowest free id from 1, at most 65536), offset list instead of `drm_mm`, no global names, PRIME refused, the D3 mapping table |
+| `radeon_kms/device.c` | `drm_ioctl.c` `drm_ioctl`/`drm_ioctl_permit`/`drm_version`/`drm_getcap`/`drm_gem_close_ioctl`, `drm_file.c` close order, `radeon_driver_load_kms` | core ioctl subset (10.4); clients are authenticated primary clients, the lease holder master, nobody root |
+
+Header changes in `include/`: TTM, GEM, dma-resv, drm_file/drm_device/drm_driver, ioctl and fs declarations
+widened to the 6.1 members these units use; `wake_up*` now run the queue entries (`__wake_up_common`; round 1
+only counted, which would leave fences enabled for signalling on the queue); `schedule_timeout` waits one tick
+and returns the jiffies left (round 1 slept the whole timeout, which `radeon_fence_default_wait` cannot use).
+
+### 10.4 Device load, clients and dispatch
+
+`radeon_kms_load(identity, params)` repeats `radeon_driver_load_kms` without the display path: identity from
+the frozen table, bus flag from the capability list (upstream lines), module parameters, then upstream
+`radeon_device_init` (which reaches `r300_init`/`r420_init`: `radeon_get_bios` through `pci_map_rom` = the
+platform's ROM image, `radeon_combios_init` or `radeon_atombios_init` with `atom_parse`, `radeon_get_clock_info`,
+`radeon_bo_init`/TTM, GART, CP, IB tests). PM (`radeon_pm_init`) is not admitted: the neutral answer leaves the
+clocks as the BIOS posted them. A failed init runs `radeon_device_fini` as `radeon_driver_unload_kms` does
+and releases everything; an init without acceleration loads with `accel_working` 0 (CS answers `-EBUSY`) and
+the owner withdraws 3D. `radeon_kms_unload` is refused while a client is open.
+
+Clients: `radeon_kms_open` gives one `drm_file` (upstream `radeon_driver_open_kms`), `radeon_kms_close` drops
+mappings, releases handles (`drm_gem_release`) then runs `radeon_driver_postclose_kms`.
+`radeon_kms_ioctl(file, cmd, arg)` calls upstream `radeon_drm_ioctl` → `drm_ioctl` with Linux 6.1 size
+handling. Core subset: VERSION, GEM_CLOSE, GET_CAP (TIMESTAMP_MONOTONIC 1, PRIME 0, DUMB_BUFFER 0),
+SET_CLIENT_CAP/GEM_FLINK/GEM_OPEN/PRIME_* `-EOPNOTSUPP`; other core numbers `-EINVAL`. Refused before
+upstream: `RADEON_GEM_USERPTR` (`-EOPNOTSUPP`: no MMU notifier; upstream would create an object whose
+populate path needs one). Mesa's winsys probes USERPTR once and treats any answer but `-EACCES` as "no
+userptr", which r300 never uses.
+
+### 10.5 BIOS scratch registers (finding)
+
+The admitted BIOS-table init writes the BIOS scratch registers: `radeon_combios_initialize_bios_scratch_regs`
+sets "driver loaded" (`RADEON_DRV_LOADED`, BIOS_7) and tells the VGA BIOS not to handle display switching and
+that the accelerator owns mode changes (`RADEON_DISPLAY_SWITCHING_DIS | RADEON_ACC_MODE_CHANGE`, BIOS_6);
+`radeon_atom_initialize_bios_scratch_regs` does the equivalent on ATOM boards. With decision D4 the VGA BIOS
+(VBE, DOS) keeps setting modes, so these bits change what later INT 10h mode sets do. Round 2's glue saves
+`RADEON_BIOS_0..7_SCRATCH` before `radeon_device_init` and restores them at unload (host-tested). Whether the
+owner must also restore them around every VBE/DOS session while the module stays loaded needs board
+evidence (decision D9, section 10.11). Note also that upstream `r300_resume` (GPU reset, 10.9) re-posts the
+card with `radeon_combios_asic_init` (`r420_resume`: `atom_asic_init` on ATOM boards).
+
+### 10.6 Display VRAM
+
+Superseding section 3.4's pinned reservation objects: the TTM VRAM manager allocates only inside the owner's
+3D heap `[vram_heap_first, vram_heap_end)` (gpu-platform-complete.md 4.4), so the scanout, the 2D cache rows and
+the cursor page are never handed out. Upstream's own kernel VRAM objects (`stolen_vga_memory`, 256 KiB, and
+the PCIE GART table) are allocated inside the heap too (host-tested); `stolen_vga_memory` then protects
+nothing and only costs 256 KiB of the heap.
+
+### 10.7 Interrupt line (D5)
+
+`request_irq` asks the platform's `irq_claim(line, handler, arg)`; the handler returns 1 when the device raised
+the interrupt. Contract for the shared IRQ service (gpu-platform-complete.md 4.7): delivery is threaded and
+serialized with every other entry into the module (the service masks the level-triggered INTx line until the
+handler acked the device, like Linux `IRQF_ONESHOT` threaded handlers), because the module's locks are not
+interrupt-safe. Without a claim service, or when the claim fails, the handler runs from the owner's poll and
+every wait tick, as in round 1. MSI is not used (`pci_enable_msi` refuses; upstream falls back to INTx).
+
+### 10.8 GART size (D6)
+
+`radeon.gartsize` is 64 MiB unless the owner passes another value; upstream `radeon_check_arguments` validates
+it (a value below 32 or not a power of two falls back to `radeon_gart_size_auto`, 512 MiB on R300/R4xx — the
+upstream rule, host-tested). The PCI GART table is then 64 KiB of pinned RAM, `radeon_gart_init`'s bookkeeping
+16384 entries.
+
+### 10.9 Reset policy (D7)
+
+Lockup detection, `radeon_gpu_reset`, `r300_asic_reset`/`r300_resume` (or `r420_resume`) and the ring and IB
+tests run as upstream. `radeon_kms_ioctl` observes `gpu_reset_counter`: a reset whose ioctl does not end in
+0 or `-EAGAIN`, or leaves `needs_reset`/`!accel_working`, quarantines at once ("gpu reset failed"); more than
+`reset_limit` (3) successful resets per load quarantine too ("gpu reset limit reached"). Quarantine reports a
+fault to the owner (which quarantines `radeon2d`'s engine, VBE at the next mode change), refuses every later
+ioctl with `-ENODEV` except `GEM_CLOSE`, and refuses new clients.
+
+### 10.10 Evidence (round 2)
+
+| Piece | Evidence | State |
+| --- | --- | --- |
+| Gallium r300 + winsys from the shared tree, screens for every family, refusals, Mesa r300 compiler tests | host (`tests/host/test_gallium_r300.py`) | done |
+| Upstream `radeon_device_init` with COMBIOS (PLL table) and ATOM ROMs, 7 boards | host (`radeon_kms_cp_test.c`) | done |
+| GEM create/mmap/info/busy/wait/set_domain/close, CS relocation, refusals, per-client handles | host, through the real dispatch | done |
+| D3 VRAM→GTT on map, revoke when a CS moves it back, data kept across GPU blits | host | done |
+| VRAM pressure: eviction through upstream `radeon_evict_flags` and `r100_copy_blit`, heap confinement | host (BITBLT_MULTI modelled from R5xx Acceleration 6.2.2.9) | done |
+| D5 claimed line and polled fallback, D6 sizes, D7 resets and quarantine | host | done |
+| Mesa r300 `glClear` command stream through the real `radeon_cs_ioctl`/`r300_cs_parse` (accepted, relocated, executed; refused with half-size buffers) | host replay of `tests/host/radeon_kms_r300_glclear.cs`, which the Gallium test re-records and compares | done |
+| Real CP execution, BIOS tables of real boards, scratch-register effects on VBE/DOS, interrupt delivery, reset on a live desktop, rendering | real boards (one AGP R300/R350/RV350, one AGP R420, one PCIe RV380/R423/RV410) and tester logs | needed |
+
+### 10.11 Decisions requested (round 2)
+
+- D9 BIOS scratch registers (10.5): restore at unload only (implemented), or also around every VBE/DOS session.
+- D10 the IRQ service contract (10.7: threaded, serialized delivery) for fx-gpuplat 4.7.
+- D11 `stolen_vga_memory` (10.6): accept the 256 KiB of heap it costs (upstream behaviour) or place the heap so
+  that its first 256 KiB is otherwise unused.
+- Gallium half: D-G1–D-G5 of `build/codex/r300-gallium-notes.md` (frontend depth-format amendment, two Mesa
+  defects, ACCEL_WORKING2 refusal, libdrm pin; D-G4 is answered by 10.4).
+
+## 11. Round 3 (2026-11-25)
+
+Directive amendment "Round 3" of [fx-r300](../directives/fx-r300.md) (lead, 03:29): merge the integration
+(`wt/beta-img53L`: fx-gpuplat round 2's shared Linux 6.1.100 DRM layer `src/kernel/drivers/video/linuxdrm`),
+move the radeon services onto it where it provides them, then the CS ioctl with the upstream checker, CP
+ring and IB submission with the R300 microcode, and the r300 Gallium family through `sdk/gallium`'s seam with
+the radeon winsys, to a first rendered triangle in the host model. Sections 1–10 stay the earlier record;
+where 11 differs it supersedes them (10.3's `fence.c`/`gem.c`/`device.c` rows and 10.2's `drm_thin.[ch]`).
+
+### 11.1 The module on the shared layer
+
+The 26 upstream radeon units (and `radeon_drv.c` through `device.c`) now compile against the layer's
+headers: `<ciuki_linuxdrm.h>` and the upstream DRM/dma-fence headers vendored in
+`third_party/linux-drm-6.1.100/include`, with the layer's flags (`-std=gnu11 -D__KERNEL__
+-fno-strict-overflow -fno-delete-null-pointer-checks`, build.py `base_flags`). Taken from the layer's
+compiled upstream units (87 names, the kernel tier lists them in `build/host/radeon-kms-sanitize/
+shared-services.txt`): the DRM core (`drm_dev_alloc`, `drm_dev_register`, `drm_open`/`drm_release`,
+`drm_ioctl` with its core table and `drm_ioctl_permit`), GEM (`drm_gem_*`, per-file idr handles),
+`drm_vma_manager` (fake offsets, `drm_vma_node_is_allowed`), `dma-fence`, `dma-resv`, and the layer's
+services (allocation, locks, waits, `schedule_timeout`, timers, work items, RCU, user copies). Removed:
+round 2's thin adapters `radeon_kms/gem.c` and `radeon_kms/fence.c`, the `drm_ioctl` copy in `device.c`,
+the family-local `ciuki_radeon_kms_linux.h`/`ciuki_radeon_kms_drm.h` and 47 forwarding headers that
+shadowed shared ones.
+
+What the layer does not provide yet stays family glue, in one overlay header
+(`radeon_kms/include/ciuki_radeon_kms_ldrm.h`, plus `_kms.h` for the KMS declarations the vendored DRM headers
+lack and `_ttm.h` for the thin TTM declarations), implemented in `port.c`, `ttm.c`, `excluded.c`:
+
+| Service | Family glue now | Replaced by |
+| --- | --- | --- |
+| PCI function, config space, ROM, MSI refusal | `port.c` (owner's identity, no discovery) | — (the owner's) |
+| register BAR access (`ioremap` + `readl/writel` through the owner's validity-checked accessors, section 3.2) | `port.c`, macros in the overlay | — (owner policy) |
+| contiguous coherent DMA (`dma_alloc_coherent`, `alloc_page`) | `port.c` | layer DMA service (gpuplat 4.6, round 3) |
+| `request_firmware` | `port.c` (FIRMWARE folder) | layer firmware loader (4.9, round 3) |
+| `request_irq`, polled delivery (D5) | `port.c`; a claimed line runs the handler as one layer operation (`linuxdrm_call`); unclaimed: at every layer wait step and the owner's poll | layer IRQ service (4.7, round 3; D10) |
+| TTM | thin `ttm.c` (round 2 semantics, now over the shared `drm_gem_object`/`dma_resv`/`drm_vma_manager`) | layer TTM (4.4, round 3) |
+| KMS/vblank/modeset helpers reached by admitted paths | neutral answers in `excluded.c` (`drm_vblank_init` 0 without a vblank record, `drm_mode_object_find` NULL, `drm_modeset_lock_all` no-op, `drm_need_swiotlb` false, VGA/switcheroo clients, KMS poll) | layer KMS/vblank units if D3/D4 ever admit them |
+
+The kernel link is gpuplat's `combine_module`: the radeon object's references to the 459 names of the
+layer's object are renamed into the `linuxdrm__` namespace, 532 excluded/not-admitted symbols are bound to
+the two traps with `--defsym`, and module + layer link with nothing undefined but the kernel's libc
+(`test_radeon_kms.py` kernel tier). Not yet in `scripts/build_kernel.py`: the layer's own kernel link is
+added "by the first family lane whose module consumes it" (gpuplat build.py); that is this lane, but the
+canonical build is the lead's, so the link lines are listed as a remaining step (11.7).
+
+### 11.2 Registration, clients and dispatch
+
+`radeon_kms_load` binds the module (`linuxdrm_bind`) with `struct linuxdrm_module radeon` (family 11 =
+CG_FAMILY_R300, services GEM|FENCE, firmware `radeon/R300_cp.bin`, `radeon/R420_cp.bin`). Its probe does
+what `radeon_pci_probe` does (radeon_drv.c 286–345): the owner's function as `struct pci_dev`
+(`device_initialize`d), `drm_dev_alloc(&driver, &pdev->dev)`, `pci_enable_device`, `drm_dev_register(ddev,
+family|flags)`; its remove is `drm_put_dev`. The driver record is a copy of `kms_driver` with:
+
+- `.load`/`.unload`: `radeon_driver_load_kms`/`_unload_kms` without `radeon_modeset_init`, ACPI and PX
+  (decision D4), saving/restoring the BIOS scratch registers (10.5) and initialising the mode-config object
+  lists empty as `drm_mode_config_init` leaves them (radeon_gpu_reset's `r100_hpd_fini` walks them);
+- `.open` wrapped to learn the client's `drm_file`; `.lastclose` dropped (`drm_fb_helper_lastclose`: no fbdev);
+- `.fops` a copy of `radeon_driver_kms_fops` whose `unlocked_ioctl` wraps `radeon_drm_ioctl` with the
+  `GEM_USERPTR` refusal, the decision-D7 reset policy, and the D3 revoke on `GEM_CLOSE` (gpuplat 4.3: a
+  client's CPU mappings of an object end with its handle; upstream `drm_gem_handle_delete` would keep an
+  mmap alive); `.mmap` NULL (no Linux vma, D3).
+
+Clients open the **render minor** (`linuxdrm_open(…, render = 1)`): every ioctl the Mesa winsys uses is
+`DRM_RENDER_ALLOW`; on the primary minor only the first client becomes master and authenticated
+(`drm_master_open`), so a second GL client would get `-EACCES` for every `DRM_AUTH` ioctl. Consequences seen
+through the real `drm_ioctl_permit`: a DRI1 number without `DRM_RENDER_ALLOW` (`RADEON_CP_IDLE`) answers
+`-EACCES` before `drm_invalid_op`. `radeon_kms_ioctl` copies the argument once and hands it to
+`linuxdrm_ioctl` with the caller's memory as a `linuxdrm_user` (32-bit addresses, as the CiukiOS transport);
+the reply bytes are `linuxdrm_ioctl_out`'s. An argument above 4096 bytes (`CIUKI_DRM_IOCTL_ARGUMENT_MAX`) is
+refused with `-EINVAL`.
+
+### 11.3 Findings of the move (upstream behaviour that round 2's headers hid)
+
+- **A lockup does not wake a `GEM_WAIT_IDLE` waiter.** `radeon_fence_check_lockup` (radeon_fence.c 267–307)
+  sets `needs_reset` and wakes `fence_queue`; `dma_resv_wait_timeout` → `radeon_fence_default_wait`
+  (1058–1098) sleeps on the fence callback, so the wait runs its whole 30 s (`30 * HZ`, radeon_gem.c) and
+  returns `-EBUSY`; the next wait sees `needs_reset` before sleeping (`-EDEADLK`) and
+  `radeon_gem_handle_lockup` resets (`-EAGAIN`). Round 2's `schedule_timeout` returned after one tick, which
+  is not Linux and hid the 30 s wait. The D7 test now follows the upstream sequence. Consequence for the
+  desktop (decision D12): a client blocked in `GEM_WAIT_IDLE` on a hung GPU waits 30 s before the reset can
+  run.
+- The layer's per-CPU radix-tree preload pool (11 nodes on ILP32, filled by `idr_preload` in
+  `drm_minor_alloc`), `radix_tree_init`'s cache and the task's pid record live until power-off, as in Linux;
+  everything a bind or a client allocates is released again (host-tested against a warm-up baseline).
+
+### 11.4 The CS ioctl, the checker and the CP
+
+Unchanged upstream path, now behind the layer's `drm_ioctl`: `radeon_cs_ioctl` copies the chunks through the
+module's own `copy_from_user`, `radeon_cs_parser_relocs` looks up every handle in the client's GEM idr,
+`r300_cs_parse` checks every type-0 write against `r300_reg_safe_bm`/`r420_reg_safe_bm`, relocates the
+colour/depth/texture/vertex addresses and runs `r100_cs_track_check` on the footprints; only then
+`radeon_ib_schedule` puts `CP_IB_BASE`/`CP_IB_BUFSZ` on the ring the CP runs with the R300/R420 microcode
+(`r100_cp_load_microcode`, ME RAM equal to the firmware file, host-tested per family). The vline wait packet
+of the checker (`r100_cs_packet_parse_vline` → `drm_crtc_find`) answers `-ENOENT` (no CRTC object), never a
+trap a client could trigger.
+
+### 11.5 Gallium seam and the first rendered triangle (host model)
+
+Gallium side (the round-3 fork, `build/codex/r300-gallium-notes.md` round 3): `sdk/gallium/r300.c` opens its
+device with gpuplat's libdrm personality (`cg_drm.h`, `libdrm.c`; `drm_thin.[ch]` removed) and keeps its own
+copy of the display for the screen's lifetime (gpuplat's `cg_drm_open` stores the caller's pointer, and the
+frontend passes a stack copy — decision D-G6); `drm_platform.h` is forced into the radeon winsys units so
+`os_mmap` of a BO becomes `CG_DRM_IOCTL_MAP`; the family is resolved through `families.c` and the
+CONTROL_REF wire of `drm_wire.c` (`cm_drivers[]`, buffer objects), tested with `-m32` for the wire.
+
+Host model (`tests/host/radeon_kms_r300_model.[ch]`): a functional model of the R300/R4xx 3D pipeline (VAP
+with the PVS interpreter, GA/SU/SC rasterisation with the edge rules, RS, the R300 US ALU, ZB, RB3D) written
+from AMD's "R5xx Acceleration" v1.5 (VAP/PVS chapter 7, packets 6.2.3, surface layout 4.1–4.4) and "R3xx 3D
+Register Reference" (US, RS, GA/SU/SC, RB3D, ZB), with the points where only Mesa documents a detail marked
+MESA-ONLY (notes `build/codex/r300-model-notes.md`). The CP model hands it every register write and type-3
+packet it executes.
+
+Result (`test_radeon_kms.py`, host tier, `-m32`, ASan+UBSan+LSan and UBSan): Mesa 21.3.9 r300's
+`glClear` + red `GL_TRIANGLES` streams on a 64×32 drawable (`tests/host/radeon_kms_r300_triangle.cs`: inline
+`3D_DRAW_IMMD_2`; `..._triangle_vbuf.cs`: `3D_LOAD_VBPNTR` + `3D_DRAW_VBUF_2` from a GTT vertex buffer whose
+contents are written through the D3 mapping) go through GEM_CREATE/SET_TILING/GEM_MMAP, `radeon_cs_ioctl`
+with `r300_cs_parse`, the IB on the CP ring loaded with `R300_cp.bin`, and render **256 red pixels** (the
+analytic area of the clip-space triangle on that viewport, top-left fill rule) inside x 16..46, y 8..23,
+1792 black, nothing else. The standalone model test renders the same two triangles and the `glClear` point
+sprite (2048 colour and 2048 depth writes on macro+micro-tiled buffers) without the kernel.
+
+### 11.6 Evidence (round 3)
+
+| Piece | Evidence | State |
+| --- | --- | --- |
+| Radeon units on the shared layer, kernel CFLAGS, combine_module + layer link with only libc left | host (`test_radeon_kms.py` kernel tier) | done |
+| Bring-up ×7 boards, GEM, D3, eviction, D5, D6, D7 (upstream sequence), glClear replay, failures on the layer | host `-m32` ASan/UBSan and UBSan | done |
+| Mesa r300 triangle → checker → IB → CP → pixels (both draw paths) | host model | done |
+| Gallium r300 on gpuplat's personality, seam registration, wire | host (`test_gallium_r300.py`) | done |
+| Real CP/3D execution, tiling layout, BIOS tables of real boards, interrupts, reset on a live desktop | real boards + tester logs | needed |
+
+### 11.7 Remaining and decisions (round 3)
+
+- Kernel link: add the layer object and `radeon_kms` (combine_module, the trap `--defsym` list) to
+  `scripts/build_kernel.py`, and `R300_cp.bin`/`R420_cp.bin` to `build_image.py`'s FIRMWARE folder — lead's
+  canonical build.
+- Owner lifecycle (round 4): the port bound from load to unload, `linuxdrm_ciuki_register` for the CiukiOS
+  wire (`radeon_kms_layer_device`), enter/leave saving only the 2D context.
+- D12 the 30 s `GEM_WAIT_IDLE` on a hung GPU (11.3): keep upstream, or let the owner's lockup check wake the
+  waiters (a CiukiOS change of upstream behaviour).
+- D13 (for gpuplat) the adapter opens CiukiOS clients on the primary minor (adapter.h); a second client is
+  then unauthenticated for `DRM_AUTH` ioctls. Proposal: render minor for `DRIVER_RENDER` modules.
+- D14 (for gpuplat) `linuxdrm_platform.step` is global; with several whole modules the polled IRQ of each
+  needs a per-device step (owner record).
+- Neutral answers of 11.1 (`drm_vblank_init`, `drm_mode_object_find`, `drm_modeset_lock_all`,
+  `drm_need_swiotlb`) belong in the layer's `excluded.c` once a second module needs them.
+
+## 12. Round 4 (2026-11-25)
+
+Directive "Round 4": move `radeon_kms` onto the layer's round-3 services (gpu-platform-complete.md section
+12: TTM, page/DMA/io-mapping, AGP, IRQ/vblank, firmware) and delete the duplicates; load the CP microcode
+through the layer's firmware service; fences and interrupts on the real line (D5); GPU reset (D7); the
+PRESENT path; the staged kernel object in the kernel build script; the radeon2d → r300 owner handover.
+The integration had moved (gpuplat round 3, tdfx lanes): `git merge --no-commit --no-ff wt/beta-img53L`
+gave one conflict, `docs/design/gpu-platform-complete.md`, resolved by keeping gpuplat's section 12 and
+renumbering this lane's note to 13.
+
+Sources read for this round (primary): Linux v6.1.100 `drivers/gpu/drm/radeon/` — `radeon_ttm.c` 70-80
+(`radeon_ttm_init_vram`), 268-320 (`radeon_ttm_io_mem_reserve`, AGP `is_iomem`), 690-760
+(`radeon_ttm_init`/`_fini`), `radeon_kms.c` 62-190 (load/unload with the AGP head), `radeon_agp.c` 130-160
+(`radeon_agp_head_init`, `cant_use_aperture` at 155), 196-215 (`radeon_agp_head_info`, `device` at 210-211),
+220-350 (`radeon_agp_init`, quirks 275-284), `radeon_device.c` 1342 (agpmode -1) and 1443-1453 (the AGP →
+PCI GART retry), `r300.c` 1334-1340 (MC AGP programming), 1412-1416 (`radeon_irq_kms_init` in
+`r300_startup`), 1543-1548 (`radeon_agp_init` in `r300_init`), `r100.c` 1012-1040
+(`r100_cp_init_microcode` names), `radeon_irq_kms.c` 199-218 (`radeon_irq_install`), 320-357,
+`radeon_fence.c` 480-500 (`radeon_irq_kms_sw_irq_get` only for unsignalled fences), `radeon_gem.c` 48-82
+(`radeon_gem_fault`, vm_ops), 268-291 (object funcs), 539-575 (`radeon_gem_wait_idle_ioctl`);
+`drivers/gpu/drm/drm_gem_ttm_helper.c` (whole file); the layer's vendored `ttm/ttm_range_manager.c` 60-95
+(`DRM_MM_INSERT_BEST`), `drm_mm.c` 305 (`best_hole`) and 514, `ttm/ttm_bo_vm.c` 186-300
+(`ttm_bo_vm_fault_reserved`), 358, 449 (`ttm_bo_mmap_obj`), `ttm/ttm_agp_backend.c` 50-99, `drm_gem.c` 1019
+(`drm_gem_mmap_obj`); gpuplat's `linuxdrm.h`, `ciuki_linuxdrm.h`, `mem.c`, `irq.c`, `firmware.c`, `agp.c`
+and gpu-platform-complete.md 12.1-12.10; AMD "R5xx Acceleration" v1.5 section 5.4 (the CP fetches the ring
+asynchronously: the model's `cp_async`).
+
+### 12.1 The module on the layer's services (duplicates deleted)
+
+| Service | Round 3 (family) | Round 4 |
+| --- | --- | --- |
+| TTM | thin `ttm.c`, `ciuki_radeon_kms_ttm.h`, 8 `drm/ttm/*` forwarders | the layer's compiled `drivers/gpu/drm/ttm` (12 units); `radeon_ttm.c`, `radeon_object.c` compile against the vendored `include/drm/ttm`; all three files and the forwarders deleted |
+| `drm_gem_ttm_helper.c` (`drm_gem_ttm_vmap/vunmap/mmap`) | in `ttm.c` | vendored unchanged into `third_party/linux-radeon-6.1.100` and compiled into the module (the layer does not compile Linux's `drm_ttm_helper`; D16) |
+| pages, coherent DMA, DMA masks, `dma_map_page` | `port.c` (`ciuki_radeon_kms_dma_alloc`, `alloc_page`, `dma_set_mask`) | the layer's `mem.c` (page runs from `dma_alloc_run`, the PCI GART table from `dma_alloc_coherent`, the dummy page through `dma_map_page`); deleted |
+| `ioremap` | `port.c` (register BAR, aperture) | the layer's (only inside the owner's BARs): `radeon_kms_load` passes `owner.bar_map[0]` = the aperture window and `bar_map[2]` = the lent register window; the overlay still redirects every `readl`/`writel` inside the register window to the owner's checked accessors (section 3.2) |
+| `request_irq`/`free_irq` | `port.c` (claim through `linuxdrm_call`, polled at each step) | the layer's `irq.c` (12.5: interrupt mode through `irq_attach`, polled on `-ENODEV`); deleted |
+| `request_firmware` | `port.c` (FIRMWARE folder hook of the radeon platform) | the layer's `firmware.c` (the module's list `radeon/R300_cp.bin`, `radeon/R420_cp.bin`; the kernel hook `firmware`); deleted |
+| AGP | `CONFIG_AGP` unset: empty `radeon_agp.c` bodies | the layer's `CONFIG_AGP` and agp_* API; `radeon_agp.c` with its upstream body; the load creates the AGP head as upstream (`radeon_agp_head_init`) |
+| vblank, mode objects | neutral `drm_vblank_init`, `drm_mode_object_find` in `excluded.c` | the layer's `drm_vblank.c` and its empty object registry; deleted from `excluded.c` |
+
+The module record is built at load: services `GEM | FENCE | TTM | IRQ | VBLANK | FIRMWARE`, plus `AGP` when
+the platform has a bridge seam. The radeon platform (`ciuki_radeon_kms.h`) keeps only the owner's own
+pieces — the register window and its accessors, configuration space, ROM, aperture, 3D heap, user copies,
+the fault report and the new `present` hook — and points at the kernel's `struct linuxdrm_platform`
+(`services`), which `radeon_kms_bind` installs once per boot (`linuxdrm_init`; a later bind must name the
+same record). The kernel tier proves it: 159 names come from the layer (among them `ttm_device_init`,
+`ttm_bo_init_validate`, `ttm_pool_alloc`, `ttm_bo_vm_fault_reserved`, `ttm_agp_tt_create`,
+`ldrm_alloc_pages`, `ldrm_dma_alloc_attrs`, `ldrm_ioremap`, `ldrm_request_threaded_irq`,
+`request_firmware`, `agp_copy_info`, `drm_vblank_init`), the module defines none of them, and no
+`ciuki_radeon_kms_*` copy of a DMA/firmware/IRQ/ioremap service is exported.
+
+### 12.2 The VRAM heap on the real TTM
+
+gpu-platform-complete.md 12.2: a module's VRAM manager covers exactly the owner's 3D heap. Upstream
+`radeon_ttm_init_vram` creates the range manager over the whole VRAM and `radeon_ttm_init` immediately
+allocates `stolen_vga_memory`, then `r300_startup` the PCIE GART table (both pinned VRAM, the table written
+by the CPU) — with the whole VRAM managed, the table would land in the live scanout. The call of
+`ttm_range_man_init_nocheck` from `radeon_ttm.c` is interposed at compile time (`build.py UNIT_DEFINES`):
+`ciuki_radeon_kms_range_man_init` runs the upstream function, then creates, with the upstream
+`radeon_bo_create` (kernel objects, VRAM domain: moved from SYSTEM with `ttm_bo_move_null`, no byte of VRAM
+written) and `ttm_bo_pin`, one object over `[0, heap_first)` and, after a placeholder over the heap, one
+over `[heap_end, vram)`; the range manager's `DRM_MM_INSERT_BEST` puts each at the start of the one hole
+that fits, and the result is checked (`-ENOSPC` otherwise). `ciuki_radeon_kms_range_man_fini` unpins and
+frees them before the upstream fini. Host evidence: the eviction test (8 MiB heap at 4 MiB of 64 MiB: every
+VRAM object, `stolen_vga_memory` and the PCIE GART table inside it; the first object evicted by the
+upstream blit, content kept) and the owner test (heap 4..12 MiB).
+
+### 12.3 Fences and interrupts on the real line (D5)
+
+`radeon_irq_install`'s `request_irq` reaches the layer, which attaches the owner's line (`irq_attach`) or,
+without a proven route (`-ENODEV`), registers a polled handler (N9). Host model of the line: level-triggered
+INTx asserted while `GEN_INT_STATUS & GEN_INT_CNTL` has the SW interrupt bit; the harness honours the
+layer's `irq_save`/`irq_restore` (the CPU's interrupt masking around `spin_lock_irqsave`) and delivers a
+line asserted while masked at the unmasking `irq_restore`. Because `radeon_fence_wait_seq_timeout` enables
+the SW interrupt only for an unsignalled fence (radeon_fence.c 480-500), the CP model runs the ring
+asynchronously in the D5 test (`cp_async`: when time passes, R5xx Acceleration 5.4), so the fence signals
+after the waiter enabled the interrupt. Result: 8 CS + wait rounds signalled by 9 interrupts through
+`linuxdrm_irq` (one taken at an unmask), none polled; `free_irq` at unload detaches the line even when the
+platform first refuses the detach (`-EBUSY`, retried by the layer); without a route the handler runs at the
+wait steps (`interrupts_polled`); an attach that fails otherwise makes `r300_startup` fail
+(`radeon_irq_kms_init`, r300.c 1412-1416): the device stays loaded without acceleration (bounded).
+
+### 12.4 GPU reset (D7)
+
+Unchanged policy on the real TTM: the upstream sequence (a lockup during `GEM_WAIT_IDLE` returns `-EBUSY`
+after the 30 s wait, the next wait resets through `radeon_gpu_reset` → `r300_asic_reset`/`r300_resume`,
+`-EAGAIN`), three resets admitted per load, the fourth (or a failed reset) quarantines the family. Round 4
+adds the chain to the display owner: the quarantine reports a fault, the owner goes LOST and quarantines
+radeon2d, whose recovery keeps the display on the VESA fallback (owner test: reset limit 0, one lockup).
+The `PRESENT` wait takes the same path (`-EDEADLK` → `radeon_gpu_reset` → `-EAGAIN`).
+
+### 12.5 CPU mappings (D3) through the layer's collector
+
+A mapping is a Linux vma kept by the glue: `radeon_kms_map` looks the offset up as `drm_gem_mmap` does,
+moves a VRAM object to GTT (D3; pinned VRAM refused), runs `drm_gem_mmap_obj` (→ `radeon_gem_object_mmap`
+→ `drm_gem_ttm_mmap` → `ttm_bo_mmap_obj`, which holds the object) and calls the vma's fault handler
+(`radeon_gem_fault` → `ttm_bo_vm_fault_reserved`) for every page not prefaulted, with the layer's collector
+(`ldrm_set_fault_sink`, 12.7) installed: the result is the page-frame list the kernel maps into the client
+(a BAR frame is refused). TTM's moves revoke the range through the layer (`ttm_bo_unmap_virtual` →
+`drm_vma_node_unmap` → the platform's `unmap`); `radeon_kms_fault` gives a page's frame again (a VRAM
+object migrates to GTT at fault time); `GEM_CLOSE` and the client's close revoke and close its vmas;
+`radeon_kms_unmap` closes one. The mapping record (`struct radeon_kms_mapping`) is now pages, caching and
+writability plus the frame array (TTM pool pages need not be one run).
+
+### 12.6 PRESENT (gpu-platform-complete.md 4.8)
+
+The Gallium personality's private `CG_DRM_IOCTL_PRESENT` (`_IOW('C', 3)`, `{handle, offset, pitch, width,
+height, cpp}`; record restated in `device.c` until gpuplat's N3 moves it into `abi.h`) is handled in the
+module's `unlocked_ioctl` wrapper: the object must be linear (no macro/micro tiling), cpp 4 (XRGB8888) or 2
+(RGB565), 1..4096 pixels, `pitch >= width * cpp`, inside the object; its pending GPU writes are waited for
+(`dma_resv_wait_timeout(DMA_RESV_USAGE_WRITE)`, 3 s, a lockup takes the D7 path), the object is reserved
+(it cannot move) and the radeon platform's `present` hook (the display owner) copies its rows into the
+scanout through an image whose `read_row` reads the object's own pages (TT/system, page by page) or its
+aperture window (CPU-visible VRAM). Every other request of a non-DRM type answers `-ENOTTY` (`drm_ioctl`
+would index its table by the number alone). The Gallium side (fork, `build/codex/r300-gallium-notes.md`
+round 4): `sdk/gallium/r300.c` blits the colour buffer into a per-screen linear GTT staging object with
+`pipe->blit` (util_blitter: a textured point), flushes and waits for the fence, then sends PRESENT
+(decisions D-G7..D-G9). Host evidence: PRESENT of CPU-written GTT and VRAM objects (rows equal), an RGB565
+window, eight refusals, no hook → `-EOPNOTSUPP`, and the recorded Gallium present stream
+(`tests/host/radeon_kms_r300_present.cs`: triangle, blit, `present` line) accepted by `r300_cs_parse` and
+shown; the blit's pixels are not checked (the 3D model has no texture sampling).
+
+### 12.7 AGP
+
+`radeon.agpmode` is a load parameter (default -1, upstream). Host evidence with a bridge seam (an i845 host
+bridge, 64 MiB aperture, GATT): agpmode -1 reads the head from the bridge (`radeon_agp_head_init`, the
+interposed `agp_copy_info` filling the host bridge) and keeps the PCI GART (radeon_device.c 1342); agpmode
+4 with a bridge that reports the aperture usable by the CPU enables the bridge (4x) but the CPU access to
+GTT objects needs an aperture mapping the layer refuses (`radeon_ttm_io_mem_reserve` sets `is_iomem =
+!cant_use_aperture`, radeon_agp.c 155), so `radeon_wb_init` fails and upstream retries on the PCI GART
+(radeon_device.c 1443-1453) — accelerated, bridge released; agpmode 4 with `cant_use_aperture` set (the
+CPU reaches AGP pages through the kernel's linear map) runs the AGP GART: `MC_AGP_LOCATION`/`AGP_BASE`
+programmed, the ring, IB pool and a client's GTT object bound into the GATT by `ttm_agp_backend`, the CP
+model fetching through the GATT. Decision D15 below.
+
+### 12.8 The radeon2d handover (owner.c)
+
+Lifecycle (owner.h): IDLE → prepare (identity, BIOS layout at BAR0, 3D heap inside VRAM, the family's
+microcode through the kernel's firmware hook; nothing touched) → PREPARED → load (2D engine idle and
+saved, port bound to radeon2d's accessors with the aperture, heap, ROM and present hook, upstream
+`radeon_device_init`, 2D context restored and re-proved idle; acceleration off → unloaded again) → LOADED
+(the module and its interrupt handler, timers and TTM objects live until unload) → enter/leave per 3D
+session (2D idle and saved / CP fences drained by `radeon_kms_idle`, 2D restored and idle) → unload or
+stop (refused while ACTIVE or a client is open; `radeon_device_fini`, port unbound, 2D restored, bus
+mastering off) → PREPARED/IDLE; any fault (lost mapping, upstream BUG, a GPU reset over the limit) → LOST
+with radeon2d quarantined (VESA fallback), stop unloads once no client is open. The owner test runs this
+on the model with the real module (it replaces round 1's fake `radeon_kms_owner_test.c`). The CiukiOS DRM
+wire reaches the loaded module through gpuplat's adapter: radeon2d registers `radeon_kms_layer_device()`
+with `linuxdrm_ciuki_register` while LOADED — kernel code that needs the render3d backend of 12.10.
+
+### 12.9 Staged kernel object
+
+`scripts/build_kernel.py stage_radeon_kms(obj_dir)` compiles the layer (its recipe), the radeon units and
+`owner.c` with the kernel CFLAGS, combines them (`combine_library`, `combine_module` with the 531 trap
+bindings), links `radeon_kms_staged.o` (layer + module + owner), checks that only the kernel libc is
+undefined and that it has no x87/MMX/SSE instruction; `main()` calls it into `build/f0/obj/radeon_kms/`.
+It is staged, not linked into `VMM.ELF`: nothing in the kernel can call it before the kernel's `struct
+linuxdrm_platform` (gpu-platform 12.1/12.9) and radeon2d's render3d backend exist, and linking unreachable
+code (430 KB text, 28 KB data, 20 KB bss: `llvm-size` of the staged object) would only cost boot memory.
+`test_radeon_kms.py`'s kernel tier runs this same function.
+
+### 12.10 Evidence (round 4) and what remains
+
+| Piece | Evidence | State |
+| --- | --- | --- |
+| Module on the layer's TTM/DMA/io/AGP/IRQ/vblank/firmware, staged object (only libc undefined, no FPU/SIMD) | host kernel tier (`build_kernel.py stage_radeon_kms`) | done |
+| Bring-up ×7, GEM, D3 on frame lists, eviction in the heap, D5 interrupt/polled, D6, D7 (incl. owner quarantine), triangle ×2, PRESENT, AGP modes, owner lifecycle, failures | host `-m32` ASan/UBSan/LSan and UBSan | done |
+| Gallium present path | host (`test_gallium_r300.py`, fork) | done |
+| Kernel `struct linuxdrm_platform` (PMM runs, IRQ through the DRI1 slot, firmware hook with the manifest, AGP seam with `cant_use_aperture`, revoke of client pages), radeon2d's render3d backend for R300+ registering with `linuxdrm_ciuki_register`, then the staged object in the `VMM.ELF` link | — | lead / gpuplat (12.9 of gpu-platform) |
+| `R300_cp.bin`/`R420_cp.bin` in the image's firmware folder (`build_image.py`, the firmware manifest, N6 name mapping) | — | lead |
+| Real CP/3D execution, interrupts and their routing, AGP bridges, reset and present on a live desktop | real boards (section 7) + tester logs | needed |
+
+Decisions requested (round 4):
+
+- **D15** AGP GART: keep `radeon.agpmode=-1` (PCI GART on AGP boards, upstream default) for the beta, or
+  let the kernel's bridge seam report `cant_use_aperture` (the layer maps no aperture) and offer agpmode 4.
+  Against enabling now: gpuplat's N8 (v6.1.100 `ttm_agp_unbind` keeps the memory, so an object that goes
+  TT → SYSTEM → TT is not re-entered in the GATT), no board evidence. Proposal: -1 for the beta.
+- **D16** (gpuplat) compile `drm_gem_ttm_helper.c` (Linux's `drm_ttm_helper`) once in the layer; this lane
+  vendors it until then (radeon, nouveau and vmwgfx all use it).
+- **D17** (gpuplat) `agp_copy_info` should fill `agp_kern_info.device` (backend.c sets the host bridge);
+  the layer cannot while `struct pci_dev` is opaque to it — the interposition stays until then.
+- **D18** PRESENT copies by CPU from GTT (the Gallium side blits into a GTT staging object, D-G8); a GPU
+  blit into the scanout would be new register programming. Keep the CPU copy for the beta.
+- Still open: D8-D14, D-G1-D-G9 (Gallium notes), gpuplat N3 (PRESENT/MAP/UNMAP records in `abi.h`).
+
+## 13. Round 5 (2026-11-25)
+
+Directive `docs/directives/fx-r300.md`, "Round 5": close the six findings of the Codex
+design-conformance review `build/codex/review-r300-1.md` (4 P1, 2 P2) with host tests that fail before
+the fix; merge the integration again and register radeon2d's render3d backend through
+`linuxdrm_ciuki_register` against gpuplat's published interface; ship `R300_cp.bin`/`R420_cp.bin` in the
+image with a static content check. Lead decisions applied: D15 (agpmode -1 until fx-gpuplat N8), D16/D17
+(the vendored `drm_gem_ttm_helper.c` and the `agp_copy_info` interposition stay, fx-gpuplat round 5),
+D18 (PRESENT by CPU copy).
+
+### 13.1 Merge
+
+`git merge --no-commit --no-ff wt/beta-img53L` (fx-svga rounds 2-4, audio/network lanes): conflicts only
+in the shared Gallium recipe and records (`sdk/gallium/build.py`, `ciuki_gallium.h`, `families.c`,
+`manifest.json`, `third_party/mesa-21.3.9/{NOTICE.txt,PATCHES.md,UPSTREAM.json}`), resolved as the union of
+both lanes: one `LIBRARY_FORCED_INCLUDES` table (`libsvgadrm` and `libradeonwinsys`), both families
+registered, `derive_manifest.py` `LANE_LIBRARIES` with r300 then svga, the manifest's `libraries`,
+`units` and `vendor` lists and `UPSTREAM.json`'s `files` the union (1849 files, every hash re-checked
+against the vendored bytes), `NOTICE.txt` regenerated by `derive_manifest.notice()`. fx-svga's listed
+patch `0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch` bounds the `st_translate_program` copy
+this lane exempted from ASan in rounds 1-4: the exemption and `sdk/gallium/compat/asan-ignorelist.txt`
+are gone, the r300 TGSI path now runs fully checked. The merged layer carries 64-bit user addresses
+(fx-svga N-S1): the module's user copies take `linuxdrm_u64`.
+
+### 13.2 The CP between 3D sessions (finding 1, P1)
+
+Upstream `r100_cp_init` leaves the CP enabled (`CP_CSQ_CNTL = RADEON_CSQ_PRIBM_INDBM`, `r100.c` 1214);
+radeon2d's idle proof refuses any nonzero `CP_CSQ_CNTL` and quarantines the engine (`radeon2d/engine.c`
+`idle_proof`), because its MMIO 2D path and a running CP cannot share the engine. radeon2d's own
+R100/R200 transport therefore runs the CP only for a submission (`radeon2d/mesa/transport.c`:
+`radeon_do_cp_start`/`radeon_do_cp_stop`). Round 4 handed the engine back with the CP running: a correct
+load ended in LOST at its final idle proof (the review's scenario; the round-4 owner test's synthetic idle
+did not look at the register).
+
+Round 5 stops and restarts the CP with upstream's own suspend/resume pair (`r300.c`: `r300_suspend` calls
+`r100_cp_disable`, 1472; `r300_resume` -> `r300_startup` calls `r100_cp_init(rdev, 1024 * 1024)`, 1422):
+
+- `radeon_kms_cp_park` (`device.c`): every emitted fence signalled (`radeon_kms_idle`, D7 on a lockup,
+  13.5), then `r100_cp_disable` (`r100.c` 1251-1262: ring not ready, `CP_CSQ_MODE`, `CP_CSQ_CNTL` and
+  `SCRATCH_UMSK` 0, GUI idle wait);
+- `radeon_kms_cp_unpark`: `r100_cp_init` again (microcode from `rdev->me_fw`, ring registers, write-back
+  address, `CP_CSQ_CNTL`, ring test; `rptr_save_reg` kept as on resume);
+- while parked the module stays loaded: upstream buffer moves fall back to the CPU copy
+  (`radeon_bo_move` with the ring not ready) and a CS would be refused by `radeon_ib_schedule`.
+
+The owner (`owner.c`) parks after the load's `radeon_device_init` and at every session's end, and unparks
+at every session's start. A session is one radeon2d presenter section (`host->enter/leave`, the kernel:
+`fbdev_render3d_enter/leave`), as each R100/R200 DRM operation is (`radeon2d/mesa_owner.c` `section`);
+sessions nest. Every `DRM_IOCTL_RADEON_CS` is one session by itself: the module's ioctl wrapper calls the
+platform's new `engine` hook around it (`radeon_kms_platform.engine`), the only ioctl that submits to the
+ring. Consequence: each CS returns with its work completed (as the R100/R200 path, which idles after
+every submission); pipelining across CS calls is not available while radeon2d keeps 2D on the same engine
+(decision D19 below). Load, unload and the LOST teardown also run in the presenter section.
+
+### 13.3 LOST and the interrupt line (finding 2, P1)
+
+After LOST the owner's accessor returned `0xffffffff` and dropped writes, and the layer kept dispatching
+the module's action: upstream `r100_irq_process` loops while `RADEON_GEN_INT_STATUS` shows a handled bit
+(`r100.c` 780-824, the acknowledgement re-read at the end of each pass), so a handler running when the
+mapping was revoked never ended. Round 5: LOST calls `radeon_kms_lost` (the module's action is disabled
+with the layer's `disable_irq_nosync`, so `linuxdrm_irq` and the polled path never dispatch it again,
+`linuxdrm/irq.c` `dispatchable`; every later request is refused, GEM_CLOSE still releases), and the
+accessor answers 0 for `GEN_INT_STATUS` once the device is unreachable, so a handler already running
+leaves its loop at the next acknowledgement.
+
+### 13.4 The LOST teardown (finding 3, P1)
+
+Round 4 unloaded a LOST module with its MMIO writes suppressed and skipped the bus-master clear: the ring,
+GART table and write-back pages could be freed while the CP still fetched. Upstream `r100_cp_fini`
+continues after an idle timeout and writes the CP off (`r100.c` 1239-1249). Round 5 (`owner.c`
+`lost_teardown`) proves the CP stopped before anything is freed:
+
+1. radeon2d still vouches for its mapping: the teardown's writes go through it, `radeon_kms_cp_halt`
+   runs the upstream `r100_cp_disable`, and `CP_CSQ_CNTL` is read back as 0;
+2. otherwise bus mastering is turned off in the configuration space and the command register read back
+   with the bit clear (the CP's ring, IB, GART and write-back cycles end at the bus); then the outstanding
+   fences are completed with the upstream `radeon_fence_driver_force_completion` + `radeon_fence_process`
+   (what `radeon_gpu_reset` and `radeon_fence_driver_fini` do when a ring cannot finish), while the
+   write-back page still holds the fence values (`r300_fini` frees it before `radeon_fence_driver_fini`),
+   so the objects clients released with a pending fence are freed by the unload;
+3. neither proved: nothing is freed (the device may still address it), stop answers -5
+   (`cp_stop_unproved`).
+
+The module is then unloaded (`radeon_device_fini`), and bus mastering cleared if step 1 was the proof.
+If the layer itself quarantined its device (a BUG or a hung wait) it keeps the module and everything for
+the boot (gpu-platform section 6): stop answers -5 (`module_retained`), never the transient -16 radeon2d
+would retry. Remaining limit: on AGP boards upstream keeps the fences in scratch registers
+(`radeon_wb_init` disables write-back on AGP, `radeon_device.c` 502); with the mapping lost the force
+completion cannot reach them and the objects with a pending fence stay allocated (safe: bus mastering is
+off; recorded by the layer).
+
+A LOST device is never reset: once the mapping is gone the registers read `0xffffffff`, and upstream
+`radeon_ring_backup` indexes the ring with the read-back `rptr_save_reg` before masking it
+(`radeon_ring.c` 304-330; ASan found the out-of-bounds read when the session drain's lockup reached
+`radeon_gpu_reset` on a lost device). The ioctls' lockup paths (`radeon_cs.c` 603 and 679,
+`radeon_gem.c` 261) reach `radeon_gpu_reset` through `ciuki_radeon_kms_gpu_reset` (call-site
+interposition, `build.py` `UNIT_DEFINES`, `PATCHES.md` round 5), which refuses after LOST; the module's own
+calls use it too.
+
+### 13.5 Heap, PRESENT expiry, agpmode, lockup timeout (findings 4-6)
+
+- Finding 4 (P1): an absent 3D heap gave the TTM VRAM manager the whole VRAM, the live scanout included.
+  The owner's prepare refuses it (`heap_absent`, -19) and `radeon_kms_load` and the VRAM range manager
+  refuse `{0,0}` in every build but the host tests' module tier, which defines
+  `CIUKI_RADEON_KMS_TEST_WHOLE_VRAM` (the kernel tier checks the define never reaches it).
+- Finding 5 (P2): PRESENT's writer wait expired after 3 s, before radeon's 10 s lockup detection, and
+  returned -ETIMEDOUT with acceleration admitted. gpu-platform 4.5: an expiry runs the module's lockup
+  path when the lane admitted it (D7). The wait now lasts `radeon.lockup_timeout` + 1 s and its expiry
+  (or -EDEADLK) runs `radeon_gpu_reset`, counted by the D7 policy (a failed reset or one past the limit
+  quarantines: VESA fallback). Upstream's own wait (`radeon_fence_default_wait`, `radeon_fence.c` 1058)
+  checks `needs_reset` only when its sleep ends, so on Linux the reset waits for the client's next
+  GEM_WAIT_IDLE; PRESENT does not leave it to the client. Gallium side (`sdk/gallium/r300.c`): the
+  present's blit wait had a private 2 s deadline, which Mesa's winsys emulates by polling GEM_BUSY
+  (`radeon_drm_bo.c` 132-160); it is now `PIPE_TIMEOUT_INFINITE`, i.e. GEM_WAIT_IDLE repeated while the
+  kernel answers -EBUSY, whose lockup path is the kernel's D7 policy.
+- Finding 6 (P2, D15): `radeon.agpmode` other than -1 (0, the bridge's mode, included: it also runs the
+  AGP GART) is refused at load and by the owner's prepare (`agpmode_refused`) until fx-gpuplat fixes N8
+  (`ttm_agp_backend.c` 58 and 91-94: an unbound object keeps its `agp_memory` and is not re-bound).
+- Lockup timeout (found while testing finding 3): the layer ends an unbounded wait after
+  `LINUXDRM_UNBOUNDED_WAIT_MS` = 10 s with a hung-wait quarantine; radeon's default `lockup_timeout` is
+  also 10 s, and `radeon_fence_check_lockup` runs every 500 ms (`radeon_fence.c` 267-305), so a hang met in
+  an unbounded radeon wait (the session drain's `radeon_fence_wait_empty`, `radeon_fence_driver_fini`)
+  ended in the layer's quarantine (module retained for the boot) before D7 could reset. The CiukiOS
+  default is now 5000 ms, and values outside 1..`LINUXDRM_UNBOUNDED_WAIT_MS` - 2000 are refused at load
+  (decision D19b below).
+
+### 13.6 radeon2d's render3d backend (directive item 2)
+
+`src/kernel/drivers/video/radeon2d/kms_owner.[ch]`, modelled on fx-svga's `vmwaresvga/vmwgfx_owner.c`
+(the first owner of the interface gpuplat published in `linuxdrm/adapter.h`, with the kernel platform of
+`linuxdrm/kernel.h`): a render3d backend whose DRM driver is `linuxdrm_ciuki_driver`, registered with
+`linuxdrm_ciuki_register` at attach with no device (QUERY plans layouts: a buffer-object family,
+`CG_FAMILY_R300` = 11, chipset = PCI ID, the client's size and bits within the mode); the first OPEN's
+reserve runs `linuxdrm_kernel_init` and the handover owner's prepare + load and gives the adapter the
+bound device; the last CLOSE's unreserve unloads; `radeon_kms_backend_stop` closes the service before
+radeon2d's `runtime_stop`. The owner's host is built from radeon2d's engine (its register accessors, the
+idle proof, the quarantine, the presenter section, the scanout). No `present_bo` hook:
+`CIUKI_DRM_IOCTL_PRESENT` reaches the module's own PRESENT (the writers' fences and D7 live there), whose
+owner hook copies the rows into the scanout at (0,0), clipped to the mode, inside the presenter section
+with the engine idle (D18). A refused section is transient (the next OPEN retries); a lost device
+quarantines radeon2d's engine (VESA fallback) and the service, and keeps 3D off for the boot.
+`radeon_kms_bind` accepts a layer already initialised by the kernel platform (`linuxdrm_init` -EBUSY:
+one platform per boot, shared by every whole module).
+
+### 13.7 Staged object on the shared layer library
+
+fx-svga round 4 gave the layer its kernel build step (one renamed library object, `linuxdrm.o`, linked
+once; modules by `combine_module`). `scripts/build_kernel.py` `stage_radeon_kms` now takes main()'s library
+(no second copy of the layer) and the kernel's other objects, stages module + owner + radeon2d backend,
+and checks every import of the staged object against those objects (a dry run of the link); without a
+library (the lane test's kernel tier) it builds the layer itself as before, and the test also runs the
+library path. The object is still not linked into `VMM.ELF`: the kernel platform's firmware hook is
+`NULL` (fx-svga's `kernel.c`, gpuplat N6), so prepare would refuse every board (`firmware_missing`), and
+radeon2d's `driver.c` does not yet call `radeon_kms_backend_configure` (it needs a CPU mapping of the whole
+VRAM aperture and the 3D heap for R300+, which radeon2d's R100/R200-only `radeon3d_owner.c` does not
+qualify). Linking it is the lead's canonical-build step once those exist (boot-memory audit: the staged
+text was 430 KB in round 4).
+
+### 13.8 The microcode in the image (directive item 3)
+
+`assets/firmware/manifest.json` (the image's firmware component list, `build_image.py`
+`firmware_payloads`) lists `/System/firmware/R300_cp.bin` and `R420_cp.bin` (byte-identical copies of the
+pinned `third_party/linux-firmware/radeon` files: `c3e2184f…24fe5`, `76ca2621…4ca14`, 2048 bytes each), the
+radeon section of the linux-firmware WHENCE as `radeon-r300-WHENCE.txt` and the MIT licence as
+`radeon-r300-LICENSE.txt`, with a provenance record. T1 (`check_payloads`) reads every payload back from the
+built image by size and SHA-256, and `SFC.LST` carries all four; the host checks are
+`tests/host/test_image_payloads.py` `test_r300_r420_firmware_delivery` and the lane suite's pins. The flat
+names are those the kernel firmware hook will serve for `radeon/R300_cp.bin` and `radeon/R420_cp.bin`
+(gpu-platform N6), as radeon2d's R100/R200 path reads `R100_cp.bin` from the FIRMWARE folder.
+
+### 13.9 Evidence (round 5)
+
+Host only (no QEMU has an R300). Every finding has a test that fails with its fix reverted (the revert
+runs are recorded in `docs/validation/fx-r300.md`, round 5): the owner's idle stub now refuses a running
+CP as radeon2d's proof does; the mapping revoked inside the interrupt handler (bounded in a child); LOST
+teardown with work queued (mapping lost: bus mastering first; BUG with the mapping valid: the CP stopped
+through it; neither: nothing freed), counting DMA pages freed while the CP ran with bus mastering on; no
+heap; a PRESENT whose writer hangs reaching the reset; agpmode 0/4/8. The backend test drives
+`kms_owner.c` (host-built kernel file with stubbed framework names) against the real owner, module and
+model, including a PRESENT that lands in radeon2d's scanout. Hardware evidence needed as in 12.10.
+
+### 13.10 Decisions requested (round 5)
+
+- **D19** Session granularity. Round 5 runs the CP only inside a session and makes every CS a session (CS
+  returns with its work done), so radeon2d keeps 2D acceleration between CS calls without a lend mode.
+  Alternative: one session per client lifetime (pipelined CS), which needs radeon2d to stop using the
+  engine (CPU drawing) while a 3D client is open. Proposal: per-CS sessions for the beta.
+- **D19b** The CiukiOS default `radeon.lockup_timeout` 5000 ms (upstream 10000) and the 1..8000 range,
+  so D7 runs before the layer's 10 s hung-wait bound; or fx-gpuplat raises `LINUXDRM_UNBOUNDED_WAIT_MS`
+  above a module's lockup timeout plus two check periods and the upstream default returns.
+- **D20** (gpuplat) a layer seam to quarantine a bound device from its owner (the module disables its
+  action itself now) and a kernel firmware hook (N6) — then radeon2d's `driver.c` wiring and the link.
+- Still open: D8-D14, D16, D17, D-G1-D-G9, gpuplat N3/N8.
+
+## 14. Round 6 (2026-11-25)
+
+Directive `docs/directives/fx-r300.md`, "Round 6": (1) radeon2d's `driver.c` configures the r300
+backend with the VRAM aperture mapping and the 3D heap for R300+, sized as the ati 6.14.6 DDX and the
+radeon module size them, never taking memory from a running 2D owner; (2) everything else that keeps
+the staged object out of `VMM.ELF` except the kernel firmware hook (fx-gpuplat N6), listed and
+implemented so that the link is one step; (3) R4xx (R420/R423/R430/R480: the X300-X850 AGP/PCIe parts
+of the baseline period): the IDs upstream lists, the r300 Gallium family's R400 paths and the module's
+r420 units, with host-model tests; (4, lead 09:56) `tests/host/test_display_driver_model.py` on the
+integration. Lead decisions applied: D19 (per-CS completion), D19b (5000 ms, refusal above the layer's
+bound); D20 is fx-gpuplat's.
+
+Primary sources read for this round (line numbers in the vendored trees): ati 6.14.6 (archive
+`aa5286b3…df86bec36`, read from the fx-ddxradeon lane's copy) `radeon_exa.c` 78-91 (`RADEONLog2`),
+714-845 (`RADEONSetupMemEXA`), `radeon_driver.c` 1414-1500 (`RADEONInitMemoryMap`), 1790-1828
+(`FbMapSize`, `FbSecureSize`), 2185-2232 (EXA chosen with DRI), 3590-3640 (FBTexPercent default 50),
+`radeon_accel.c` 1180-1300 (`RADEONSetupMemXAA_DRI`), `radeon_dri.c` 2290-2333 (PCIE GART table),
+`radeon_drm.h` 316-317; Linux v6.1.100 `radeon.h` 2491-2511 (`RADEON_MIN_MMIO_SIZE`), `r100.c`
+1072-1083 (`r100_gfx_get_rptr`), 1150-1262 (`r100_cp_init`/`_fini`/`_disable`), 2741-2816
+(`r100_get_accessible_vram`, `r100_vram_init_sizes`), 3648-3690 (`r100_ring_test`), `r300.c` 474-498
+(`r300_mc_init`), 1334-1352 (`r300_mc_program`), 1395-1425 (`r300_startup`), 1470-1480 (`r300_suspend`),
+`r420.c` 100-161 (`r420_pipes_init`), 206-345 (CP errata, startup, resume, suspend), `radeon_device.c`
+293-305 (`radeon_scratch_get`), 422-425 and 459-515 (`radeon_wb_disable`/`_init`), 567-586
+(`radeon_vram_location`), `radeon_fence.c` 816-853 (`radeon_fence_driver_start_ring`), `radeon_ttm.c`
+700-727 (`radeon_ttm_init`, `stolen_vga_memory`), `radeon_object.c` 390-414 (`radeon_bo_init`: WC
+aperture), `radeon_bios.c` (`radeon_read_bios`), `include/drm/drm_pciids.h`; Mesa 21.3.9
+`r300_chipset.c` 170-174, `r300_fs.c` 300-400, `r300_state.c` 905-915, `r300_reg.h` 2153-2172,
+`include/pci_ids/r300_pci_ids.h`; Linux `reg_srcs/r300`, `reg_srcs/r420`; CiukiOS `core/vmm.c`
+(`MMIO_REGION`..`MMIO_END`, `vmm_reserve_mmio`, `vmm_alias_write_combined`, `vmm_cache_alias_ok`),
+`core/mtrr.c` (`mtrr_framebuffer_extend`), `core/registry.c`, `drivers/fbdev.c` (lease flip, capture
+and change windows), `render3d_scanout.h`, `radeon2d/{driver.c, engine.c, radeon3d_owner.c,
+mesa_platform.c}`, `vmwaresvga/driver.c` (the vmwgfx VRAM hold), `drm/drm.c` (OPEN transaction).
+
+### 14.1 radeon2d's VRAM for the module (item 1)
+
+New radeon2d files: `kms_vram.[ch]` (pure: the plan and the hold over injected kernel ops) and
+`kms_host.[ch]` (the kernel side: the ops over the registry, `vmm_*` and the framebuffer MTRR, the ROM
+and configuration-space hooks, the backend's host record). `driver.c` calls `radeon_kms_host_start`
+after a successful start on an R300/R4xx board (weak; nothing happens until the staged backend is
+linked) with its engine, the function, its register window and the VRAM it vouches for
+(min(CONFIG_MEMSIZE, the VBE total, the MC window), the value its cursor placement already uses).
+
+**Sizes.** The 2D owner's part is never lent: the scanout of every listed linear mode
+(`render3d_scanout_bytes`, the DDX's front buffer, radeon_exa.c 731-741), the page after the current
+mode that fbdev flips a lease to (`[page, 2*page)`, fbdev.c `lease_flip`; the DDX's second screen-sized
+buffer, 787-802), radeon2d's cursor page (driver.c; the DDX's cursor, 746-764) and every live resource
+claim inside VRAM (the registry inventory at hold time). From what remains, the module gets what the
+two upstream owners give 3D: its pinned objects (`stolen_vga_memory` 256 KiB, radeon_ttm.c 714-727; the
+PCIE GART table, 4 bytes per GPU page of radeon.gartsize, r300.c 144 — the DDX's `FbSecureSize`,
+radeon_driver.c 1818-1825 — counted on every board because the bus type is the module's to find), the
+DDX's back buffer (screen size) and depth buffer (align(height,16) * align(width,32) * depthCpp,
+radeon_exa.c 803-817), and the DDX's texture heap: FBTexPercent 50 % of the rest (radeon_driver.c
+3602-3606), rounded down to the 64 texture regions with `RADEONLog2` at least 2^16, at least 512 KiB
+else none (radeon_exa.c 819-835). The other half is the DDX's X off-screen memory, i.e. 2D's, and
+stays unclaimed. The heap is the free run (between live claims) that gives the largest such heap, the
+lowest on a tie. Examples (host test): 64 MiB RV350 at 1024x768x32 with listed modes up to 1280x1024
+→ 2D part 6 MiB, heap 6..38 MiB (32 MiB, the D21 cap); 128 MiB R300 → heap from 7.3 MiB, 32 MiB;
+64 MiB RV380 at 640x480 → 31.6 MiB (under the cap); a run too small for statics + back + depth →
+refused (`no_room`), 3D stays off for that start, 2D untouched.
+
+**The window and decision D21.** The module's `ioremap` of BAR0 returns `bar_map[0]` + offset
+(linuxdrm/mem.c `ldrm_ioremap`) for any address inside `[bar, bar + bar_bytes)`, so the lent window
+must address BAR0 from offset 0. The kernel's MMIO virtual window is 120 MiB for every device
+(`core/vmm.c` `MMIO_REGION` 0xF8000000 .. `MMIO_END` 0xFF800000) and `vmm_reserve_mmio` never frees,
+while fbdev, DOS VBE (16 MiB) and every driver reserve from it lazily: mapping a whole 128/256 MiB
+aperture is impossible. The hold therefore reserves one virtual range per boot spanning BAR0 offset 0
+to the heap's end, maps only the heap in it (write-combined as `radeon_bo_init` maps the aperture,
+radeon_object.c 390-400, through `mtrr_framebuffer_extend` + `vmm_alias_write_combined`; otherwise
+uncached; refused when `vmm_cache_alias_ok` finds another alias with a different memory type) and
+leaves the 2D part below unmapped: a stray access faults instead of reaching another window. The
+module's BAR0 length is the window's (its visible VRAM, r100.c 2779-2789; every VRAM object and the
+PCIE GART table live in the heap). The heap is capped at `RADEON_KMS_HEAP_MAX` = 32 MiB so the window
+(2D part + heap, at most about 40-45 MiB) leaves the DOS window, fbdev's change/capture/flip windows and
+device registers room (**decision D21**; alternatives: a layer seam mapping a BAR sub-range,
+`bar_map_offset`, so only the heap costs virtual space, or a VA accounting service in `vmm.c`).
+A later hold reuses the window and fits its heap inside it.
+
+**Lifetime.** `kms_owner.c` takes the hold at the first OPEN's reserve (`vram_hold`: plan against the
+live claims, claim `radeon-kms-3d` in the registry and activate it, map) before the owner's prepare,
+and gives it back after the unload (`vram_release`: unmap, then quiesce with the proof that nothing
+maps it, release; a failed release quarantines the claim). A refused hold holds nothing (the next OPEN
+retries); a module retained after LOST keeps its VRAM for the boot. So the 2D owner's memory is never
+taken: the plan avoids its reservations and every live claim, and the registry claim makes the heap
+exclusive only while the module exists.
+
+**Register window.** radeon2d mapped radeonfb's 16 KiB of BAR2 (`RADEON_REGSIZE`); upstream reads and
+writes every register below `RADEON_MIN_MMIO_SIZE` (64 KiB) directly (radeon.h 2491-2511), so the
+module's 3D registers (`R300_GB_TILE_CONFIG` 0x4018, `R400_GB_PIPE_SELECT` 0x402c, ...) would have
+fallen outside the lent window into unmapped kernel memory (port.c treats an address outside the window
+as another kernel mapping). On R300/R4xx radeon2d now probes, claims and maps the whole 64 KiB BAR2
+(`engine.h radeon_register_bytes`); R100/R200 keep 16 KiB.
+
+**MC_FB_LOCATION top.** `r300_mc_program` writes the top too: vram_start + mc_vram_size - 1 with
+mc_vram_size = max(max(BAR0 length, CONFIG_APER_SIZE), CONFIG_MEMSIZE or 8 MiB) (r100.c 2790-2816,
+the 4 GiB clamp radeon_device.c 572-576); the DDX programs the same (radeon_driver.c 1441-1448).
+radeon2d's idle proof refuses any other MC_FB_LOCATION than its admission's. The owner's prepare now
+predicts the top and refuses a BIOS top the module would move (`mc_top_moves`, -19, nothing touched).
+With the BAR0 length = the window (≤ VRAM) the prediction equals the DDX's value. The host test's
+radeon2d idle stub now checks MC_FB_LOCATION as the real proof does.
+
+### 14.2 What kept the staged object out of VMM.ELF (item 2)
+
+| Item | State |
+| --- | --- |
+| Kernel firmware hook (N6; `linuxdrm/kernel.c` firmware NULL → prepare `firmware_missing`) | fx-gpuplat round 5/6 (excluded by the directive) |
+| radeon2d configures the backend (`driver.c` → `kms_host.c`) | done |
+| VRAM heap and aperture window for the module (14.1) | done |
+| radeon2d's register window covering the module's register file (64 KiB) | done (found this round) |
+| Video BIOS for `radeon_get_bios` (the boot VGA shadow at C0000h, `pci_map_rom` of the boot device on Linux; signature and PCI data structure checked: vendor 1002h, display class) | done (`kms_host.c rom`) |
+| PCI configuration space: reads of the header, the command register's bus-master bit only for writes (`pci_set_master`) | done (`kms_host.c config`) |
+| `write8` (PLL index), the kernel platform (`linuxdrm_kernel_platform`) | done |
+| radeon2d's render3d family backend: the KMS backend when selected, else `radeon3d_backend` | done (`family_backend`) |
+| radeon2d's stop: backend stop (service, module, VRAM) before its own release, forget after | done |
+| MC_FB_LOCATION top unchanged by the module's load | done (14.1) |
+| CP restarts per session: upstream's full suspend/resume subset (14.3) | done (found this round) |
+| drm.c OPEN: the reserve runs without fbdev's presenter held (round-5 open question) | verified: drm.c 30-35, "the stop holds fbdev's presenter, which an OPEN's reserve takes" |
+| Link step | `scripts/build_kernel.py RADEON_KMS_LINK` (False until N6): `main()` appends the staged object; `stage_radeon_kms` dry-runs the link: imports defined by the kernel objects, **no name defined twice** (new), no data/bss object ≥ 16 KiB but upstream's `pciidlist` (19.6 KB, non-const in radeon_drv.c; listed), no FPU/SIMD; the lane test's kernel tier compiles radeon2d and the layer's kernel files and checks both conditions plus that every weak reference of radeon2d into the module is defined by it |
+| Boot-memory audit of the linked image (`check_boot_memory`) | lead's canonical build with the switch on: the staged object is 270 KB text, 28 KB data, 16.5 KB bss on the shared layer library |
+| Durable attempt marker around the first module load per boot (DM8, as radeon3d_owner.c's `bg_marker`) | not done: proposal D23 below (the load runs on the OPEN path, not in a worker) |
+
+### 14.3 The CP park/unpark pair, completed (found by the R4xx tests)
+
+Round 5 stopped and restarted the CP with `r100_cp_disable`/`r100_cp_init` only. Upstream's
+suspend/resume pair also carries the write-back page: suspend runs `radeon_wb_disable` (r300.c 1473,
+r420.c 344); resume runs `radeon_wb_init`, which clears the page (radeon_device.c 494), and
+`radeon_fence_driver_start_ring`, which rewrites the last fence value and takes its scratch register
+again (radeon_fence.c 816-853), before `r100_cp_init` (r300.c 1402-1410, r420.c 267-275). Without the
+clear, the CP's write-back copy of the ring read pointer keeps the previous session's value after
+`r100_cp_init` forces the hardware pointer to 0 (r100.c 1188-1192; the CP refreshes the copy per fetched
+block, 1151-1153), `radeon_ring_free_size` reads that copy (`r100_gfx_get_rptr`, 1072-1083), and the
+ring lock fails: in the host model the third restart of an RV350 failed and the owner went LOST
+(`cp_restart_failed`). Park is now `[r420_cp_errata_fini] r100_cp_disable radeon_wb_disable`, unpark
+`radeon_wb_init radeon_fence_driver_start_ring r100_cp_init [r420_cp_errata_init]`; nine restarts per
+family pass. GART and the interrupt handler stay up between sessions (upstream's suspend disables them
+for a sleeping device). On R420/R423/RV410 (`r420_asic`) the bracketed errata pair is upstream's
+(r420.c 206-240, 287-292, 339-343: a RESYNC queued at every CP start, caught and its scratch register
+freed at every stop); the two functions are static, reached through a forced first line of the
+unchanged `r420.c` (`include/ciuki_radeon_kms_r420.h`, PATCHES.md round 6).
+
+### 14.4 R4xx (item 3)
+
+- IDs: Linux v6.1.100 `drm_pciids.h` lists 15 CHIP_R420, 22 CHIP_R423 and 12 CHIP_RV410 IDs (the
+  X800/X850/X700 parts, X800 XL/X850 included by D1); Mesa 21.3.9 names every one of them R420, R423,
+  R430, R480, R481 or RV410, all `is_r400` (r300_chipset.c 170), and lists no R400 ID Linux lacks; the
+  44 R3xx IDs (X300-X600 are Linux CHIP_RV380) are R300-class for Mesa; radeon2d's 16 native R4XX IDs
+  are inside the Linux list. Checked by `test_radeon_kms.py r4xx_ids`.
+- Module r420 units on the model: bring-up of R420 AGP (COMBIOS), R423 and RV410 PCIe (ATOM) with
+  `R420_cp.bin` and `r420_pipes_init` (4 pipes from R400_GB_PIPE_SELECT), GEM, and now the CP between
+  sessions with the r420 errata pair on 0x4A49, 0x5549, 0x5E4B, 0x554D (X800 XL) and 0x5D4D (X850 XT
+  PE): one RESYNC per restart and one DSTCACHE finish per stop, always the same scratch register; none
+  on R300/RV350/RV380.
+- The r300 Gallium family's R400 paths: the same scene recorded on R420 0x4A49 (four GB pipes as the
+  kernel answers) takes the R400 fragment shader path (`R400_US_CODE_EXT` once per shader,
+  `R400_US_CODE_BANK` per bank and reset: r300_fs.c 331-336, 347-349, 388-391): fixture
+  `tests/host/radeon_kms_r420_triangle.cs` (560 dwords against RV350's 544), recorded byte-equal by
+  `test_gallium_r300.py`. Replayed on the R420 board it passes `r300_cs_parse` with the r420 register
+  table and renders the 256-pixel triangle; on an R350 board the same stream is refused (-EINVAL:
+  0x46B8/0x46BC are in `reg_srcs/r420` only) before anything reaches the CP. The 3D model accepts the
+  R400 registers at bank 0 without R390 mode and reports R390 mode as unsupported.
+
+### 14.5 The display model test (item 4)
+
+`test_integrated_nomination_tables` requires every `drivers/video` source in the build graph:
+`stage_radeon_kms` now names the owner and radeon2d's backend as source lists (`owner_sources`,
+`backend_sources`) and `build_kernel.py`'s radeon2d list has `kms_vram.c` and `kms_host.c`.
+`test_attempt_files_cover_every_driver` preprocesses every source with the include path the build uses:
+a `radeon_kms` branch (as fx-svga's `linuxdrm` one) gives the recipe's units its flags and include path
+(with generated register tables) and `owner.c` the owner's (`build.py owner_includes`, which the stage
+step uses too).
+
+### 14.6 Evidence (round 6) and decisions requested
+
+Host only. Fails-before (each fix reverted alone, the host tier run, sources restored): the r420 errata
+pair (43 failing checks: one RESYNC at load only), the write-back pair (30: RV350 restarts fail from
+the third), the MC top check (1: prepare admits a moving top). Hardware evidence still needed: the
+boards of section 7 (CP restart per session, interrupts, reset, PRESENT on a live desktop), the WC
+window on real MTRRs, the shadow ROM of each OEM board, tester logs of the `[3d] radeon-kms vram` line.
+
+- **D21** the 32 MiB heap cap and the window spanning BAR0 offset 0 to the heap's end, or a layer seam
+  for a BAR sub-range mapping (fx-gpuplat) so only the heap costs virtual space.
+- **D22** the DDX's 50 % texture share: keep (the other half stays 2D's, unclaimed: future off-screen
+  2D, fbdev flips) or give the module everything but the 2D part, up to the cap.
+- **D23** a durable attempt marker (DM8) around the first module load per boot, as the R100/R200
+  qualification writes one; needs a worker-context point before the OPEN path's load.
+- Still open: D8-D14, D16, D17, D20 (fx-gpuplat), D-G1-D-G9, gpuplat N3/N8; the link switch after N6.
+
+## 15. Round 7 (2026-11-25)
+
+Directive `docs/directives/fx-r300.md`, "Round 7" (owner decisions of 14:35): AGP returns to the upstream
+default once fx-gpuplat's re-bind fix (N8, `linuxdrm/patches/0001-ttm-agp-rebind-after-unbind.patch`) is on
+the integration, and the other three round-4/5/6 limits follow upstream: the whole VRAM aperture as the ati
+6.14.6 DDX and the radeon module map it (D21 and D22 replaced), PRESENT by the GPU blit as Mesa r300 does it
+(D18 replaced), command streams pipelined as Linux radeon runs them (D19 replaced); plus the D23 marker.
+
+Primary sources read for this round (line numbers in the vendored or pinned trees): Linux v6.1.100
+`radeon_drv.c` 150 and 193-194 (`radeon_agpmode = -1`, "AGP Mode (-1 == PCI)"), `radeon_device.c`
+1136-1152 (`radeon_check_arguments`: -1, 0, 1, 2, 4, 8, else 0), 1342-1344 (agpmode -1 →
+`radeon_agp_disable`), `radeon_agp.c` 245-330 (`radeon_agp_init`: the chip's `AGP_STATUS` for families up to
+RV350, the default mode, "Illegal AGP Mode"), `ttm/ttm_agp_backend.c` 50-130 with patch 0001, `radeon_ttm.c`
+268-320 (`radeon_ttm_io_mem_reserve`: VRAM `is_iomem`, `ttm_write_combined`, the visible-VRAM check) and 700-727,
+`radeon_object.c` 80-125 and 390-414 (`radeon_bo_init`: `arch_phys_wc_add` over the whole aperture),
+`r100.c` 2741-2816 (`r100_get_accessible_vram`, `r100_vram_init_sizes`), `ttm/ttm_bo_util.c`
+(`ttm_bo_ioremap`, `ttm_kmap_iter_linear_io_init`: ioremap of only the object's range), `radeon_gem.c` 94-141
+(`radeon_gem_object_create`: object functions, pid), 279-291, `radeon_cs.c` (relocation write domains →
+`DMA_RESV_USAGE_WRITE` fences), `drm_gem.c` (`drm_gem_flink_ioctl`, `drm_gem_open_ioctl`,
+`drm_gem_object_handle_free` dropping the name with the last handle), `drm_auth.c` (`drm_master_open`: the
+first primary client is the authenticated master); ati 6.14.6 `radeon_driver.c` 475-500 (`RADEONMapFB`),
+1414-1470 (`RADEONInitMemoryMap`), 1740-1795 (`FbMapSize`: the VRAM cropped to the accessible VRAM and the
+BAR); Mesa 21.3.9 `winsys/radeon/drm/radeon_drm_bo.c` 1204-1273 (`radeon_winsys_bo_from_handle`: only
+`WINSYS_HANDLE_TYPE_SHARED` = `GEM_OPEN` and `_FD` = PRIME), `frontends/dri/dri2.c` 529-578, 691-719,
+882-883, 939-960 and `dri_drawable.c` 344-380 (the DRI2 front buffer imported by name, the back→front GPU
+blit), `r300_blit.c`/`r300_texture.c` (the fork's notes); CiukiOS `mesa-drm-port.md` L.8.1 and L.9.3 (the DRI1
+owners' claim, park, resume, poll and release), `radeon2d/mesa_platform.c` (`section_enter`/`section_leave`/
+`poll`), `drivers/fbdev.c` 2391-2419 (`fbdev_render3d_park`, `_park_screen`, `_resume`), `core/vmm.c` 12-17
+and 286-400 (the 120 MiB MMIO window), `attempt.c` 632-672 (`display_attempt_session`); Microsoft Windows 98
+Resource Kit, chapter 27, "Using Automatic Skip Driver Agent" (`build/rskt/wrkc27_2.htm` 871-886: "After two
+failed attempts to load, ASD disables the device driver").
+
+### 15.1 Merge
+
+`git merge --no-commit --no-ff wt/beta-img53L` (fx-gpuplat round 5, fx-integfix2, audio/network lanes) merged
+without a conflict. fx-gpuplat had already moved this lane's files at its merge (gpu-platform-complete.md 14.3
+and 14.13): `drm_gem_ttm_helper.c` compiled once by the layer (this lane's `HELPER_UNITS` empty), the
+`agp_copy_info` interposition gone (D17), the layer's `struct pci_dev`, `drm_mode_config_init` at load. One
+test expectation followed: the module no longer imports `ttm_bo_mmap_obj` itself (the layer's
+`drm_gem_ttm_mmap` does). The merge stays unstaged in the index (no `git add`).
+
+### 15.2 AGP: radeon.agpmode as Linux (D15 replaced)
+
+The v6.1.100 default is **-1** (`radeon_drv.c` 150, "AGP Mode (-1 == PCI)"): an AGP board runs the PCI GART
+unless agpmode is set (`radeon_device.c` 1342). gpu-platform-complete.md 14.4 calls the upstream default
+"AGP"; the pinned source says otherwise, so the default stays -1 and every value Linux takes is admitted again:
+the round-5 refusals of 0/4/8 at load and in the owner's prepare are gone; `radeon_check_arguments` turns an
+invalid value into 0 with its warning, `radeon_agp_init` picks the bridge's mode for 0 and refuses a rate the
+bridge lacks ("Illegal AGP Mode", the default mode). Host evidence (the i845 AGP 2.0 bridge seam; the model's
+`AGP_STATUS` now reports the chip's 4x/2x/1x status): agpmode 4, 8 and 0 run the AGP GART (4x enabled), the
+ring, IB pool and a client's object reach their pages through the GATT, and an object moved TT → SYSTEM → TT
+(`radeon_bo_move` → `radeon_ttm_tt_unbind` → `ttm_agp_unbind` keeps its `agp_memory`; the next CS's validation
+→ `ttm_agp_bind`) is bound again with its pages and seen by the CP (3 of 3 modes). With patch 0001 reverted the
+re-bind check fails (the GATT entries stay 0).
+
+### 15.3 The whole VRAM aperture (D21, D22 replaced)
+
+- **Heap.** radeon2d's part is unchanged (every listed mode's scanout, the lease flip page, the cursor page,
+  live claims); the 3D heap is now **everything else**: the largest free run (the lower one on a tie), no
+  32 MiB cap, no 50 % FBTexPercent share. It must still hold the module's pinned VRAM plus one back and one
+  depth buffer of the mode (else 3D stays off, `no_room`). Examples (host): 64 MiB RV350 at 1024x768x32 → heap
+  6 MiB .. 64 MiB - 4 KiB; X800 256 MiB at 1280x1024 → 246 MiB.
+- **Aperture.** The module's BAR0 length is the whole VRAM radeon2d vouches for, the DDX's `FbMapSize`
+  (CONFIG_MEMSIZE cropped to the accessible VRAM and the PCI BAR, radeon_driver.c 1752-1795): upstream
+  `r100_vram_init_sizes` makes it the visible VRAM, so every VRAM object is CPU-reachable for the module, and
+  the MC top it programs is max(VRAM, CONFIG_APER_SIZE, CONFIG_MEMSIZE), the DDX's `RADEONInitMemoryMap`
+  value (prepare's `mc_top_moves` check unchanged). Passing the PCI BAR length instead (128 or 256 MiB on
+  boards with two apertures) would move MC_FB_LOCATION's top on such boards and lose radeon2d's engine.
+- **CPU mappings on demand.** The kernel cannot map a 128-256 MiB aperture whole: every device shares one
+  120 MiB MMIO virtual window (`core/vmm.c` 16-17), and Linux on i386 has the same bound (its vmalloc space),
+  which is why radeon never maps the aperture whole either: TTM ioremaps exactly the object it needs
+  (`ttm_bo_ioremap`, `ttm_kmap_iter_linear_io_init`), `radeon_bo_init` only adds the WC MTRR over the
+  aperture. CiukiOS does the same: the layer's `ioremap` of a BAR the owner does not map whole calls the
+  owner's new `io_map`/`io_unmap` (appended to `struct linuxdrm_owner`, linuxdrm.h; amendment listed for
+  fx-gpuplat), and radeon2d maps the range in its **io window**: one kernel virtual range per boot
+  (`RADEON_KMS_IO_WINDOW` = 32 MiB, at most the VRAM; decision D24 below), page runs first fit, each followed
+  by an unmapped guard page, write-combined where the framebuffer MTRR covers the range (extended as
+  `radeon_bo_init`'s `arch_phys_wc_add`), else uncached, never weaker than asked (an uncached request stays
+  uncached), 16 live mappings (the layer's `LDRM_MAX_IOMAPS`), freed at `iounmap`; the heap's claim is
+  released only with no live mapping. The VRAM PRESENT source uses the object's own `radeon_bo_kmap`.
+- Host evidence: `radeon_kms_vram_test.c` (sizes, runs, refusals, io allocation, guard pages, WC/UC, window
+  full, slot limit) and the backend test on an RV380 PCIe board whose model VRAM is a shared memory object:
+  the io window maps real aliases of it, the PCIE GART table is written through an on-demand WC mapping, a
+  VRAM object moved to GTT while the CP is stopped is copied (`ttm_bo_move_memcpy`) through a mapping of only
+  that object, every mapping ends with the module. With the hook removed the PCIe load fails.
+
+### 15.4 Command streams pipelined (D19 replaced)
+
+Linux radeon returns from `DRM_IOCTL_RADEON_CS` once the IB is scheduled; completion is the fences'. Round 5
+made every CS one session that drained and stopped the CP before radeon2d got its engine back. Round 7 runs
+the DRI1 owners' claim rules (`mesa-drm-port.md` L.8.1, `radeon2d/mesa_platform.c`):
+- the first request after a release enters radeon2d's presenter section, proves the 2D engine idle, saves its
+  registers and starts the CP (`r100_cp_init` with the write-back and fence pair of 14.3): the CP is
+  **retained**;
+- the request's end **parks** the claim with the CP still running the queued work
+  (`fbdev_render3d_park_screen(true)` + `fbdev_render3d_park`: the presenter is free, radeon2d's 2D stays
+  refused by the claim); the next request **resumes** it (`fbdev_render3d_resume`) without a CP restart; a
+  claim fbdev no longer holds parked is entered afresh;
+- the **release** (fences drained with the D7 policy, `r100_cp_disable` + `radeon_wb_disable`, 2D registers
+  back, idle proved) runs from the display worker's poll after `RADEON_KMS_HOLD_US` = 20 ms without a request
+  (radeon2d's `RADEON_MESA_HOLD_US`) or at once for a pending mode change (`fbdev_change_pending`), at the end
+  of a request when a mode change already waits, before the CPU PRESENT fallback, and before the unload. The
+  poll reaches the owner through a new optional `poll` hook of `struct linuxdrm_ciuki_owner` (adapter.h,
+  called by `ld_poll` before the layer's own polled progress; amendment listed for fx-gpuplat);
+- radeon2d's own requests and the 3D client therefore share the engine through the claim exactly as the
+  R100/R200 DRI1 transport does; the owner's per-CS path stays for hosts without park hooks.
+Host evidence (backend test): the CS returns with the CP running and the claim parked, three CS with one CP
+start, the poll releases only after the hold, a pending mode change releases at the request's end or at the
+next poll, a refused resume re-enters, the CPU PRESENT releases first (radeon2d's real idle proof refuses a
+running CP). With the hooks nulled the checks fail.
+
+### 15.5 PRESENT by the GPU blit (D18 replaced)
+
+Mesa r300 never copies a frame with the CPU on Linux: under DRI2 the X server names the front buffer and the
+client's swap or front flush is a GPU blit into it (`dri2.c` 529-578, 939-960; `dri_drawable.c` 344-380:
+`pipe->blit` back → front), imported by name (`radeon_winsys_bo_from_handle`, `WINSYS_HANDLE_TYPE_SHARED` →
+`DRM_IOCTL_GEM_OPEN`; the winsys takes no other handle type but PRIME). CiukiOS gives the same pieces:
+- **The scanout object.** At load the VRAM below the heap is split: radeon2d's current scanout at offset 0
+  (pitch × height, page rounded) becomes one pinned *device-type* object (`radeon_bo_create` with
+  `kernel=false`, made a GEM object with `radeon_gem_object_funcs` and the pid as
+  `radeon_gem_object_create` does; not listed in `rdev->gem.objects`, whose `radeon_gem_fini` would free it
+  first), the rest stays a pinned kernel object. Its creation reference is the module's, dropped at the range
+  manager's fini (with any name left).
+- **The name.** A whole-mode OPEN's layout (QUERY and smaller clients get none) names the object as
+  `drm_gem_flink_ioctl` does (`idr_alloc` in `object_name_idr`) and reports `ciuki_drm_info.front` = the name,
+  `color_pitch` = its pitch; `sdk/mesa/device.c` passes both to the Gallium display. The name goes with the
+  last client handle (`drm_gem_object_handle_free`) and is made again by the next whole-mode layout.
+- **The layer's name rule (gpuplat N5).** The layer refused `GEM_FLINK`/`GEM_OPEN` for every module. Proposed
+  rule, implemented as an appended optional `struct linuxdrm_module.name_open`: clients never create names
+  (`GEM_FLINK` stays `-EOPNOTSUPP`); a `GEM_OPEN` reaches upstream `drm_gem_open_ioctl` (still `DRM_AUTH`: the
+  primary minor's master) only when the module admits that name for that file. radeon admits only the scanout
+  object's name and only from the file opened right after the layout that named it (the driver's `.open`
+  wrapper records the grant, `.postclose` drops it); everything else `-EACCES`.
+- **The client** (fork; `build/codex/r300-gallium-notes.md` round 7): `sdk/gallium/r300.c` imports the name
+  once per screen, then each present is `pipe->blit` into it, a flush and the fence wait, with no
+  `CIUKI_DRM_IOCTL_PRESENT`. Mesa's own CPU path stays the fallback (no name, a size or pitch the import
+  refuses, an unsupported format): blit into a linear GTT object + `CIUKI_DRM_IOCTL_PRESENT`, which the
+  adapter (fx-gpuplat round 5: it answers every type-`'C'` request itself) gives the owner's new `present_bo`:
+  release a retained CP, then the module's `radeon_kms_present` (the writers' wait with D7, rows through the
+  object's pages or its own kmap) and radeon2d's copy. The module's round-4 PRESENT ioctl is gone (unreachable
+  since the adapter answers `'C'`).
+- **Ordering with the shell.** A CS that leaves write fences on the scanout object is waited for before it
+  returns (bounded beyond the lockup timeout, D7 on expiry): a parked claim never has scanout writes queued,
+  so `fbdev_render3d_park_screen(true)` is true and the shell's CPU presents and pointer may pass the claim
+  (L.8.1's "PRESENT waits for its own swap").
+Host evidence: the recorded Mesa stream (`tests/host/radeon_kms_r300_present_gpu.cs`, sha256 `634a2ac8…`:
+the triangle, then util_blitter's copy into handle 6 opened by name) replayed by a primary-minor client after
+a whole-mode layout: `GEM_OPEN` admitted, `r300_cs_parse` accepts both CS, the scanout relocated at VRAM
+offset 0 (`RB3D_COLOROFFSET0`), the CP model running asynchronously, the CS returns only after the scanout
+write completed (one GPU present, one wait, claim parked afterwards); the scanout object cannot be mapped (D3,
+pinned VRAM) nor be a CPU PRESENT source; a second client is refused `GEM_OPEN`; QUERY/smaller layouts get no
+name. The blitted pixels are not checked: the 3D model has no texture sampling (12.6). Without the wait or
+the name rule the replay checks fail.
+
+### 15.6 D23: the attempt marker of the module's first lifetime
+
+`kms_owner.c` begins a durable attempt (`display_attempt_session`, key `3d-r300kms`, file
+`accel-3d-r300kms-1002-<device>.cfg`, fx-glacc's ASD record and two-failure rule, as fx-savagefam's D3) before
+the module's first load per boot, under a bounded background VFS request on the store radeon2d's
+`attempt_begin` binds; it ends it after the clean unload or a bounded load refusal (no hang). A hang during
+the load or the module's first lifetime (CP bring-up, BIOS tables, ring tests, first rendering) leaves the
+marker: the next boot runs 3D in software once; a second unfinished attempt holds 3D off until the user's
+retry (Windows 98 Resource Kit ch. 27). An earlier boot's attempt or a storage failure keeps 3D off for the
+boot before anything is touched (fail closed); a lost module keeps its marker. radeon2d declares the file as
+a 3D-only attempt (`attempt_3d_mask` bits 1 and 2) and reports `attempt_retained` while 2D runs.
+
+### 15.7 Evidence (round 7) and decisions requested
+
+Host only (no QEMU device emulates an R300). Each fix reverted alone fails the lane suite
+(`docs/validation/fx-r300.md` round 7): the N8 re-bind (3 failing checks), the io map hook (13), the park
+hooks (10), the scanout wait (4), the name rule (7), the marker (55). Hardware evidence still needed: AGP 4x/8x
+GART and re-binds on real bridges, the io window's WC mappings on real MTRRs and its peak use, the pipelined
+CS under a game with the pointer moving and a mode change mid-game, the GPU present on a live scanout, the
+D23 marker after a real hang (tester logs: `[3d] radeon-kms attempt`, `[3d] radeon-kms vram`).
+
+- **D24** the io window size: 32 MiB of kernel virtual space per boot (the largest single object the module
+  maps at once is a VRAM object moved by CPU while the CP is stopped, or a VRAM PRESENT source); larger
+  objects then fail their CPU move boundedly (`-ENOMEM`). Alternative: a freeable kernel `ioremap` service in
+  `core/vmm.c` sharing the 64 MiB vmap region.
+- **D25** (fx-gpuplat N5) the name rule above (`linuxdrm_module.name_open`), and the two appended optional
+  hooks `linuxdrm_owner.io_map/io_unmap` and `linuxdrm_ciuki_owner.poll`.
+- **D26** (fx-gpuplat) `sdk/gallium/frontend.c display_valid`: the fork admitted a buffer-object family's
+  display without process memory (device present, 16/32-bit colour); without it no Gallium hardware family
+  could get a drawing context on CiukiOS.
+- Still open: D8-D14, D16/D17 closed by gpuplat round 5, D20 (fx-gpuplat), D-G1-D-G9, the link switch after N6.
+
+## 16. Round 8 (2026-11-25)
+
+Directive `docs/directives/fx-r300.md`, "Round 8" (owner decision of 15:32): AGP on by default, CiukiOS
+`radeon.agpmode=0` (the highest AGP mode detected), a deliberate difference from Linux 6.1's -1, falling back
+to the PCI GART through upstream's own paths when AGP fails; lead decisions D24 (a general freeable
+ioremap/iounmap as Linux has instead of the fixed 32 MiB io window, in the layer when fx-gpuplat's layer does
+not provide one) and D25/D26 (this lane's layer additions stay as listed layer changes).
+
+Primary sources read for this round (lines in the vendored trees): Linux v6.1.100 `radeon_drv.c` 150
+(`radeon_agpmode = -1`) and 193 ("AGP Mode (-1 == PCI)"); `radeon_agp.c` 36-128 (`radeon_agpmode_quirk_list`), 130-217
+(`radeon_agp_head_init/acquire/release/enable/info`), 220-352 (`radeon_agp_init`: aperture below 32 MiB refused,
+the chip's `AGP_STATUS` ORed with the v3 bit and ANDed with the bridge's status up to RV350, the bridge's
+status alone after it, 8x/4x on AGP 3.0, 4x/2x/1x on AGP 2.0, the quirk list, "Illegal AGP Mode", fast writes
+off, `GTT` = the aperture); `radeon_asic.c` 155-178 (`radeon_agp_disable`: PCI for R300/R350/RV350/R420,
+PCIE for RV380/RV410/R423); `radeon_device.c` 1136-1152 (`radeon_check_arguments`), 1342-1344 (-1 →
+PCI GART before init) and 1443-1453 (acceleration failed on AGP: `radeon_asic_reset`, `radeon_fini`,
+`radeon_agp_disable`, `radeon_init` again); `r300.c` 1502-1592 and `r420.c` 377-470 (`r300_init`/
+`r420_init`: a failed `radeon_agp_init` → `radeon_agp_disable`; a failed `r300_startup` frees the GART and
+`radeon_agp_fini`s the bridge); `radeon_reg.h` 114-122 (`RADEON_AGP_STATUS` bits); `radeon_ttm.c` 268-320
+(`is_iomem = !cant_use_aperture` for AGP TT). Linux v6.1.100 `arch/x86/mm/ioremap.c` (`__ioremap_caller`:
+RAM refused, `memtype_reserve`, `get_vm_area_caller`, `ioremap_page_range`; `iounmap`: `free_vm_area`),
+`arch/x86/mm/pat/memtype.c` (`memtype_reserve`, `is_new_memtype_allowed`: a write-combining request may get
+UC-/UC, never write-back), `arch/x86/kernel/cpu/mtrr/mtrr.c` (`arch_phys_wc_add`: no MTRR when PAT is
+enabled), `mm/vmalloc.c` (one vmalloc space for vmap and ioremap); Intel SDM Vol. 3A 4.10.4 (INVLPG after a
+present entry is removed), Table 12-7 (MTRR WC with PAT WB gives WC; PAT WC gives WC under MTRR UC); Linux
+v6.1.100 `drivers/char/agp/backend.c` (`agp_backend_acquire`, `agp_copy_info`) and `generic.c`
+(`agp_allocate_memory` user types); CiukiOS `drivers/agp/linux_port.c` 616-660 (`ciuki_agp_bringup`: one
+attempt per boot, the requester's AGP capability, the Intel/NVIDIA/VIA chipset drivers), 700-760
+(`ciuki_agp_drm_*`), 835-905 (`ciuki_agp_user_*`, `ciuki_agp_flush`), 946-960 (`ciuki_agp_set_master`),
+`s3savage/savage3d_owner.c` 2440-2500 (the Savage client's bring-up order), `linuxdrm/irq_kernel.c` 159-177
+(the active device's owner function in the PCI registry), `core/vmm.c` 286-400 and 495-612 (the MMIO window,
+the vmap region and its bitmap, `vmm_cache_alias_ok`).
+
+### 16.1 Merge
+
+`git merge --no-commit --no-ff wt/beta-img53L` (fx-gpuplat round 6: firmware hook N6, IRQ seam, BAR sizing,
+PAT for AGP/TT pages N7, owner quarantine D20, VRAM client mappings; fx-savagefam round 3; fx-peimage)
+conflicted in three files, resolved with the layer's version where it owns the code and this lane's additions
+kept: `linuxdrm/mem.c` (the layer's `kept_wb` counter beside this lane's per-mapping ownership flag),
+`gpu-platform-complete.md` (this lane's round-7 note (i)-(m) at the end of section 15, the layer's new
+section 16 after it), `tests/host/test_radeon_kms.py` (one comment of the shared-name list). Not staged; the
+lead commits. Every lane suite passed on the merged tree before any round-8 change.
+
+### 16.2 D24: a freeable kernel ioremap (no fixed io window)
+
+fx-gpuplat's layer round 6 has no general ioremap (its `ldrm_ioremap` maps only inside an owner's whole-BAR
+mapping), so D24 is implemented as listed layer changes:
+
+- **Kernel** (`core/vmm.c`, `include/ciuki/mm.h`): `vmm_ioremap(phys, bytes, mode, *applied)` and
+  `vmm_iounmap(addr, bytes)`, Linux's `ioremap_wc`/`ioremap_uc`/`iounmap` for device memory in the 64 MiB
+  vmap region that `vmm_vmap` already uses (one virtual space for both, as Linux's vmalloc space), each
+  mapping followed by an unmapped guard page, the range given back at `vmm_iounmap` (INVLPG per page). RAM of
+  the direct map and write-back requests are refused (`__ioremap_caller` refuses RAM). The PTE type follows
+  Linux's memtype rule for an existing alias: the first candidate every existing kernel alias of the frames
+  already has (`vmm_cache_alias_ok`, never a mixed alias). For write-combining: PAT index 0 when the
+  framebuffer's WC MTRR covers the whole range (the type of fbdev's own framebuffer alias), then
+  `vmm_cache_pte(VMM_CACHE_WC)` (PAT WC; UC- without PAT), then UC (allowed for a WC request,
+  `is_new_memtype_allowed`); for uncached: UC only. `*applied` reports the effective type. Stats
+  `ioremap_pages`, `ioremap_refused` appended to `struct vmm_cache_stats`.
+- **Layer** (`linuxdrm/linuxdrm.h`, `mem.c`, `kernel.c`, `kernel.h`): `struct linuxdrm_platform` gains the
+  optional `ioremap(ctx, bus, bytes, caching, *applied)`/`iounmap(ctx, addr, bytes)` (appended); the kernel
+  platform implements them with `vmm_ioremap`/`vmm_iounmap` (WC or UC, a cached request refused);
+  `ldrm_ioremap` of a range inside one of the owner's BARs uses, in order, the owner's whole-BAR mapping, the
+  owner's `io_map` (round 7, D25), then the platform's ioremap; each iomap slot remembers which, and
+  `ldrm_iounmap` gives the mapping back the same way. Still only inside the owner's BARs.
+- **radeon2d** (`kms_vram.c/.h`, `kms_host.c/.h`): the boot-long 32 MiB io window, its page bitmap and
+  `RADEON_KMS_IO_WINDOW` are gone; `radeon_kms_io_map` keeps the hold's checks (inside the aperture, 16 live
+  mappings, never a weaker type than asked) and the owner's count of live mappings (the heap claim is
+  released only with none), and each mapping is the kernel's `vmm_ioremap`. Without PAT, the framebuffer MTRR
+  still grows over the range first (Linux's `arch_phys_wc_add` adds an MTRR only when PAT is off); with PAT,
+  PAT WC. The boot record `[3d] radeon-kms vram` reports `io_maps` and `io_peak_pages` instead of the window.
+- Effect: an object larger than 32 MiB can now be CPU-copied while the CP is stopped, bounded only by the
+  vmap region's free space (shared with TTM's vmaps); refusals stay bounded (`NULL` → `-ENOMEM`).
+- Host evidence: `kernel_pde_test.c` (WC by PAT, PAT 0 under the framebuffer MTRR, UC- without PAT, UC, a WC
+  request on a UC alias gets UC, a UC request on a WC alias refused, RAM/WB/0/past-4-GiB/too-large refused,
+  guard page, freed and reused, shared with vmap); `linuxdrm_kernel_test.c` (the platform hooks);
+  `linuxdrm_round3_test.c` (an owner BAR without `bar_map` or `io_map` mapped through the platform, WC and UC,
+  cached refused); `radeon_kms_vram_test.c` (a 40 MiB object mapped and given back, refusals);
+  `radeon_kms_cp_test.c` backend VRAM tier (RV380 PCIe: the PCIE GART table and a VRAM object copy through
+  on-demand aliases of the model VRAM, a second OPEN maps again).
+
+### 16.3 The kernel platform's AGP seam (`linuxdrm/agp_kernel.c`)
+
+The kernel platform's `agp` was NULL ("the first AGP module lane wires the agpgart seam", kernel.h), so on
+hardware every AGP board would have taken the PCI GART whatever agpmode said. This lane wires it (listed layer
+change, `agp_kernel.c/.h`, `kernel.c`, `scripts/build_kernel.py` unit list) as gpu-platform-complete.md 12.4
+specifies: `acquire/release/info/enable` = `ciuki_agp_drm_*` (the ownership a classic DRI1 user shares: the
+second acquirer gets `-EBUSY` and radeon takes the PCI GART), `alloc/bind/unbind/free` = `ciuki_agp_user_*`,
+`flush` = `ciuki_agp_flush`. The bridge is brought up at the first request of a whole module (radeon's
+`radeon_agp_head_init` → `agp_find_bridge` → `info`), with the active device's owner function from the PCI
+registry as the requester (as irq_kernel.c's default route finds it), then `ciuki_agp_set_master` (Linux's
+driver load: `pci_enable_device`, upstream bridges first, `pci_set_master`), as savage3d_owner.c does for its
+client. A failed bring-up (no chipset driver for the host bridge, a requester without the AGP capability, no
+port linked) is never retried and answers `-ENODEV`, so radeon takes the PCI GART; the record is
+`[linuxdrm] agp seam: ...`. `cant_use_aperture` is 1: CiukiOS reaches TT pages through the kernel's linear
+map (WC through PAT, N7), never the aperture (the layer's ioremap stays inside the owner's BARs; with 0,
+radeon would map the aperture, be refused and fall back, 16.4 case 6). Only modules that declare
+`LINUXDRM_SVC_AGP` reach it (radeon; vmwgfx does not). Host evidence: `linuxdrm_agp_kernel_test.c` (no request
+before a module is bound, the bring-up for the owner function once, `pci_set_master`, the info translation,
+`-EBUSY` when held, every user-memory call passed through; a second process: a refused bring-up answers
+`-ENODEV` for every request with no retry).
+
+The display3d.cfg `agp=` switch (default 0, the Savage client's, `system_agp_switch`) does not gate this seam:
+the owner's decision makes AGP the default for the R300/R4xx module, and that switch's default would turn it
+off. Whether a user switch should also cover the whole-module seam is decision D27 below.
+
+### 16.4 AGP on by default (owner decision 2026-11-25 15:32)
+
+- `radeon_kms_default_params` gives `agpmode = RADEON_KMS_AGPMODE_DEFAULT` (0). No upstream file changes: the
+  value reaches upstream's `radeon_agpmode` the way `radeon.agpmode=0` on the Linux command line would.
+- The quirk list needs the function's subsystem IDs: `struct radeon_kms_identity` gains
+  `subsystem_vendor/device` (appended), filled by radeon2d (`pci_func.sub_vendor/sub_device` → backend host →
+  owner host → identity → `linuxdrm_owner` → `pdev->subsystem_*`); before this round they were 0 and no quirk
+  could match.
+- `struct radeon_kms_status` gains `gart` (`RADEON_KMS_GART_AGP/PCI/PCIE`), `agp_rate` and
+  `agp_command` (appended); the load records `[3d] radeon-kms gart=<agp|pci|pcie> agpmode=<n> rate=<n>x
+  bridge_mode=0x<mode> accel=<0|1>` after upstream's own lines ("AGP mode requested", "Forcing AGP to PCI
+  mode", "Illegal AGP Mode").
+- Mode selection, host evidence (`radeon_kms_cp_test.c` `test_agp_default`, 11 cases, each loaded to an
+  AGP GART with acceleration on, the ring in the aperture): R350 on an i845 AGP 2.0 4x bridge → 4x
+  (`0x1f000204`); on an AGP 3.0 8x bridge → 8x (`0x1f00020a`); on an AGP 3.0 4x-only bridge → 4x
+  (`0x1f000209`); RV350 whose `AGP_STATUS` offers 2x on a 4x bridge → 2x; a 1x-only bridge → 1x; R420 (after
+  RV350: the bridge's status only, the chip register not read) → 8x; RV350 AR 0x4152 subsystem 1458:4038 on an
+  Intel E7505 (quirk "Needs AGPMode 4", deb #515326) → 4x, the same board with another subsystem → 8x;
+  explicit 2 → 2x, explicit 4 on AGP 3.0 → 4x, explicit 8 on AGP 2.0 → "Illegal", 4x.
+- Fallbacks to the PCI (or PCIE) GART, all upstream paths, host evidence (`test_agp_default`): (1) no bridge
+  (the seam answers `-ENODEV`): no head, `radeon_agp_init` `-ENODEV`, `r300_init` → `radeon_agp_disable`;
+  (2) the bridge held by another user (a classic DRI1 owner): `agp_backend_acquire` NULL, `-ENODEV`, PCI GART,
+  the other user's bridge untouched; (3) a 16 MiB aperture: "AGP aperture too small", `-EINVAL`, PCI GART,
+  bridge released; (4) AGP enabled but dead underneath (the GATT never translates: the CP cannot fetch its
+  ring): the ring test fails, `r300_startup` turns acceleration off and releases the bridge, and
+  `radeon_device_init` resets, finishes and re-initialises with `radeon_agp_disable`: PCI GART, acceleration
+  on, no AGP memory left; (5) RV410 behind an AGP bridge chip with no host bridge: PCIE GART
+  (`radeon_agp_disable` 161-169); (6) round 7's case kept: `cant_use_aperture` 0 → the aperture CPU mapping
+  refused by the layer → `radeon_wb_init` fails → the same retry → PCI GART. agpmode -1 still gives Linux's
+  default (PCI GART without touching the bridge).
+- Every pre-existing AGP-board test of the lane (bring-up, GEM, owner, backend) now runs with agpmode 0 on a
+  fixture without a bridge: they end on the PCI GART through fallback (1), unchanged expectations.
+
+### 16.5 D25/D26
+
+Kept unchanged as listed layer changes for fx-gpuplat to adopt: `linuxdrm_owner.io_ctx/io_map/io_unmap`
+(still used: radeon2d's io_map is now a thin owner policy over the kernel's freeable ioremap, keeping the
+count its claim release needs), `linuxdrm_module.name_open`, `linuxdrm_ciuki_owner.poll`, and
+`sdk/gallium/frontend.c display_valid`. New listed layer changes of this round: the platform's
+`ioremap/iounmap` (16.2), `core/vmm.c vmm_ioremap/vmm_iounmap` (16.2), `linuxdrm/agp_kernel.c` and the kernel
+platform's `agp` (16.3). `tests/host/test_vmwaresvga.py` expects the kernel's linuxdrm unit tuple literally:
+updated with `agp_kernel.c`.
+
+### 16.6 Evidence (round 8) and decisions requested
+
+Host only (no QEMU device emulates an R300 or an AGP bridge for the module). Each fix reverted alone fails its
+suite (`docs/validation/fx-r300.md` round 8): the agpmode default (10 failing checks), the subsystem IDs (1),
+`vmm_ioremap`'s UC fallback (2), `vmm_iounmap`'s free (2), the layer's platform path (2), the kernel platform's
+AGP seam (1), the seam's requester lookup (13). Hardware evidence still needed: AGP 4x/8x on Intel, VIA and
+NVIDIA bridges with the kernel seam (`[linuxdrm] agp seam: bridge ... up`, `[agp] enable ... rate=`,
+`[3d] radeon-kms gart=agp ... rate=`), the fallback lines on an unsupported chipset (AMD/SiS/ALi host bridges
+have no chipset driver in the port: PCI GART), the freeable ioremap's peak on a real game (`io_peak_pages`).
+
+- **D27** (lead/owner) the display3d.cfg `agp=` switch (default 0, Savage's): today it does not gate the
+  whole-module seam, so the only way to turn AGP off for the R300 module is `radeon.agpmode=-1` (a module
+  parameter, not user-visible) or D23's two-failure marker (which turns all 3D off). Options: a per-module
+  durable AGP attempt (as fx-savageagp's `accel-agp-*` marker: an unfinished AGP attempt drops to agpmode -1
+  on the next boot, 3D kept), and/or a tri-state `agp=auto|0|1` whose `auto` follows each driver's default.
+- **D28** (fx-gpuplat) adopt the round-8 layer changes (16.2, 16.3) or replace them with its own; with the
+  platform's ioremap in place, `linuxdrm_owner.io_map` is needed only by owners that keep a policy of their own
+  (radeon2d: the count behind its claim release).
+- Still open: D8-D14, D20 adoption in `radeon_kms_lost` (gpu-platform-complete.md 16.7 asks this lane to use
+  `linuxdrm_quarantine_by_owner`; not part of round 8), D-G1-D-G9, `RADEON_KMS_LINK` (the firmware hook is
+  in since gpuplat round 6) with the boot-memory audit.
+
+## 17. Round 9 contract (2026-11-26)
+
+This section implements the lead's Round 9 amendments; it supersedes the
+earlier open decisions, without changing the K2 module/link ownership.
+No upstream bytes are changed. The latest task prohibits merges, so the
+integration branch is inspected read-only; missing integration services
+must be identified explicitly rather than replaced with weaker semantics.
+
+Research checked before implementation:
+
+- [Linux 6.1 DRM user interface](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+  render nodes: DRIVER_RENDER clients use the render minor; primary nodes
+  remain the mode owner's interface. The adapter must select the minor from
+  the bound driver's capabilities, including for a second client.
+- [Linux generic IRQ handling](https://docs.kernel.org/6.1/core-api/genericirq.html),
+  request_threaded_irq: the thread half is serialized, runs outside hard IRQ
+  context, and a disabled/freed action must not run queued work. Device
+  progress belongs to the owner record, with the old platform step as fallback.
+- [Linux buffer synchronization](https://www.kernel.org/doc/html/v6.1/driver-api/dma-buf.html):
+  implicit ordering follows the BO reservation fences. GPU presentation must
+  submit a copy without a CPU fence wait; CPU access still waits for writers.
+- Pinned Linux v6.1.100 `r300.c:r300_mc_program`, `r100.c:r100_mc_resume`,
+  `radeon_device.c:radeon_{save,restore}_bios_scratch_regs` call sites,
+  `radeon_ttm.c` (stolen VGA object and aperture), and
+  `radeon_gem.c:radeon_gem_{userptr,wait_idle}_ioctl` are the exact source
+  oracle ([stable tree](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon?h=v6.1.100)).
+  D8 permits MC relocation, updating the native owner's base before its idle
+  proof; D9 restores saved firmware scratch on every firmware hand-back;
+  D11 keeps upstream's stolen object; D12 keeps the 30 s reservation wait
+  and radeon's lockup/reset policy. USERPTR must use real pinned user memory
+  and invalidation, not a successful dummy probe.
+- [ATI DDX source release](https://xorg.freedesktop.org/archive/individual/driver/),
+  xf86-video-ati 6.14.6 `radeon_cursor.c` programs the cursor independently
+  of CP idle; `radeon_dri2.c` copies the VRAM back buffer with the DDX copy
+  path. The integration's unified server is required for that path.
+- Windows 98 Resource Kit chapter 27, `wrkc27_2.htm:871-886` (local read-only
+  extraction), describes ASD operation attempts. D27 uses a separate durable
+  AGP attempt: an unfinished bring-up chooses PCI GART on the next boot,
+  retaining 3D. `agp=auto|0|1` chooses the family default/off/on; R300 auto
+  means agpmode 0. A missing durable store must choose PCI GART.
+
+D20 routes LOST to `linuxdrm_quarantine_by_owner`, preserving close/unmap
+and safe teardown. Linux x86 `cant_use_aperture=0` requires ioremap to admit
+the acquired AGP aperture as well as the owner's BARs, retaining map lifetime
+and caching rules. D-G1/G2/G9 retain the frontend fix, upstream leak
+suppression and global present serialization. D-G3 drops the extra Mesa
+ACCEL_WORKING2 gate. D-G5/G6 use the integration's single libdrm pin and a
+descriptor-owned display copy. Host regression tests cover every implemented
+item; missing integration dependencies and hardware evidence are reported
+individually. No new panic path or image build is authorized.
+
+### 17.1 Integration dependencies and upstream discrepancy
+
+The current worktree predates the integration's `linuxdrm_platform.user_*`
+hooks, interval notifier implementation, single `libdrm-2.4.110` tree and
+unified ATI DDX. The task's explicit no-merge rule leaves those dependencies
+to the lead's integration. The R300 USERPTR blanket refusal is removed,
+but valid registered objects still get upstream's `-ENODEV` without MMU
+notifiers; full support needs the unchanged `radeon_mn.c` and real
+get_user_pages/find_vma/scatter-gather services, not just a probe answer.
+The cached Linux 6.1 `radeon_mn.c` was read for that dependency audit; it was
+not vendored or represented as implemented.
+
+The exact ATI 6.14.6 archive (SHA-256
+`aa5286b3e4f0187d7df14785c06dd800255d9405205dbf061da5d77df86bec36`)
+was also inspected: `radeon_cursor.c:385-403` uploads without CP idle;
+`radeon_dri2.c:438-499` presents with the GC CopyArea/DDX path. That pinned
+DDX explicitly waits for the **previous** front-buffer BO on a full-region
+swap (`radeon_bo_wait`, lines 472-487). This differs from both the existing
+round-7 wait for the current copy and the requested absence of a CPU wait
+per frame. The lead must reconcile that upstream throttle with D-G7/G8
+when integrating the reservation-aware copy path; the current scanout waits
+are retained until that path proves CPU/2D/3D exclusion. No invented copy
+encoder or successful asynchronous stub is substituted.
+
+D13's render-node selection also makes the old GEM_OPEN scanout shortcut
+fail Linux's render-node permission check (drm_ioctl.c:drm_ioctl_permit).
+The existing frontend then uses its CPU presentation fallback. This is a
+material integration dependency: D13 must be integrated together with the
+DDX back-buffer copy replacement before admitting this module as complete
+hardware presentation. GEM_OPEN is not granted extra render-node rights.
+
+D14's per-device step and the queued-thread loss guard are implemented.
+D10's complete serialized threaded delivery on the real shared IRQ line
+still requires a kernel worker/line-mask service; the existing upstream
+Radeon request_irq handler remains a hard-IRQ handler. Removing its service
+or forcing a deferred handler without masking an asserted level line would
+restrict IRQ support or introduce a storm, so neither is done here.
+
+D9 evidence covers successful stops with a valid lent mapping. The LOST
+teardown can instead prove DMA stopped by clearing PCI bus mastering while
+the mapping is invalid; its module MMIO writes are then deliberately
+blocked, including scratch restoration. Full firmware hand-back in that
+case needs a fresh, validated native-owner register lease. Bypassing the
+lost-mapping guard is not admitted; this edge remains open for integration.
+
+
+## 18. Round 10 contract (2026-11-26)
+
+Research: Linux 6.1 generic IRQ documentation
+(https://docs.kernel.org/6.1/core-api/genericirq.html), DRM node permissions
+(https://docs.kernel.org/6.1/gpu/drm-uapi.html), the pinned Linux
+radeon_mn.c / radeon_ttm.c and ATI 6.14.6 radeon_dri2.c are the authorities.
+Round 10 withdraws the earlier no-CPU-wait instruction: keep the DDX's
+previous-front radeon_bo_wait throttle, including its full-region condition.
+
+D9: LOST never re-enables the module's revoked MMIO access. Keep a separate
+copy of the eight firmware scratch words in the handover owner. After CP
+stop or verified bus-master disable, restore them only through the native
+owner's explicit firmware callback, which validates the current PCI owner,
+BAR, registry claim/generation and a fresh register mapping. Failed lease
+validation blocks firmware hand-back; no write through a stale mapping.
+
+D10: Radeon uses a threaded IRQ action; the hard half only schedules it.
+The kernel worker acquires the existing render3d reservation, so its
+thread function cannot overlap a client operation or another delivery.
+The shared level line remains masked until all threaded members complete;
+free, LOST, queued repeats and peers must retain generation/lifetime safety.
+Polled delivery remains available when there is no proven route.
+
+D-G4: compile the exact stable radeon_mn.c, using the shared i915 interval
+notifier and user-memory hooks. GUP/SG adapters must represent the pinned
+process pages, preserve anonymous-memory checks, release every pin on
+invalidation/destruction and reject invalid ranges. Module operations and
+memory invalidation use the same reservation. Record any upstream defect
+requiring a listed change instead of silently weakening its checks.
+
+D-G5: all Gallium units, including its glue, read the integration's one
+libdrm 2.4.110 tree. D-G7/G8 require the complete ATI DDX copy provider;
+render clients retain Linux render-node permissions. Flink imports must
+use the authenticated primary on the server side, or real PRIME handles;
+GEM_OPEN is never granted to a render client as a shortcut. The current
+merge has no ATI DDX source/provider; record that dependency rather than
+inventing a GPU copy encoder or claiming its CPU fallback is the DDX path.
+
+
+### 18.1 USERPTR error paths and shared service additions
+
+The original stable radeon_mn.c is byte-identical to the pinned Linux 6.1
+base archive and is untouched by the verified 6.1.100 patch. Its SHA-256 is
+`edfa78d1539050858fc249089b7e351e00200352b86cf7aca2ca7c437b8430be`.
+`CONFIG_MMU_NOTIFIER` is enabled for the family. The shared process-mm
+record gains a temporary reference before Radeon stores usermm; its actual
+BO notifier then keeps the identity alive. GUP uses the i915 platform's
+resident process frames and unpins them on put_page/release_pages. A VMA
+query checks the entire registered interval through user_plain (ordinary
+private RAM); it picks the largest valid containing interval, so overlapping
+BO notifiers do not spuriously truncate the anonymous range. SG conversion
+is the page-DMA-address walk of Linux drm_prime.c, independent of PRIME FD
+sharing, now one shared service rather than the former family refusal.
+The existing shared reservation excludes memory invalidation from module
+operations, including GUP (the concurrency gap mentioned by radeon_mn.c's
+upstream FIXME cannot occur across two CiukiOS layer operations).
+
+Host negative cases exposed two pinned upstream defects in radeon_ttm.c:
+backend_bind ignored pin_userptr's error, and release_sg freed the table
+object while leaving its entries allocated (the table object belongs to
+populate/unpopulate). Listed build patch
+`radeon_kms/patches/0001-userptr-pin-error.patch` propagates that error and
+frees the SG entries instead. It is applied with --fuzz=0 to a generated
+copy under build/external; vendored bytes remain pinned. No extra hardware
+programming or permission relaxation is introduced. AGP USERPTR continues
+to follow upstream's rejection (the AGP backend is not radeon_ttm_tt).
+
+Threaded delivery uses the kernel device-work thread under the existing
+DRM reservation. Each IRQ-chain member has a separate completion token;
+the last completed token rearms a healthy shared line, after EOI and any
+chain continuation. A removed member's token cannot complete a new lifetime.
+A client waiting for a GPU fence drains queued IRQ work inside its wait
+step under the same reservation, so a worker waiting for that reservation
+cannot deadlock fence progress. Queue overflow retains the line hold until
+safe teardown; it never launches a second concurrent handler.
+
+### 18.2 DDX dependency in this merge
+
+The pinned original ATI 6.14.6 archive was inspected locally
+(`radeon_dri2.c:438-499`, SHA-256 of archive
+`aa5286b3e4f0187d7df14785c06dd800255d9405205dbf061da5d77df86bec36`).
+Its full-region FrontLeft copy waits on the previous front BO before GC
+CopyArea. That throttle is binding. This merge contains no
+third_party/xf86-video-ati-6.14.6 or ATI xddx copy provider; therefore this
+lane cannot invoke its CopyArea/EXA path or authenticate a server primary
+on its behalf. The existing render minor correctly refuses GEM_OPEN.
+D-G7/G8 remain an explicit integration dependency on fx-ddxradeon, including
+the VRAM back buffer, server primary/flink import, reservation-fenced GPU
+copy and CPU/2D exclusion. Existing synchronous/CPU presentation remains
+unchanged pending that provider; it is not evidence for the requested path.
+
+The USERPTR patch also rejects page zero, an address above 32 bits or a
+range crossing 4 GiB before the 64-bit ioctl address reaches unsigned-long
+GUP/notifier arguments. These cannot be CiukiOS process pages; the check
+prevents truncation into an unrelated valid range on the i686 target.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+`RADEON_KMS_LINK` is restored to the integration baseline (False in this
+worktree). fx-kmod K2 moves the staged object into `RADEON.CKM` and owns that
+switch; fx-gpugates does not decide the module packaging/link step. KMS attempts and AGP attempts are diagnostic: a previous record or store failure neither disables 3D nor persists an AGP-off setting. Explicit AGP-off and real module bring-up failures retain their meaning. Shutdown cancellation still wins. Missing DDX GPU presentation/USERPTR integration remains incomplete; the existing synchronous CPU presentation path remains available. The ledger now records the implemented Gallium/KMS path and its real exclusions.

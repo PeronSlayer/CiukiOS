@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production registry and family adapter, fake PCI/MMIO/VFS boundaries.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
@@ -7,6 +8,8 @@
 #include <ciuki/registry.h>
 #include "../../src/kernel/drivers/video/rage128/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/rage128/module.c"   /* fx-kmod K2: RAGE128.CKM's records */
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); exit(1); } } while (0)
 const struct display_driver s3savage_driver={0};
@@ -14,14 +17,14 @@ struct ciuki_boot_info g_boot;
 bool g_cpu_tsc;
 uint64_t g_tsc_per_ms;
 volatile uint64_t g_ticks;
-static struct resource resources[8];
+static struct resource resources[128];
 static unsigned resource_count, pci_total, claims, maps, revokes, probes, commits, closes, writes, checks;
 static unsigned marker_size, failures, groups;
 static bool exclusive, cursor_unavailable;
 static struct pci_func gpu;
 static struct fb_device fb;
 static uint32_t mmio[R128_MMIO_BYTES/4];
-static uint8_t cursor_page[4096], screen[32*128];
+static uint8_t cursor_page[R128_PORT_TAIL_BYTES], vga_page[65536], screen[32*128];
 static struct vfs filesystem;
 static struct fat_volume volume;
 static char marker_text[128];
@@ -33,17 +36,19 @@ const struct fb_device *fbdev_get(void) { return &fb; }
 bool fbdev_cpu_ready(void) { return engine.cpu_safe; }
 unsigned fbdev_native_capabilities(void) { return engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0; }
 void framebuffer_write_drain(void) { }
+int udelay(uint32_t us){(void)us;return 0;}
+void kpreempt_point(void){}
 void klog(const char *fmt, ...) { (void)fmt; CHECK(!exclusive); }
 const struct resource *registry_get(unsigned i) { return i<resource_count ? &resources[i] : NULL; }
 bool registry_valid(int h, gen_t generation)
 { return h>=0 && (unsigned)h<resource_count && resources[h].generation==generation && resources[h].state==RS_ACTIVE; }
 int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *name, bool share)
 {
-    CHECK(!exclusive && type==RES_MMIO && !share && start<end); claims++;
+    CHECK(!exclusive && (type==RES_MMIO || type==RES_PORT) && !share && start<end); claims++;
     if (failures==1 || (cursor_unavailable && !strcmp(name,"rage128-cursor"))) return -EBUSY;
     for (unsigned i=0;i<resource_count;i++)
-        CHECK(end<=resources[i].start || start>=resources[i].end || resources[i].state==RS_RELEASED);
-    CHECK(resource_count<8);
+        CHECK(type!=resources[i].type || end<=resources[i].start || start>=resources[i].end || resources[i].state==RS_RELEASED);
+    CHECK(resource_count<128);
     unsigned i=resource_count++;
     resources[i]=(struct resource){type,start,end,name,100+i,RS_CLAIMED,false};
     return (int)i;
@@ -65,15 +70,31 @@ int registry_release(int h, uint32_t gen)
 { CHECK(resources[h].generation==gen && resources[h].state==RS_CLAIMED); resources[h].state=RS_RELEASED; return 0; }
 int registry_quarantine(int h, gen_t gen)
 { CHECK(resources[h].generation==gen); resources[h].state=RS_QUARANTINED; return 0; }
+static unsigned windows;
 void *vmm_reserve_mmio(uint32_t size)
-{ CHECK(!exclusive); return size==R128_MMIO_BYTES ? (void *)mmio : cursor_page; }
+{
+    CHECK(!exclusive);
+    if(size==DOS_VBE_LEGACY_BYTES)return screen;
+    if(size==65536)return vga_page;
+    return windows++?cursor_page:(void *)mmio;
+}
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
     (void)phys; CHECK(!exclusive && capacity==bytes); maps++;
     return failures==3 ? NULL : window;
 }
 void vmm_revoke_mmio(void *window, uint32_t size)
-{ CHECK(window && (size==4096 || size==R128_MMIO_BYTES)); revokes++; }
+{ CHECK(window && (size==DOS_VBE_LEGACY_BYTES || size==65536 || size==R128_PORT_TAIL_BYTES || size==R128_MMIO_BYTES)); revokes++; }
+/* fx-kmod K2 (KM10.5): RAGE128.CKM's exit gives each window of this load back once. */
+static unsigned window_releases, mesa_releases;
+static uint32_t window_released_bytes;
+void vmm_release_mmio(void *window, uint32_t size)
+{
+    CHECK(!exclusive && window && (size==DOS_VBE_LEGACY_BYTES || size==65536 || size==R128_PORT_TAIL_BYTES || size==R128_MMIO_BYTES));
+    window_releases++; window_released_bytes+=size;
+}
+/* mesa_platform.c's own release (its aperture window) is covered by mesa_r128_platform_test.c. */
+void rage128_mesa_module_release(void) { mesa_releases++; }
 int fbdev_accel_probe(const struct fb_device *d, int (*fn)(void *), void *ctx)
 {
     CHECK(!exclusive && d==&fb); exclusive=true; probes++;
@@ -123,11 +144,37 @@ int fbdev_accel_diagnostic(struct vfs *v, uint64_t deadline, bool (*cancel)(void
     CHECK(!ops->stop(ops->ctx));
     return 0;
 }
+/* DDX seam double: lifecycle/registry tests retain their existing injected
+ * hangs and scalar engine proof. The real DDX runs in r128_ddx_test.c. */
+static bool ddx_lease;
+static unsigned ddx_starts,ddx_modes;
+int r128_ddx_start(struct r128_engine *e,const struct xddx_pci *p,const struct xddx_services *sv,
+                   const struct fb_device *f,struct r128_io io)
+{
+    CHECK(p->vendor==0x1002 && p->bar[2]==0xf0000000 && sv->map && sv->rom);
+    ddx_starts++;return r128_engine_init(e,f,io,cursor_mapping,e->cursor_offset);
+}
+void r128_ddx_close(void){ddx_lease=false;}
+bool r128_ddx_leased(void){return ddx_lease;}
+int r128_ddx_mode(const struct xddx_pci *p,const struct xddx_services *sv,unsigned w,unsigned h,unsigned bpp,unsigned pitch)
+{ CHECK(p && sv && w && h && (bpp==8 || bpp==16) && pitch);ddx_modes++;ddx_lease=true;return 0; }
+int r128_ddx_mode_end(void){ddx_lease=false;return 0;}
+void *r128_arena_alloc(struct r128_arena *a,size_t n){(void)a;return calloc(1,n);}
+void r128_arena_free(struct r128_arena *a,void *p){(void)a;free(p);}
+int r128_port_mode_valid(uint16_t device,const struct xddx_layout *l,const struct xddx_mode *m,unsigned kb)
+{(void)device;(void)kb;return l && m && m->width<=l->pitch_pixels?0:-EINVAL;}
+int display_fullscreen_checkpoint(const char *phase,int count){(void)phase;(void)count;return 0;}
+void *vmm_replace_framebuffer(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
+{(void)window;(void)capacity;(void)phys;(void)bytes;return screen;}
+bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
+{(void)phys;(void)bytes;(void)flags;return true;}
 static void fixture(void)
 {
+    ddx_lease=false;ddx_starts=ddx_modes=0;
     engine=(struct r128_engine){.cpu_safe=true,.cursor_hidden=true,.reason="pending"};
     registers=NULL; cursor_mapping=NULL; register_window=cursor_window=NULL; engine_stop=NULL;
-    register_claim=cursor_claim=-1; persisted=blocked=fault_recorded=false;
+    register_claim=cursor_claim=vga_claim=colour_claim=mono_claim=-1;
+    vga_window=vga_mapping=NULL;windows=0; persisted=blocked=fault_recorded=false;
     marker_vfs=diagnostic_vfs=NULL; bound=NULL; owner=NULL;
     memset(native_count,0,sizeof(native_count)); memset(software_count,0,sizeof(software_count));
     memset(&g_boot,0,sizeof(g_boot)); memset(resources,0,sizeof(resources));
@@ -156,7 +203,7 @@ static const struct accel_ops *activate(void)
     CHECK(marker_size && commits==1 && closes==1);
     CHECK(strstr(marker_text,"driver=rage128\npci=1002:5046\n"));
     const struct accel_ops *ops=rage128_driver.start(&fb,NULL);
-    CHECK(ops && probes==1 && !engine.submitted);
+    CHECK(ops && probes==1 && ddx_starts==1 && !engine.submitted);
     CHECK(!rage128_driver.attempt_end(&filesystem) && !marker_size);
     return ops;
 }
@@ -164,7 +211,7 @@ static void discovery(void)
 {
     fixture();
     unsigned table_count=rage128_driver.match_count;
-    CHECK(table_count==47 && !rage128_driver.modes);
+    CHECK(table_count==47 && rage128_driver.modes);
     for (unsigned i=0;i<table_count;i++) {
         gpu.device=rage128_driver.matches[i].device;
         CHECK(display_driver_bind(&fb)==&rage128_driver && rage128_driver.eligible(&fb));
@@ -197,14 +244,13 @@ static void lifecycle(void)
     CHECK(info.kind==CIUKI_ENGINE_NATIVE && info.ready && !info.native_used && info.cpu_ready);
     CHECK(!strcmp(info.driver_id,"rage128") && !strcmp(info.display_name,rage128_driver.name));
     display_driver_count(CIUKI_ENGINE_FILL,true); display_driver_info(&info); CHECK(info.native_used);
-    CHECK(!ops->stop(ops->ctx) && revokes==2 && !registers && !cursor_mapping);
+    CHECK(!ops->stop(ops->ctx) && revokes==3 && !registers && !cursor_mapping);
     CHECK(resources[1].state==RS_RELEASED && resources[2].state==RS_RELEASED);
     CHECK(!rage128_driver.attempt_begin(&filesystem));
     ops=rage128_driver.start(&fb,NULL); CHECK(ops); CHECK(!rage128_driver.attempt_end(&filesystem));
     CHECK(!ops->stop(ops->ctx));
-    fixture(); cursor_unavailable=true; ops=activate(); CHECK(ops->capabilities(ops->ctx)==1);
-    struct accel_cursor cursor={0}; CHECK(ops->cursor_set(ops->ctx,&cursor)==-EOPNOTSUPP);
-    CHECK(!ops->stop(ops->ctx));
+    fixture(); cursor_unavailable=true;CHECK(display_driver_bind(&fb));CHECK(!rage128_driver.attempt_begin(&filesystem));
+    CHECK(!rage128_driver.start(&fb,NULL));CHECK(!registers && !cursor_mapping);
     groups++;
 }
 static void marker_failures(void)
@@ -278,12 +324,59 @@ static void quarantine_and_check(void)
     CHECK(rage128_driver.check_begin(&filesystem,&retained)<0 && retained && marker_size==27 && !writes && !claims);
     groups++;
 }
+static void native_modes(void)
+{
+    fixture();fb.size=DOS_VBE_LEGACY_BYTES;resources[0].end=fb.phys+fb.size;
+    const struct display_mode_provider *p=rage128_driver.modes;
+    CHECK(p->supported(&fb,0x111));CHECK(!p->supported(&fb,0xffff));
+    CHECK(!p->prepare(&fb,0x111));resources[0].state=RS_QUIESCING;
+    CHECK(!p->begin(0x111));CHECK(ddx_lease && ddx_modes==1);
+    struct display_lfb lfb;CHECK(!p->lfb(&lfb) && lfb.width==640 && lfb.bpp==16);
+    CHECK(!p->set_mode(0x114));CHECK(ddx_modes==2);
+    struct fb_device published;CHECK(!p->publish(&published));CHECK(published.width==800 && !registers);
+    CHECK(p->set_mode(0x111)<0);CHECK(!p->end());CHECK(!ddx_lease && !registers && !cursor_mapping);
+    p->complete(true);groups++;
+}
+/* fx-kmod K2: RAGE128.CKM. The stub is nominated from the manifest alone (no module code), the fake
+ * load commits the real provider, start works on the fake chip, the unload query refuses while a DOS
+ * full screen is up, stop leaves no claim or mapping, exit gives the three windows of start() back
+ * once (and the Mesa platform its own), and a reload reserves again and works. */
+static const struct kfam_meta metas[]={KFAM_META(rage128_driver)};
+static void module_lifecycle(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    CHECK(ckm_module.exit==rage128_module_exit && !ckm_module.init);
+    display_driver_unbind(); fixture(); window_releases=mesa_releases=0; window_released_bytes=0; kfam_enters=kfam_leaves=0;
+    linear_window=NULL;   /* a fresh load: native_modes() above reserved the DOS full-screen window of its own */
+    const struct display_driver *stub=kfam_nominate(&fb);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !stub->eligible && stub->match_count==47);
+    CHECK(!strcmp(stub->id,"rage128") && !claims && !maps && !writes && !probes);
+    const struct accel_ops *ops=activate();                 /* the fake load commits, then start */
+    CHECK(display_driver_bound()==&rage128_driver && registers && cursor_mapping && vga_mapping);
+    kfam_fullscreen=1; CHECK(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; CHECK(!kfam_query());
+    rage128_module_exit(); CHECK(!window_releases && mesa_releases==1);          /* live: the windows stay */
+    CHECK(!ops->stop(ops->ctx) && !registers && !cursor_mapping && !vga_mapping);
+    CHECK(register_claim<0 && cursor_claim<0 && vga_claim<0 && colour_claim<0 && mono_claim<0 && !window_releases);
+    for (unsigned i=1;i<resource_count;i++) CHECK(resources[i].state==RS_RELEASED);   /* stop leaves no claim */
+    rage128_module_exit();
+    CHECK(window_releases==3 && window_released_bytes==R128_MMIO_BYTES+R128_PORT_TAIL_BYTES+65536u && mesa_releases==2);
+    CHECK(!register_window && !cursor_window && !vga_window);
+    rage128_module_exit(); CHECK(window_releases==3);                             /* nothing left to give back */
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    windows=0; claims=maps=probes=commits=closes=0; ddx_starts=0;                 /* reload: fresh windows */
+    ops=activate(); CHECK(display_driver_bound()==&rage128_driver && registers && cursor_mapping);
+    CHECK(!ops->stop(ops->ctx)); rage128_module_exit(); CHECK(window_releases==6);
+    CHECK(kfam_enters==kfam_leaves);
+    groups++;
+}
 int main(void)
 {
+    kfam_load(&ckm_module,metas,1,NULL,0);
     CHECK(rage128_driver.render3d && rage128_driver.render3d->status==R3D_UNQUALIFIED);
     CHECK(rage128_driver.render3d->backend==r1283d_backend);
     CHECK(!rage128_driver.render3d->backend()->qualified(NULL,42));
-    discovery(); lifecycle(); marker_failures(); setup_failures(); quarantine_and_check();
+    discovery(); lifecycle(); marker_failures(); setup_failures(); quarantine_and_check(); native_modes();
+    module_lifecycle();
     printf("rage128 registry/lifecycle: %u groups passed\n",groups);
     return 0;
 }

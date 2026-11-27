@@ -75,12 +75,17 @@ static void indexed_and_blit(struct mga_mock *m) {
 }
 int main(int argc,char **argv) {
     (void)argc;(void)argv;setbuf(stdout,NULL);
-    for(unsigned mode=0;mode<6;mode++) {
+    /* fx-legacydrm round 6 (L.12.2): modes 6-11 replay the same real GL
+     * through the verifier's asynchronous host (buffer reservation, queue):
+     * every SECADDRESS/SETUPADDRESS and index address relocated to the
+     * reserved buffer. */
+    for(unsigned run=0;run<12;run++) {
+        unsigned mode=run%6;bool async=run>=6;
         unsigned chip=(mode%2)+1;
         struct mga_mock m={.config=mga_layout(chip)};
         m.config.color_bits=mode>=4?16:32;m.config.depth_bits=mode>=2?16:24;
         m.config.color_pitch=640*(m.config.color_bits/8);m.config.depth_pitch=640*(m.config.depth_bits==16?2:4);
-        struct mga_mesa_host host={&m,mga_allocate,mga_free,mga_decode};
+        struct mga_mesa_host host={&m,mga_allocate,mga_free,mga_decode,async?mga_buffer:NULL,async?mga_queue:NULL};
         m.drm=mga_mesa_create(&host,&m.config);assert(m.drm);
         struct cm_display d={.driver=CM_MGA_FAMILY,.chipset=chip,.width=640,.height=480,.color_bits=m.config.color_bits,.depth_bits=m.config.depth_bits,
             .double_buffer=1,.alpha_bits=m.config.color_bits==32?8:0,.stencil_bits=chip==2 && m.config.depth_bits==24?8:0,
@@ -89,6 +94,7 @@ int main(int argc,char **argv) {
             .aperture_bytes=8192*480*5,.aperture_pitch=8192,.opaque=&m,.ioctl=mga_mock_control};
         d.framebuffer=calloc(1,d.framebuffer_bytes);d.aperture=calloc(1,d.aperture_bytes);assert(d.framebuffer && d.aperture);
         struct cm_context *ctx=cm_create(&d,NULL);assert(ctx);
+        assert(m.getparams>=1);   /* fx-legacydrm: Mesa's MGA_PARAM_IRQ_NR answered by the original mga_getparam */
         struct clear_oracle oracle={.offsets={d.front,d.back,d.depth},.color_bits=d.color_bits,.depth_bits=d.depth_bits};
         clear_oracle_init(&oracle);m.oracle=&oracle;
         clear_rectangles(ctx,&oracle,d.depth_bits==16?0xffffu:0xffffff00u,d.stencil_bits);
@@ -135,8 +141,26 @@ int main(int argc,char **argv) {
         }
         triangle();glFinish();cm_get_cost(ctx,&small);assert(!small.error && !small.software_spans);
         glDeleteTextures(1,&extra);
-        glDeleteTextures(2,textures);cm_destroy(ctx);mga_mesa_destroy(m.drm);free(d.aperture);free(d.framebuffer);free(m.captured);
-        printf("Mesa MGA chip %u real GL -> Linux verifier -> independent packets PASS\n",chip);
+        /* fx-legacydrm: every glFinish/swap fence is the original mga_set_fence:
+         * one SOFTRAP block per accepted SET_FENCE in the submitted stream. */
+        assert(m.fences>=2 && m.softraps==m.fences);
+        glDeleteTextures(2,textures);cm_destroy(ctx);
+        /* fx-legacydrm round 3: a capability context (read_only: no DRM
+         * client, WineD3D's adapter probe) creates its screen with the
+         * GETPARAM answers given locally (IRQ_NR 0, CARD_TYPE the chipset):
+         * mgaInitDriver fails on any GETPARAM error, and the kernel refuses
+         * a context without a client. Nothing reaches the device. */
+        {
+            unsigned getparams=m.getparams;
+            d.read_only=1;
+            struct cm_context *caps=cm_create(&d,NULL);
+            assert(caps && m.getparams==getparams);
+            cm_destroy(caps);d.read_only=0;
+        }
+        if(async) assert(m.reservations>=4 && m.queues==m.submits && !m.reserved);
+        mga_mesa_destroy(m.drm);free(d.aperture);free(d.framebuffer);free(m.captured);
+        printf("Mesa MGA chip %u real GL -> Linux verifier -> independent packets, capability context%s PASS\n",chip,
+               async?", asynchronous host (buffers reserved and relocated, fx-legacydrm round 6)":"");
     }
     return 0;
 }

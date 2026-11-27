@@ -177,6 +177,10 @@ struct drm_device {
     unsigned long agp_buffer_token;
     int irq;
     struct ciuki_mach64_port *port;
+    /* fx-legacydrm: the shared DRI1 interrupt and vblank core of the device
+     * instance (src/kernel/drivers/video/drm/dri1_irq.h); NULL for clients. */
+    struct dri1_device *vbl;
+    int irq_enabled;
 };
 struct drm_ioctl_desc { unsigned int cmd; int (*func)(struct drm_device *, void *, struct drm_file *); int flags; };
 #define DRM_AUTH 1
@@ -195,16 +199,24 @@ drm_local_map_t *ciuki_mach64_findmap(struct drm_device *, unsigned long);
  * ForcePCIMode / PCI-bus path (atidri.c ATIDRIPciInit). */
 #define drm_core_ioremap(map, dev) ((void)(map), (void)(dev))
 #define drm_core_ioremapfree(map, dev) ((void)(map), (void)(dev))
-/* mach64_bm_dma_test runs only when bus mastering is requested; the port
- * requests MACH64_MODE_MMIO, so no PCI-consistent page is ever allocated. */
-#define drm_pci_alloc(dev, size, align, maxaddr) ((void)(dev), (drm_dma_handle_t *)0)
-#define drm_pci_free(dev, h) ((void)(dev), (void)(h))
+/* mach64_bm_dma_test's data page (fx-legacydrm round 6, L.12.4): the host's
+ * pinned DMA memory; a pseudo-DMA instance never reaches it. */
+drm_dma_handle_t *ciuki_mach64_pci_alloc(struct drm_device *, size_t, size_t, unsigned long);
+void ciuki_mach64_pci_free(struct drm_device *, drm_dma_handle_t *);
+#define drm_pci_alloc(dev, size, align, maxaddr) ciuki_mach64_pci_alloc((dev), (size), (align), (maxaddr))
+#define drm_pci_free(dev, h) ciuki_mach64_pci_free((dev), (h))
 #define DRM_LOCK() ((void)0)
 #define DRM_UNLOCK() ((void)0)
 
-/* ---- interrupts and vblank (never installed by the port) ------------------- */
+/* ---- interrupts and vblank ---------------------------------------------------
+ * fx-legacydrm: mach64_irq.c runs on the shared DRI1 core through the port's
+ * device instance (mach64_mesa_irq_*); a client instance never installs one:
+ * its dev->irq is the device's line only while the original mach64_getparam
+ * reads it, so mach64_do_cleanup_dma's "if (dev->irq) drm_irq_uninstall"
+ * never applies to a client. */
+#include "../../../drm/dri1_irq.h"
 #define DRM_IRQ_ARGS int irq, void *arg
-#define drm_handle_vblank(dev, crtc) ((void)(dev), (void)(crtc))
+#define drm_handle_vblank(dev, crtc) ((dev)->vbl ? (void)dri1_handle_vblank((dev)->vbl, (unsigned)(crtc)) : (void)0)
 #define drm_irq_uninstall(dev) ((void)((dev)->irq = 0))
 
 #endif

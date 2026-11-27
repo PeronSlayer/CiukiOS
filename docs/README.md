@@ -1,10 +1,12 @@
 # CiukiOS documentation
 
-`main` is the Ciuki VMM line (0.9.2 pre-alpha: steps F0 to F4 merged, the
-Windows 98/ME-class resource management and the DOS file API in the kernel
-merged, the F5 Win32 personality in progress); the 0.8 line lives on branch
-`legacy-0.8`. See the [README](../README.md) for the overview and the
-[Roadmap](../Roadmap.md) for the state of each step.
+`main` is the Ciuki VMM line, preparing **1.0.0-beta.1** (unreleased pending
+release-image approval). Foundations, native programs, DOS, media, Win32,
+networking and OpenGL have implemented paths; image acceptance and hardware
+qualification remain separate. General Win16 and Direct3D through wined3d
+follow the beta; native ports are optional later work. The 0.8 line lives on
+`legacy-0.8`. See the [README](../README.md), [overview](overview.md) and
+[Roadmap](../Roadmap.md) for the current scope and qualification status.
 
 - [Build and run](build-and-run.md)
 - [Boot modes and what the screen shows](boot.md)
@@ -12,7 +14,7 @@ merged, the F5 Win32 personality in progress); the 0.8 line lives on branch
 - [Terminal](terminal.md)
 - [SDK and libc](sdk.md) · [Developing native applications](developer-guide.md) · [API reference](developer-api.md)
 - [Windows portable release](windows-portable-release.md) (0.8 line)
-- [Stable image release procedure](release-process.md)
+- [Stable image release procedure](release-process.md) · [Beta tester guide](beta-testers.md) (shipped as `TESTERS.md` in every beta download group)
 - [Private payloads](design/private-payloads.md): owner-local programs that the image build installs only when a local manifest exists; they never go into a release
 - [0.9.2 screenshots](screenshots/0.9.2/README.md)
 - [0.9.0 screenshots](screenshots/0.9.0/README.md)
@@ -67,14 +69,14 @@ F3 and F4 documents:
 - [F4 audio, media and shared volumes](design/f4-audio-media-contract.md) and [F4 acceptance](design/f4-acceptance.md)
 - [Second audio transport set](design/f4-audio-second-set.md), [audio levels and ThinkPad volume](design/f4-18-audio-levels.md), [system sounds](design/system-sounds.md), [system event sounds](design/f4-ui-sounds.md), [Music Player](design/music-player.md)
 
-F5 documents (contract cross-reviewed 2026-10-14 with the owner's decisions; directives in execution):
+F5 documents (implemented Win32 paths; release-image compatibility qualification continues):
 
 - [Win32 personality](design/win32-personality-contract.md) — Windows games of 1996–2004: PE loader, kernel objects, memory, registry, DirectX 2D/sound/input, installers, acceptance titles and directives f5-02–f5-18
 - [Win16 subsystem](design/win16-subsystem-contract.md)
 - [Win32 layer research](design/research/win32-layer-2026-10-14.md), [PE tools and host evidence](design/win32-pe-host-evidence.md), [provisional compatibility matrix](design/win32-compatibility-matrix.md), [census](design/win32-census/README.md), [Wine 10.0 dependency audit](design/win32-wine-dependency-audit.md)
 - [Presenter and display lease](design/f5-presenter-display.md), [user32 continuation boundary](design/f5-user32-continuation.md), [GDI engine](design/f5-gdi32-engine.md), [DirectDraw](design/f5-directdraw.md), [compatibility and diagnostics](design/f5-16-diagnostics.md), [acceptance tooling](design/f5-17-acceptance-tooling.md)
 
-F6 and F7 drafts (not yet approved):
+F6 and F7 contracts and early design records (current implementation and qualification in the overview):
 
 - [F6 network contract](design/network-contract.md) and [NDIS miniport host](design/ndis-miniport-host-contract.md) (shelved)
 - [F7 native Savage 3D](design/f7-3d-acceleration-contract.md) and [software OpenGL subset](design/opengl-software.md)

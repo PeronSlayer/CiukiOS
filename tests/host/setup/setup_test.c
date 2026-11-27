@@ -8,6 +8,8 @@
 #include "../../../apps/sysrecovery/recovery_set.h"   /* fx-bc-st2 */
 #include "../../../apps/sysrecovery/recovery.h"
 #include <ciuki/sha256.h>
+#include <ciuki/bootstat.h>   /* fx-testerlogs round 2: the raw boot status fixture */
+#include "../../../apps/hwreport/bundle.h"   /* hr_crc32_update for the black-box fixture */
 #include <ciuki/intl.h>
 #include <sys/stat.h>
 #include <assert.h>
@@ -44,6 +46,18 @@ struct fixture {
     char records[8192], written[1024], last_path[128], first_path[128];
     /* sec-user-02: entropy failures, the repair store directory per letter. */
     int entropy_fail; unsigned entropy_calls; char repair_root[512]; char repair_letter;
+    /* fx-testerlogs: an installed system's logs on E: (legacy or native layout) and the ZIP written. */
+    int installed, installed_native; unsigned char *zip; size_t zip_length;
+    /* Round 2: published files (whole archives only), a failing publication,
+     * raw sector reads of the installed partition and an unreadable sector. */
+    unsigned publishes, raw_reads; int publish_error, raw_error_sector, zip_in_place;
+    /* Round 3 (review-testerlogs-2): an unreadable crash report, a failing
+     * profile-root listing, an "IBM" account, the collection's dialogs. */
+    int crash_error, profiles_error, profile_ibm, cancel_on_collect, decline_collect;
+    unsigned collect_dialogs, progress_seen; char collect_text[800];
+    /* Round 4: the USB writing's progress steps and a Cancel during it; a
+     * native LOGS folder whose listing fails while its files are readable. */
+    unsigned write_steps, cancel_on_write, saving_seen; int native_logs_error;
 } f;
 static void tap(unsigned code){st_key(&a,code,1);st_key(&a,code,0);}
 static uint64_t mono(void *c){return ((struct fixture *)c)->now;}
@@ -57,6 +71,34 @@ static int volumes(void *c,struct st_volume *out,unsigned cap){(void)c;assert(ca
 static int cd(void *c,struct st_cd *out){(void)c;*out=(struct st_cd){.present=1,.ready=f.refusal!=ST_STOP_NO_CD};strcpy(out->model,"Generic ATAPI CD");return 0;}
 static int sizes(void *c,struct st_size *out){(void)c;for(unsigned i=0;i<SETUP_COMP_COUNT;i++)out[i]=(struct st_size){.known=1,.bytes=1024*1024*(i+1),.files=10*(i+1)};return 0;}
 static int release(void *c,char *out,size_t cap){(void)c;snprintf(out,cap,"%064d",1);return 0;}
+/* fx-testerlogs: the installed system (partition E:, disk 0:0) as Rescue reads it. */
+static const char *installed_file(const char *path){
+    const char *logs=f.installed_native ? "E:\\CiukiOS\\System\\Logs\\" : "E:\\SYSTEM\\LOGS\\";
+    size_t k=strlen(logs);
+    if(!strncmp(path,logs,k)){
+        const char *leaf=path+k;
+        if(!strcmp(leaf,"BOOT.LOG"))return "[blackbox] [power] shutdown stage=volumes kind=off\nCiuki VMM F0 build 9\n[hangdiag] previous boot: hardware watchdog reset end=2 phase=2\n"
+            "[net] dhcp state=bound ip=192.168.1.9 gw=192.168.1.1\n[display] recovery step=hardware-reset result=0\n"
+            "[storage] shutdown busy drive=C holder=namespace pid=9 process=files owner=Mario file=/CiukiOS/Users/Mario/Documents/lettera.doc result=-5\n";   /* round 4: real formats */
+        if(!strcmp(leaf,"BOOT1.LOG"))return "Ciuki VMM F0 build 8\n[power] previous shutdown stopped at stage=disk kind=off stages=9 final=1\n[ata] count=2\n";
+        if(!strcmp(leaf,"SCANDISK.LOG"))return "ScanDisk lost fragment /CiukiOS/Users/Mario/foto.jpg\n";
+        /* Round 2: a report held for a profile-less session (LOGS\Users\u<uid>). */
+        if(!strcmp(leaf,"Users\\u000003e8\\WCRASH0.TXT"))return "CiukiOS crash sequence=3\nExecutable: Lettera_Mario.exe\nPID: 31 TID: 31\nException: c0000005\n";
+        if(!strcmp(leaf,"CRASH0.TXT"))return "CiukiOS crash sequence=1\n";   /* round 3: read through crash_error */
+        return NULL;
+    }
+    /* Round 2: a profile's own crash report (sec-sysvc A1-10) and its private browser log. */
+    if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs\\CRASH1.TXT"))
+        return "CiukiOS crash sequence=7\nExecutable: Fattura Giulia.exe\nPID: 40 TID: 41\nNative fault\nProgram: Fattura Giulia.exe (PID 40, thread 41)\n";
+    if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs\\NETSURF.LOG"))return "fetch https://private.example.cloud/\n";
+    /* Round 3 (P1-2): an installed game's crash and a private program's. */
+    if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs\\CRASH2.TXT"))
+        return "CiukiOS crash sequence=8\nExecutable: hl.exe\nPID: 50 TID: 50\nNative fault\n";
+    if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs\\CRASH3.TXT"))
+        return "CiukiOS crash sequence=9\nExecutable: diario_privato.exe\nPID: 51 TID: 51\nNative fault\n";
+    if(!strcmp(path,f.installed_native ? "E:\\CiukiOS\\System\\BUILD.TXT" : "E:\\SYSTEM\\BUILD.TXT"))return "schema=1\nsource_commit=unknown\n";
+    return NULL;
+}
 static int read_file(void *c,const char *path,char *out,size_t cap,size_t *length){
     (void)c;f.reads++;const char *text=NULL;
     if(!strcmp(path,"D:\\SETUP.INF"))text=f.cd_inf;
@@ -65,16 +107,90 @@ static int read_file(void *c,const char *path,char *out,size_t cap,size_t *lengt
     if(!strcmp(path,"D:\\LICENSES\\INDEX.TXT"))text="L0001.TXT  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  123  payload:/system/licenses/GPL.TXT\n";
     if(!strcmp(path,"C:\\SYSTEM\\BUILD.TXT"))text="schema=1\nsource_commit=aaaa\nbuild_date=2026-10-23T00:00:00Z\n";
     if(!strcmp(path,"D:\\LICENSES\\SOURCES.TXT"))text="Corresponding source archives: \\SOURCES\\CIUKIOS.ZIP\n";
+    if(f.installed && !text)text=installed_file(path);
+    if(text && f.crash_error && strstr(path,"LOGS\\CRASH0.TXT"))return f.crash_error;
+    if(text && f.crash_error && strstr(path,"Logs\\CRASH0.TXT"))return f.crash_error;
     if(!text)return -ENOENT;
     *length=strlen(text);if(*length>cap)return -EFBIG;memcpy(out,text,*length);return 0;
 }
 static int write_file(void *c,const char *path,const char *text,size_t length){
     (void)c;assert(path[0]=='F' && path[1]==':');f.writes++;
+    if(strstr(path,"CIUKILOG.ZIP")){f.zip_in_place++;free(f.zip);f.zip=malloc(length);assert(f.zip);memcpy(f.zip,text,length);f.zip_length=length;}
     snprintf(f.last_path,sizeof(f.last_path),"%s",path);if(f.writes==1)snprintf(f.first_path,sizeof(f.first_path),"%s",path);
     if(length>=sizeof(f.written))length=sizeof(f.written)-1;memcpy(f.written,text,length);f.written[length]=0;return 0;
 }
-static int make_dir(void *c,const char *path){(void)c;assert(!strncmp(path,"F:\\CIUKIOS-RESCUE-",18));return 0;}
-static int list(void *c,const char *path,char (*out)[64],unsigned cap){(void)c;(void)path;assert(cap);strcpy(out[0],"GPL.TXT");return 1;}
+/* fx-testerlogs round 2: publication replaces the earlier archive only when
+ * it succeeds (production: native.c publish_file, tests/host/setup/native_test.c). */
+static int publish_file(void *c,const char *path,const char *text,size_t length,const struct st_write_progress *progress){
+    (void)c;assert(path[0]=='F' && path[1]==':');f.publishes++;
+    if(f.publish_error)return f.publish_error;
+    /* Round 4 (review-testerlogs-3 finding 11): the writing reports progress
+     * in chunks and stops at Cancel with nothing published. */
+    for(size_t at=0;progress&&at<length;){
+        size_t take=length-at<65536?length-at:65536;at+=take;f.write_steps++;
+        if(progress->step)progress->step(progress->ctx,at,length);
+        if(strstr(a.status_line,"Saving CIUKILOG.ZIP"))f.saving_seen++;
+        if(f.cancel_on_write&&f.write_steps>=f.cancel_on_write&&progress->cancel)*progress->cancel=1;
+        if(progress->cancel&&*progress->cancel)return -ECANCELED;
+    }
+    if(strstr(path,"CIUKILOG.ZIP")){free(f.zip);f.zip=malloc(length);assert(f.zip);memcpy(f.zip,text,length);f.zip_length=length;}
+    snprintf(f.last_path,sizeof(f.last_path),"%s",path);return 0;
+}
+/* The installed partition E: (disk 0:0, LBA 2048): FAT32 boot sector,
+ * black-box descriptor, boot status and three ring records. */
+static uint8_t raw_image[160][512];
+static void raw_put32(uint8_t *b,uint32_t v){b[0]=(uint8_t)v;b[1]=(uint8_t)(v>>8);b[2]=(uint8_t)(v>>16);b[3]=(uint8_t)(v>>24);}
+static void raw_fixture(void){
+    memset(raw_image,0,sizeof(raw_image));
+    uint8_t *b=raw_image[0];b[12]=2;b[14]=160;b[48]=1;b[50]=6;b[510]=0x55;b[511]=0xaa;
+    uint8_t *d=raw_image[8];memcpy(d,"CBB1",4);raw_put32(d+4,1);raw_put32(d+8,32);raw_put32(d+12,128);raw_put32(d+508,hr_crc32_update(0,d,508));
+    struct bootstat_record r={.state=1,.version=BOOTSTAT_VERSION,.active=1u<<BOOTSTAT_DISPLAY,.blamed=1u<<BOOTSTAT_DISPLAY,.failures=2,.boots=41,.completed=39};
+    r.fail_count[BOOTSTAT_DISPLAY]=2;bootstat_encode(raw_image[9],&r);
+    static const char *const text[]={"[display] recovery step=hardware-reset result=-5 owner=Mario\n","[3d] probe result=ok reason=none error=0\n[net] dhcp ip=192.168.1.9\n",
+        "[power] shutdown stage=volumes kind=off\n"};
+    for(unsigned i=0;i<3;i++){
+        uint8_t *q=raw_image[32+i];size_t n=strlen(text[i]);memcpy(q,"CBR1",4);raw_put32(q+4,i+1);q[12]=(uint8_t)n;memcpy(q+16,text[i],n);
+        raw_put32(q+508,hr_crc32_update(0,q,508));
+    }
+}
+static int read_sectors(void *c,unsigned disk,uint64_t lba,uint32_t count,void *buf){
+    (void)c;f.raw_reads++;assert(disk==0 && lba>=2048);
+    for(uint32_t i=0;i<count;i++){
+        uint64_t rel=lba-2048+i;
+        if(f.raw_error_sector && rel==(uint64_t)f.raw_error_sector)return -EIO;
+        if(rel<160)memcpy((uint8_t *)buf+512u*i,raw_image[rel],512);else memset((uint8_t *)buf+512u*i,0,512);
+    }
+    return 0;
+}
+static int list(void *c,const char *path,char (*out)[64],unsigned cap){
+    (void)c;assert(cap);
+    if(f.installed && !strncmp(path,"E:\\",3)){
+        if(!strcmp(path,"E:\\CiukiOS\\System\\Logs") && !f.installed_native)return -ENOENT;
+        if(!strcmp(path,"E:\\CiukiOS\\System\\Logs") && f.native_logs_error)return f.native_logs_error;
+        if(!strcmp(path,"E:\\CiukiOS\\System\\Logs") || !strcmp(path,"E:\\SYSTEM\\LOGS")){
+            strcpy(out[0],"BOOT.LOG");strcpy(out[1],"BOOT1.LOG");strcpy(out[2],"SCANDISK.LOG");strcpy(out[3],"SSH.LOG");strcpy(out[4],"Users");
+            if(f.crash_error){strcpy(out[5],"CRASH0.TXT");return 6;}
+            return 5;
+        }
+        if(!strcmp(path,"E:\\CiukiOS\\System\\Logs\\Users") || !strcmp(path,"E:\\SYSTEM\\LOGS\\Users")){strcpy(out[0],"u000003e8");return 1;}
+        if(!strcmp(path,"E:\\CiukiOS\\System\\Logs\\Users\\u000003e8") || !strcmp(path,"E:\\SYSTEM\\LOGS\\Users\\u000003e8")){strcpy(out[0],"WCRASH0.TXT");return 1;}
+        if(!strcmp(path,"E:\\CiukiOS\\Users")){if(f.profiles_error)return f.profiles_error;strcpy(out[0],"Mario");strcpy(out[1],"Default");if(f.profile_ibm){strcpy(out[2],"IBM");return 3;}return 2;}
+        if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs")){
+            strcpy(out[0],"CRASH1.TXT");strcpy(out[1],"NETSURF.LOG");strcpy(out[2],"CRASH2.TXT");strcpy(out[3],"CRASH3.TXT");return 4;}
+        /* Round 3 (P1-2): a game installed under the program roots of the installed disk. */
+        if(!strcmp(path,"E:\\Program Files")){strcpy(out[0],"Valve");return 1;}
+        if(!strcmp(path,"E:\\Program Files\\Valve")){strcpy(out[0],"hl.exe");strcpy(out[1],"hl.cfg");return 2;}
+        /* Class audit (round 3): the private program also sits on the Windows folder's own Desktop
+         * and in a Windows 98 profile; per-user folders give no provenance. */
+        if(!strcmp(path,"E:\\WINDOWS")){strcpy(out[0],"Desktop");strcpy(out[1],"Profiles");strcpy(out[2],"SYSTEM");return 3;}
+        if(!strcmp(path,"E:\\WINDOWS\\Desktop")){strcpy(out[0],"diario_privato.exe");return 1;}
+        if(!strcmp(path,"E:\\WINDOWS\\Profiles")){strcpy(out[0],"Mario");return 1;}
+        if(!strcmp(path,"E:\\WINDOWS\\Profiles\\Mario")){strcpy(out[0],"diario_privato.exe");return 1;}
+        if(!strcmp(path,"E:\\WINDOWS\\SYSTEM")){strcpy(out[0],"opengl32.dll");return 1;}
+        return -ENOENT;
+    }
+    strcpy(out[0],"GPL.TXT");return 1;
+}
 static int report_app(void *c,char *buffer,size_t cap,size_t *length,char reason[24]){
     (void)c;f.report_calls++;assert(cap>=HR_LINK_MAX);
     if(f.report_result){snprintf(reason,24,"%s",f.report_reason);return f.report_result;}
@@ -111,6 +227,15 @@ static void present(void *c,const uint32_t *p,int w,int h){(void)c;(void)p;asser
  * retry dialog is captured and checked before sending its default key. */
 static int input(void *c,struct ciuki_input_event *out,unsigned cap){
     (void)c;assert(cap>=1);f.now+=60000000;
+    /* fx-testerlogs round 3 (P2-12): the collection's progress, Cancel by Esc. */
+    if(!ui.dialog.kind && strstr(a.status_line,"Collecting logs:")){
+        f.progress_seen++;
+        if(f.cancel_on_collect){f.cancel_on_collect=0;*out=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1};return 1;}
+    }
+    if(ui.dialog.kind && strstr(ui.dialog.text,"Estimated size")){
+        f.collect_dialogs++;snprintf(f.collect_text,sizeof(f.collect_text),"%s",ui.dialog.text);
+        if(f.decline_collect){*out=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1};return 1;}
+    }
     if(ui.dialog.kind){
         if(f.hold_dialogs)return 0;
         if(ui.dialog.id==ST_DLG_POWER){
@@ -143,6 +268,8 @@ static void idle(void *c,uint64_t ns){(void)c;f.now+=ns;}
 static void entered(void *c){(void)c;assert(a.page==ST_PAGE_COPY&&a.execute_calls==1&&a.plan_ok);assert(setup_fake.prepare_calls==1);}
 static void fixture(void){
     memset(&f,0,sizeof(f));setup_fake_reset();f.now=1000000000;f.media=1;
+    /* fx-testerlogs round 3: the Hardware Report the rescue collection generates itself. */
+    f.report_text="CiukiOS Hardware Report\nCIUKIREP.TXT\n\n[CPU]\nVendor: GenuineIntel\nBrand: Generic i686 CPU\n\n[SMBIOS]\nVendor: IBM\nProduct: 2647LG4\nBIOS vendor: IBM\n";
     f.disks_n=1;f.disks[0]=(struct st_disk){.present=1,.sectors=16ull*1024*1024,.sector_size=512,.installable=1,.part_count=2};
     strcpy(f.disks[0].model,"GENERIC ATA");strcpy(f.disks[0].serial,"DISK-0001");
     f.disks[0].parts[0]=(struct st_part){.type=0x0c,.start=2048,.count=4*1024*1024,.letter='E'};strcpy(f.disks[0].parts[0].label,"OLD-DATA");
@@ -158,7 +285,7 @@ static void fixture(void){
     setup_fake.entered=entered;
 }
 static void init(void){
-    struct st_host h={.ctx=&f,.monotonic=mono,.realtime=rtc,.input=input,.idle=idle,.present=present,.devices=dev,.memory=mem,.display=display,.framebuffer=fb,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=sizes,.release=release,.read_file=read_file,.write_file=write_file,.make_dir=make_dir,.list_dir=list,.report_app=f.no_report_hook?NULL:report_app,.record=record,.eject=eject,.media_present=media,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=letter,.portrait=portrait,.entropy=entropy,.repair_io=repair_io,.native_path=native_path};
+    struct st_host h={.ctx=&f,.monotonic=mono,.realtime=rtc,.input=input,.idle=idle,.present=present,.devices=dev,.memory=mem,.display=display,.framebuffer=fb,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=sizes,.release=release,.read_file=read_file,.write_file=write_file,.list_dir=list,.report_app=f.no_report_hook?NULL:report_app,.record=record,.eject=eject,.media_present=media,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=letter,.portrait=portrait,.entropy=entropy,.repair_io=repair_io,.native_path=native_path,.publish_file=publish_file,.read_sectors=read_sectors};
     du_init(&ui,pixels,ST_W,ST_H);ui.focused_window=1;assert(!st_init(&a,&ui,&h));
 }
 static void no_writes(void){assert(!setup_fake.execute_calls&&!setup_fake.mutations&&!f.writes);}
@@ -508,12 +635,178 @@ static void rescue_report(void){
     fixture();init();st_action(&a,ST_ID_REPORT);assert(a.page==ST_PAGE_TEXT&&!f.report_calls&&!strstr(f.records,"hardware_report")&&strstr(f.records,"hardware_view"));st_free(&a);
     puts("PASS rescue hardware report: received text shown and saved as CIUKIREP.TXT next to HARDWARE.TXT, stale text dropped, fallback reasons, own report on the other pages");
 }
+/* fx-testerlogs: Rescue > Collect logs to USB writes CIUKILOG.ZIP from the
+ * installed disk (read only) to the USB volume only, with the same filter. */
+#include "../../../sdk/libzip/ciukizip.h"
+static char *zip_entry(const char *name){
+    ciukizip *z=NULL;assert(ciukizip_open_mem(&z,f.zip,f.zip_length,NULL)==CIUKIZIP_OK);
+    ciukizip_entry e;char *out=NULL;
+    if(ciukizip_locate(z,name,1,&e)==CIUKIZIP_OK){out=malloc(e.uncompressed_size+1);assert(out);size_t got=0;
+        assert(ciukizip_extract(z,NULL,out,e.uncompressed_size+1,&got)==CIUKIZIP_OK);out[got]=0;}
+    ciukizip_close(z);return out;
+}
+static void rescue_collect(void){
+    for(int native=0;native<2;native++){
+        fixture();f.installed=1;f.installed_native=native;raw_fixture();init();
+        char result[200];int r=st_rescue_collect(&a,result,sizeof(result));
+        assert(!r && f.publishes==1 && !f.writes && !strcmp(f.last_path,"F:\\CIUKILOG.ZIP") && strstr(result,"F:\\CIUKILOG.ZIP"));
+        assert(!setup_fake.execute_calls && !setup_fake.mutations && strstr(f.records,"[rescue] action=collect_logs result=ok error=0"));
+        static const char *const names[]={"BOOT/BOOT.LOG","BOOT/BOOT1.LOG","LOGS/SCANDISK.LOG","SYSTEM/BUILD.TXT","HARDWARE/SETUPHW.TXT","STATE/RESCUE.LOG",
+            "STATE/RECORDS.TXT","STATE/DRIVERS.TXT","README.TXT","MANIFEST.TXT",
+            /* round 2 (review finding 9): held and profile crash reports, the raw records */
+            "CRASH/u000003e8-WCRASH0.TXT","CRASH/P0-CRASH1.TXT","STATE/RAWRECORDS.TXT",0};
+        for(unsigned i=0;names[i];i++){
+            char *text=zip_entry(names[i]);if(!text){fprintf(stderr,"no %s\n",names[i]);assert(!"rescue entry");}
+            assert(!strstr(text,"Mario") && !strstr(text,"192.168.1.9") && !strstr(text,"lettera") && !strstr(text,"foto.jpg") &&
+                   !strstr(text,"Lettera") && !strstr(text,"private.example"));
+            free(text);
+        }
+        char *boot=zip_entry("BOOT/BOOT.LOG");assert(strstr(boot,"owner=<program> file=<path> result=-5") && strstr(boot,"ip=<lan-ip>"));free(boot);   /* round 4 */
+        char *held=zip_entry("CRASH/u000003e8-WCRASH0.TXT");assert(strstr(held,"Executable: <program>.exe") && strstr(held,"PID: 31"));free(held);
+        char *own=zip_entry("CRASH/P0-CRASH1.TXT");assert(strstr(own,"Executable: Fattura Giulia.exe") && strstr(own,"Program: Fattura Giulia.exe (PID 40, thread 41)"));free(own);
+        assert(!zip_entry("CRASH/P0-NETSURF.LOG"));
+        char *raw=zip_entry("STATE/RAWRECORDS.TXT");
+        assert(strstr(raw,"[bootstat] raw version=1 start_in_progress=1 boots=41 completed=39 failures=2 active=display blamed=display"));
+        assert(strstr(raw,"[blackbox] [display] recovery step=hardware-reset result=-5 owner=<value>") && strstr(raw,"[blackbox] [net] dhcp ip=<lan-ip>") &&
+               strstr(raw,"[blackbox] [power] shutdown stage=") && strstr(raw,"kind=off") && strstr(raw,"raw records=3 newest_serial=3 unreadable_sectors=0"));
+        assert(strstr(raw,"request=0x00 update_state=0"));   /* round 4: the decoder's own continuation keys */
+        assert(strstr(raw,"recovery step=") < strstr(raw,"shutdown stage="));   /* oldest first */
+        free(raw);
+        char *manifest=zip_entry("MANIFEST.TXT");
+        assert(strstr(manifest,"mode=rescue") && strstr(manifest,"boot 1 BOOT1.LOG end=failed") && strstr(manifest,"missing  BOOT/BOOT2.LOG"));
+        assert(!strstr(manifest,"SSH") && strstr(manifest,"missing  HARDWARE") == NULL && strstr(manifest,"plog:0:CRASH1.TXT") && !strstr(manifest,"NETSURF"));
+        free(manifest);
+        char *readme=zip_entry("README.TXT");assert(strstr(readme,"installed system"));free(readme);
+        free(f.zip);f.zip=NULL;st_free(&a);
+    }
+    /* No writable USB volume: nothing is read or written. */
+    fixture();f.installed=1;f.volumes[1].writable=0;init();char result[200];
+    assert(st_rescue_collect(&a,result,sizeof(result))==-1 && !f.writes && !f.publishes && strstr(result,"USB"));st_free(&a);
+    /* No installed system on disk 0:0: refused before any write. */
+    fixture();f.installed=1;f.disks[0].parts[0].letter=0;f.disks[0].parts[1].letter=0;init();
+    assert(st_rescue_collect(&a,result,sizeof(result))==-ENOENT && !f.writes && !f.publishes);st_free(&a);
+    /* Review finding 7: a failing publication (full stick, stick removed)
+     * leaves the earlier CIUKILOG.ZIP as it was; the archive is never
+     * written in place. */
+    fixture();f.installed=1;raw_fixture();init();
+    static const unsigned char earlier[]="PK earlier archive";
+    f.zip=malloc(sizeof(earlier));assert(f.zip);memcpy(f.zip,earlier,sizeof(earlier));f.zip_length=sizeof(earlier);
+    f.publish_error=-ENOSPC;
+    assert(st_rescue_collect(&a,result,sizeof(result))==-ENOSPC && strstr(result,"error 28") && f.publishes==1 && !f.zip_in_place);
+    assert(f.zip_length==sizeof(earlier) && !memcmp(f.zip,earlier,sizeof(earlier)));
+    free(f.zip);f.zip=NULL;st_free(&a);
+    /* Review finding 9: an unreadable black-box sector costs only its records; the rest is collected and named. */
+    fixture();f.installed=1;raw_fixture();f.raw_error_sector=33;init();
+    assert(!st_rescue_collect(&a,result,sizeof(result)));
+    char *raw=zip_entry("STATE/RAWRECORDS.TXT");
+    assert(strstr(raw,"[blackbox] raw sector=33 unreadable error=-5") && strstr(raw,"recovery step=hardware-reset result=-5") && strstr(raw,"shutdown stage=") &&
+           !strstr(raw,"[3d] probe") && strstr(raw,"raw records=2 newest_serial=3 unreadable_sectors=1"));
+    free(raw);free(f.zip);f.zip=NULL;st_free(&a);
+    /* No raw reader (an older host): the archive says what is missing. */
+    fixture();f.installed=1;init();a.h.read_sectors=NULL;
+    assert(!st_rescue_collect(&a,result,sizeof(result)) && strstr(result,"could not be read"));
+    raw=zip_entry("STATE/RAWRECORDS.TXT");assert(raw && strstr(raw,"Not collected: error -38"));free(raw);
+    free(f.zip);f.zip=NULL;st_free(&a);
+    /* Review finding 8: the page button writes only the filtered archive, no unfiltered copy. */
+    fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
+    assert(f.publishes==1 && !f.writes && !strcmp(f.last_path,"F:\\CIUKILOG.ZIP") && strstr(a.status_line,"CIUKILOG.ZIP") && f.zip);
+    assert(!strstr(f.records,"action=logs_export"));
+    free(f.zip);f.zip=NULL;st_free(&a);
+    puts("PASS fx-testerlogs rescue: CIUKILOG.ZIP from the installed disk (legacy and native layouts) to USB only, filtered, last failed boot named, refusals write nothing");
+    puts("PASS fx-testerlogs rescue round 2: held and profile crash reports, raw boot status and black box (oldest first, unreadable sector named), published only when complete, no unfiltered export from the tester's action");
+}
+/* fx-testerlogs round 3: build/codex/review-testerlogs-2.md P2-6, P2-8,
+ * P2-10, P2-11, P2-12 and P1-2 through the real Rescue adapter. Written
+ * against the round-2 interface (st_rescue_collect, the page actions), so
+ * the same cases also build against the round-2 sources. */
+static int manifest_has(const char *needle){char *m=zip_entry("MANIFEST.TXT");int ok=m&&strstr(m,needle);free(m);return ok;}
+static void rescue_collect_round3(void){
+    char result[200];
+    /* P2-11: collecting right after entering Rescue generates the Hardware Report itself. */
+    fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);
+    assert(!st_rescue_collect(&a,result,sizeof(result))&&f.report_calls==1);
+    char *hw=zip_entry("HARDWARE/CIUKIREP.TXT");assert(hw&&strstr(hw,"CiukiOS Hardware Report")&&!strstr(hw,"Not collected"));free(hw);
+    /* Round 5: installed and private programs keep their diagnostic names. */
+    char *game=zip_entry("CRASH/P0-CRASH2.TXT"),*own=zip_entry("CRASH/P0-CRASH3.TXT");
+    assert(game&&strstr(game,"Executable: hl.exe")&&own&&strstr(own,"Executable: diario_privato.exe"));
+    free(game);free(own);free(f.zip);f.zip=NULL;st_free(&a);
+    /* P2-6: an account named like the SMBIOS vendor; the report was viewed first, then collected. */
+    fixture();f.installed=1;f.profile_ibm=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_REPORT);tap(DU_KEY_ESC);
+    assert(a.page==ST_PAGE_RESCUE&&!st_rescue_collect(&a,result,sizeof(result)));
+    hw=zip_entry("HARDWARE/CIUKIREP.TXT");
+    if(!hw||!strstr(hw,"\nVendor: IBM")||!strstr(hw,"BIOS vendor: IBM")){fprintf(stderr,"P2-6: %s\n",hw?hw:"(none)");assert(!"hardware vendor protected in Rescue");}
+    free(hw);free(f.zip);f.zip=NULL;st_free(&a);
+    /* P2-8: CRASH0.TXT returns -EIO through the actual adapter: failed with its error, never "ok size=0". */
+    fixture();f.installed=1;f.crash_error=-EIO;raw_fixture();init();
+    assert(!st_rescue_collect(&a,result,sizeof(result))&&strstr(result,"could not be read"));
+    if(!manifest_has("failed   CRASH/CRASH0.TXT")||!manifest_has("cannot be read (error -5)")||manifest_has("ok       CRASH/CRASH0.TXT")){
+        char *m=zip_entry("MANIFEST.TXT");fprintf(stderr,"P2-8: %s\n",m?m:"(none)");free(m);assert(!"unreadable crash report failed");}
+    free(f.zip);f.zip=NULL;st_free(&a);
+    /* P2-10: the profile root cannot be listed (-EIO, -EOVERFLOW) and E:\Users is absent: named in the manifest. */
+    for(int k=0;k<2;k++){
+        fixture();f.installed=1;f.profiles_error=k?-EOVERFLOW:-EIO;raw_fixture();init();
+        assert(!st_rescue_collect(&a,result,sizeof(result)));
+        char want[64];snprintf(want,sizeof(want),"cannot be listed (error %d)",f.profiles_error);
+        if(!manifest_has("dir:profiles:CiukiOS/Users")||!manifest_has(want)){
+            char *m=zip_entry("MANIFEST.TXT");fprintf(stderr,"P2-10: %s\n",m?m:"(none)");free(m);assert(!"profile enumeration failure named");}
+        free(f.zip);f.zip=NULL;st_free(&a);
+    }
+    /* P2-12: the page's action shows the size estimate first, then progress; Esc cancels (nothing published). */
+    fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
+    assert(f.collect_dialogs==1&&strstr(f.collect_text,"KB")&&strstr(f.collect_text,"removed"));
+    assert(f.progress_seen>0&&f.publishes==1&&strstr(a.status_line,"CIUKILOG.ZIP"));
+    free(f.zip);f.zip=NULL;st_free(&a);
+    fixture();f.installed=1;f.cancel_on_collect=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
+    assert(f.collect_dialogs==1&&f.progress_seen>0&&!f.publishes&&!f.writes&&strstr(f.records,"action=collect_logs result=cancelled"));
+    assert(a.page==ST_PAGE_RESCUE&&strstr(a.status_line,"nothing was saved"));
+    st_free(&a);
+    fixture();f.installed=1;f.decline_collect=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
+    assert(f.collect_dialogs>=1&&!f.publishes&&!f.writes&&!f.progress_seen&&strstr(f.records,"action=collect_logs result=declined"));
+    st_free(&a);
+    puts("PASS fx-testerlogs rescue round 3: the collection generates the Hardware Report and protects its hardware values, unreadable crash reports and profile enumeration failures named, program names without provenance, size estimate before, progress during, Esc cancels with nothing published");
+}
+/* fx-testerlogs round 4 (build/codex/review-testerlogs-3.md findings 8 and
+ * 11, the lead's st_save_report item). */
+static void rescue_collect_round4(void){
+    char result[200];
+    /* Finding 8: the native LOGS folder cannot be listed (-EIO) but its
+     * BOOT.LOG reads: the layout stays native, the log is collected by name
+     * and the listing error is named in the manifest. */
+    fixture();f.installed=1;f.installed_native=1;f.native_logs_error=-EIO;raw_fixture();init();
+    assert(!st_rescue_collect(&a,result,sizeof(result))&&f.zip);
+    char *boot=zip_entry("BOOT/BOOT.LOG"),*manifest=zip_entry("MANIFEST.TXT");
+    assert(boot&&strstr(boot,"ip=<lan-ip>")&&manifest&&strstr(manifest,"ok       BOOT/BOOT.LOG")&&strstr(manifest,"dir:log:")&&strstr(manifest,"error -5"));
+    assert(strstr(f.records,"collect layout native_logs=-5")&&!strstr(f.records,"legacy_logs"));
+    free(boot);free(manifest);free(f.zip);f.zip=NULL;st_free(&a);
+    /* Neither LOGS folder: the layout decision is named in the manifest. */
+    fixture();f.installed=1;f.installed_native=0;raw_fixture();init();
+    assert(!st_rescue_collect(&a,result,sizeof(result)));
+    free(f.zip);f.zip=NULL;st_free(&a);
+    /* Finding 11: writing to the stick reports its progress ("Saving
+     * CIUKILOG.ZIP ...") and Cancel during it stops with nothing published. */
+    fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
+    assert(f.publishes==1&&f.zip&&f.write_steps>0&&f.saving_seen>0);
+    free(f.zip);f.zip=NULL;st_free(&a);
+    fixture();f.installed=1;f.cancel_on_write=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
+    assert(f.publishes==1&&!f.zip&&f.write_steps==1&&strstr(f.records,"action=collect_logs result=cancelled")&&strstr(a.status_line,"nothing was saved"));
+    st_free(&a);
+    /* Lead item: Save report to USB goes through the collection's filter
+     * (the installed system's names known, the report's hardware values kept). */
+    fixture();f.installed=1;f.installed_native=1;
+    f.report_text="CiukiOS Hardware Report\nCIUKIREP.TXT\n\n[SMBIOS]\nVendor: IBM\nProduct: 2647LG4\nOwner: Mario\nNetwork 192.168.1.9 Mario-PC\n";
+    init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_REPORT);assert(a.link_length);tap(DU_KEY_ESC);
+    f.writes=0;assert(!st_save_report(&a,result,sizeof(result))&&f.writes==2&&!strcmp(f.last_path,"F:\\CIUKIREP.TXT"));
+    assert(!strstr(f.written,"Mario")&&!strstr(f.written,"192.168.1.9")&&strstr(f.written,"Vendor: IBM")&&strstr(f.written,"Product: 2647LG4"));
+    assert(strstr(f.records,"action=hardware_export result=ok files=2 filtered=1"));
+    st_free(&a);
+    puts("PASS fx-testerlogs rescue round 4: a native LOGS folder that cannot be listed stays native (files read by name, error named), USB writing with progress and Cancel (nothing published), Save report to USB filtered");
+}
 static void memory_failures(void){
     for(unsigned failure=1;failure<=4;failure++) {
         fixture();fail_allocation=failure;allocation=0;init();fail_allocation=0;
         assert(a.page==ST_PAGE_FAILED&&a.failed_class==SETUP_ERR_MEMORY);no_writes();
         assert(strstr(f.records,"status=stopped reason=memory key=start"));
-        if(!a.file){char result[200];assert(st_rescue_copy(&a,result,sizeof(result))<0);no_writes();}
+        if(!a.file){char result[200];assert(st_rescue_collect(&a,result,sizeof(result))<0);no_writes();assert(!f.publishes);}
         st_free(&a);
     }
     fixture();init();summary();setup_fake.prepare_result=-SETUP_ERR_MEMORY;
@@ -530,7 +823,9 @@ static void unattended(void){
     assert(strstr(f.written,"reason=missing_answer key=UserPassword")&&!setup_fake.execute_calls);st_free(&a);
     fixture();f.usb_inf="[Setup]\nVersion=1\nUnknown=yes\n";init();assert(a.page==ST_PAGE_STATUS);assert(strstr(f.records,"status=stopped reason=unknown_key key=Unknown"));assert(f.writes==1&&!strcmp(f.last_path,"F:\\SETUP.STS"));assert(!setup_fake.execute_calls);st_free(&a);
     fixture();f.usb_inf="[Setup]\nVersion=1\n";init();assert(a.page==ST_PAGE_STATUS&&!strcmp(a.status.reason,SETUP_ST_MISSING));st_free(&a);
-    fixture();init();char result[200];assert(!st_rescue_copy(&a,result,sizeof(result)));assert(f.writes==2&&!setup_fake.execute_calls);assert(!st_save_report(&a,result,sizeof(result)));st_free(&a);
+    /* fx-testerlogs round 3: the raw copy is retired; the rescue's log export is the filtered archive, USB only. */
+    fixture();init();char result[200];assert(!st_rescue_collect(&a,result,sizeof(result)));assert(f.publishes==1&&!f.writes&&!setup_fake.execute_calls);
+    assert(!st_save_report(&a,result,sizeof(result))&&f.writes==2);free(f.zip);f.zip=NULL;st_free(&a);   /* HARDWARE.TXT and the report the collection generated */
     fixture();char without_erase[2048];snprintf(without_erase,sizeof(without_erase),"%s",valid);char *erase=strstr(without_erase,"EraseDisk=yes\n");assert(erase);memmove(erase,erase+14,strlen(erase+14)+1);
     f.usb_inf=without_erase;f.disks[0].part_count=0;f.disks[0].occupied=1;init();assert(a.page==ST_PAGE_STATUS&&!strcmp(a.status.reason,SETUP_ST_CONSENT));assert(!setup_fake.execute_calls);st_free(&a);
     puts("PASS CD precedence, unattended completion/status, USB-only rescue");
@@ -830,4 +1125,31 @@ static void caretblink_case(void)
     du_window_focus(&ui,0);assert(!du_active_text_caret(&ui).w);st_free(&a);
     puts("PASS Setup caret: secret canvas, exact rate, rectangle-only renderer, steady, focus and production loop tick");
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+/* fx-reportdest: focused frames avoid unrelated installer/storage scenarios. */
+static void reportdest_frames(void)
+{
+    for(int it=0;it<2;it++) {
+        fixture();init();assert(!st_language_choose(&a,it?"it":"en"));
+        st_action(&a,ST_ID_RESCUE);
+        const char *help=st_help(ST_PAGE_RESCUE);
+        assert(strstr(help,"https://") && strstr(help,it?"modulo":"form"));
+        tap(DU_KEY_F1);assert(ui.dialog.kind);
+        frame(it?"it-report-destination-help":"report-destination-help");
+        tap(DU_KEY_ESC);
+        for(int partial=0;partial<2;partial++) {
+            st_rescue_result(&a,partial?"CIUKILOG.ZIP (25 KB); MANIFEST.TXT.":"CIUKILOG.ZIP (25 KB).",0);
+            assert(ui.dialog.kind && strstr(ui.dialog.text,"https://"));
+            assert(strstr(ui.dialog.text,it?"modulo":"form"));
+            assert(strstr(ui.dialog.text,it?"descrizione":"description"));
+            assert(strstr(ui.dialog.text,it?"automaticamente":"automatically"));
+            if(partial) assert(strstr(ui.dialog.text,"MANIFEST.TXT"));
+            frame(it?(partial?"it-report-partial":"it-report-destination"):(partial?"report-partial":"report-destination"));
+            tap(DU_KEY_ESC);
+        }
+        st_rescue_result(&a,"Failed: CIUKILOG.ZIP.",-EIO);
+        assert(ui.dialog.kind && !strstr(ui.dialog.text,"https://"));
+        tap(DU_KEY_ESC);
+        assert(!st_language_choose(&a,"en"));st_free(&a);
+    }
+}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

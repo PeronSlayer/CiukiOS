@@ -374,7 +374,7 @@ int hiqv_cursor_check(const struct accel_ops *ops,uint64_t deadline,bool (*cance
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned i=0;i<4 && !e;i++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!i) e=ops->cursor_set(ops->ctx,&transparent);
         else if (i==1) e=ops->cursor_move(ops->ctx,0,0);
         else e=ops->cursor_show(ops->ctx,i==2);
@@ -411,7 +411,7 @@ int hiqv_engine_check(struct hiqv_engine *s)
         if (!e) for (unsigned y=0;y<16;y++)
             if (memcmp(pixels+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { video_pixel_mismatch(); break; }
     }
-    if (!e && s->scratch) e=hiqv_cursor_check(&s->ops,g_ticks+100,0,0);
+    if (!e && s->scratch) e=hiqv_cursor_check(&s->ops,ktime_ticks()+100,0,0);
     if (e && !s->quarantined) hiqv_engine_quarantine(s,"activation_comparison_failed");
     if (s->quarantined) (void)hiqv_engine_recover(s);
     if (s->cpu_safe && s->cursor_hidden) {

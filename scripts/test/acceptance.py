@@ -72,6 +72,28 @@ of at most that many pixels (a caret, a progress bar) does not restart its
 a page with a focused edit settles after `stable` seconds, not at `timeout`.
 A step with `template` expands to a standard boot (loader key, kernel,
 desktop, display mode record).
+fx-endsession round 2: keys go to identified programs only. A wizard with
+`programs` (an earlier step's name) presses only while the focused window
+belongs to a Win32 process the kernel started at or after that step's first
+line and that is still running (`[win32] start pid= exe=` and `[win32] exit
+pid=`): the installer and the processes started after it, never the Welcome
+window, Files or another program that happens to hold the focus; every
+logged press names the pid and image it went to.
+A `close_programs` step does what a user does before Shut Down: it closes the
+programs an installer started and left open. It follows the same Win32
+processes (`since`, an earlier step; the whole boot without it) and their
+windows (the desktop's `window pid=` record: shown or minimized). While one
+of them has a window it waits for a still screen, brings a window of theirs
+forward when another program has the focus (Alt held, Tab once, then twice,
+and so on: the switcher lists windows most recently active first, so each
+attempt reaches a window not tried yet) and presses `keys` (Alt+F4) on it,
+again for each dialog, until the process exits. It passes when none is left
+(`quiet` seconds without a new start), or when the processes still running
+have shown no window for `grace` seconds (background processes: the system's
+end of session asks them, `left_running` lists them). It fails, naming the
+image and the window in front, when a program is still open after `max`
+presses, cannot be brought forward in `front_max` attempts, or at `timeout`.
+It never loosens the shutdown check that follows.
 
 `dismiss_low_resources` names an earlier successful cleanup wait. Before its
 desktop screen check, the step cancels only recognised low-disk warnings still
@@ -98,25 +120,28 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import resources as res  # noqa: E402
 from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
 from guest_time import GuestTime, GUEST_RATE_MIN, GUEST_RATE_MAX, GUEST_MS  # noqa: E402
 import iso_fixtures  # noqa: E402
 import dos_games  # noqa: E402
 import dos_output  # noqa: E402
+import dos_keys  # noqa: E402
 import dos_extender_matrix  # noqa: E402
 import acceptance_selftest  # noqa: E402
 import win32_play  # noqa: E402
+import private_payloads  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
              'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
-             'base_image'}
+             'base_image', 'serial_log_bytes', 'private_payloads'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
-             'arm', 'note', 'wizard', 'dismiss_low_resources', 'when'}
+             'arm', 'note', 'wizard', 'dismiss_low_resources', 'when', 'close_programs'}
 TEMPLATE_KEYS = {'template', 'prefix', 'check', 'note', 'settle', 'timeout', 'user', 'password'}
 ACTION_KEYS = {'keys', 'text', 'pause', 'media', 'screendump', 'sleep', 'hold', 'mouse', 'power_cut', 'wait_screen', 'private_text'}
 # fx-hlacc3: a private input (the owner's Half-Life CD key) is a file below
@@ -128,7 +153,14 @@ ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'requi
 FIGURE_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'reducer', 'page'}
 WIZARD_KEYS = {'keys', 'then', 'idle', 'max', 'focus', 'press_when', 'close_when', 'close_keys', 'max_closes',
                'focus_stable', 'small_px',
-               'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries'}
+               'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries', 'programs'}
+# fx-endsession round 2: the step that closes what an installer left open.
+CLOSE_KEYS = {'since', 'keys', 'idle', 'max', 'quiet', 'grace', 'front_max', 'focus_stable', 'small_px', 'region'}
+CLOSE_IDLE = 3        # seconds of still screen before a key
+CLOSE_MAX = 8         # presses of `keys` per process (one per dialog and the main window)
+CLOSE_QUIET = 3       # seconds without a process change before "nothing is open"
+CLOSE_GRACE = 20      # seconds a running process may take to show a window
+CLOSE_FRONT_MAX = 8   # Alt+Tab attempts to bring a window of theirs forward
 PAGE_KEYS = {'name', 'title', 'modal', 'keys', 'timeout'}
 REDUCERS = ('dosvm_perf', 'lines', 'count', 'first', 'last')
 NICS = (None, 'i82559er', 'rtl8139', 'ne2k_pci', 'e1000', 'pcnet')
@@ -164,6 +196,12 @@ WINDOW_RECORD = re.compile(r'^\[user \d+\] \[desktop\] window pid=(?P<pid>\d+) w
 FOCUS_RECORD = re.compile(r'^\[user \d+\] \[desktop\] focus pid=(?P<pid>\d+) window=(?P<window>\d+) ')
 NOTICE_RECORD = re.compile(r'^\[user (?P<source>\d+)\] \[desktop\] (?P<kind>message|notify)(?P<closed>-closed)? icon=(?P<icon>\w+) '
                            r'title="(?P<title>[^"]*)" text="(?P<text>[^"]*)"$')
+# fx-endsession round 2: the kernel's process records (src/kernel/proc/win32/
+# diagnostics.c: "[win32] start pid=%u exe=%s pe=..." with the image path as
+# one token, "[win32] exit pid=%u code=... reason=..." for every end).
+PROGRAM_START = re.compile(r'^\[win32\] start pid=(?P<pid>\d+) exe=(?P<exe>\S+) ')
+PROGRAM_EXIT = re.compile(r'^\[win32\] exit pid=(?P<pid>\d+) ')
+WINDOW_OPEN = ('shown', 'minimized')   # states with a taskbar button and an Alt+Tab entry
 LOW_RESOURCE_DISK = re.compile(r'^Drive [C-Z]: is running low on disk space\.'
                                r'\|To free space by deleting old or unnecessary files, click Disk Cleanup\.$')
 MAX_RESOURCE_RECORDS = 8
@@ -529,6 +567,12 @@ def validate_wizard(spec, where):
             compile_pattern(spec[key], where + ' wizard ' + key)
     refuse(('press_when' not in spec and 'close_when' not in spec) or 'focus' in spec or 'pages' in spec,
            where + ': wizard press_when/close_when need a focus pattern')
+    if 'programs' in spec:
+        # fx-endsession round 2: keys only to the processes started since that step.
+        refuse(isinstance(spec['programs'], str) and re.fullmatch('[a-z0-9-]{1,40}', spec['programs']),
+               where + ': wizard programs is the name of an earlier step')
+        refuse('focus' in spec and 'pages' not in spec,
+               where + ': wizard programs needs a focus pattern (pages name their process with pid)')
     pages = spec.get('pages')
     if pages is not None:
         # fx-acc1: page-driven wizard. Each shown window of the installer's
@@ -570,6 +614,32 @@ def validate_wizard(spec, where):
            where + ': wizard region [x, y, w, h]')
 
 
+def validate_close_programs(spec, where, earlier):
+    """fx-endsession round 2: the `close_programs` step (module docstring)."""
+    refuse(isinstance(spec, dict) and not set(spec) - CLOSE_KEYS, where + ': close_programs keys ' + ', '.join(sorted(CLOSE_KEYS)))
+    refuse(spec.get('since') is None or isinstance(spec['since'], str) and spec['since'] in earlier,
+           where + ': close_programs since names an earlier step')
+    keys = spec.get('keys', ['alt+f4'])
+    refuse(isinstance(keys, list) and 1 <= len(keys) <= 4, where + ': close_programs keys is a list of 1..4 chords')
+    for k in keys:
+        try:
+            chord(k)
+        except ValueError as error:
+            raise res.Refusal('acceptance case: %s: close_programs: %s' % (where, error)) from error
+    for key, low, high in (('idle', 0.5, 120), ('quiet', 0, 120), ('grace', 0, 600), ('focus_stable', 0, 600)):
+        if key in spec:
+            refuse(type(spec[key]) in (int, float) and low <= spec[key] <= high,
+                   '%s: close_programs %s %s..%s s' % (where, key, low, high))
+    for key in ('max', 'front_max'):
+        if key in spec:
+            refuse(type(spec[key]) is int and 1 <= spec[key] <= 32, '%s: close_programs %s 1..32' % (where, key))
+    if 'small_px' in spec:
+        refuse(type(spec['small_px']) is int and 0 <= spec['small_px'] <= 1 << 20, where + ': close_programs small_px 0..1048576')
+    region = spec.get('region')
+    refuse(region is None or isinstance(region, list) and len(region) == 4 and all(type(v) is int and v >= 0 for v in region),
+           where + ': close_programs region [x, y, w, h]')
+
+
 def validate_case(case, root=ROOT):
     if 'guests' in case:
         import lan_runner
@@ -597,6 +667,9 @@ def validate_case(case, root=ROOT):
         except ValueError as error:
             raise res.Refusal(str(error)) from error
     refuse(type(case.get('blocking', True)) is bool, 'blocking is a boolean')
+    budget = case.get('serial_log_bytes', res.LOG_CAP)
+    refuse(type(budget) is int and res.LOG_CAP <= budget <= 16 * 1024**2,
+           'serial_log_bytes: integer 4..16 MiB')
     refuse(case.get('gate') is None or type(case['gate']) is bool or isinstance(case['gate'], str), 'gate: true or a check name')
     devices = case.get('devices', {})
     refuse(isinstance(devices, dict) and set(devices) <= {'optical', 'network'}, 'devices: optical, network')
@@ -681,6 +754,15 @@ def validate_case(case, root=ROOT):
     refuse(type(case.get('resets', 0)) is int and 0 <= case.get('resets', 0) <= 3, 'resets 0..3')
     patterns(case.get('forbid'), 'forbid')
     pending = case.get('pending')
+    payloads = case.get('private_payloads')
+    if 'private_payloads' in case:
+        refuse(isinstance(payloads, list) and bool(payloads) and all(
+            isinstance(p, str) and p.startswith('/Programs/') and
+            not p.casefold().startswith('/programs/installers/') and
+            len(p) <= private_payloads.PATH_MAX and
+            all(part and part not in ('.', '..') for part in p.split('/')[1:]) and
+            all(32 <= ord(c) <= 126 and c not in '\\:*?"<>|' for c in p) for p in payloads),
+            'private_payloads: nonempty list of absolute /Programs/ file paths')
     if pending is not None:
         refuse(isinstance(pending, dict) and set(pending) <= {'directive', 'requires', 'reason', 'blocking'} and pending.get('reason')
                and isinstance(pending.get('requires', []), list), 'pending: directive, requires (paths), reason')
@@ -745,6 +827,13 @@ def validate_case(case, root=ROOT):
         if 'wizard' in step:
             validate_wizard(step['wizard'], where)
             refuse(step.get('wait'), where + ': a wizard needs the wait that ends it')
+            family = step['wizard'].get('programs')
+            refuse(family is None or family in names and family != name,
+                   where + ': wizard programs names an earlier step: %s' % family)
+        if 'close_programs' in step:
+            validate_close_programs(step['close_programs'], where, names - {name})
+            refuse(not step.get('wait') and not step.get('wait_event') and 'wizard' not in step and fallback is None,
+                   where + ': close_programs ends by itself: no wait, wait_event, wizard or fallback')
         settle = step.get('screen_settle')
         refuse(settle is None or isinstance(settle, dict) and set(settle) <= {'stable', 'timeout', 'changed', 'region', 'small_px'},
                where + ': screen_settle stable, timeout, changed, region, small_px')
@@ -835,6 +924,8 @@ def validate_case(case, root=ROOT):
         refuse(type(disk.get('menu_links', True)) is bool and (disk.get('menu_links', True) or 'menu_link_target' not in disk),
                'disk: menu_links is a boolean; false (no Start-menu link expected) excludes menu_link_target')
         refuse(isinstance(disk.get('files', []), list), 'disk.files is a list')
+        refuse('profile_uid' not in disk or type(disk['profile_uid']) is int and 0 <= disk['profile_uid'] < 2**32,
+               'disk.profile_uid: the initiating session account uid')
         for row in disk.get('files', []):
             refuse(isinstance(row, dict) and set(row) <= {'path', 'size', 'sha256'} and isinstance(row.get('path'), str), 'disk.files rows')
         validate_disk_absence(disk)
@@ -863,7 +954,7 @@ def validate_case(case, root=ROOT):
 # every expression must match at least one committed hive key (an installer's
 # Uninstall key survived the restart).
 DISK_KEYS = {'check', 'files', 'menu_link_target', 'menu_links', 'required',
-             'absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'unchanged', 'dos_c', 'installed'}
+             'absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'unchanged', 'dos_c', 'installed', 'profile_uid'}
 DISK_EVIDENCE = ('files', 'absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'unchanged', 'dos_c', 'installed')
 C_PATH = r'C:\\[^\x00-\x1f]+'
 
@@ -1155,6 +1246,59 @@ class Timeline:
 
 # ---- session -----------------------------------------------------------------
 
+class Programs:
+    """fx-endsession round 2: the Win32 processes of the current boot and what
+    the desktop shows of them, read from the serial lines as they arrive.
+
+    live: pid -> {pid, exe, line, windows}: started (`[win32] start`), not yet
+    ended (`[win32] exit`); windows: the desktop's window id -> {state, title,
+    owner} from its `window pid=` record (a closed window is dropped). focus:
+    the last `focus pid=` record. A new boot (loader banner) empties all of
+    it. changes counts every start, exit and window record of a process, so a
+    caller can tell a quiet table from a moving one."""
+    def __init__(self):
+        self.scanned = 0; self.boot = None; self.live = {}; self.focus = None; self.changes = 0
+
+    def scan(self, lines):
+        for row in lines[self.scanned:]:
+            if row['boot'] != self.boot:
+                self.boot = row['boot']; self.live = {}; self.focus = None; self.changes += 1
+            text = row['text']
+            if text.startswith('[win32] start pid='):
+                match = PROGRAM_START.match(text)
+                if match:
+                    self.live[match['pid']] = {'pid': int(match['pid']), 'exe': match['exe'], 'line': row['i'], 'windows': {}}
+                    self.changes += 1
+            elif text.startswith('[win32] exit pid='):
+                match = PROGRAM_EXIT.match(text)
+                if match and self.live.pop(match['pid'], None) is not None:
+                    self.changes += 1
+            elif text.startswith('[user '):
+                match = WINDOW_RECORD.match(text)
+                if match:
+                    program = self.live.get(match['pid'])
+                    if program is not None:
+                        if match['state'] == 'closed':
+                            program['windows'].pop(match['window'], None)
+                        else:
+                            program['windows'][match['window']] = {'state': match['state'], 'title': match['title'],
+                                                                   'owner': match['owner']}
+                        self.changes += 1
+                    continue
+                match = FOCUS_RECORD.match(text)
+                if match:
+                    self.focus = {'text': text, 'pid': match['pid'], 'window': match['window'], 'line': row['i']}
+        self.scanned = len(lines)
+
+    def since(self, line):
+        """The running processes started at or after serial line `line`."""
+        return {pid: program for pid, program in self.live.items() if program['line'] >= line}
+
+    @staticmethod
+    def open_windows(program):
+        return sorted((w['title'] for w in program['windows'].values() if w['state'] in WINDOW_OPEN))
+
+
 class StepFailure(EvidenceError):
     """A step failed: kind is pattern (a `fail` line), timeout, screen or other."""
     def __init__(self, message, kind='other'):
@@ -1244,6 +1388,7 @@ class Session:
         self._private_values = set(); self.private_until = None; self._private_qmp = None
         self.timeout_dump = None
         self.case_timeout_reason = None
+        self.programs = Programs()   # fx-endsession round 2: scanned only by the steps that name programs
 
     # -- run.py hooks --
     def redact(self, line):
@@ -1263,6 +1408,18 @@ class Session:
             self._private_qmp.withhold_screendump = None
         self.private_until = None; self._private_qmp = None
     def precheck(self):
+        if 'private_payloads' in self.case:
+            # Use the build's discovery rules, including its environment override
+            # and explicit opt-out. Never stage or copy the private files here.
+            try:
+                available = {f['path'].casefold()
+                             for manifest in private_payloads.discover(self.root)
+                             for f in private_payloads.load(manifest)['files']}
+            except (OSError, ValueError) as error:
+                raise EvidenceNotRun('private payload manifests unavailable or invalid') from error
+            missing = [p for p in self.case['private_payloads'] if p.casefold() not in available]
+            if missing:
+                raise EvidenceNotRun('required private payload absent: ' + ', '.join(missing))
         if 'play_gate' in self.case:
             try:
                 spec = self.case['play_gate']
@@ -1677,6 +1834,8 @@ class Session:
                 self._record(event=step['wait_event'])
                 return True
             return self._timeout(step, now, qmp)
+        if step.get('close_programs') is not None:
+            return self._close_programs(step, now, qmp)
         for index, pattern in enumerate(patterns(step.get('fail'), 'fail')):
             compiled = self.substitute(pattern, strict=False)
             if compiled is None:
@@ -2162,7 +2321,14 @@ class Session:
         press = spec.get('press_when') and self.substitute(spec['press_when'], strict=False)
         log = self.state[self.index].setdefault('wizard', [])
         closing = bool(close and close.match(text))
-        matched = bool(spec.get('press_when') and press and press.match(text))
+        # fx-endsession round 2: with `programs` a key is pressed only on a
+        # window of a process started since that step and still running.
+        family = self._family(spec['programs']) if spec.get('programs') else None
+        focused = FOCUS_RECORD.match(text) if family is not None else None
+        target = family.get(focused['pid']) if focused else None
+        own = family is None or target is not None
+        selective = bool(spec.get('press_when')) or family is not None
+        matched = own and (bool(press and press.match(text)) if spec.get('press_when') else family is not None)
         # The small-change rule needs a focus record that names the target.
         rule = self._wizard_ready(w, spec, now, closing or matched)
         if rule is None:
@@ -2171,11 +2337,12 @@ class Session:
         if closing and w['closes'] < spec.get('max_closes', 8):
             keys, kind = spec.get('close_keys', ['alt+f4']), 'close'
             w['closes'] += 1
-        elif (not spec.get('press_when') or matched) and w['presses'] < spec.get('max', 12):
+        elif (not selective or matched) and w['presses'] < spec.get('max', 12):
             keys = [spec['keys'][w['presses']] if w['presses'] < len(spec.get('keys', [])) else spec.get('then', 'ret')]
             kind = 'press'; w['presses'] += 1
         else:
             self._wizard_block('presses used up' if w['presses'] >= spec.get('max', 12) else
+                               'focus on another program' if text and not own else
                                'focus not matched' if text else 'no focus record', w, now, text)
             return
         for k in keys:
@@ -2183,7 +2350,105 @@ class Session:
         w['last_action'] = now
         if len(log) < 64:
             log.append({'t': self._rel(now), 'kind': kind, 'keys': keys, 'focus': text[:160],
-                        'idle': round(now - w['last_change'], 1), 'rule': rule})
+                        'idle': round(now - w['last_change'], 1), 'rule': rule,
+                        **({'pid': target['pid'], 'exe': target['exe']} if target and kind == 'press' else {})})
+
+    def _family(self, name=None):
+        """fx-endsession round 2: the running Win32 processes started at or
+        after the first line of step `name` (the whole boot without one)."""
+        self.programs.scan(self.parser.lines)
+        start = 0
+        if name is not None:
+            row = next(s for s in self.state if s['name'] == name)
+            start = row.get('first_line', 0)
+        return self.programs.since(start)
+
+    def _switch(self, tabs, qmp):
+        """Alt held, Tab `tabs` times, Alt released: the switcher's entry
+        `tabs` places after the active window (apps/desktop/shell.c
+        switcher_start: most recently active first)."""
+        qmp.input_events([key_event('alt', True)])
+        time.sleep(KEY_HOLD)
+        for _ in range(tabs):
+            qmp.input_events([key_event('tab', True)])
+            time.sleep(KEY_HOLD)
+            qmp.input_events([key_event('tab', False)])
+            time.sleep(KEY_HOLD)
+        qmp.input_events([key_event('alt', False)])
+
+    @staticmethod
+    def _program_text(program):
+        windows = Programs.open_windows(program)
+        return '%s (pid %d, %s)' % (program['exe'], program['pid'],
+                                    'windows ' + ', '.join(windows) if windows else 'no window shown')
+
+    def _close_programs(self, step, now, qmp):
+        """fx-endsession round 2: close what an installer left open, as a
+        user does before Shut Down (module docstring). True once nothing of
+        theirs is open."""
+        spec = {'idle': CLOSE_IDLE, **step['close_programs']}; ctx = self.ctx
+        c = ctx.setdefault('closer', {'last_action': now, 'last_change': now, 'last_large': now, 'hash': None, 'next': now,
+                                      'focus': None, 'focus_since': None, 'changes': None, 'quiet_since': now,
+                                      'presses': {}, 'fronts': 0, 'seen': {}})
+        record = self.state[self.index].setdefault('close_programs', {'closed': [], 'left_running': [], 'actions': []})
+        live = self._family(spec.get('since'))
+        if self.programs.changes != c['changes']:
+            c['changes'] = self.programs.changes; c['quiet_since'] = now
+        for pid in [k for k in c['seen'] if k not in live]:
+            record['closed'].append({**c['seen'].pop(pid), 'presses': c['presses'].get(pid, 0)})
+        opened = {pid: program for pid, program in live.items() if Programs.open_windows(program)}
+        for pid, program in opened.items():
+            c['seen'].setdefault(pid, {'pid': program['pid'], 'exe': program['exe']})
+        if not opened:
+            # Nothing of theirs is on the screen. A program just started may
+            # still be loading: `quiet` with no process at all, `grace` while
+            # one runs without a window (then it is a background process).
+            wait = spec.get('grace', CLOSE_GRACE) if live else spec.get('quiet', CLOSE_QUIET)
+            if now - max(c['quiet_since'], c['last_action']) < wait:
+                if self._expired(ctx['deadline'], self._step_seconds(), now):
+                    raise StepFailure('step %s: timeout after %.0f s: the programs started by the installer keep changing: %s' % (
+                        step['name'], step.get('timeout', DEFAULT_TIMEOUT),
+                        '; '.join(self._program_text(v) for _, v in sorted(live.items())) or 'none running'), 'timeout')
+                return False
+            record['left_running'] = [{'pid': v['pid'], 'exe': v['exe']} for _, v in sorted(live.items())]
+            return True
+        still = '; '.join(self._program_text(v) for _, v in sorted(opened.items()))
+        if self._expired(ctx['deadline'], self._step_seconds(), now):
+            raise StepFailure('step %s: timeout after %.0f s: programs still open: %s' % (
+                step['name'], step.get('timeout', DEFAULT_TIMEOUT), still), 'timeout')
+        focus = self.programs.focus
+        text = focus['text'] if focus else ''
+        if text != c['focus']:
+            c['focus'] = text; c['focus_since'] = now
+        if not self._wizard_observe(c, spec, now, qmp):
+            return False
+        target = opened.get(focus['pid']) if focus else None
+        rule = self._wizard_ready(c, spec, now, target is not None)
+        if rule is None:
+            self._wizard_block('screen not still', c, now, text)
+            return False
+        entry = {'t': self._rel(now), 'focus': text[:160], 'idle': round(now - c['last_change'], 1), 'rule': rule}
+        if target is not None:
+            pid = str(target['pid']); used = c['presses'].get(pid, 0)
+            if used >= spec.get('max', CLOSE_MAX):
+                raise StepFailure('step %s: %s is still open after %d presses of %s; the window in front is %s' % (
+                    step['name'], self._program_text(target), used, '+'.join(spec.get('keys', ['alt+f4'])), text[:120] or '-'), 'other')
+            keys = spec.get('keys', ['alt+f4'])
+            for k in keys:
+                self._press(chord(k), qmp)
+            c['presses'][pid] = used + 1; c['fronts'] = 0
+            entry.update(kind='close', keys=keys, pid=target['pid'], exe=target['exe'])
+        else:
+            if c['fronts'] >= spec.get('front_max', CLOSE_FRONT_MAX):
+                raise StepFailure('step %s: could not bring a window of %s forward in %d attempts; the focus stays on %s' % (
+                    step['name'], still, c['fronts'], text[:120] or 'no window'), 'other')
+            c['fronts'] += 1
+            self._switch(c['fronts'], qmp)
+            entry.update(kind='front', keys=['alt+tab x%d' % c['fronts']])
+        c['last_action'] = now
+        if len(record['actions']) < 64:
+            record['actions'].append(entry)
+        return False
 
     def _check_screen(self, step, qmp):
         if step['name'] == 'gameplay' and self.gameplay_checkpoint is not None:
@@ -2391,6 +2656,10 @@ class Session:
             if output['waveform']['status'] != 'pass': output['status'] = 'fail'
             evaluation['dos_output'] = output
             note('delivered-audio', output['status'], True, False)
+            # fx-dosreg: how each key reached the game (make-to-break exposure the
+            # kernel recorded). Evidence for a failed input step; never a verdict.
+            evaluation['dos_keys'] = dos_keys.assess(self.parser.lines, int(self.vars.get('game_vm', 0)),
+                                                     int(self.vars.get('game_gen', 0)), self.state)
             if title['coverage_targets']['extender'] != 'none':
                 first, last = self.window('vm', False), self.window('returned', True)
                 client = dos_extender_matrix.client_evidence(
@@ -2501,9 +2770,18 @@ def disk_check(spec, delta, case=None):
     import native_paths
     layout = native_paths.Layout(delta.get('layout', 0),
                                  [(s, t) for s, t, scope in delta.get('path_views', []) if scope == native_paths.views().MACHINE])
+    profile = None
+    if layout.layout and 'profile_uid' in spec:
+        profile = delta.get('profiles', {}).get(str(spec['profile_uid']))
+        if not profile:
+            return {'check': spec.get('check', 'disk'), 'required': spec.get('required', True), 'status': 'fail',
+                    'error': 'no committed profile for uid %d' % spec['profile_uid'],
+                    'files': [], 'menu_links': [], 'link_targets': [], 'menu_link_ok': False}
     def key(path):
-        return native_paths.dos_physical(layout, path.replace('/', '\\')).casefold()
-    written = {key(r['path']): r for r in [*delta.get('added', []), *delta.get('changed', [])]
+        return native_paths.dos_physical(layout, path.replace('/', '\\'), profile).casefold()
+    # Temp is excluded from the installed-file count, but a fixture may
+    # explicitly require one exact Temp output (including its digest).
+    written = {key(r['path']): r for r in [*delta.get('added', []), *delta.get('changed', []), *delta.get('temp', [])]
                if r.get('kind') == 'file'}
     rows, ok = [], True
     for want in spec.get('files', []):

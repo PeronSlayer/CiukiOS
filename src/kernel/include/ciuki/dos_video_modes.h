@@ -22,10 +22,19 @@ struct dos_video_mode {
  * counterpart; firmware_mode stays zero for those VM-only formats. */
 #define DOS_VBE_DETECTED_FIRST 0x140u
 #define DOS_VBE_DETECTED_COUNT 192u
-extern const struct dos_video_mode *dos_video_hardware_mode(uint16_t) __attribute__((weak));
+#include <ciuki/ckm_export.h>
+/* Defined by core/display.c; module exports (CIRRUS.CKM's mode provider). */
+CKM_EXPORT extern const struct dos_video_mode *dos_video_hardware_mode(uint16_t) __attribute__((weak));
 extern int dos_video_hardware_available(uint16_t) __attribute__((weak));
 /* Exact BIOS IDs take precedence over the historical synthetic aliases. */
-extern const struct dos_video_mode *dos_video_firmware_mode(uint16_t) __attribute__((weak));
+CKM_EXPORT extern const struct dos_video_mode *dos_video_firmware_mode(uint16_t) __attribute__((weak));
+/* fx-vbefull: the firmware's own answers, from the loader's boot capture
+ * (core/vbe_firmware.c, ciuki/vbe_firmware.h): the complete 256-byte
+ * ModeInfoBlock (VBE Function 01h) of a firmware table ID, and the
+ * VbeInfoBlock's OemProductRev string ("" when the firmware has none). NULL
+ * when the loader gave no capture, or none for that mode. */
+extern const uint8_t *dos_video_firmware_info(uint16_t) __attribute__((weak));
+extern const char *dos_video_firmware_revision(void) __attribute__((weak));
 static inline int dos_video_detected_mode(const struct ciuki_boot_display *d,uint16_t current,
                                           uint16_t number,struct dos_video_mode *out)
 {

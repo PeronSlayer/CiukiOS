@@ -46,6 +46,7 @@ struct uc_via_device {
     int next_context;
     struct uc_via_request req;
     int lock_depth;
+    uint32_t saved_hw_lock;
     bool lost, irq_line, loaded;
     struct timer_list *timers;
     struct work_struct *works;
@@ -63,6 +64,7 @@ struct uc_via_file {
     struct uc_mesa_drm *pio;
     struct uc_via_ctx ctx;
     bool closed;
+    unsigned waiters;
 };
 
 /* services.c */

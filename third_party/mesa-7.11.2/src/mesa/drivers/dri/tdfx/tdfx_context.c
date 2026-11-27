@@ -808,10 +808,12 @@ GLboolean tdfxInitGlide(tdfxContextPtr tmesa)
     */
    switch (tmesa->fxScreen->deviceID) {
    case PCI_CHIP_BANSHEE:
+   case PCI_CHIP_VELOCITY:
    case PCI_CHIP_VOODOO3:
       libName = "libglide3-v3.so";
       break;
-   case PCI_CHIP_VOODOO5:   /* same as PCI_CHIP_VOODOO4 */
+   case PCI_CHIP_VOODOO4:
+   case PCI_CHIP_VOODOO5:
       libName = "libglide3-v5.so";
       break;
    default:

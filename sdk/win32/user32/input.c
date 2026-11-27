@@ -65,22 +65,29 @@ BOOL W32API SetKeyboardState(const uint8_t *keys) {
   w32_copy(t->keys, keys, 256);
   return 1;
 }
-void u32_clear_input(void) {
-  w32_fill(async_keys, 0, 256);
-  w32_fill(lock_keys, 0, 256);
-  w32_fill(key_vks, 0, sizeof(key_vks));
+static void clear_input(BOOL keyboard) {
+  if (keyboard) {
+    w32_fill(async_keys, 0, 256);
+    w32_fill(lock_keys, 0, 256);
+    w32_fill(key_vks, 0, sizeof(key_vks));
+  }
   HWND captured = u32_capture;
   BOOL had_clip = clipped;
   u32_capture = 0;
   clipped = 0;
   clip_window = 0;
-  u32_clear_thread_input();
-  u32_input_reset();
+  if (keyboard) {
+    u32_clear_thread_input();
+    u32_input_reset();
+  }
   if (captured || had_clip)
     pointer_request(u32_foreground ? u32_foreground : captured, 0);
   if (captured)
     SendMessageA(captured, WM_CAPTURECHANGED, 0, 0);
   click_window = 0;
+}
+void u32_clear_input(void) {
+  clear_input(1);
 }
 UINT W32API GetDoubleClickTime(void) {
   U32_GUARD;
@@ -442,7 +449,7 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
         (async_keys[165]&128 || ((async_keys[17]&128) && (async_keys[18]&128)) ? CIUKI_KEYMAP_ALTGR : 0) |
         (async_keys[20]&1 ? CIUKI_KEYMAP_CAPS : 0);
     unsigned ch=(unsigned)e->code;
-    BOOL paired=e->source!=2 && t->key_window && u32_root(u32_window(t->key_window))==root;
+    BOOL paired=!ciuki_input_committed(e->source,e->sequence,e->generation) && t->key_window && u32_root(u32_window(t->key_window))==root;
     unsigned scan=paired ? t->key_scan : 0;
     BOOL printable=(scan>=2 && scan<=0x0d) || (scan>=0x10 && scan<=0x1b) ||
         (scan>=0x1e && scan<=0x29) || (scan>=0x2b && scan<=0x35) ||
@@ -454,14 +461,14 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
     /* fx-bksp round 2: a Ctrl chord (without Alt) typed its character, or
      * none, at its key down (key_character, by virtual key), so key_typed
      * already took its TEXT above. */
-    if (e->source!=2 && paired && printable) {
+    if (!ciuki_input_committed(e->source,e->sequence,e->generation) && paired && printable) {
       ch=ciuki_keymap_char((int)layout,t->key_scan,mods);
       if (!ch) return;
     }
     if (!ch) return; /* fx-bksp: no character (never WM_DEADCHAR 0) */
     if (t->dead_layout!=layout+1) {t->dead_accent=0;t->dead_layout=layout+1;}
     unsigned count=ciuki_input_compose_layout((int)layout,&t->dead_accent,ch,
-        e->source!=2 && printable && ciuki_input_dead((int)layout,t->key_scan,mods),chars);
+        !ciuki_input_committed(e->source,e->sequence,e->generation) && printable && ciuki_input_dead((int)layout,t->key_scan,mods),chars);
     if(!count) {chars[0]=ch;count=1;m=system ? 0x107 : 0x103;}
     lp = paired && t->key_lparam ? t->key_lparam : 1;
     HWND target = paired ? t->key_window : h;
@@ -1091,7 +1098,10 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
       SetFocus(h);
   } else if (t->focus && u32_root(u32_window(t->focus)) == w) {
     SetFocus(0);
-    u32_clear_input();
+    /* Activating another window of this application (a dialog included)
+     * cancels pointer interaction without resetting its keyboard queue. */
+    if (active) clear_input(0);
+    else u32_clear_input();
   }
 }
 HWND W32API GetCapture(void) {

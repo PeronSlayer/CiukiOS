@@ -304,6 +304,18 @@ void desk_focus(struct desktop *d, int i)
         !desk_lease_same_app(d,i,d->clients[d->focus].pid)) left_pid=d->clients[d->focus].pid;
     desk_v3_pointer_release(d);
     struct ciuki_input_event e = { .monotonic_ns = d->now_ns };
+    /* Balance the old window's pressed keys as before, but give the new
+     * input consumer the held modifiers before activation and its next key.
+     * Repeats establish state without arming a toolkit's lone-Alt menu. */
+    static const unsigned modifier_keys[]={0x1d,0x11d,0x2a,0x36,0x38,0x138};
+    static const unsigned modifier_bits[]={ACC_M_LCTRL,ACC_M_RCTRL,ACC_M_LSHIFT,ACC_M_RSHIFT,ACC_M_LALT,ACC_M_RALT};
+    uint8_t held_modifiers[sizeof(modifier_keys)/sizeof(*modifier_keys)];
+    for(unsigned k=0;k<sizeof(modifier_keys)/sizeof(*modifier_keys);k++) {
+        unsigned code=modifier_keys[k], bit=k<2 ? DU_CTRL : k<4 ? DU_SHIFT : DU_ALT;
+        held_modifiers[k]=d->keys[code] || (d->shell && (k<4 || d->sh.alt_routed) &&
+            ((d->acc.eng.sent&(1u<<modifier_bits[k])) ||
+             (d->layout_keys[code] && (d->sh.modifiers&bit))));
+    }
     release(d, &e);
     if (d->keyboard_geometry || d->geometry_outline) desk_geometry_end(d,1);
     d->drag=-1; d->resize_edges=0;
@@ -340,6 +352,10 @@ void desk_focus(struct desktop *d, int i)
      * WM_ACTIVATEAPP handler that immediately calls DirectDraw Restore. */
     desk_v3_reactivate(d,i);
     if (i >= 0) {
+        for(unsigned k=0;k<sizeof(modifier_keys)/sizeof(*modifier_keys);k++)if(held_modifiers[k]) {
+            e.type=CIUKI_INPUT_KEY; e.code=(int)modifier_keys[k]; e.value=2;
+            d->keys[e.code]=1; route(d,i,DESK_KEY,&e);
+        }
         int raised=0;
         for (int k=0;k<DESK_CLIENTS;k++) if (k!=i && d->clients[k].window && !d->clients[k].minimized &&
             d->clients[k].order>d->clients[i].order) raised=1;
@@ -682,13 +698,20 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         if (e.type==CIUKI_INPUT_MOTION) {
             d->cursor_dirty=1;
             int32_t dx=e.value, dy=e.value2;
-            if (!absolute) desk_shell_scale_motion(d,&dx,&dy);
+            if (e.source!=DESK_ACCESS_SOURCE && !absolute) desk_shell_scale_motion(d,&dx,&dy);
             d->mouse_x=axis(d->mouse_x,dx,d->width); d->mouse_y=axis(d->mouse_y,dy,d->height);
         }
         desk_track_sources(d);
         desk_power_input(d,&e);
         return;
     }
+    /* The interim logon/lock gate consumes motion before the ordinary cursor
+     * handler. Its relative hardware deltas use the same session ballistics;
+     * tablet differences and MouseKeys steps already name pixel distances.
+     * A suspended gate discards input without advancing fractional carry. */
+    if (d->shell && d->sh.user_gate>0 && e.type==CIUKI_INPUT_MOTION &&
+        e.source!=DESK_ACCESS_SOURCE && !absolute)
+        desk_shell_scale_motion(d,&e.value,&e.value2);
     if (d->shell && desk_logon_input(d,&e)) return;
     if (d->shell) {
         /* fx-menuhold: Windows 98 type-ahead. Keys that wait for a Start-menu
@@ -816,7 +839,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         if(e.value){d->text_scan=(unsigned)e.code;d->text_routed=1;}
         break;
     case CIUKI_INPUT_TEXT:
-        if(d->shell && e.source!=2) {
+        if(d->shell && !ciuki_input_committed(e.source,e.sequence,e.generation)) {
             if(!d->text_routed)break;
             unsigned mods=(d->sh.modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0) |
                 (d->sh.alt_code==0x138 ? CIUKI_KEYMAP_ALTGR : 0) | (d->text_caps ? CIUKI_KEYMAP_CAPS : 0);
@@ -1287,6 +1310,9 @@ void desk_lease_route_tick(struct desktop *d)
     clip=screen;
     struct ciuki_input_lease s={.size=sizeof(s),.flags=CIUKI_INPUT_LEASE_ARM,.holder=d->v3_lease_pid,
         .buttons=d->buttons&7u,.x=d->mouse_x,.y=d->mouse_y,.width=screen.w,.height=screen.h,
+        .threshold1=d->shell ? (uint32_t)d->sh.cfg.mouse_threshold1 : 6u,
+        .threshold2=d->shell ? (uint32_t)d->sh.cfg.mouse_threshold2 : 10u,
+        .acceleration=d->shell ? (uint32_t)d->sh.cfg.mouse_acceleration : 1u,
         .speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u,
         .origin_x=b.x,.origin_y=b.y,.scale=c->v3_scale ? c->v3_scale : 1u,.window=c->v3_id};
     if (d->shell) { s.rx=d->sh.motion_rx; s.ry=d->sh.motion_ry; }
@@ -1311,6 +1337,7 @@ void desk_lease_route_tick(struct desktop *d)
     if (routed && d->lease_route_generation!=d->v3_lease_generation) routed=0, was.size=0;
     if ((routed || refused) && was.holder==s.holder && (was.flags&~LEASE_ROUTE_REFUSED)==s.flags &&
         was.width==s.width && was.height==s.height &&
+        was.threshold1==s.threshold1 && was.threshold2==s.threshold2 && was.acceleration==s.acceleration &&
         was.speed==s.speed && was.origin_x==s.origin_x && was.origin_y==s.origin_y && was.scale==s.scale &&
         was.clip_x==s.clip_x && was.clip_y==s.clip_y && was.clip_w==s.clip_w && was.clip_h==s.clip_h &&
         was.window==s.window) return;

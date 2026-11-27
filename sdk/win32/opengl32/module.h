@@ -1,0 +1,152 @@
+/* SPDX-License-Identifier: MIT
+ * fx-gpuplat round 4: opengl32's GL module selection (lead decision D1,
+ * docs/design/gpu-platform-complete.md 7.2 and 13.3). One module serves a
+ * process: the classic Mesa 7.11.2 core linked into opengl32.dll (the
+ * families 1-10 of the kernel's DRM registry, and every software context),
+ * or one Gallium PE DLL loaded by name for a Gallium family (CG_FAMILY_*,
+ * sdk/gallium/ciuki_gallium.h), the way the Windows OpenGL runtime loads the
+ * ICD its display driver names. Both implement the same private cm_*
+ * boundary (sdk/mesa/ciuki_mesa.h, device.h); mesa.c reaches whichever is
+ * selected through the renames below, included after device.h. */
+#ifndef CIUKI_WGL_MODULE_H
+#define CIUKI_WGL_MODULE_H
+#include <stdint.h>
+#include "../../mesa/device.h"
+
+/* Gallium family numbers (sdk/gallium/ciuki_gallium.h; kernel-reported
+ * ciuki_drm_info.driver values 11-14, softpipe never reported). */
+#define GL_MODULE_FAMILY_R300 11u
+#define GL_MODULE_FAMILY_NV30 12u
+#define GL_MODULE_FAMILY_SVGA 13u
+#define GL_MODULE_FAMILY_I915 14u
+#define GL_MODULE_FAMILY_SOFTPIPE 0x8001u
+
+/* The DLL that serves a Gallium family ("ciukigl-r300.dll", ...), NULL for
+ * the classic families and unknown numbers. */
+const char *gl_module_dll(uint32_t family);
+/* Selects the module for `family` for the rest of the process: 1 when it is
+ * now (or already was) the selected one; 0 when its DLL cannot be loaded or
+ * lacks a boundary function (nothing changes; the caller keeps the software
+ * provider, and the refusal is recorded once); -1 when the process already
+ * uses another module (one module per process: mesa_dispatch.inc caches
+ * entry points). Families 0-10 select the classic module. */
+int gl_module_select(uint32_t family);
+/* Nonzero once a module serves the primary adapter in this process. */
+int gl_module_selected(void);
+/* The primary adapter's module's name ("classic" before any selection). */
+const char *gl_module_name(void);
+/* Lead decision D4: softpipe joins the software GL provider, selectable.
+ * The faster fixed-function provider stays the default; the environment
+ * variable CIUKI_GL_SOFTWARE=softpipe selects softpipe for contexts that
+ * have no hardware lease. Read once per process. */
+int gl_module_software_softpipe(void);
+
+/* fx-voodoo12 round 2: the 3dfx Voodoo Graphics (121a:0001) / Voodoo2
+ * (121a:0002) 3D add-in board, beside the primary adapter's family. Family
+ * 15 (the next number after the Gallium families; the kernel never reports
+ * it as the display's DRM family, so gl_module_dll(15) stays NULL and
+ * reselect() never picks it). The board's PCI device names the module:
+ * ciukigl-voodoo1.dll (Glide3x sst1), ciukigl-voodoo2.dll (Glide3x cvg). */
+#define GL_MODULE_FAMILY_VOODOO 15u
+const char *gl_module_voodoo_dll(uint32_t device);
+/* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D:
+ * the board as a secondary adapter"): one module per adapter. The board's
+ * module has its own slot beside the primary adapter's (gl_module_select),
+ * as the Windows OpenGL runtime keeps one ICD dispatch table per context
+ * (DrvSetContext returns the ICD's table for the context it makes current).
+ * gl_module_select_voodoo loads it into that slot: 1 loaded (or already),
+ * 0 refused (load/export, recorded once; or an unknown device). */
+int gl_module_select_voodoo(uint32_t device);
+/* A context of the board's module exists: the DLL stays loaded for the
+ * process (mesa_dispatch.inc caches its entry points per slot). */
+void gl_module_voodoo_created(void);
+/* Undoes gl_module_select_voodoo when no context of the board's module was
+ * ever created (none of its entry points was cached): platform_shutdown,
+ * FreeLibrary. No-op otherwise. */
+void gl_module_release_voodoo(void);
+/* The board's slot: loaded, its DLL name (NULL when not loaded). */
+int gl_module_voodoo_loaded(void);
+const char *gl_module_voodoo_name(void);
+/* The slot the boundary calls below go to: nonzero the board's (when
+ * loaded), zero the primary adapter's. mesa.c sets it for the context it
+ * serves; the generated dispatch keeps one entry cache per slot. */
+void gl_module_use_board(int on);
+int gl_module_board_active(void);
+/* The CiukiOS counterpart of the setting the 3dfx control panel and fxMesa
+ * offered: MESA_GLX_FX (Mesa 6.2.1 docs/README.3DFX:196-206, drivers/x11/
+ * xm_api.c, drivers/glide/fxwgl.c; round 3: 6.2.1 replaces 7.7.1), read
+ * from the environment, then from the registry keys the Voodoo2 control
+ * panel writes for Glide
+ * (HKLM\Software\3Dfx Interactive\Voodoo2\Glide, then ...\Voodoo2:
+ * Glide3x cvg/init/parse.c sst1InitGetenv). First character: 'd' disables
+ * the board; 'w'/'W' also takes windowed contexts (xm_glide's window copy);
+ * anything else, and the default (fxwgl.c: fxMesaCreateBestContext for
+ * every window that is not explicitly windowed), full screen only. Read
+ * once per process. */
+#define GL_MODULE_VOODOO_FULLSCREEN 'f'
+#define GL_MODULE_VOODOO_WINDOW 'w'
+#define GL_MODULE_VOODOO_DISABLE 'd'
+int gl_module_voodoo_mode(void);
+/* fx-voodoo12 round 4: the registry reader opengl32 hands to the board's
+ * module (cm_display.registry, sdk/mesa/ciuki_mesa.h): a value under
+ * HKEY_LOCAL_MACHINE\<path> as text (REG_SZ as it is, REG_DWORD in
+ * decimal), its length, 0 when absent or too long for value. The module's
+ * Glide reads the 3dfx control panel's keys through it (Glide3x cvg
+ * init/parse.c sst1InitGetenv), as Glide does on Windows 9x. */
+unsigned gl_module_registry(const char *path, const char *name, char *value, unsigned bytes);
+
+/* ---- the selected module's boundary (renames used by mesa.c) ---------- */
+void gl_module_platform_initialize(void);
+void gl_module_platform_shutdown(void);
+struct cm_context *gl_module_create(const struct cm_display *, struct cm_context *);
+void gl_module_destroy(struct cm_context *);
+int gl_module_make_current(struct cm_context *);
+int gl_module_swap(struct cm_context *);
+int gl_module_finish(struct cm_context *);
+int gl_module_swap_control(struct cm_context *);
+int gl_module_set_swap_interval(struct cm_context *, int);
+int gl_module_wait_swap(struct cm_context *);
+void *gl_module_get_proc(const char *);
+int gl_module_share(struct cm_context *, struct cm_context *);
+void gl_module_error(unsigned);
+void gl_module_get_cost(struct cm_context *, struct cm_cost *);
+struct cm_device *gl_module_device_open(cm_exchange, void *, const struct ciuki_w32_render3d_args *);
+struct cm_device *gl_module_device_probe(cm_exchange, void *, const struct ciuki_w32_render3d_args *);
+void gl_module_device_close(struct cm_device *);
+struct cm_context *gl_module_device_context(struct cm_device *, struct cm_context *, int, unsigned, unsigned);
+int gl_module_device_present(struct cm_device *);
+int gl_module_device_present_plane(struct cm_device *, unsigned);
+int gl_module_device_present_window(struct cm_device *, unsigned, unsigned[4]);
+int gl_module_device_lease_gamma(const struct cm_device *);
+int gl_module_device_window_present(const struct cm_device *);
+int gl_module_device_follow(struct cm_device *, const struct ciuki_w32_render3d_args *);
+void gl_module_device_state(const struct cm_device *, struct cm_device_status *);
+int gl_module_device_can_follow(const struct cm_device *);
+
+#ifndef GL_MODULE_IMPLEMENTATION
+#define cm_platform_initialize gl_module_platform_initialize
+#define cm_platform_shutdown gl_module_platform_shutdown
+#define cm_create gl_module_create
+#define cm_destroy gl_module_destroy
+#define cm_swap gl_module_swap
+#define cm_finish gl_module_finish
+#define cm_swap_control gl_module_swap_control
+#define cm_set_swap_interval gl_module_set_swap_interval
+#define cm_wait_swap gl_module_wait_swap
+#define cm_share gl_module_share
+#define cm_error gl_module_error
+#define cm_get_cost gl_module_get_cost
+#define cm_device_open gl_module_device_open
+#define cm_device_probe gl_module_device_probe
+#define cm_device_close gl_module_device_close
+#define cm_device_context gl_module_device_context
+#define cm_device_present gl_module_device_present
+#define cm_device_present_plane gl_module_device_present_plane
+#define cm_device_present_window gl_module_device_present_window
+#define cm_device_lease_gamma gl_module_device_lease_gamma
+#define cm_device_window_present gl_module_device_window_present
+#define cm_device_follow gl_module_device_follow
+#define cm_device_state gl_module_device_state
+#define cm_device_can_follow gl_module_device_can_follow
+#endif
+#endif

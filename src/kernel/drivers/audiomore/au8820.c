@@ -1,0 +1,317 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "internal.h"
+#define Vort3DRend_Initialize audiomore_au8820_Vort3DRend_Initialize
+#define a3d_addr audiomore_au8820_a3d_addr
+#define a3d_addr1 audiomore_au8820_a3d_addr1
+#define a3d_addr2 audiomore_au8820_a3d_addr2
+#define vortex_A3dSourceHw_Initialize audiomore_au8820_vortex_A3dSourceHw_Initialize
+#define vortex_EqHw_Disable audiomore_au8820_vortex_EqHw_Disable
+#define vortex_EqHw_Enable audiomore_au8820_vortex_EqHw_Enable
+#define vortex_EqHw_GetControlReg audiomore_au8820_vortex_EqHw_GetControlReg
+#define vortex_EqHw_GetLeftCoefs audiomore_au8820_vortex_EqHw_GetLeftCoefs
+#define vortex_EqHw_GetLeftGainsCurrent audiomore_au8820_vortex_EqHw_GetLeftGainsCurrent
+#define vortex_EqHw_GetLeftGainsTarget audiomore_au8820_vortex_EqHw_GetLeftGainsTarget
+#define vortex_EqHw_GetLeftStates audiomore_au8820_vortex_EqHw_GetLeftStates
+#define vortex_EqHw_GetLevels audiomore_au8820_vortex_EqHw_GetLevels
+#define vortex_EqHw_GetRightCoefs audiomore_au8820_vortex_EqHw_GetRightCoefs
+#define vortex_EqHw_GetRightGainsCurrent audiomore_au8820_vortex_EqHw_GetRightGainsCurrent
+#define vortex_EqHw_GetRightGainsTarget audiomore_au8820_vortex_EqHw_GetRightGainsTarget
+#define vortex_EqHw_GetRightStates audiomore_au8820_vortex_EqHw_GetRightStates
+#define vortex_EqHw_GetSampleRate audiomore_au8820_vortex_EqHw_GetSampleRate
+#define vortex_EqHw_GetTenBandLevels audiomore_au8820_vortex_EqHw_GetTenBandLevels
+#define vortex_EqHw_GetTimeConsts audiomore_au8820_vortex_EqHw_GetTimeConsts
+#define vortex_EqHw_Program10Band audiomore_au8820_vortex_EqHw_Program10Band
+#define vortex_EqHw_ProgramPipe audiomore_au8820_vortex_EqHw_ProgramPipe
+#define vortex_EqHw_SetA3DBypassGain audiomore_au8820_vortex_EqHw_SetA3DBypassGain
+#define vortex_EqHw_SetBypassGain audiomore_au8820_vortex_EqHw_SetBypassGain
+#define vortex_EqHw_SetControlReg audiomore_au8820_vortex_EqHw_SetControlReg
+#define vortex_EqHw_SetCurrA3DBypassGain audiomore_au8820_vortex_EqHw_SetCurrA3DBypassGain
+#define vortex_EqHw_SetCurrBypassGain audiomore_au8820_vortex_EqHw_SetCurrBypassGain
+#define vortex_EqHw_SetLeftCoefs audiomore_au8820_vortex_EqHw_SetLeftCoefs
+#define vortex_EqHw_SetLeftGainsCurrent audiomore_au8820_vortex_EqHw_SetLeftGainsCurrent
+#define vortex_EqHw_SetLeftGainsSingleTarget audiomore_au8820_vortex_EqHw_SetLeftGainsSingleTarget
+#define vortex_EqHw_SetLeftGainsTarget audiomore_au8820_vortex_EqHw_SetLeftGainsTarget
+#define vortex_EqHw_SetLeftStates audiomore_au8820_vortex_EqHw_SetLeftStates
+#define vortex_EqHw_SetLevels audiomore_au8820_vortex_EqHw_SetLevels
+#define vortex_EqHw_SetRightCoefs audiomore_au8820_vortex_EqHw_SetRightCoefs
+#define vortex_EqHw_SetRightGainsCurrent audiomore_au8820_vortex_EqHw_SetRightGainsCurrent
+#define vortex_EqHw_SetRightGainsSingleTarget audiomore_au8820_vortex_EqHw_SetRightGainsSingleTarget
+#define vortex_EqHw_SetRightGainsTarget audiomore_au8820_vortex_EqHw_SetRightGainsTarget
+#define vortex_EqHw_SetRightStates audiomore_au8820_vortex_EqHw_SetRightStates
+#define vortex_EqHw_SetSampleRate audiomore_au8820_vortex_EqHw_SetSampleRate
+#define vortex_EqHw_SetTimeConsts audiomore_au8820_vortex_EqHw_SetTimeConsts
+#define vortex_EqHw_ZeroA3DIO audiomore_au8820_vortex_EqHw_ZeroA3DIO
+#define vortex_EqHw_ZeroIO audiomore_au8820_vortex_EqHw_ZeroIO
+#define vortex_EqHw_ZeroState audiomore_au8820_vortex_EqHw_ZeroState
+#define vortex_Eqlzr_GetActiveCoefSet audiomore_au8820_vortex_Eqlzr_GetActiveCoefSet
+#define vortex_Eqlzr_GetAllBands audiomore_au8820_vortex_Eqlzr_GetAllBands
+#define vortex_Eqlzr_GetAllPeaks audiomore_au8820_vortex_Eqlzr_GetAllPeaks
+#define vortex_Eqlzr_GetLeftGain audiomore_au8820_vortex_Eqlzr_GetLeftGain
+#define vortex_Eqlzr_GetRightGain audiomore_au8820_vortex_Eqlzr_GetRightGain
+#define vortex_Eqlzr_ProgramA3dBypassGain audiomore_au8820_vortex_Eqlzr_ProgramA3dBypassGain
+#define vortex_Eqlzr_ReadAndSetActiveCoefSet audiomore_au8820_vortex_Eqlzr_ReadAndSetActiveCoefSet
+#define vortex_Eqlzr_SetA3dBypassGain audiomore_au8820_vortex_Eqlzr_SetA3dBypassGain
+#define vortex_Eqlzr_SetAllBands audiomore_au8820_vortex_Eqlzr_SetAllBands
+#define vortex_Eqlzr_SetAllBandsFromActiveCoeffSet audiomore_au8820_vortex_Eqlzr_SetAllBandsFromActiveCoeffSet
+#define vortex_Eqlzr_SetBypass audiomore_au8820_vortex_Eqlzr_SetBypass
+#define vortex_Eqlzr_SetLeftGain audiomore_au8820_vortex_Eqlzr_SetLeftGain
+#define vortex_Eqlzr_SetRightGain audiomore_au8820_vortex_Eqlzr_SetRightGain
+#define vortex_Eqlzr_ShutDownA3d audiomore_au8820_vortex_Eqlzr_ShutDownA3d
+#define vortex_Eqlzr_init audiomore_au8820_vortex_Eqlzr_init
+#define vortex_Eqlzr_shutdown audiomore_au8820_vortex_Eqlzr_shutdown
+#define vortex_Vort3D_InitializeSource audiomore_au8820_vortex_Vort3D_InitializeSource
+#define vortex_Vort3D_connect audiomore_au8820_vortex_Vort3D_connect
+#define vortex_Vort3D_disable audiomore_au8820_vortex_Vort3D_disable
+#define vortex_Vort3D_enable audiomore_au8820_vortex_Vort3D_enable
+#define vortex_XtalkHw_Disable audiomore_au8820_vortex_XtalkHw_Disable
+#define vortex_XtalkHw_Enable audiomore_au8820_vortex_XtalkHw_Enable
+#define vortex_XtalkHw_GetControlReg audiomore_au8820_vortex_XtalkHw_GetControlReg
+#define vortex_XtalkHw_GetDelay audiomore_au8820_vortex_XtalkHw_GetDelay
+#define vortex_XtalkHw_GetGains audiomore_au8820_vortex_XtalkHw_GetGains
+#define vortex_XtalkHw_GetLeftDline audiomore_au8820_vortex_XtalkHw_GetLeftDline
+#define vortex_XtalkHw_GetLeftEQ audiomore_au8820_vortex_XtalkHw_GetLeftEQ
+#define vortex_XtalkHw_GetLeftEQStates audiomore_au8820_vortex_XtalkHw_GetLeftEQStates
+#define vortex_XtalkHw_GetLeftXT audiomore_au8820_vortex_XtalkHw_GetLeftXT
+#define vortex_XtalkHw_GetLeftXTStates audiomore_au8820_vortex_XtalkHw_GetLeftXTStates
+#define vortex_XtalkHw_GetRightDline audiomore_au8820_vortex_XtalkHw_GetRightDline
+#define vortex_XtalkHw_GetRightEQ audiomore_au8820_vortex_XtalkHw_GetRightEQ
+#define vortex_XtalkHw_GetRightEQStates audiomore_au8820_vortex_XtalkHw_GetRightEQStates
+#define vortex_XtalkHw_GetRightXT audiomore_au8820_vortex_XtalkHw_GetRightXT
+#define vortex_XtalkHw_GetRightXTStates audiomore_au8820_vortex_XtalkHw_GetRightXTStates
+#define vortex_XtalkHw_GetSampleRate audiomore_au8820_vortex_XtalkHw_GetSampleRate
+#define vortex_XtalkHw_ProgramDiamondXtalk audiomore_au8820_vortex_XtalkHw_ProgramDiamondXtalk
+#define vortex_XtalkHw_ProgramPipe audiomore_au8820_vortex_XtalkHw_ProgramPipe
+#define vortex_XtalkHw_ProgramXtalkNarrow audiomore_au8820_vortex_XtalkHw_ProgramXtalkNarrow
+#define vortex_XtalkHw_ProgramXtalkWide audiomore_au8820_vortex_XtalkHw_ProgramXtalkWide
+#define vortex_XtalkHw_SetControlReg audiomore_au8820_vortex_XtalkHw_SetControlReg
+#define vortex_XtalkHw_SetDelay audiomore_au8820_vortex_XtalkHw_SetDelay
+#define vortex_XtalkHw_SetGains audiomore_au8820_vortex_XtalkHw_SetGains
+#define vortex_XtalkHw_SetGainsAllChan audiomore_au8820_vortex_XtalkHw_SetGainsAllChan
+#define vortex_XtalkHw_SetLeftDline audiomore_au8820_vortex_XtalkHw_SetLeftDline
+#define vortex_XtalkHw_SetLeftEQ audiomore_au8820_vortex_XtalkHw_SetLeftEQ
+#define vortex_XtalkHw_SetLeftEQStates audiomore_au8820_vortex_XtalkHw_SetLeftEQStates
+#define vortex_XtalkHw_SetLeftXT audiomore_au8820_vortex_XtalkHw_SetLeftXT
+#define vortex_XtalkHw_SetLeftXTStates audiomore_au8820_vortex_XtalkHw_SetLeftXTStates
+#define vortex_XtalkHw_SetRightDline audiomore_au8820_vortex_XtalkHw_SetRightDline
+#define vortex_XtalkHw_SetRightEQ audiomore_au8820_vortex_XtalkHw_SetRightEQ
+#define vortex_XtalkHw_SetRightEQStates audiomore_au8820_vortex_XtalkHw_SetRightEQStates
+#define vortex_XtalkHw_SetRightXT audiomore_au8820_vortex_XtalkHw_SetRightXT
+#define vortex_XtalkHw_SetRightXTStates audiomore_au8820_vortex_XtalkHw_SetRightXTStates
+#define vortex_XtalkHw_SetSampleRate audiomore_au8820_vortex_XtalkHw_SetSampleRate
+#define vortex_XtalkHw_ZeroIO audiomore_au8820_vortex_XtalkHw_ZeroIO
+#define vortex_XtalkHw_ZeroState audiomore_au8820_vortex_XtalkHw_ZeroState
+#define vortex_XtalkHw_init audiomore_au8820_vortex_XtalkHw_init
+#define vortex_a3d_coord2hrtf audiomore_au8820_vortex_a3d_coord2hrtf
+#define vortex_a3d_coord2ild audiomore_au8820_vortex_a3d_coord2ild
+#define vortex_a3d_coord2itd audiomore_au8820_vortex_a3d_coord2itd
+#define vortex_a3d_register_controls audiomore_au8820_vortex_a3d_register_controls
+#define vortex_a3d_translate_filter audiomore_au8820_vortex_a3d_translate_filter
+#define vortex_a3d_unregister_controls audiomore_au8820_vortex_a3d_unregister_controls
+#define vortex_adb_addroute audiomore_au8820_vortex_adb_addroute
+#define vortex_adb_addroutes audiomore_au8820_vortex_adb_addroutes
+#define vortex_adb_allocroute audiomore_au8820_vortex_adb_allocroute
+#define vortex_adb_checkinout audiomore_au8820_vortex_adb_checkinout
+#define vortex_adb_delroutes audiomore_au8820_vortex_adb_delroutes
+#define vortex_adb_dis_sr audiomore_au8820_vortex_adb_dis_sr
+#define vortex_adb_en_sr audiomore_au8820_vortex_adb_en_sr
+#define vortex_adb_init audiomore_au8820_vortex_adb_init
+#define vortex_adb_setsrc audiomore_au8820_vortex_adb_setsrc
+#define vortex_adbdma_bufshift audiomore_au8820_vortex_adbdma_bufshift
+#define vortex_adbdma_getlinearpos audiomore_au8820_vortex_adbdma_getlinearpos
+#define vortex_adbdma_init audiomore_au8820_vortex_adbdma_init
+#define vortex_adbdma_pausefifo audiomore_au8820_vortex_adbdma_pausefifo
+#define vortex_adbdma_resetup audiomore_au8820_vortex_adbdma_resetup
+#define vortex_adbdma_resumefifo audiomore_au8820_vortex_adbdma_resumefifo
+#define vortex_adbdma_setbuffers audiomore_au8820_vortex_adbdma_setbuffers
+#define vortex_adbdma_setfirstbuffer audiomore_au8820_vortex_adbdma_setfirstbuffer
+#define vortex_adbdma_setmode audiomore_au8820_vortex_adbdma_setmode
+#define vortex_adbdma_setstartbuffer audiomore_au8820_vortex_adbdma_setstartbuffer
+#define vortex_adbdma_startfifo audiomore_au8820_vortex_adbdma_startfifo
+#define vortex_adbdma_stopfifo audiomore_au8820_vortex_adbdma_stopfifo
+#define vortex_alsafmt_aspfmt audiomore_au8820_vortex_alsafmt_aspfmt
+#define vortex_cdmacore_setformat audiomore_au8820_vortex_cdmacore_setformat
+#define vortex_codec_init audiomore_au8820_vortex_codec_init
+#define vortex_codec_read audiomore_au8820_vortex_codec_read
+#define vortex_codec_write audiomore_au8820_vortex_codec_write
+#define vortex_connect_codecplay audiomore_au8820_vortex_connect_codecplay
+#define vortex_connect_codecrec audiomore_au8820_vortex_connect_codecrec
+#define vortex_connect_default audiomore_au8820_vortex_connect_default
+#define vortex_connection_adb_mixin audiomore_au8820_vortex_connection_adb_mixin
+#define vortex_connection_adbdma_src audiomore_au8820_vortex_connection_adbdma_src
+#define vortex_connection_adbdma_src_src audiomore_au8820_vortex_connection_adbdma_src_src
+#define vortex_connection_mix_adb audiomore_au8820_vortex_connection_mix_adb
+#define vortex_connection_mix_mix_adbdma audiomore_au8820_vortex_connection_mix_mix_adbdma
+#define vortex_connection_mix_src audiomore_au8820_vortex_connection_mix_src
+#define vortex_connection_mixin_mix audiomore_au8820_vortex_connection_mixin_mix
+#define vortex_connection_src_adbdma audiomore_au8820_vortex_connection_src_adbdma
+#define vortex_connection_src_mixin audiomore_au8820_vortex_connection_src_mixin
+#define vortex_connection_src_src_adbdma audiomore_au8820_vortex_connection_src_src_adbdma
+#define vortex_core_init audiomore_au8820_vortex_core_init
+#define vortex_core_shutdown audiomore_au8820_vortex_core_shutdown
+#define vortex_disable_int audiomore_au8820_vortex_disable_int
+#define vortex_disable_timer_int audiomore_au8820_vortex_disable_timer_int
+#define vortex_disableinput audiomore_au8820_vortex_disableinput
+#define vortex_enable_int audiomore_au8820_vortex_enable_int
+#define vortex_enable_timer_int audiomore_au8820_vortex_enable_timer_int
+#define vortex_eq_free audiomore_au8820_vortex_eq_free
+#define vortex_eq_init audiomore_au8820_vortex_eq_init
+#define vortex_fifo_adbinitialize audiomore_au8820_vortex_fifo_adbinitialize
+#define vortex_fifo_clearadbdata audiomore_au8820_vortex_fifo_clearadbdata
+#define vortex_fifo_clearwtdata audiomore_au8820_vortex_fifo_clearwtdata
+#define vortex_fifo_init audiomore_au8820_vortex_fifo_init
+#define vortex_fifo_setadbctrl audiomore_au8820_vortex_fifo_setadbctrl
+#define vortex_fifo_setadbvalid audiomore_au8820_vortex_fifo_setadbvalid
+#define vortex_fifo_setwtctrl audiomore_au8820_vortex_fifo_setwtctrl
+#define vortex_fifo_setwtvalid audiomore_au8820_vortex_fifo_setwtvalid
+#define vortex_fifo_wtinitialize audiomore_au8820_vortex_fifo_wtinitialize
+#define vortex_fix_agp_bridge audiomore_au8820_vortex_fix_agp_bridge
+#define vortex_fix_latency audiomore_au8820_vortex_fix_latency
+#define vortex_game_cooked_read audiomore_au8820_vortex_game_cooked_read
+#define vortex_game_open audiomore_au8820_vortex_game_open
+#define vortex_game_read audiomore_au8820_vortex_game_read
+#define vortex_game_trigger audiomore_au8820_vortex_game_trigger
+#define vortex_gameport_register audiomore_au8820_vortex_gameport_register
+#define vortex_gameport_unregister audiomore_au8820_vortex_gameport_unregister
+#define vortex_interrupt audiomore_au8820_vortex_interrupt
+#define vortex_mix_boost6db audiomore_au8820_vortex_mix_boost6db
+#define vortex_mix_disableinput audiomore_au8820_vortex_mix_disableinput
+#define vortex_mix_enableinput audiomore_au8820_vortex_mix_enableinput
+#define vortex_mix_getenablebit audiomore_au8820_vortex_mix_getenablebit
+#define vortex_mix_getinputvolume audiomore_au8820_vortex_mix_getinputvolume
+#define vortex_mix_getvolume audiomore_au8820_vortex_mix_getvolume
+#define vortex_mix_killinput audiomore_au8820_vortex_mix_killinput
+#define vortex_mix_muteinputgain audiomore_au8820_vortex_mix_muteinputgain
+#define vortex_mix_rampvolume audiomore_au8820_vortex_mix_rampvolume
+#define vortex_mix_setenablebit audiomore_au8820_vortex_mix_setenablebit
+#define vortex_mix_setinputvolumebyte audiomore_au8820_vortex_mix_setinputvolumebyte
+#define vortex_mix_setvolumebyte audiomore_au8820_vortex_mix_setvolumebyte
+#define vortex_mix_startrampvolume audiomore_au8820_vortex_mix_startrampvolume
+#define vortex_mixer_addWTD audiomore_au8820_vortex_mixer_addWTD
+#define vortex_mixer_delWTD audiomore_au8820_vortex_mixer_delWTD
+#define vortex_mixer_dis_sr audiomore_au8820_vortex_mixer_dis_sr
+#define vortex_mixer_en_sr audiomore_au8820_vortex_mixer_en_sr
+#define vortex_mixer_init audiomore_au8820_vortex_mixer_init
+#define vortex_notify_pcm_vol_change audiomore_au8820_vortex_notify_pcm_vol_change
+#define vortex_route audiomore_au8820_vortex_route
+#define vortex_routeLRT audiomore_au8820_vortex_routeLRT
+#define vortex_routes audiomore_au8820_vortex_routes
+#define vortex_settimer audiomore_au8820_vortex_settimer
+#define vortex_spdif_init audiomore_au8820_vortex_spdif_init
+#define vortex_src_addWTD audiomore_au8820_vortex_src_addWTD
+#define vortex_src_change_convratio audiomore_au8820_vortex_src_change_convratio
+#define vortex_src_checkratio audiomore_au8820_vortex_src_checkratio
+#define vortex_src_cleardrift audiomore_au8820_vortex_src_cleardrift
+#define vortex_src_delWTD audiomore_au8820_vortex_src_delWTD
+#define vortex_src_dis_sr audiomore_au8820_vortex_src_dis_sr
+#define vortex_src_en_sr audiomore_au8820_vortex_src_en_sr
+#define vortex_src_flushbuffers audiomore_au8820_vortex_src_flushbuffers
+#define vortex_src_init audiomore_au8820_vortex_src_init
+#define vortex_src_persist_convratio audiomore_au8820_vortex_src_persist_convratio
+#define vortex_src_set_throttlesource audiomore_au8820_vortex_src_set_throttlesource
+#define vortex_src_setupchannel audiomore_au8820_vortex_src_setupchannel
+#define vortex_src_slowlock audiomore_au8820_vortex_src_slowlock
+#define vortex_srcblock_init audiomore_au8820_vortex_srcblock_init
+#define vortex_translateformat audiomore_au8820_vortex_translateformat
+#define vortex_wt_GetReg audiomore_au8820_vortex_wt_GetReg
+#define vortex_wt_SetFrequency audiomore_au8820_vortex_wt_SetFrequency
+#define vortex_wt_SetReg audiomore_au8820_vortex_wt_SetReg
+#define vortex_wt_SetReg2 audiomore_au8820_vortex_wt_SetReg2
+#define vortex_wt_SetVolume audiomore_au8820_vortex_wt_SetVolume
+#define vortex_wt_allocroute audiomore_au8820_vortex_wt_allocroute
+#define vortex_wt_connect audiomore_au8820_vortex_wt_connect
+#define vortex_wt_init audiomore_au8820_vortex_wt_init
+#define vortex_wt_setdsout audiomore_au8820_vortex_wt_setdsout
+#define vortex_wt_setstereo audiomore_au8820_vortex_wt_setstereo
+#define vortex_wt_writereg audiomore_au8820_vortex_wt_writereg
+#define vortex_wtdma_bufshift audiomore_au8820_vortex_wtdma_bufshift
+#define vortex_wtdma_getcursubuffer audiomore_au8820_vortex_wtdma_getcursubuffer
+#define vortex_wtdma_getlinearpos audiomore_au8820_vortex_wtdma_getlinearpos
+#define vortex_wtdma_getposition audiomore_au8820_vortex_wtdma_getposition
+#define vortex_wtdma_pausefifo audiomore_au8820_vortex_wtdma_pausefifo
+#define vortex_wtdma_resumefifo audiomore_au8820_vortex_wtdma_resumefifo
+#define vortex_wtdma_setbuffers audiomore_au8820_vortex_wtdma_setbuffers
+#define vortex_wtdma_setfirstbuffer audiomore_au8820_vortex_wtdma_setfirstbuffer
+#define vortex_wtdma_setmode audiomore_au8820_vortex_wtdma_setmode
+#define vortex_wtdma_setstartbuffer audiomore_au8820_vortex_wtdma_setstartbuffer
+#define vortex_wtdma_startfifo audiomore_au8820_vortex_wtdma_startfifo
+#define vortex_wtdma_stopfifo audiomore_au8820_vortex_wtdma_stopfifo
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wpointer-sign"
+#pragma clang diagnostic ignored "-Wsign-compare"
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wunused-but-set-variable"
+#pragma clang diagnostic ignored "-Wunused-const-variable"
+#include "../../../../third_party/linux-audiomore/ciuki/sound/pci/au88x0/au8820.c"
+#pragma clang diagnostic pop
+
+static int am_vortex_create(struct audiomore_context *c)
+{
+ int e=snd_vortex_probe(&c->pci,&snd_vortex_ids[0]);
+ vortex_t *v=c->card.private_data;
+ if(!e){c->pcm=v->pcm[VORTEX_PCM_ADB];c->codec=v->codec;}
+ return e;
+}
+static stream_t *am_vortex_stream(struct audiomore_context *c,unsigned stream)
+{
+ if(!c->pcm || stream>1)return 0;
+ struct snd_pcm_substream *s=c->pcm->streams[stream].substream;
+ return s ? s->runtime->private_data : 0;
+}
+static int am_vortex_position(struct audiomore_context *c,unsigned stream,unsigned *frame)
+{
+ vortex_t *v=c->card.private_data;
+ stream_t *s=am_vortex_stream(c,stream);
+ if(!s || s->dma<0 || s->dma>=NR_ADB)return -EIO;
+ unsigned raw=hwread(v->mmio,VORTEX_ADBDMA_STAT+(s->dma<<2));
+ if(raw==UINT32_MAX)return -EIO;
+ unsigned ptr=vortex_adbdma_getlinearpos(v,s->dma);
+ if(ptr>=AUDIO_HW_BYTES || (ptr&3))return -EIO;
+ *frame=ptr/4;return 0;
+}
+static int am_vortex_idle(struct audiomore_context *c,unsigned stream)
+{
+ vortex_t *v=c->card.private_data;
+ stream_t *s=am_vortex_stream(c,stream);
+ if(!s)return 0;
+ if(s->dma<0 || s->dma>=NR_ADB)return -EIO;
+ unsigned ctrl=hwread(v->mmio,VORTEX_FIFO_ADBCTRL+(s->dma<<2));
+ return ctrl!=UINT32_MAX && !(ctrl&FIFO_VALID) && !s->fifo_enabled ? 0 : -EIO;
+}
+static int am_vortex_quiesce(struct audiomore_context *c)
+{
+ vortex_t *v=c->card.private_data;
+ if(!v || !v->mmio)return 0;
+ vortex_gameport_unregister(v);
+ vortex_core_shutdown(v);
+ c->card.private_free=0;
+ unsigned ctrl=hwread(v->mmio,VORTEX_CTRL);
+ if(ctrl==UINT32_MAX || (ctrl&CTRL_IRQ_ENABLE))return -EIO;
+ for(unsigned i=0;i<NR_ADB;i++)if(hwread(v->mmio,VORTEX_FIFO_ADBCTRL+(i<<2))&FIFO_VALID)return -EIO;
+ return 0;
+}
+static int am_vortex_read(struct audio_dma_device *d,u16 reg,u16 *value)
+{
+ if(audiomore.owner!=d || !audiomore.codec || !value || (reg&1) || reg>0x7e)return -EINVAL;
+ *value=audiomore.codec->bus->ops->read(audiomore.codec,reg);
+ return *value==0xffff || audiomore.error ? -EIO : 0;
+}
+static int am_vortex_write(struct audio_dma_device *d,u16 reg,u16 value)
+{
+ if(audiomore.owner!=d || !audiomore.codec || (reg&1) || reg>0x7e)return -EINVAL;
+ audiomore.codec->bus->ops->write(audiomore.codec,reg,value);
+ u16 got;int e=am_vortex_read(d,reg,&got);
+ const struct ac97_codec_profile *p=ac97_codec_lookup(d->state.codec_id);
+ unsigned mask=reg==0x26?0xff00:reg==0x2a?0x000f:reg==2?p->master_mask:reg==0x18?p->pcm_mask:reg==4?p->headphone_mask:0xffff;
+ return e ? e : ((got^value)&mask) ? -EIO : 0;
+}
+static bool am_vortex_ack(struct audiomore_context *c)
+{
+ vortex_t *v=c->card.private_data;
+ if(!v || !v->mmio)return false;
+ unsigned stat=hwread(v->mmio,VORTEX_STAT),source=hwread(v->mmio,VORTEX_IRQ_SOURCE);
+ if(stat==UINT32_MAX || source==UINT32_MAX || !source || !(stat&1))return false;
+ return vortex_interrupt(c->pci.irq,v)==IRQ_HANDLED;
+}
+const struct audiomore_engine audiomore_au8820={am_vortex_create,am_vortex_idle,am_vortex_position,am_vortex_quiesce,0,0,am_vortex_read,am_vortex_write,am_vortex_ack};

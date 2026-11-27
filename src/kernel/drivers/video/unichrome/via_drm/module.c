@@ -83,7 +83,7 @@ int uc_via_chipset(const struct uc_via_device *d) { return d ? d->chipset : -1; 
 int uc_via_destroy(struct uc_via_device *d)
 {
     if (!d) return 0;
-    if (d->open_files || d->staging) return -EBUSY;
+    if (d->open_files || d->staging || (d->lost && priv(d) && priv(d)->ring.map.handle)) return -EBUSY;
     ciuki_via_enter(d);
     ciuki_via_request_begin(d, NULL, UC_VIA_RING_BUDGET_US);
     if (d->dev.irq_enabled) (void)drm_legacy_irq_uninstall(&d->dev);
@@ -132,7 +132,7 @@ int uc_via_add_sarea(struct uc_via_device *d, uint32_t bytes, uint32_t *token)
     d->sarea = d->p.alloc(d->p.ctx, bytes);
     if (!d->sarea) return -ENOMEM;
     d->sarea_bytes = bytes;
-    int e = add_map(d, _DRM_SHM, 0, bytes, d->sarea, (enum drm_map_flags)(_DRM_CONTAINS_LOCK | _DRM_KERNEL), token);
+    int e = add_map(d, _DRM_SHM, 0, bytes, d->sarea, (enum drm_map_flags)_DRM_CONTAINS_LOCK, token);
     if (e) { d->p.free(d->p.ctx, d->sarea); d->sarea = NULL; }
     return e;
 }
@@ -170,7 +170,9 @@ struct uc_via_file *uc_via_open(struct uc_via_device *d, struct uc_mesa_drm *pio
 int uc_via_close(struct uc_via_file *f)
 {
     if (!f) return 0;
+    if (__atomic_load_n(&f->waiters,__ATOMIC_ACQUIRE)) return -EBUSY;
     struct uc_via_device *d = f->d;
+    if(f->f.is_master && d->lost && priv(d) && priv(d)->ring.map.handle) return -EBUSY;
     if (acquire(d, UC_VIA_WAIT_BUDGET_US)) return -EBUSY;
     ciuki_via_enter(d);
     ciuki_via_request_begin(d, f, UC_VIA_WAIT_BUDGET_US);
@@ -237,12 +239,16 @@ static uint64_t budget_of(unsigned nr)
  * call (LOCK_TEST_WITH_RETURN); the SAREA lock word shows it as Linux would. */
 static void lock_hw(struct uc_via_device *d, struct uc_via_file *f)
 {
+    /* The authenticated client's userspace DRI lock spans several ioctls.
+     * The copied transport uses its own kernel exclusion per call; preserve
+     * the visible lock across calls, as drmGetLock/drmUnlock require. */
+    d->saved_hw_lock = d->master.lock.hw_lock->lock;
     d->master.lock.hw_lock->lock = _DRM_LOCK_HELD | (unsigned)f->ctx.handle;
     d->master.lock.file_priv = &f->f;
 }
 static void unlock_hw(struct uc_via_device *d)
 {
-    d->master.lock.hw_lock->lock = 0;
+    d->master.lock.hw_lock->lock = d->saved_hw_lock;
     d->master.lock.file_priv = NULL;
 }
 static bool ring_path(unsigned nr)
@@ -317,12 +323,11 @@ int uc_via_wait_vblank(struct uc_via_file *f, uint32_t w[4])
     if (!f || !w) return -EINVAL;
     struct uc_via_device *d = f->d;
     union drm_wait_vblank v = { .request = { .type = (enum drm_vblank_seq_type)w[0], .sequence = w[1], .signal = w[2] } };
-    if (acquire(d, UC_VIA_WAIT_BUDGET_US)) return -EBUSY;
-    ciuki_via_enter(d);
-    ciuki_via_request_begin(d, f, UC_VIA_WAIT_BUDGET_US);
+    /* DRM_IOCTL_WAIT_VBLANK is DRM_UNLOCKED: the shared transport holds a
+     * client reference while the wait runs, not the device/engine lock. */
+    __atomic_add_fetch(&f->waiters,1,__ATOMIC_ACQ_REL);
     int e = ciuki_via_wait_vblank_ioctl(&d->dev, &v);
-    ciuki_via_request_end(d);
-    ciuki_via_leave(d); release(d);
+    __atomic_sub_fetch(&f->waiters,1,__ATOMIC_ACQ_REL);
     if (e != -EINTR) { w[0] = (uint32_t)v.reply.type; w[1] = v.reply.sequence; w[2] = (uint32_t)v.reply.tval_sec; w[3] = (uint32_t)v.reply.tval_usec; }
     return e;
 }
@@ -382,6 +387,7 @@ bool uc_via_ring_ready(const struct uc_via_device *d)
 void uc_via_stats_get(const struct uc_via_device *d, struct uc_via_stats *s)
 {
     *s = d->stats;
+    s->open_files = d->open_files;
     s->lost = d->lost; s->ring_up = uc_via_ring_ready(d);
     s->irq_installed = d->dev.irq_enabled; s->irq_line = d->irq_line;
     const drm_via_private_t *v = d->dev.dev_private;

@@ -2134,6 +2134,49 @@ class D3dsavSuiteTests(Base):
                                          if st.get('name') == 'device-or-no-hal')['wait'], program[2]))
 
 
+class PrivatePayloadTests(Base):
+    PATH = '/Programs/Example Installer/setup.exe'
+
+    def make_payload(self, folder):
+        folder.mkdir(parents=True)
+        (folder / 'setup.exe').write_bytes(b'authored installer fixture')
+        (folder / 'payload.json').write_text(json.dumps({
+            'schema_version': 1, 'name': 'example-installer',
+            'files': [{'source': 'setup.exe', 'path': self.PATH}]}))
+
+    def precheck(self):
+        c = case(private_payloads=[self.PATH], steps=[{'name': 'launch', 'wait': '^done$'}])
+        acceptance.validate_case(c)
+        acceptance.Session(c, '00000000', self.dir, root=self.dir).precheck()
+
+    def test_default_discovery_and_missing_file(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(EvidenceNotRun, 'required private payload absent'):
+                self.precheck()
+            folder = self.dir / 'legacy/local/payloads/example'
+            self.make_payload(folder)
+            self.precheck()
+            (folder / 'setup.exe').unlink()
+            with self.assertRaisesRegex(EvidenceNotRun, 'manifests unavailable or invalid'):
+                self.precheck()
+
+    def test_override_relative_absolute_and_none(self):
+        self.make_payload(self.dir / 'local-payloads/example')
+        for value in ('local-payloads', str(self.dir / 'local-payloads')):
+            with patch.dict(os.environ, CIUKI_PRIVATE_PAYLOADS=value):
+                self.precheck()
+        with patch.dict(os.environ, CIUKI_PRIVATE_PAYLOADS='none'):
+            with self.assertRaisesRegex(EvidenceNotRun, 'required private payload absent'):
+                self.precheck()
+
+    def test_requirement_validation(self):
+        for paths in (None, [], 'bad', ['/system/setup.exe'], ['/Programs/../setup.exe'],
+                      ['/Programs/Installers/setup.exe'], ['/Programs/a' + 'b' * 300],
+                      ['/Programs//setup.exe'], ['/Programs/x/'], ['/Programs/a\\b']):
+            with self.subTest(paths=paths), self.assertRaises(res.Refusal):
+                acceptance.validate_case(case(private_payloads=paths, steps=[{'name': 'launch', 'wait': '^done$'}]))
+
+
 class PrivateInputTests(Base):
     """fx-hlacc3: the private_text action (the Half-Life CD key of acc-hl):
     typed from legacy/local at run time, never written to qmp.log, the
@@ -3383,13 +3426,12 @@ class SuiteTests(unittest.TestCase):
             source = q3.read_text()
             self.assertIn(exe['sha256'], source)
             self.assertIn(str(next(f for f in quake['disk']['files'] if f['path'].endswith('pak0.pk3'))['size']), source)
-        # sec-user-02 (A1-5): the installer lives in the protected installer
-        # store; the desktop folder holds only shortcuts to it (sec-user-06).
-        bundled = (ROOT / 'scripts/q3a_demo.py').read_text()
-        self.assertIn('STORE_WINDOWS = "C:\\\\Programs\\\\Installers\\\\Quake III Arena Demo"', bundled)
-        self.assertIn('"Install Quake III Arena Demo.lnk": ("Install Quake III Arena Demo", "Q3ADemo.exe")', bundled)
+        # The public image and Setup CD no longer bundle the demo installer.
+        path = '/Programs/Quake III Arena Demo/Q3ADemo.exe'
+        self.assertEqual(quake['private_payloads'], [path])
         typed = next(a['text'] for s in quake['steps'] if s.get('name') == 'run-installer' for a in s['actions'] if 'text' in a)
-        self.assertEqual(typed, '"C:\\Programs\\Installers\\Quake III Arena Demo\\Q3ADemo.exe"')
+        self.assertEqual(typed, '"C:' + path.replace('/', '\\') + '"')
+        self.assertNotIn('pending', quake)  # all original steps and evidence still run
 
     def test_games_follow_the_catalogue(self):
         catalog = (ROOT / 'apps/desktop/catalog.h').read_text()
@@ -4115,6 +4157,14 @@ class RunnerIntegrationTests(unittest.TestCase):
         self.assertIn('workload missing in this checkout: legacy/local/win32-play/workloads.json', result['reason'])
         self.assertFalse((directory / 'run.qcow2').exists())
 
+    def test_missing_private_payload_stops_before_overlay_or_boot(self):
+        with patch.dict(os.environ, CIUKI_PRIVATE_PAYLOADS='none'):
+            result, directory = self.run_case(case(private_payloads=['/Programs/Example/setup.exe'],
+                                                  steps=[{'name': 'unreached', 'wait': '^NEVER$'}]))
+        self.assertEqual(result['outcome'], 'not_run')
+        self.assertIn('required private payload absent', result['reason'])
+        self.assertFalse((directory / 'run.qcow2').exists())
+
     def restart_case(self):
         quick = [{'keys': ['ctrl+esc', 'u'], 'pause': 0.05}]
         return case(
@@ -4239,6 +4289,23 @@ class RunnerIntegrationTests(unittest.TestCase):
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value={**good, 'menu_links': []}):
             result, _ = self.run_case(c, records=['L:CPU signature=1'])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
+
+    def test_large_installer_diagnostics_keep_complete_lines_and_a_bound(self):
+        # Wise emits normal, distinct file probes while copying thousands
+        # of files. The former 4 MiB total was reported as a broken line.
+        c = case(id='diagnostics', timeout=60, serial_log_bytes=8*1024**2,
+                 steps=[{'name': 'go', 'wait': '^DIAGNOSTICS_DONE$'}])
+        lines = ['[win32] file-fail api=GetFileAttributes path=' + 'x'*450] * 9000
+        result, directory = self.run_case(c, records=[], delayed_records=[*lines, 'DIAGNOSTICS_DONE'], delay=.1)
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        length = (directory/'serial.log').stat().st_size
+        self.assertGreater(length, res.LOG_CAP)
+        self.assertLessEqual(length, c['serial_log_bytes'])
+        # The same complete lines with the default budget fail honestly.
+        c.pop('serial_log_bytes')
+        result, _ = self.run_case(c, records=[], delayed_records=[*lines, 'DIAGNOSTICS_DONE'], delay=.1)
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertIn('serial log cap reached', result['reason'])
 
     def test_disk_absence_probe_through_runner(self):
         spec = {'menu_links': False, 'absent': [r'^C:\\Program Files\\Gone(?:\\|$)']}

@@ -11,8 +11,36 @@ extends that vocabulary, using checked services, `xddx_crtc_mode` resolved
 timings, standard VGA (`vga_mode.c`, `vgahw.c`), options (`services.c`),
 resource ownership (`resources.c`) and DRI1 lifecycle (`dri1.c`).
 
-`generate.py` owns reproducible VBE views, default modes and inventory
+`fbman.c` supplies qualified pinned offscreen areas
+and framebuffer-cached mono patterns (`driver_offscreen`, false by default);
+the i740 fixture qualifies the new path. Reservations share the linear
+ledger, exclude visible rows, check the real mapping and end with the generation.
+`i2c.c` compiles the complete pinned native I2C protocol; pin callbacks stay
+in the upstream DDX. Screen eviction and
+server destruction unlink bus/device registries before freeing their arenas.
+Native ports explicitly opt in with the `driver_i2c` member of their
+descriptor's `struct xddx_hooks` (`xddx_driver_i2c()` dispatches to it; one
+server serves every port since fx-xddxinteg round 5) after qualifying pin
+resources and any probes enabled by successful registration.
+
+`ddc.c` compiles the pinned DDC1/DDC2/E-EDID readers, EDID interpreter and
+printer and complete property module. `monitor.c` compiles the pinned EDID
+mode policy and CVT/GTF timing algorithms with checked allocation. The full
+module requires `xddx_driver_ddc()` after pin/retrace qualification;
+existing ports keep the disabled default. Monitor policy and pending property
+values commit together, with screen-owned allocations and bounded malformed-
+data rejection. The firmware profile keeps its existing monitor path.
+
+`generate.py` owns reproducible VBE/I2C/DDC views, default modes and inventory
 verification. Each family recipe uses `build.py` to localize X symbols in
 its combined object. Pristine server sources are imported once under
 `third_party/xorg-server-headers/`; its `ciuki/generate.py` owns the standard
 VGA function/constant compilation view. No chip register recipes belong here.
+
+
+The kernel's native ports link ONE server (build.py server_sources/link_ports)
+with default RENDER/PANORAMIX, not a server per card. combine() retains the
+standalone composition for host gates. The Radeon source stage uses the same
+inventory, private descriptor hooks and one newlib import. Cursor/RandR and
+native damage/shadow records are owned by that server; source compilation
+is separate from device/DRM admission. See docs/design/radeon-ddx-port.md.

@@ -18,11 +18,16 @@
 
 #define MMIO_BYTES 0x10000u
 #define AGP_BASE 0xe0000000u
+#ifndef AGP_BYTES
 #define AGP_BYTES (4u << 20)
+#endif
 #define VRAM_BYTES (16u << 20)
 #define USER_BASE 0x40000000u
 #define USER_BYTES (2u << 20)
-#define RING_OFFSET (2u << 20)          /* ring after a 2 MiB AGP heap */
+#ifndef RING_OFFSET
+#define RING_OFFSET (2u << 20)
+#endif /* configurable only by the host model */
+/* ring after a 2 MiB AGP heap */
 #define EN_BITS 0x82f80800u            /* GLOBAL, HQV1, DMA1 TD/DD, DMA0 TD/DD, VBLANK, HQV0 */
 #define PEND_BITS 0x000006f8u
 #define CSR_DE 1u
@@ -83,6 +88,9 @@ static struct model {
     /* another task holding the device lock until a model time */
     struct uc_via_device *unlock_dev;
     uint64_t unlock_at;
+    struct uc_via_device *wait_peer;
+    struct uc_via_file *wait_file;
+    unsigned peer_claims;
 } H;
 
 /* ---- bus translation of host memory -------------------------------------- */
@@ -343,7 +351,14 @@ static void *p_ioremap(void *c, uint32_t bus, uint32_t bytes)
 }
 static void p_iounmap(void *c, void *v, uint32_t bytes) { (void)c; (void)v; (void)bytes; H.iounmaps++; }
 static uint64_t p_now(void *c) { (void)c; return H.now_us; }
-static void p_sleep(void *c, uint32_t us) { (void)c; tick(us); }
+static void p_sleep(void *c, uint32_t us) {
+    (void)c;tick(us);
+    if(H.wait_peer) {
+        struct uc_via_device *d=H.wait_peer;H.wait_peer=NULL;
+        assert(!uc_via_engine_claim(d));uc_via_engine_release(d);H.peer_claims++;
+        assert(uc_via_close(H.wait_file)==-EBUSY);
+    }
+}
 static int p_request_irq(void *c, struct uc_via_device *d, int irq)
 {
     (void)c; assert(irq > 0);
@@ -455,6 +470,13 @@ static int ring_init(struct rig *r, uint32_t bytes, uint32_t pause_reg)
 }
 static void tear_down(struct rig *r)
 {
+    /* The fault tests restore the independent hardware model explicitly.
+     * Production retains a lost ring for the boot; only the fixture lifts
+     * that quarantine after proving the restored regulator idle. */
+    if(r->d->lost && priv(r->d)->ring.map.handle) {
+        assert(!H.dead && uc_via_close(r->master)==-EBUSY);
+        r->d->lost=false;assert(!uc_via_engine_claim(r->d));uc_via_engine_release(r->d);
+    }
     if (r->client) assert(!uc_via_close(r->client));
     if (r->pio) uc_mesa_destroy(r->pio);
     if (r->master) assert(!uc_via_close(r->master));
@@ -750,8 +772,9 @@ static void test_vblank(bool line)
     H.vblank_on = true; H.next_vblank_us = H.now_us + 16667;
     assert(!wait_vblank(&r, _DRM_VBLANK_RELATIVE, 0, rep) && rep[1] == 0);
     assert(H.irq_enable & (1u << 19));                       /* via_enable_vblank */
+    H.wait_peer=r.d;H.wait_file=r.client;
     assert(!wait_vblank(&r, _DRM_VBLANK_RELATIVE, 3, rep) && rep[1] == 3 && H.vblanks >= 3);
-    assert(dpriv(&r)->vbl_received.counter >= 3);
+    assert(dpriv(&r)->vbl_received.counter >= 3 && H.peer_claims==1 && !r.d->lock_depth);
     uint32_t now = rep[1];
     assert(!wait_vblank(&r, _DRM_VBLANK_ABSOLUTE, now + 2, rep) && rep[1] == now + 2);
     assert(!wait_vblank(&r, _DRM_VBLANK_ABSOLUTE, now, rep) && rep[1] >= now + 2);       /* already passed */

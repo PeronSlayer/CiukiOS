@@ -780,7 +780,6 @@ int r128_fullscreen(struct drm_device *dev, void *data, struct drm_file *file_pr
 	return -EINVAL;
 }
 
-#ifndef CIUKI_R128_HW_PORT
 /* ================================================================
  * Freelist management
  */
@@ -904,6 +903,7 @@ int r128_wait_ring(drm_r128_private_t *dev_priv, int n)
 	return -EBUSY;
 }
 
+#ifndef CIUKI_R128_HW_PORT
 static int r128_cce_get_buffers(struct drm_device *dev,
 				struct drm_file *file_priv,
 				struct drm_dma *d)
@@ -962,5 +962,5 @@ int r128_cce_buffers(struct drm_device *dev, void *data, struct drm_file *file_p
 	return ret;
 }
 
-#endif /* Linux freelist/DMA ioctl; private owner has one copied buffer. */
+#endif /* Linux DRM_R128_BUFFERS ioctl: the transport hands no buffer to a client. */
 #endif /* Linux lifecycle or CiukiOS private hardware transport. */

@@ -15,13 +15,32 @@
 #include "../vm/dos_file_volume.h"
 #include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
-static struct d53_plan title_plan;
-static uint8_t title_wire[D53_V2_BYTES];
+#include <ciuki/boot_buffers.h>
+static struct title_probe_buffers {
+    struct d53_plan plan;
+    uint8_t wire[D53_V2_BYTES], rgb[DOSVM_VIDEO_WIDTH*3], buffer[4096];
+    uint16_t text[2000];
+    struct {char path[101];uint32_t size;bool dir;} tree[128];
+    struct vfs_find find;
+    struct fat_entry entry;
+} *title_probe_storage;
+#define title_plan (title_probe_storage->plan)
+#define title_wire (title_probe_storage->wire)
+#define title_rgb (title_probe_storage->rgb)
+#define title_buffer (title_probe_storage->buffer)
+#define title_text (title_probe_storage->text)
+#define title_tree (title_probe_storage->tree)
+#define title_find (title_probe_storage->find)
+#define title_entry (title_probe_storage->entry)
+int title_probe_buffers_reserve(void)
+{
+    if (title_probe_storage) return 0;
+    title_probe_storage=kpages_alloc(sizeof(*title_probe_storage));
+    return title_probe_storage ? 0 : -ENOMEM;
+}
 static unsigned title_wire_size;
 static struct vfs_table *title_table;
 static const char *const title_checks[]={"boot","menu","gameplay"};
-static uint8_t title_rgb[DOSVM_VIDEO_WIDTH*3];
-static uint16_t title_text[2000];
 static int title_write(int fd,const void *data,size_t bytes)
 {
     size_t done=0;
@@ -135,13 +154,9 @@ static bool title_same(const struct dosvm_ledger *a,const struct dosvm_ledger *b
 /* Bounded enumeration of the actual private installed tree, including hidden
  * files. Sort relative 8.3 paths; hash names, LE32 sizes and content digests.
  * Use the existing VFS/mount rather than a second FAT reader. */
-static struct { char path[101]; uint32_t size; bool dir; } title_tree[128];
-static uint8_t title_buffer[4096];
 /* The search state lives beside the tree it fills (one title run at a time):
  * struct vfs_find carries a namespace-sized view_parent path, so on the stack
  * it put this frame over the kernel's 2048-byte limit. */
-static struct vfs_find title_find;
-static struct fat_entry title_entry;
 static __attribute__((noinline)) int title_tree_hash(struct dosvm *v,const char *target,char hex[65],unsigned *files,uint64_t until)
 {
     if (!v->file_volume) return -EIO;
@@ -238,6 +253,7 @@ static __attribute__((noinline)) int title_install(struct dosvm *v,const char *i
 }
 static int title_run(void)
 {
+    if (!title_probe_storage) return -ENOMEM;
     struct probe_selection selected;
     if (!probes_parse_selector(g_boot.test_request,g_boot.test_request_len,g_boot.flags,&selected)) return 1;
     const char *id=selected.title;

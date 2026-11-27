@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Independent HiQV register executor plus real registry/adapter lifecycle.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
@@ -17,6 +18,8 @@ static uint32_t irq_save(void);
 static void irq_restore(uint32_t);
 #include "../../src/kernel/drivers/video/chipshiqv/chipshiqv.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/chipshiqv/module.c"
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
@@ -116,6 +119,9 @@ int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
     if (!proof(h,gen)) { resources[h].state=RS_QUARANTINED; return -EIO; }
     return 0;
 }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *window,uint32_t bytes)
+{ CHECK(window && (bytes==PAGE_SIZE || bytes==HIQV_SCRATCH_BYTES)); window_releases++; window_released_bytes+=bytes; }
 void *vmm_reserve_mmio(uint32_t bytes) { return bytes==PAGE_SIZE ? (void *)mmio : video+0x80000; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
@@ -413,10 +419,43 @@ static void optional_and_identity(void)
 /* Registry query references generic fbdev APIs; no presenter bypass is used. */
 unsigned fbdev_native_capabilities(void) { return engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0; }
 bool fbdev_cpu_ready(void) { return engine.cpu_safe; }
+/* fx-kmod K2: CHIPSHQV.CKM nominated from the manifest, bound, started, refused while a full screen
+ * is up, stopped, exited (register page + scratch area windows) and reloaded. */
+static const struct kfam_meta metas[]={KFAM_META(chipshiqv_driver)};
+/* CKM_MODULE is aligned(4) for the i686 module; the 64-bit host fixture reads an aligned copy. */
+static struct ckm_module_info module_copy;
+static void module_lifecycle(void)
+{
+    kfam_declarations(&module_copy,0,&metas[0]);
+    setup(24); display_driver_unbind();
+    register_window=scratch_window=0; window_releases=0; window_released_bytes=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&fb);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==3);
+    CHECK(!strcmp(stub->id,"chipshiqv") && !kfam_enters && !claim_calls && !map_calls && !ports && !probe_calls);
+    CHECK(display_driver_bind(&fb)==&chipshiqv_driver && display_driver_bound()==&chipshiqv_driver);
+    const struct accel_ops *ops=activate();
+    CHECK(ops && register_window && scratch_window && registers && scratch);
+    kfam_clients3d=1; CHECK(!strcmp(kfam_query(),"busy_3d")); kfam_clients3d=0; CHECK(!kfam_query());
+    chipshiqv_module_exit(); CHECK(!window_releases);              /* a live binding keeps its windows */
+    CHECK(!ops->stop(ops->ctx) && !registers && !scratch && port_claim<0 && reg_claim<0 && scratch_claim<0);
+    for (unsigned i=0;i<resource_used;i++) CHECK(resources[i].state==RS_RELEASED || i==0);
+    CHECK(!window_releases);
+    chipshiqv_module_exit();
+    CHECK(window_releases==2 && window_released_bytes==PAGE_SIZE+HIQV_SCRATCH_BYTES && !register_window && !scratch_window);
+    chipshiqv_module_exit(); CHECK(window_releases==2);
+    attempt_owned=attempt_blocked=false; decline_reason="pending"; probe_calls=gos=0;
+    ops=activate();                                                /* reload: the windows are reserved again */
+    CHECK(ops && register_window && scratch_window);
+    CHECK(!ops->stop(ops->ctx)); chipshiqv_module_exit(); CHECK(window_releases==4);
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    CHECK(display_driver_bind(&fb)==&chipshiqv_driver && kfam_enters==kfam_leaves);
+}
 int main(void)
 {
+    memcpy(&module_copy,&ckm_module,sizeof(module_copy));
+    kfam_load(&module_copy,metas,1,0,0);
     drawing_tests(16); drawing_tests(24); cursor_tests(); refusal_tests();
-    faults_and_markers(); optional_and_identity();
+    faults_and_markers(); optional_and_identity(); module_lifecycle();
     puts("chipshiqv: register sequences, software goldens, ownership, markers, cursor, quarantine OK");
     return 0;
 }

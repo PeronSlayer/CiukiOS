@@ -66,7 +66,7 @@ struct uc_via_stats {
     uint64_t ring_submissions, ring_bytes, ring_prologue_words, ring_fallbacks, ring_refused;
     uint64_t irqs, irqs_unclaimed, polls, vblanks, waits_expired, blits, blit_bytes;
     uint64_t sleeps_us, log_dropped;
-    uint32_t pinned_pages, staging_buffers;
+    uint32_t pinned_pages, staging_buffers, open_files;
     bool lost, ring_up, irq_installed, irq_line, maps_ready;
 };
 
@@ -104,7 +104,9 @@ int uc_via_ioctl(struct uc_via_file *, unsigned command, void *data);
 /* drm_legacy_irq_control DRM_INST_HANDLER / DRM_UNINST_HANDLER (master). */
 int uc_via_irq_install(struct uc_via_file *, int irq);
 int uc_via_irq_uninstall(struct uc_via_file *);
-/* DRM_IOCTL_WAIT_VBLANK (legacy, drm_wait_vblank_ioctl): wire[4] is
+/* DRM_IOCTL_WAIT_VBLANK (legacy, drm_wait_vblank_ioctl, DRM_UNLOCKED):
+ * waits hold a file reference, never the device/engine exclusion. A close
+ * while a wait runs returns -EBUSY. wire[4] is
  * {type, sequence, signal, 0} in, {type, sequence, tval_sec, tval_usec} out. */
 int uc_via_wait_vblank(struct uc_via_file *, uint32_t wire[4]);
 

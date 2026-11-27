@@ -10,7 +10,9 @@
  * which only the "Ready to install" page reaches. */
 #include "setup.h"
 #include "l10n.h"                  /* fx-l10n: the setup text domain and the UI language switch */
+#include "../hwreport/report_destination.h"
 #include "../hwreport/textframe.h"
+#include "../hwreport/bundle.h"       /* fx-testerlogs round 3: the collection's progress and Cancel */
 #include "../accounts/adapter.h"   /* sec-user-02: struct acct_io of the repair target */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include <errno.h>
@@ -722,23 +724,14 @@ static void text_open(struct st_app *a, const char *title, const char *path, con
 _Static_assert(HR_LINK_MAX <= ST_TEXT_BYTES, "the received report must fit the text viewer");
 static void rescue_report(struct st_app *a)
 {
-    char reason[ST_LINK_REASON] = "unavailable";
-    size_t length = 0;
-    int r = -ENOSYS;
-    if (!a->h.report_app) r = -ENOSYS;
-    else if (!a->link_text && !(a->link_text = malloc(HR_LINK_MAX))) { r = -ENOMEM; snprintf(reason, sizeof(reason), "memory"); }
-    else {
-        r = a->h.report_app(a->h.ctx, a->link_text, HR_LINK_MAX, &length, reason);
-        if (!r && !length) { r = -EIO; snprintf(reason, sizeof(reason), "empty"); }
-        if (r && !reason[0]) snprintf(reason, sizeof(reason), "failed");
-    }
+    char reason[ST_LINK_REASON];
+    /* fx-testerlogs round 3: the same provider the log collection runs (rescue.c). */
+    int r = st_rescue_report_fetch(a, reason);
     if (!r) {
-        a->link_length = length;
-        st_record(a, "[rescue] action=hardware_report result=app bytes=%u", (unsigned)length);
-        text_open(a, _("Hardware report"), NULL, a->link_text, length);
+        st_record(a, "[rescue] action=hardware_report result=app bytes=%u", (unsigned)a->link_length);
+        text_open(a, _("Hardware report"), NULL, a->link_text, a->link_length);
         return;
     }
-    a->link_length = 0;               /* never save a stale or partial report */
     st_record(a, "[rescue] action=hardware_report result=fallback reason=%s", reason);
     text_open(a, _("Hardware report"), NULL, a->report, a->report_length);
 }
@@ -900,9 +893,86 @@ static void exit_request(struct st_app *a)
                DU_DLG_ICON_QUESTION, buttons, 2, 1, 1);
 }
 
+/* ---- fx-testerlogs round 3 (review-testerlogs-2 P2-12): Collect logs to USB ----
+ * As the desktop's collector: what is included and removed and the size
+ * estimate before anything is written, then progress and Cancel while the
+ * archive is written (the page's Collect button reads Cancel, Esc cancels),
+ * and the result. Nothing is published unless the archive is complete. */
+static void collect_step(void *ctx, unsigned item, unsigned items, uint64_t done, uint64_t total)
+{
+    struct st_app *a = ctx;
+    unsigned percent = total ? (unsigned)(done * 100u / total) : 0;
+    if (percent > 100) percent = 100;
+    /* fx-testerlogs round 4 (review 3 finding 11): item == items is the
+     * writing of the complete archive to the USB drive, also cancellable. */
+    if (item >= items) snprintf(a->status_line, sizeof(a->status_line), _("Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."), percent);
+    else snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), percent, item + 1, items);
+    a->ui->dirty = 1;
+    uint64_t now = now_ns(a);
+    if (now - a->last_frame >= 50000000u) { a->last_frame = now; pump(a, 0); }
+}
+/* Present collection results independently of the disk worker, including
+ * a partial collection's warning and the manual upload instructions. */
+void st_rescue_result(struct st_app *a, const char *result, int error)
+{
+    char text[700];
+    snprintf(text,sizeof(text),"%s",result);
+    if (!error) {
+        size_t used = strlen(text);
+        snprintf(text + used, sizeof(text) - used, _("\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."), CIUKI_REPORT_URL);
+    }
+    snprintf(a->status_line,sizeof(a->status_line),"%s",result);
+    st_message(a, _("Collect logs to USB"), text, error ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO);
+}
+
+static void rescue_collect_ui(struct st_app *a)
+{
+    snprintf(a->status_line, sizeof(a->status_line), _("Preparing the log collection..."));
+    a->ui->dirty = 1; pump(a, 0);
+    struct st_rescue_job *job = NULL;
+    char result[200];
+    int e = st_rescue_prepare(a, &job, result, sizeof(result));
+    if (e) {
+        snprintf(a->status_line, sizeof(a->status_line), "%s", result);
+        st_message(a, _("Collect logs to USB"), result, DU_DLG_ICON_WARNING);
+        return;
+    }
+    uint64_t upper = 0, estimate = st_rescue_estimate(job, &upper);
+    char text[700];
+    snprintf(text, sizeof(text), _("CIUKILOG.ZIP will hold the logs of the installed system, its hardware report and Setup's records. "
+                                   "User and computer names, addresses, file names in user folders and anything typed are removed first. "
+                                   "Nothing is sent anywhere.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"),
+             (unsigned)((estimate + 1023) / 1024), (unsigned)((upper + 1023) / 1024), st_rescue_drive(job));
+    const char *const buttons[] = {_("Collect"), _("Cancel")};
+    du_message(a->ui, ST_DLG_COLLECT, _("Collect logs to USB"), text, DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
+    if (modal(a, ST_DLG_COLLECT) != 0) {
+        st_rescue_free(job);
+        st_record(a, "[rescue] action=collect_logs result=declined");
+        snprintf(a->status_line, sizeof(a->status_line), _("Collection cancelled: nothing was saved on the USB drive."));
+        a->ui->dirty = 1; return;
+    }
+    a->collecting = 1; a->collect_cancel = 0;
+    st_page_build(a);
+    snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), 0u, 1u, 1u);
+    struct hr_bundle_progress progress = {a, collect_step, &a->collect_cancel};
+    e = st_rescue_run(a, job, &progress, result, sizeof(result));
+    st_rescue_free(job);
+    a->collecting = 0;
+    st_page_build(a);
+    st_rescue_result(a, result, e);
+    /* A power off confirmed during the collection runs once it stopped. */
+    if (a->power_after_copy) { a->power_after_copy = 0; power_off_now(a, "button"); }
+}
+
 void st_action(struct st_app *a, int id)
 {
     if (a->power_action || a->power_terminal || a->quit) return;
+    /* fx-testerlogs round 3: while the logs are collected, Collect (now
+     * Cancel), Close and Esc only cancel the collection. */
+    if (a->collecting) {
+        if (id == ST_ID_COPY_LOGS || id == ST_ID_CLOSE || id == ST_ID_CANCEL) { a->collect_cancel = 1; st_record(a, "[rescue] action=collect_logs cancel=1"); }
+        return;
+    }
     if (a->executing && id != ST_ID_CANCEL) return;
     switch (id) {
     case ST_ID_NEXT: { struct du_widget *w = du_get(a->ui, ST_ID_NEXT); if (w && !w->disabled) next(a); break; }
@@ -928,7 +998,12 @@ void st_action(struct st_app *a, int id)
         break;
     }
     case ST_ID_RESCUE: rescue_open(a); break;
-    case ST_ID_COPY_LOGS: st_rescue_copy(a, a->status_line, sizeof(a->status_line)); a->ui->dirty = 1; break;
+    case ST_ID_COPY_LOGS:
+        /* fx-testerlogs round 2 (review finding 8): the tester's action writes
+         * only the filtered CIUKILOG.ZIP; no unfiltered copy leaves the disk.
+         * Round 3 (P2-12): with its estimate, progress and Cancel. */
+        if (a->page == ST_PAGE_RESCUE) rescue_collect_ui(a);
+        a->ui->dirty = 1; break;
     case ST_ID_REPORT:
         if (a->page == ST_PAGE_RESCUE) { rescue_report(a); break; }
         st_record(a,"[rescue] action=hardware_view result=ok"); text_open(a, _("Hardware report"), NULL, a->report, a->report_length); break;
@@ -961,6 +1036,10 @@ static void dialog_result(struct st_app *a, int id, int index)
             /* Explicitly confirmed over the incomplete-installation warning. */
             a->cancel = 1; a->power_after_copy = 1;
             st_record(a, "[setup] power button confirmed during copy; cancelling");
+        } else if (a->collecting) {
+            /* fx-testerlogs round 3: the collection stops first (nothing published). */
+            a->collect_cancel = 1; a->power_after_copy = 1;
+            st_record(a, "[setup] power button confirmed during log collection; cancelling");
         } else power_off_now(a, "button");
         break;
     case ST_DLG_REPAIR:

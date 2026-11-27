@@ -4,7 +4,10 @@
  * start under fbdev_accel_probe, refusals, failures and their fall-back to
  * the firmware path), the 2D operations, the cursor, DPMS, the command FIFO
  * hand-over to the 3D owner, stop (LeaveVT) and the mode provider's
- * application-mode transaction. No guest, no image.
+ * application-mode transaction. fx-tdfxall: the Voodoo4 identity 0007 and
+ * Voodoo5 boards with two and four VSA-100 dies (the model's slave
+ * configuration spaces): the read-only topology proof, every refusal it
+ * makes, and the master-die-only activation. No guest, no image.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +21,8 @@
 #include "../../src/kernel/drivers/video/tdfx/ddx.h"
 #include "../../src/kernel/fs/vfs.h"
 #include "tdfx_ddx_model.h"
+#include "../../src/kernel/drivers/video/tdfx/module.c"
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d [%s]: %s\n", __FILE__, __LINE__, scenario, #c); exit(1); } } while (0)
@@ -26,7 +31,7 @@ struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
 static struct chip chip;
 static struct fb_device fb;
-static struct pci_func pci[3];
+static struct pci_func pci[6];
 static unsigned functions = 1;
 #define NRES 16
 static struct resource resources[NRES];
@@ -35,7 +40,9 @@ static struct vfs vfs;
 static size_t marker_durable, marker_pending;
 static unsigned marker_writes, probes, klogs;
 static bool fail_claim_top, fail_map_regs, in_probe;
-static char last_klog[512];
+static char last_klog[512], board_klog[512], start_klog[512];
+static unsigned board_klogs;
+static uint32_t other_config[64]; /* a separate VSA-100 adapter at another device */
 static uint8_t regwin[64], linear_token[16];
 static struct tdfx_layout layout;
 
@@ -106,6 +113,12 @@ void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
 }
 void *vmm_replace_framebuffer(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
 { CHECK(w == linear_token && cap == bytes && phys == CHIP_BAR1); mapped_windows++; return chip.vram; }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *p, uint32_t bytes)
+{
+    CHECK(p && (bytes == TDFX_MMIO_BYTES || bytes == TDFX_PORT_TOP_BYTES || bytes == 0x10000u || bytes == DOS_VBE_LEGACY_BYTES));
+    window_releases++; window_released_bytes += bytes;
+}
 void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)bytes; CHECK(p); CHECK(mapped_windows); mapped_windows--; }
 bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags) { (void)physical; (void)bytes; (void)flags; return true; }
 const struct fb_device *fbdev_get(void) { return &fb; }
@@ -127,10 +140,17 @@ void klog(const char *fmt, ...)
     CHECK(!in_probe || strncmp(fmt, "[tdfx] start", 12));
     va_list a; va_start(a, fmt); vsnprintf(last_klog, sizeof(last_klog), fmt, a); va_end(a);
     klogs++;
+    if (!strncmp(last_klog, "[tdfx] board", 12)) { strcpy(board_klog, last_klog); board_klogs++; }
+    if (!strncmp(last_klog, "[tdfx] start", 12)) strcpy(start_klog, last_klog);
     if (getenv("TDFX_VERBOSE")) fprintf(stderr, "  klog: %s\n", last_klog);
 }
 /* durable marker on C: */
-static const char *expected_marker(void) { return fixture_settings(pci[0].device == 5 ? "tdfx0005.cfg" : "tdfx0003.cfg"); }
+static const char *expected_marker(void)
+{
+    char leaf[16];
+    snprintf(leaf, sizeof(leaf), "tdfx%04x.cfg", pci[0].device);
+    return fixture_settings(leaf);
+}
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned d) { CHECK(v == &vfs && d == 2); memset(t, 0, sizeof(*t)); marker_pending = marker_durable; return 0; }
 void vfs_table_destroy(struct vfs_table *t) { (void)t; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *entry) { (void)t; CHECK(!strcmp(path, expected_marker())); entry->size = marker_durable; return 0; }
@@ -139,7 +159,8 @@ int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_sha
 int vfs_write(struct vfs_table *t, int fd, const void *data, size_t size, size_t *done)
 {
     (void)t; CHECK(fd == 7);
-    const char *want = pci[0].device == 5 ? "driver=tdfx pci=121a:0005 attempt\n" : "driver=tdfx pci=121a:0003 attempt\n";
+    char want[64];
+    snprintf(want, sizeof(want), "driver=tdfx pci=121a:%04x attempt\n", pci[0].device);
     CHECK(size == strlen(want) && !memcmp(want, data, size));
     marker_writes++; *done = size; marker_pending = size; return 0;
 }
@@ -148,7 +169,12 @@ int vfs_commit(struct vfs_table *t, int fd) { (void)t; CHECK(fd == 7); marker_du
 int vfs_close(struct vfs_table *t, int fd) { (void)t; CHECK(fd == 7); return 0; }
 
 /* ---- the hardware: the chip model ---- */
-uint32_t tdfx_host_config(const struct pci_func *p, unsigned off) { CHECK(p && p->vendor == 0x121a && off < 256 && !(off & 3)); return chip.config[off / 4]; }
+uint32_t tdfx_host_config(const struct pci_func *p, unsigned off)
+{
+    CHECK(p && p->vendor == 0x121a && off < 256 && !(off & 3));
+    if (p->bus != pci[0].bus || p->dev != pci[0].dev) return other_config[off / 4];
+    return chip_function_config(&chip, p->fn, off);
+}
 uint32_t tdfx_host_mmio_read(uint32_t offset, unsigned width) { return sv_reg_read(&chip, offset, width); }
 void tdfx_host_mmio_write(uint32_t offset, unsigned width, uint32_t value) { sv_reg_write(&chip, offset, width, value); }
 uint32_t tdfx_host_port_in(uint16_t port, unsigned width) { return width == 32 ? sv_port_in32(&chip, port) : sv_port_in(&chip, port); }
@@ -161,11 +187,13 @@ const volatile uint8_t *tdfx_host_bios(void) { return bios; }
 
 static void setup(uint16_t device, unsigned width, unsigned height, unsigned bpp)
 {
-    chip_init(&chip, device, 0x0036, 16u << 20);
+    /* The model's straps: Banshee/Voodoo3 16 MiB, VSA-100 32 MiB per die. */
+    uint32_t vram_bytes = device > 5 ? 32u << 20 : 16u << 20;
+    chip_init(&chip, device, 0x0036, vram_bytes);
     chip_firmware_mode(&chip, width, height, bpp, width * (bpp / 8));
-    tdfx_port_layout(16u << 20, &layout);
+    tdfx_port_layout(vram_bytes, &layout);
     memset(&g_boot, 0, sizeof(g_boot));
-    g_boot.display.vram_bytes = 16u << 20;
+    g_boot.display.vram_bytes = vram_bytes;
     fb = (struct fb_device){.width = width, .height = height, .pitch = width * (bpp / 8), .phys = CHIP_BAR1,
         .mapped = chip.vram, .present = true, .bpp = (uint8_t)bpp, .handle = 0, .generation = 42,
         .red_size = bpp == 16 ? 5 : 8, .red_pos = bpp == 16 ? 11 : 16, .green_size = bpp == 16 ? 6 : 8,
@@ -177,6 +205,11 @@ static void setup(uint16_t device, unsigned width, unsigned height, unsigned bpp
     functions = 1;
     pci[0] = (struct pci_func){.dev = 1, .vendor = 0x121a, .device = device, .sub_vendor = 0x121a, .sub_device = 0x0036,
         .class_code = 3, .command = 3, .bar = {CHIP_BAR0, CHIP_BAR1 | 8u, CHIP_IO | 1u}};
+    memset(&pci[1], 0, sizeof(pci) - sizeof(pci[0]));
+    memset(other_config, 0, sizeof(other_config));
+    /* fx-tdfxall: a VSA-100 BIOS state without address snooping (the
+     * model's default initEnable sets bit 11, CFG_SNOOP_EN). */
+    if (device > 5) chip.config[16] &= ~0x800u;
     volume.mounted = true; vfs.volumes[2] = &volume;
     marker_durable = 0;
     /* the C0000h image of a 3dfx BIOS: signature, 32 KiB, PCI data structure */
@@ -216,8 +249,14 @@ static void test_identity(void)
     chip.config[16] = 0x00001000u; /* initEnable snoop */
     CHECK(!tdfx_driver.probe(&pci[0]));
     chip.config[16] = 0;
+    /* fx-tdfxall: a separate VSA-100 adapter (another device) is not a die
+     * of this board; it is not driven and must not snoop. */
     pci[1] = pci[0]; pci[1].dev = 2; functions = 2;
+    memcpy(other_config, chip.config, sizeof(other_config));
+    CHECK(tdfx_driver.probe(&pci[0]));
+    other_config[16] = 0x00002800u; /* SNOOP_EN | SNOOP_MEMBASE1_EN */
     CHECK(!tdfx_driver.probe(&pci[0]));
+    CHECK(strstr(board_klog, "reason=die_snoop") && strstr(board_klog, "at=00:02.0") && strstr(board_klog, "value=00002800"));
     functions = 1;
     /* formats: 15-bit is not a tdfx depth; geometry the DDX cannot run */
     setup(5, 1024, 768, 16);
@@ -399,14 +438,200 @@ static void test_mode_provider(void)
     CHECK(mapped_windows == 0);
     CHECK(!chip.bad_access && !chip.out_of_bounds);
 }
+/* ---- fx-tdfxall: Voodoo4 0007 and multichip Voodoo5 boards ---- */
+/* A VSA-100 board with dies-1 slave dies, as a powered-up Voodoo5 presents
+ * them; header: the master's header advertises the slave functions and the
+ * inventory lists them (TDFXFindChips' view), otherwise only the direct
+ * reads of functions 1-3 find them (Glide minihwc.c's view). */
+static void board_setup(uint16_t device, unsigned dies, bool header)
+{
+    setup(device, 1024, 768, 32);
+    for (unsigned fn = 1; fn < 4; fn++)
+        if ((dies == 2 && fn == 1) || dies == 4) chip_add_die(&chip, fn);
+    if (dies > 1) chip.config[16] |= 0x10000000u; /* CFG_MULTI_FUNCTION_DEV */
+    chip.config[18] = dies > 1 ? 0x00000044u : 0x000000a5u; /* cfgPciDecode, logged only */
+    if (!header) return;
+    pci[0].header_type = 0x80;
+    for (unsigned fn = 1; fn < 4; fn++) if (chip.die_mask & (1u << fn))
+        pci[functions++] = (struct pci_func){.dev = 1, .fn = (uint8_t)fn, .vendor = 0x121a, .device = device,
+            .sub_vendor = 0x121a, .sub_device = 0x0036, .class_code = 3, .header_type = 0x80,
+            .bar = {chip.die_config[fn][4], chip.die_config[fn][5]}};
+}
+/* The leases cover the master die only: no slave register or memory window. */
+static void master_only_claims(void)
+{
+    for (unsigned i = 1; i < NRES; i++) {
+        const struct resource *r = &resources[i];
+        if (!r->owner || r->state == RS_RELEASED || r->type != RES_MMIO) continue;
+        bool regs = r->start >= CHIP_BAR0 && r->end <= CHIP_BAR0 + TDFX_MMIO_BYTES;
+        bool top = r->start >= CHIP_BAR1 && r->end <= CHIP_BAR1 + chip.vram_bytes;
+        CHECK(regs || top || r->start == 0xA0000);
+    }
+}
+static void test_board(uint16_t device, unsigned dies, bool header)
+{
+    scenario = device == 7 ? "voodoo4 0007" : dies == 2 ? (header ? "voodoo5 two dies" : "voodoo5 two dies, plain header")
+                                                     : "voodoo5 four dies";
+    board_setup(device, dies, header);
+    uint32_t slaves[4][64], master[64];
+    memcpy(slaves, chip.die_config, sizeof(slaves));
+    memcpy(master, chip.config, sizeof(master));
+    struct chip_display firmware, now;
+    chip_display(&chip, &firmware);
+    memcpy(reference, chip.vram, fb.size);
+    /* one display: the DOS mode provider and the selection see the master
+     * only, whether or not the inventory lists the slave functions */
+    CHECK(tdfx_driver.modes && tdfx_driver.mode_adapter(&pci[0]) && tdfx_driver.modes->supported(&fb, 0x111));
+    for (unsigned i = 1; i < functions; i++) CHECK(!tdfx_driver.mode_adapter(&pci[i]) && !tdfx_driver.probe(&pci[i]));
+    /* fx-kmod K2 (KM8): before TDFX.CKM is loaded the manifest's companion records already make the
+     * board one display (the stub is nominated, no module code runs) and its modes are VESA's; the
+     * load (the fake kmod_bind's commit) makes the module's mode provider the adapter's. */
+    const struct display_driver *nominated = kfam_nominate(&fb);
+    CHECK(nominated && display_driver_is_stub(nominated) && !display_driver_modes(&fb) && !probes);
+    CHECK(display_driver_bind(&fb) == &tdfx_driver);
+    CHECK(display_driver_modes(&fb) == tdfx_driver.modes);
+    const struct accel_ops *ops = activate();
+    CHECK(ops);
+    char want[64];
+    snprintf(want, sizeof(want), "pci=121a:%04x ", device);
+    CHECK(strstr(start_klog, "result=0 reason=") && strstr(start_klog, want));
+    snprintf(want, sizeof(want), " dies=%u pci_decode=%08x", dies, chip.config[18]);
+    CHECK(strstr(start_klog, want));
+    CHECK(!board_klogs);
+    struct tdfx_engine *e = (struct tdfx_engine *)ops->ctx;
+    CHECK(e->dies == dies);
+    CHECK(live_claims() == 6);
+    master_only_claims();
+    CHECK(dies == 1 || chip.die_reads > 0);
+    /* nothing written to any die's configuration space */
+    CHECK(!memcmp(slaves, chip.die_config, sizeof(slaves)) && !memcmp(master, chip.config, sizeof(master)));
+    /* 2D on the master die against swdib, and the FIFO hand-over */
+    struct fb_device ref = fb; ref.mapped = reference;
+    struct fb_rect r = {64, 32, 200, 120};
+    uint32_t colour = swdib_pack(&fb, 0x2050a0);
+    CHECK(!ops->fill_rect(ops->ctx, &r, colour)); swdib_fill(&ref, &r, colour);
+    struct fb_rect s = {60, 30, 220, 140};
+    CHECK(!ops->copy_rect(ops->ctx, &s, 70, 41)); swdib_copy(&ref, &s, 70, 41);
+    CHECK(!ops->sync(ops->ctx));
+    CHECK(frame_is_reference());
+    CHECK(!e->fifo_release(e));
+    CHECK(ops->fill_rect(ops->ctx, &r, colour) == -EBUSY);
+    CHECK(!e->fifo_reclaim(e));
+    CHECK(!ops->fill_rect(ops->ctx, &r, colour)); swdib_fill(&ref, &r, colour);
+    CHECK(!ops->sync(ops->ctx));
+    CHECK(frame_is_reference());
+    CHECK(!tdfx_driver.attempt_end(&vfs));
+    CHECK(!ops->stop(ops->ctx));
+    CHECK(live_claims() == 0);
+    CHECK(mapped_windows == 0);
+    chip_display(&chip, &now);
+    CHECK(!memcmp(&firmware, &now, sizeof(now)));
+    CHECK(!memcmp(slaves, chip.die_config, sizeof(slaves)) && !memcmp(master, chip.config, sizeof(master)));
+    CHECK(!chip.bad_access && !chip.out_of_bounds);
+}
+static void refused(const char *reason, const char *at)
+{
+    unsigned before = board_klogs;
+    CHECK(!tdfx_driver.probe(&pci[0]));
+    CHECK(!tdfx_driver.eligible(&fb));
+    CHECK(board_klogs == before + 1);                    /* one line per distinct refusal */
+    CHECK(strstr(board_klog, reason) && strstr(board_klog, at) && strstr(board_klog, "fallback=firmware"));
+    CHECK(!tdfx_driver.probe(&pci[0]) && board_klogs == before + 1);
+    CHECK(!chip.bad_access && live_claims() == 0 && !mapped_windows);
+}
+static void test_topology(void)
+{
+    scenario = "topology";
+    /* tdfxdefs.h CFG_* registers on a slave die: snooping the master,
+     * enhanced (SLI/AA) video, SLI LFB, AA LFB */
+    board_setup(9, 2, true); chip.die_config[1][16] = 0x00007800u; refused("reason=die_snoop", "at=00:01.1 value=00007800");
+    board_setup(9, 2, true); chip.die_config[1][32] = 0x00000002u; refused("reason=die_video", "at=00:01.1 value=00000002");
+    board_setup(9, 2, true); chip.die_config[1][35] = 1u << 26; refused("reason=die_sli", "at=00:01.1 value=04000000");
+    board_setup(9, 2, true); chip.die_config[1][37] = 1u << 28; refused("reason=die_aa", "at=00:01.1 value=10000000");
+    board_setup(9, 4, true); chip.die_config[3][35] = 1u << 24; refused("reason=die_sli", "at=00:01.3 value=01000000");
+    /* the master of a two-die board */
+    board_setup(9, 2, false); chip.config[32] = 0x00000001u; refused("reason=die_video", "at=00:01.0 value=00000001");
+    board_setup(9, 2, false); chip.config[37] = 1u << 27; refused("reason=die_aa", "at=00:01.0 value=08000000");
+    /* topologies neither minihwc.c nor TDFXSetupSLI knows: 3 dies, function 2 alone */
+    board_setup(9, 2, false); chip_add_die(&chip, 2); refused("reason=die_topology", "at=00:01.0 value=00000006");
+    board_setup(9, 1, false); chip_add_die(&chip, 2); refused("reason=die_topology", "at=00:01.0 value=00000004");
+    /* an inventory VSA-100 function beyond function 3 of the board */
+    board_setup(9, 1, false);
+    pci[functions++] = (struct pci_func){.dev = 1, .fn = 5, .vendor = 0x121a, .device = 9, .class_code = 3};
+    refused("reason=die_topology", "at=00:01.5 value=00000009");
+    /* a Voodoo3 has no slave dies */
+    setup(5, 1024, 768, 16);
+    pci[functions++] = (struct pci_func){.dev = 1, .fn = 1, .vendor = 0x121a, .device = 9, .class_code = 3};
+    refused("reason=die_topology", "at=00:01.1 value=00000009");
+    /* multi-function master without any die: bit 28, or the header bit */
+    board_setup(9, 1, false); chip.config[16] |= 0x10000000u; refused("reason=multifunction", "at=00:01.0 value=10000400");
+    board_setup(9, 1, false); pci[0].header_type = 0x80; refused("reason=multifunction", "at=00:01.0 value=00000080");
+    /* master snooping (pre-fx-tdfxall rule kept) */
+    board_setup(9, 1, false); chip.config[16] |= 0x00001000u; refused("reason=die_snoop", "at=00:01.0 value=00001400");
+    /* accepted: a single-function device answering every function number
+     * with function 0 has no slave; two dies found by direct reads only */
+    board_setup(9, 1, false); chip.alias_functions = true;
+    CHECK(tdfx_driver.probe(&pci[0]) && tdfx_driver.eligible(&fb));
+    board_setup(9, 2, false);
+    CHECK(tdfx_driver.probe(&pci[0]) && tdfx_driver.eligible(&fb) && chip.die_reads);
+    board_setup(9, 4, true);
+    CHECK(tdfx_driver.probe(&pci[0]) && tdfx_driver.eligible(&fb));
+    board_setup(7, 1, false);
+    CHECK(tdfx_driver.probe(&pci[0]) && tdfx_driver.eligible(&fb));
+    CHECK(!chip.bad_access && live_claims() == 0);
+}
+/* fx-kmod K2: TDFX.CKM. Nomination from the manifest alone (the Voodoo3 stub), the real provider
+ * bound, started, refused while a full screen is up, stopped, exit gives the three windows back,
+ * reload works. The companion records are the module's (the voodoo5 scenarios run them). */
+extern unsigned tdfx3d_joins;   /* tdfx3d_inert_stubs.c: tdfx3d_probe_join */
+static const struct kfam_meta metas[] = {KFAM_META(tdfx_driver)};
+/* CKM_MODULE is aligned(4) for the i686 module; the 64-bit host fixture reads an aligned copy. */
+static struct ckm_module_info module_copy;
+static void test_module(void)
+{
+    scenario = "module";
+    kfam_declarations(&module_copy, 0, &metas[0]);
+    CHECK(sizeof(ckm_meta_companion_tdfx) / sizeof(ckm_meta_companion_tdfx[0]) == 20);
+    setup(5, 1024, 768, 16);
+    display_driver_unbind(); kfam_enters = kfam_leaves = 0; window_releases = 0; window_released_bytes = 0;
+    const struct display_driver *stub = kfam_nominate(&fb);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count == 5);
+    CHECK(!strcmp(stub->id, "tdfx") && !kfam_enters && !probes && !live_claims());
+    const struct accel_ops *ops = activate();
+    CHECK(ops && live_claims() == 6 && display_driver_bound() == &tdfx_driver);
+    kfam_clients3d = 1; CHECK(!strcmp(kfam_query(), "busy_3d")); kfam_clients3d = 0; CHECK(!kfam_query());
+    unsigned joins_before=tdfx3d_joins;
+    tdfx_module_exit(); CHECK(!window_releases);                  /* a live binding keeps its windows */
+    CHECK(tdfx3d_joins==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    CHECK(!tdfx_driver.attempt_end(&vfs) && !ops->stop(ops->ctx) && live_claims() == 0 && mapped_windows == 0);
+    CHECK(!window_releases);
+    tdfx_module_exit();
+    CHECK(window_releases == 3 && window_released_bytes == TDFX_MMIO_BYTES + TDFX_PORT_TOP_BYTES + 0x10000u);
+    tdfx_module_exit(); CHECK(window_releases == 3);              /* nothing left to give back */
+    ops = activate();                                             /* reload */
+    CHECK(ops && live_claims() == 6 && !tdfx_driver.attempt_end(&vfs) && !ops->stop(ops->ctx) && live_claims() == 0);
+    tdfx_module_exit(); CHECK(window_releases == 6);
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    CHECK(display_driver_bind(&fb) == &tdfx_driver && kfam_enters == kfam_leaves);
+}
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : "all";
+    memcpy(&module_copy, &ckm_module, sizeof(module_copy));
+    kfam_load(&module_copy, metas, 1, ckm_meta_companion_tdfx,
+              sizeof(ckm_meta_companion_tdfx) / sizeof(ckm_meta_companion_tdfx[0]));
+    if (!strcmp(only, "module")) test_module();
+    else
     if (!strcmp(only, "identity")) test_identity();
     else if (!strcmp(only, "activation16")) test_activation(16);
     else if (!strcmp(only, "activation32")) test_activation(32);
     else if (!strcmp(only, "previous_attempt")) test_refusals();
     else if (!strcmp(only, "mode_provider")) test_mode_provider();
+    else if (!strcmp(only, "voodoo4_0007")) test_board(7, 1, false);
+    else if (!strcmp(only, "voodoo5_2")) test_board(9, 2, true);
+    else if (!strcmp(only, "voodoo5_2_plain")) test_board(9, 2, false);
+    else if (!strcmp(only, "voodoo5_4")) test_board(9, 4, true);
+    else if (!strcmp(only, "topology")) test_topology();
     else failure(only);
     free(chip.vram);
     free(chip.trace);

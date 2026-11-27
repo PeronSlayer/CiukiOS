@@ -26,9 +26,18 @@ BLACKBOX_FIRST = 32
 BLACKBOX_SECTORS = 128
 # G14 boot-status sector CBS1 (src/kernel/include/ciuki/bootstat.h).
 BOOTSTAT_SECTOR = 9
+# fx-kmod KM11/R2-2: the raw CKA1 attempt store of audio/network modules,
+# partition sectors 10 and 11 (docs/design/kernel-modules.md KM11). The
+# image carries them as zero; the kernel binds and adopts them (all-zero
+# only with the black-box descriptor present).
+ATTEMPT_STORE_SECTOR = 10
+ATTEMPT_STORE_SECTORS = 2
+# fx-kmod KM7/KM15: kernel modules live in /system/Modules (folder ID 90,
+# /CiukiOS/System/Modules on a native layout); the dbg sidecars stay out.
+MODULES_DIR = "/system/Modules"
 # G14 System File Checker baseline (docs/design/startup-recovery.md 2.6):
 # system payloads only; mutable and regenerated data stays out.
-SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
+SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
                "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe", "/windows/dialer.exe",
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
@@ -158,7 +167,10 @@ def require(condition, message):
 # the two cannot drift apart. The installed kernel may use at most
 # KERNEL_BUDGET_PERCENT of it (lead decision fx-6, 2026-10-23).
 LOADER_ELF_INC = ROOT / "src/boot/ciukldr/elf.inc"
-KERNEL_BUDGET_PERCENT = 75
+# Lead 2026-11-26: 80 % as a bridge until fx-kmod K2 moves the graphics families into loadable modules
+# (the installed kernel is 12,664,128 bytes = 75.5 % on 01e2fc6d6 after the DRM/DDX/Mesa ports);
+# the loader's own limit (src/boot/ciukldr/elf.inc) is unchanged. Back to 75 % once K2 lands.
+KERNEL_BUDGET_PERCENT = 80
 
 
 def loader_kernel_limit(source=None):
@@ -170,7 +182,7 @@ def loader_kernel_limit(source=None):
 
 
 def check_kernel_budget(installed, limit=None):
-    """Fail the build when the installed kernel uses more than 75 % of the loader limit."""
+    """Fail the build when the installed kernel uses more than KERNEL_BUDGET_PERCENT of the loader limit."""
     limit = loader_kernel_limit() if limit is None else limit
     size = Path(installed).stat().st_size
     require(size * 100 <= limit * KERNEL_BUDGET_PERCENT,
@@ -278,10 +290,37 @@ def read_version():
     return module.load()
 
 
-def desktop_license_payloads():
-    """Desktop dependencies' licence/notice/provenance inventory."""
+def voodoo_recipe():
+    """scripts/win32/voodoo.py, loaded by path like the other build helpers (this script runs as
+    python3 scripts/build_image.py, where the repository root is not on sys.path)."""
+    spec = importlib.util.spec_from_file_location("ciuki_voodoo_recipe", ROOT / "scripts/win32/voodoo.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def desktop_license_payloads(nouveau61_link=None):
+    """Desktop dependencies' licence/notice/provenance inventory.
+    nouveau61_link: the kernel switch the notices follow (None: the value in
+    scripts/build_kernel.py; tests pass the other value)."""
     sources = {f"/system/licenses/{name}": ROOT / "third_party/stb/LICENSE"
                for name in ("stb_image.txt", "stb_image_write.txt", "stb_vorbis.txt")}
+    # Retained binary inputs reconciled by fx-audiomore's integration inventory.
+    for name, source in (
+        ("Forcedeth-NOTICE.txt", "linux-forcedeth/README.md"),
+        ("Forcedeth-GPL-2.txt", "linux-forcedeth/GPL-2.0"),
+        ("PATA-AMD-NOTICE.txt", "linux-pata-amd/NOTICE.txt"),
+        ("PATA-AMD-GPL-2.txt", "linux-pata-amd/upstream/LICENSES/preferred/GPL-2.0"),
+        ("R8169-GPL-2.txt", "linux-r8169-6.12/COPYING"),
+        ("SiS900-NOTICE.txt", "linux-sis900/README.md"),
+        ("SiS900-GPL-2.txt", "linux-sis900/GPL-2.0"),
+        ("Linux-net-MII-NOTICE.txt", "linux-net-6.12/README.md"),
+        ("Linux-net-MII-GPL-2.txt", "linux-net-6.12/GPL-2.0"),
+        ("Linux-net-MII-syscall-note.txt", "linux-net-6.12/Linux-syscall-note"),
+        ("SiS-DDX-NOTICE.txt", "xf86-video-sis-0.12.0/NOTICE.txt"),
+        ("SiS-DDX-COPYING.txt", "xf86-video-sis-0.12.0/upstream/COPYING"),
+    ):
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party" / source
     sources["/system/licenses/TIFF-fax.txt"] = ROOT / "third_party/tiff/LICENSE"
     sources["/system/licenses/TIFF-fax-UPSTREAM.json"] = ROOT / "third_party/tiff/UPSTREAM.json"
     sources["/system/licenses/Yamaha-DS1-NOTICE.txt"] = ROOT / "third_party/yamaha/NOTICE.txt"
@@ -295,7 +334,9 @@ def desktop_license_payloads():
     sources["/system/licenses/S3ViRGE-DDX-UPSTREAM.json"] = ROOT / "third_party/xf86-video-s3virge-1.10.4/UPSTREAM.json"
     # fx-redsmisc: the other X.Org DDX drivers compiled into the kernel (scripts/build_kernel.py) keep their
     # upstream MIT/X11 notices in the image as well (docs/credits.md, System).
-    for name, folder in (("Mach64", "xf86-video-mach64-6.9.7"), ("TDFX", "xf86-video-tdfx-1.5.0")):
+    for name, folder in (("Mach64", "xf86-video-mach64-6.9.7"), ("TDFX", "xf86-video-tdfx-1.5.0"),
+                         ("Cirrus", "xf86-video-cirrus-1.5.3"),
+                         ("Riva128", "xf86-video-nv-2.1.17")):
         sources[f"/system/licenses/{name}-DDX-NOTICE.txt"] = ROOT / "third_party" / folder / "NOTICE.txt"
         sources[f"/system/licenses/{name}-DDX-COPYING.txt"] = ROOT / "third_party" / folder / "upstream/COPYING"
         sources[f"/system/licenses/{name}-DDX-UPSTREAM.json"] = ROOT / "third_party" / folder / "UPSTREAM.json"
@@ -317,6 +358,43 @@ def desktop_license_payloads():
     sources["/system/licenses/LinuxHID-GPL-2.txt"] = ROOT / "third_party/linux-hid/COPYING.GPL-2"
     sources["/system/licenses/LinuxHID-UPSTREAM.json"] = ROOT / "third_party/linux-hid/UPSTREAM.json"
     sources["/system/licenses/LinuxHID-SHA256SUMS.txt"] = ROOT / "third_party/linux-hid/SHA256SUMS"
+    # Integrated complete audio ports: exact notices declared by the release inventory.
+    for prefix, folder in (("AudioRoute", "linux-audioroute"),
+                           ("AudioTrident", "linux-audiotrident"),
+                           ("EMU10K1", "linux-emu10k1"),
+                           ("Crystal", "linux-crystal"),
+                           ("Maestro3", "linux-maestro3")):
+        sources[f"/system/licenses/{prefix}-NOTICE.txt"] = ROOT / "third_party" / folder / "NOTICE.txt"
+        sources[f"/system/licenses/{prefix}-GPL-2.txt"] = ROOT / "third_party" / folder / "upstream/LICENSES/preferred/GPL-2.0"
+    sources["/system/licenses/Crystal-firmware-COPYING.txt"] = ROOT / "third_party/linux-crystal/firmware/COPYING"
+    sources["/system/licenses/Maestro3-firmware-WHENCE.txt"] = ROOT / "third_party/linux-maestro3/firmware/WHENCE.maestro3"
+    # Already linked graphics inputs reconciled by the integration inventory check.
+    for prefix, folder in (("Radeon-KMS", "linux-radeon-6.1.100"),
+                           ("VMWGFX", "linux-vmwgfx-6.1.100")):
+        for name, source in (("NOTICE.txt", "NOTICE.txt"), ("COPYING.txt", "COPYING"),
+                             ("GPL-2.txt", "LICENSES/preferred/GPL-2.0"),
+                             ("MIT.txt", "LICENSES/preferred/MIT"),
+                             ("Linux-syscall-note.txt", "LICENSES/exceptions/Linux-syscall-note")):
+            sources[f"/system/licenses/{prefix}-{name}"] = ROOT / "third_party" / folder / source
+    sources["/system/licenses/libdrm-Radeon-NOTICE.txt"] = ROOT / "third_party/libdrm-2.4.110/NOTICE.txt"   # fx-nv30 round 8: one libdrm tree
+    # fx-nv30 round 9: the GeForce FX-7 module's notices come with its kernel
+    # switch (scripts/build_kernel.py NOUVEAU61_LINK, NOUVEAU61_NOTICES).
+    kernel_spec = importlib.util.spec_from_file_location("ciuki_build_kernel_switches", ROOT / "scripts/build_kernel.py")
+    kernel_recipe = importlib.util.module_from_spec(kernel_spec)
+    kernel_spec.loader.exec_module(kernel_recipe)
+    if kernel_recipe.NOUVEAU61_LINK if nouveau61_link is None else nouveau61_link:
+        for name, source in kernel_recipe.NOUVEAU61_NOTICES.items():
+            sources[f"/system/licenses/{name}"] = ROOT / source
+    sources["/system/licenses/VMware-DDX-NOTICE.txt"] = ROOT / "third_party/xf86-video-vmware-13.4.0/NOTICE.txt"
+    sources["/system/licenses/VMware-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-vmware-13.4.0/upstream/COPYING"
+    # fx-audiomore: notices for the complete additional baseline audio ports.
+    for name, source in (("AudioMore-NOTICE.txt", "NOTICE.txt"),
+                         ("AudioMore-GPL-2.txt", "upstream/LICENSES/preferred/GPL-2.0"),
+                         ("AudioMore-Linux-syscall-note.txt", "upstream/LICENSES/exceptions/Linux-syscall-note"),
+                         ("AudioMore-UPSTREAM.json", "UPSTREAM.json"),
+                         ("AudioMore-SHA256SUMS.txt", "SHA256SUMS"),
+                         ("AudioMore-PATCHES.txt", "PATCHES.md")):
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party/linux-audiomore" / source
     # fx-usbstick: Linux v6.12.118 exFAT (fs/exfat, fs/nls/nls_base.c) and the
     # usb-storage unusual-devices table (unusual_devs.h, usb_usual.h) in the kernel.
     for prefix, folder in (("LinuxExFAT", "linux-exfat"), ("LinuxUSBStorage", "linux-usb-storage")):
@@ -324,6 +402,22 @@ def desktop_license_payloads():
         sources[f"/system/licenses/{prefix}-GPL-2.txt"] = ROOT / f"third_party/{folder}/COPYING.GPL-2"
         sources[f"/system/licenses/{prefix}-UPSTREAM.json"] = ROOT / f"third_party/{folder}/UPSTREAM.json"
         sources[f"/system/licenses/{prefix}-SHA256SUMS.txt"] = ROOT / f"third_party/{folder}/SHA256SUMS"
+    # fx-relbeta: notices of the other imports compiled into shipped binaries
+    # (config/release-sources.json; the release dry run checks them byte for byte).
+    for name, source in (("exfatprogs-NOTICE.txt", "exfatprogs/NOTICE.txt"),
+                         ("exfatprogs-GPL-2.txt", "exfatprogs/COPYING"),
+                         ("parted-fatresize-NOTICE.txt", "parted-fatresize/NOTICE"),
+                         ("parted-fatresize-GPL-3.txt", "parted-fatresize/COPYING"),
+                         ("libdrm-nouveau-NOTICE.txt", "libdrm-nouveau/NOTICE.txt"),
+                         ("libtxc_dxtn-NOTICE.txt", "libtxc_dxtn/NOTICE.txt"),
+                         ("vsbhda-DBOPL-GPL-2.txt", "vsbhda/LICENSE")):
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party" / source
+    sources["/system/licenses/libdrm-intel-NOTICE.txt"] = ROOT / "third_party/libdrm-intel/NOTICE.txt"
+    for name, source in (("I915-NOTICE.txt", "NOTICE.txt"),
+                         ("I915-COPYING.txt", "COPYING"),
+                         ("I915-GPL-2.txt", "LICENSES/preferred/GPL-2.0"),
+                         ("I915-MIT.txt", "LICENSES/preferred/MIT")):
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party/linux-i915-6.1.100" / source
     sources["/system/licenses/Mesa-MGA-NOTICE.txt"] = ROOT / "third_party/mesa-7.11.2/MGA-NOTICE.txt"
     sources["/system/licenses/Mesa-MGA-UPSTREAM.json"] = ROOT / "third_party/mesa-7.11.2/MGA-UPSTREAM.json"
     sources["/system/licenses/MGA-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mga/NOTICE.txt"
@@ -361,6 +455,11 @@ def desktop_license_payloads():
     sources["/system/licenses/Glide3x-LICENSE.txt"] = ROOT / "third_party/glide3x/LICENSE"
     sources["/system/licenses/Glide3x-NOTICE.txt"] = ROOT / "third_party/glide3x/NOTICE.txt"
     sources["/system/licenses/Glide3x-UPSTREAM.json"] = ROOT / "third_party/glide3x/UPSTREAM.json"
+    # fx-voodoo12 round 4: Mesa 6.2.1 (the second GL core, linked into the
+    # Voodoo Graphics/Voodoo2 modules); Glide sst1/cvg and Glide2x share the
+    # Glide3x notices above.
+    voodoo = voodoo_recipe()
+    sources.update(voodoo.notice_sources())
     sources["/System/firmware/R100_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R100_cp.bin"
     sources["/System/firmware/R200_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R200_cp.bin"
     sources["/system/licenses/Mach64-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mach64/NOTICE.txt"
@@ -419,9 +518,10 @@ def desktop_license_payloads():
     sources["/system/licenses/trident-blade-NOTICES.txt"] = ROOT / "docs/licenses/trident-blade-NOTICES.txt"
     sources["/system/licenses/trident-blade-GPL-2.0.txt"] = ROOT / "LICENSE"
     sources["/system/licenses/trident-blade-import.json"] = ROOT / "src/kernel/drivers/video/trident/import.json"
+    sources["/system/licenses/trident-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-trident-1.4.0/upstream/COPYING"
+    sources["/system/licenses/trident-math-COPYING.txt"] = ROOT / "third_party/newlib-xddx-math/upstream/COPYING.NEWLIB"
     sources["/system/licenses/haiku-mach64-NOTICES.txt"] = ROOT / "docs/licenses/haiku-mach64-NOTICES.txt"
     sources["/system/licenses/haiku-rage128-NOTICES.txt"] = ROOT / "docs/licenses/haiku-rage128-NOTICES.txt"
-    sources["/system/licenses/cirrusfb-v6.12-NOTICES.txt"] = ROOT / "docs/licenses/cirrusfb-v6.12-NOTICES.txt"
     sources["/system/licenses/haiku-r1beta5-3dfx-NOTICES.txt"] = ROOT / "docs/licenses/haiku-r1beta5-3dfx-NOTICES.txt"
     sources["/system/licenses/haiku-s3-r1beta5-NOTICES.txt"] = ROOT / "docs/licenses/haiku-s3-r1beta5-NOTICES.txt"
     sources["/system/licenses/intel-legacy-2d-NOTICES.txt"] = ROOT / "docs/licenses/intel-legacy-2d-NOTICES.txt"
@@ -473,9 +573,19 @@ def area_selftest_payloads(folder):
     run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_dos.asm"), "-o", target)
     memory = folder / "AREAMEM.COM"
     run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_mem.asm"), "-o", memory)
+    input_probe = folder / "AREAIN.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_input.asm"), "-o", input_probe)
+    lfn_probe = folder / "AREALFN.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_lfn.asm"), "-o", lfn_probe)
+    idle_probe = folder / "AREAIDLE.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_idle.asm"), "-o", idle_probe)
     return {"/System/AreaTest/AREATEST.LST": ROOT / "config/area-selftest.lst",
             "/System/AreaTest/AREADOS.COM": target,
             "/System/AreaTest/AREAMEM.COM": memory,
+            "/System/AreaTest/AREAIN.COM": input_probe,
+            "/System/AreaTest/AREALFN.COM": lfn_probe,
+            "/System/AreaTest/AREAIDLE.COM": idle_probe,
+            "/System/AreaTest/Long name witness.txt": ROOT / "src/probes/areatest/long-name.txt",
             # fx-gap61 round 3 (NW-8): the local page of check browser.local_page
             "/System/AreaTest/BROWSER.HTM": ROOT / "src/probes/areatest/browser.html"}, {"/System/AreaTest"}
 
@@ -779,7 +889,7 @@ def startup_disk_tools(rescue):
     fsck=importlib.util.module_from_spec(fsck_spec);fsck_spec.loader.exec_module(fsck)
     result["DOSFSCK.EXE"]=fsck.build().read_bytes()
     notices.extend([(ROOT/"third_party/dosfsck/NOTICE.txt").read_bytes(), (ROOT/"third_party/dosfsck/COPYING").read_bytes(), (ROOT/"third_party/dosfsck/OPENWATCOM-LICENSE.txt").read_bytes(), (ROOT/"third_party/dosfsck/CAUSEWAY-README.txt").read_bytes()])
-    result["TOOLS.TXT"]=b"FreeDOS repair tools. Original packages and corresponding sources: ciukidos-unified-source.zip.\r\n"+b"\r\n\r\n".join(notices)
+    result["TOOLS.TXT"]=b"FreeDOS repair tools. Original packages and corresponding sources: ciukidos-unified-source.tar.xz.\r\n"+b"\r\n\r\n".join(notices)
     for name,data in result.items():(rescue/name).write_bytes(data)
     return {"/system/rescue/"+name:rescue/name for name in result}
 
@@ -1039,6 +1149,65 @@ def initialize_blackbox(volume):
         stream.write(bytes(BLACKBOX_SECTORS * SECTOR))
 
 
+def kmod_module():
+    spec = importlib.util.spec_from_file_location("image_kmod_build", ROOT / "scripts/kmod_build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def module_payloads(kernel):
+    """fx-kmod KM15: the .CKM files of build/f0/modules (beside the complete
+    kernel) as image payloads, checked against the manifest compiled into that
+    kernel: every manifest module has its file with the recorded size and
+    SHA-256, no unlisted .CKM exists, and a kernel from before K1 (no
+    .kmod_manifest section) carries none. The .dbg sidecars stay out of the
+    image (like symbol-map.json.gz). Returns (sources, directories, records)
+    where each record is {name, class, sha256, ro_pages, rw_pages, ids}."""
+    kb = kmod_module()
+    folder = Path(kernel).parent / "modules"
+    files = sorted(folder.glob("*.CKM")) if folder.is_dir() else []
+    manifest = kb.manifest_of_kernel(kernel)
+    errors = kb.closure_errors(manifest, {f"{MODULES_DIR.lower()}/{p.name.lower()}": (p.stat().st_size, sha256(p)) for p in files})
+    require(not errors, "kernel modules: " + "; ".join(errors))
+    records = []
+    classes = {v: k for k, v in kb.CKM_CLASS.items()}
+    for m in (manifest["modules"] if manifest else []):
+        providers = manifest["providers"][m["first_provider"]:m["first_provider"] + m["provider_count"]]
+        devices = manifest["devices"][m["first_device"]:m["first_device"] + m["device_count"]]
+        ids = [f"{'pci' if d[0] == kb.CKM_META_PCI else 'isapnp'}:{d[2]:04x}:{d[3]:04x}" for d in devices]
+        records.append({"name": m["name"], "class": classes[m["class_id"]], "sha256": m["sha256"].hex(),
+                        "ro_pages": m["ro_pages"], "rw_pages": m["rw_pages"], "providers": [p["id"] for p in providers],
+                        "ids": ids})
+    sources = {f"{MODULES_DIR}/{p.name}": p for p in files}
+    return sources, ({MODULES_DIR} if files else set()), records
+
+
+def check_modules_image(image, installed_kernel, payloads, placed=None):
+    """fx-kmod KM15 T1: read the INSTALLED kernel's manifest and the module files
+    back from the final disk (same bytes, same size, no unlisted .CKM in the
+    modules folder)."""
+    kb = kmod_module()
+    manifest = kb.manifest_of_kernel(installed_kernel)
+    volume = f"{image}@@{PART_LBA * SECTOR}"
+    first = f"{MODULES_DIR}/{manifest['modules'][0]['name']}" if manifest and manifest["modules"] else MODULES_DIR + "/x"
+    folder = (placed or {}).get(first, first).rsplit("/", 1)[0]
+    listing = subprocess.run(["mdir", "-a", "-b", "-i", volume, "::" + folder], cwd=ROOT,
+                             capture_output=True, text=True).stdout.splitlines()
+    on_disk = {line.rstrip("/").rsplit("/", 1)[-1].lower() for line in listing if line.lower().endswith(".ckm")}
+    listed = {m["name"].lower() for m in (manifest["modules"] if manifest else [])}
+    require(on_disk == listed, f"modules folder holds {sorted(on_disk)}, the kernel manifest lists {sorted(listed)}")
+    for m in (manifest["modules"] if manifest else []):
+        path = f"{MODULES_DIR}/{m['name']}"
+        data = subprocess.run(["mcopy", "-i", volume, "::" + (placed or {}).get(path, path), "-"],
+                              cwd=ROOT, check=True, capture_output=True).stdout
+        require(len(data) == m["file_size"] and hashlib.sha256(data).digest() == m["sha256"],
+                f"module {m['name']} on the disk differs from the kernel manifest")
+    require(not [p for p in payloads if p["path"].lower().endswith(".ckm")] or manifest is not None,
+            "a .CKM payload with a kernel that has no manifest")
+    print(f"T1 PASS: {len(listed)} kernel module(s) match the manifest in the installed kernel")
+
+
 def bootstat_record():
     """A clean CBS1 record: CRC-32 over bytes 0-3 and 5-507 (byte 4 is the loader's)."""
     record = bytearray(SECTOR)
@@ -1055,6 +1224,16 @@ def initialize_bootstat(volume):
         require(stream.read(SECTOR) == bytes(SECTOR), "boot-status sector free")
         stream.seek(BOOTSTAT_SECTOR * SECTOR)
         stream.write(bootstat_record())
+
+
+def initialize_attempt_store(volume):
+    """fx-kmod KM11: partition sectors 10-11 (the CKA1 store) are zero in a new image."""
+    with volume.open("r+b") as stream:
+        stream.seek(ATTEMPT_STORE_SECTOR * SECTOR)
+        require(stream.read(ATTEMPT_STORE_SECTORS * SECTOR) == bytes(ATTEMPT_STORE_SECTORS * SECTOR),
+                "attempt-store sectors free")
+        stream.seek(ATTEMPT_STORE_SECTOR * SECTOR)
+        stream.write(bytes(ATTEMPT_STORE_SECTORS * SECTOR))
 
 
 def stage_sfc(directory, sources, exclude=frozenset()):
@@ -1117,6 +1296,9 @@ def check_image(image, volume):
         require(stream.read(BLACKBOX_SECTORS * SECTOR) == bytes(BLACKBOX_SECTORS * SECTOR), "blackbox empty ring")
         stream.seek(BOOTSTAT_SECTOR * SECTOR)
         require(stream.read(SECTOR) == bootstat_record(), "boot-status sector")
+        stream.seek(ATTEMPT_STORE_SECTOR * SECTOR)
+        require(stream.read(ATTEMPT_STORE_SECTORS * SECTOR) == bytes(ATTEMPT_STORE_SECTORS * SECTOR),
+                "attempt-store sectors (CKA1, KM11) are zero")
         stream.seek(6 * SECTOR)
         require(stream.read(SECTOR) == bpb, "backup BPB")
         require(stream.read(SECTOR) == fsinfo, "backup FSInfo")
@@ -1124,19 +1306,45 @@ def check_image(image, volume):
     print("T1 PASS: MBR, FAT32 geometry, fsck, loader size and CRC32")
 
 
-def firmware_payloads(folder=None):
-    """Ship pinned firmware and notices without enabling a hardware backend."""
+# fx-gpuplat round 6 (lead decision N6): a firmware file keeps its Linux
+# name below the FIRMWARE folder, with at most one subfolder level (the
+# vendor directory of linux-firmware: /System/firmware/radeon/R300_cp.bin for
+# request_firmware("radeon/R300_cp.bin")); the classic flat files stay. Each
+# component is a plain name of [A-Za-z0-9._+-] (the shared DRM layer's rule,
+# src/kernel/drivers/video/linuxdrm/firmware.c plain_name).
+FIRMWARE_ROOT = "/System/firmware/"
+FIRMWARE_MANIFEST = "manifest.txt"   # src/kernel/drivers/video/linuxdrm/firmware_kernel.h
+_FIRMWARE_COMPONENT = re.compile(r"[A-Za-z0-9._+-]+")
+
+
+def firmware_manifest_text(record):
+    """The FIRMWARE folder's manifest the kernel's firmware hook checks every
+    file against before a module gets it (firmware_kernel.c): one line per
+    installed file, `<sha256> <bytes> <name below the folder>`, sorted."""
+    lines = ["# CiukiOS firmware manifest 1: sha256 bytes name (scripts/build_image.py firmware_payloads)"]
+    for row in sorted(record["files"], key=lambda r: r["path"]):
+        lines.append(f'{row["sha256"]} {row["size"]} {row["path"][len(FIRMWARE_ROOT):]}')
+    return "\n".join(lines) + "\n"
+
+
+def firmware_payloads(folder=None, stage=None):
+    """Ship pinned firmware and notices without enabling a hardware backend.
+    With `stage` (a build folder), also the FIRMWARE folder's manifest.txt
+    (firmware_manifest_text), written there and installed beside the files."""
     folder = Path(folder) if folder is not None else ROOT / "assets/firmware"
     record = json.loads((folder / "manifest.json").read_text())
     require(record.get("schema") == 1 and record.get("files"), "firmware inventory")
     sources = {}
+    directories = {"/System", "/System/firmware"}
     for row in record["files"]:
         relative = Path(row["source"])
         path = row["path"]
         require(not relative.is_absolute() and ".." not in relative.parts,
                 "firmware source path")
-        require(path.startswith("/System/firmware/") and
-                len(Path(path).parts) == 4 and Path(path).name not in (".", ".."),
+        below = path[len(FIRMWARE_ROOT):].split("/") if path.startswith(FIRMWARE_ROOT) else []
+        require(1 <= len(below) <= 2 and
+                all(_FIRMWARE_COMPONENT.fullmatch(c) and c not in (".", "..") for c in below) and
+                below != [FIRMWARE_MANIFEST],
                 "firmware destination path")
         require(path.casefold() not in {name.casefold() for name in sources},
                 "duplicate firmware destination")
@@ -1145,7 +1353,17 @@ def firmware_payloads(folder=None):
         require(source.stat().st_size == row["size"] and sha256(source) == row["sha256"],
                 f"firmware identity: {relative}")
         sources[path] = source
-    return sources, {"/System", "/System/firmware"}, record
+        if len(below) == 2:
+            directories.add(FIRMWARE_ROOT + below[0])
+    if stage is not None:
+        stage = Path(stage)
+        stage.mkdir(parents=True, exist_ok=True)
+        manifest = stage / FIRMWARE_MANIFEST
+        text = firmware_manifest_text(record)
+        if not manifest.exists() or manifest.read_text() != text:
+            manifest.write_text(text)
+        sources[FIRMWARE_ROOT + FIRMWARE_MANIFEST] = manifest
+    return sources, directories, record
 
 
 def soundfont_inventory(folder=None):
@@ -1159,22 +1377,26 @@ def soundfont_inventory(folder=None):
     record=json.loads(inventory.read_text())
     require(record.get("schema")==1 and record.get("archive_sha256")==recipe.ARCHIVE_SHA256, "FluidR3 source archive pin")
     banks=record.get("banks", [])
-    require({b["file"] for b in banks}=={"FluidR3_GM.sf2", "FluidR3_Ciuki.sf2"} and len(banks)==2, "two FluidR3 banks required")
+    require({b["file"] for b in banks}=={"FluidR3_GM.sf3", "FluidR3_Ciuki.sf2"} and len(banks)==2, "two FluidR3 banks required")
     for bank in banks:
         name=bank["file"]
         require(bank.get("license")=="MIT" and bank.get("gm_programs")==128 and bank.get("drum_bank")==128, "FluidR3 GM coverage/licence")
         require(type(bank.get("bytes")) is int and bank["bytes"]>0 and
                 re.fullmatch(r"[0-9a-f]{64}",bank.get("sha256", "")), "FluidR3 bank record")
-        if name=="FluidR3_GM.sf2":
-            require(bank["sha256"]==recipe.FULL_SHA256 and bank["bytes"]==148398306, "full FluidR3 pin")
+        if name=="FluidR3_GM.sf3":
+            require(bank["sha256"]==recipe.SF3_SHA256 and bank["bytes"]==recipe.SF3_BYTES, "full FluidR3 pin")
         else:require(bank["bytes"]<=32*1024*1024, "reduced FluidR3 budget")
+    sf3=record.get("sf3",{})
+    require(sf3.get("input_sha256")==recipe.FULL_SHA256 and sf3.get("output_sha256")==recipe.SF3_SHA256 and
+            sf3.get("converter")==recipe.ENCODER_VERSION and sf3.get("quality")==0.6 and
+            sf3.get("converter_sha256")==sha256(ROOT/"assets/audio/soundfonts/sf3encode.c"), "SF3 conversion pin")
     return record
 
 
 def soundfont_optional_records(folder=None):
     """Pinned CD-only records; catalogue generation needs no full-bank bytes."""
     return [{"path":"/system/SoundFonts/"+b["file"], "size":b["bytes"], "sha256":b["sha256"]}
-            for b in soundfont_inventory(folder)["banks"] if b["file"]=="FluidR3_GM.sf2"]
+            for b in soundfont_inventory(folder)["banks"] if b["file"]=="FluidR3_GM.sf3"]
 
 
 def soundfont_payloads(folder=None, *, optional=False):
@@ -1184,7 +1406,7 @@ def soundfont_payloads(folder=None, *, optional=False):
     sources={} if optional else {"/system/SoundFonts/soundfonts.json":folder/"inventory.json"}
     for bank in record["banks"]:
         name=bank["file"]
-        if (name=="FluidR3_GM.sf2")!=optional:continue
+        if (name=="FluidR3_GM.sf3")!=optional:continue
         path=folder/name
         require(path.is_file() and path.stat().st_size==bank["bytes"] and sha256(path)==bank["sha256"], "FluidR3 bank size/hash")
         sources["/system/SoundFonts/"+name]=path
@@ -1295,6 +1517,13 @@ def win32_payloads(folder=None):
             from scripts.win32 import oleoop_fixture
             sources["/System/Win32/oleoop.exe"] = oleoop_fixture.build(
                 ROOT / "build/host/win32/oleoop", [folder, upper_dlls.UPPER_PE])
+    # fx-voodoo12 round 4: the 3dfx Voodoo Graphics/Voodoo2 GL modules and
+    # Glide DLLs in the Windows 98 system directory, where the 3dfx kits put
+    # GLIDE2X.DLL/GLIDE3X.DLL; plain system DLLs (not builtins), so a game's
+    # own glide2x.dll beside its executable still comes first (verified
+    # against build/apps/win32/voodoo/voodoo.json; scripts/win32/voodoo.py).
+    voodoo = voodoo_recipe()
+    sources.update(voodoo.stage(folder / "voodoo"))
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():
@@ -1548,7 +1777,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     builtin_sources, builtin_directories, metadata["win32"] = win32_payloads()
     sources.update(builtin_sources)
     directories.update(builtin_directories)
-    firmware_sources, firmware_directories, metadata["firmware"] = firmware_payloads()
+    firmware_sources, firmware_directories, metadata["firmware"] = firmware_payloads(stage=out.parent / "firmware")
     sources.update(firmware_sources)
     directories.update(firmware_directories)
     bank_sources,metadata["soundfonts"]=soundfont_payloads()
@@ -1564,12 +1793,6 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     sources.update(dos_sources); directories.update(dos_directories); metadata.update(dos_metadata)
     area_sources, area_directories = area_selftest_payloads(out.parent / "areatest")   # fx-area-selftest
     sources.update(area_sources); directories.update(area_directories)
-    # Owner request 2026-10-25: the Quake III Arena demo installer, unmodified, with its Games shortcut.
-    q3a_spec = importlib.util.spec_from_file_location("q3a_demo", ROOT / "scripts/q3a_demo.py")
-    q3a = importlib.util.module_from_spec(q3a_spec); q3a_spec.loader.exec_module(q3a)
-    q3a_sources, q3a_directories, q3a_metadata, q3a_free = q3a.payloads(out.parent / "q3a-demo")
-    sources.update(q3a_sources); directories.update(q3a_directories); metadata.update(q3a_metadata)
-    free = set(free) | q3a_free
     # fx-privpayload: owner-local private payloads (docs/design/private-payloads.md).
     # Without a manifest nothing changes; with one, every record is marked private.
     private_paths = add_private_payloads(sources, directories, metadata, stage)
@@ -1627,12 +1850,17 @@ def build_with_stage(kernel, out, boot_cfg, stage):
             "-n", "CIUKIOS", volume)
         initialize_blackbox(volume)
         initialize_bootstat(volume)
+        initialize_attempt_store(volume)
         # sec-user-02: the ready seed bound to this formatted volume's identity.
         provision_sources, provision_directories, metadata["provisioning"] = ready_provisioning(scratch / "provision", volume)
         sources.update(provision_sources)
         directories.update(provision_directories)
         refuse_shared_executables(sources)
         sources.update({"/system/VMM.ELF": installed_kernel, "/system/BOOT.CFG": cfg})
+        # fx-kmod KM15: the kernel modules and the manifest record that describes them.
+        module_sources, module_directories, metadata["modules"] = module_payloads(kernel)
+        sources.update(module_sources)
+        directories.update(module_directories)
         # Stage final installed bytes after stripping and provisioning. SFC,
         # BUILD and SETUP describe this map later; including them here would
         # create a digest cycle. The active bridge remains on layout zero.
@@ -1719,6 +1947,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
                 cursor = hole
         check_image(candidate, volume)
         check_payloads(candidate, disk_payloads, disk_directories)
+        check_modules_image(candidate, installed_kernel, disk_payloads, placed)
         verify_unified_payloads(candidate, metadata["dos"], placed)
         os.replace(candidate, out)
         # The symbol map reads staged sources (SFC.LST and other scratch files of this

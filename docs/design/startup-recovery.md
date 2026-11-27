@@ -43,6 +43,8 @@ therefore a raw sector of the system partition's reserved area, like the
 black box (`docs/boot.md`, sectors 8 and 32–159): **partition sector 9**,
 which `scripts/build_image.py` initializes and Setup's formatter
 (`sdk/libdisk/disk.c`, range `DISK_R_RESERVED` 9–31) leaves zero.
+Sectors 10 and 11 of the same range hold the `CKA1` attempt store of
+loadable modules (below, after the class list).
 
 Layout `CBS1` (little-endian, 512 bytes; `src/kernel/include/ciuki/bootstat.h`):
 
@@ -131,6 +133,25 @@ end of the marker worker's attempt). The display class's own per-driver
 attempt marker and record (DM8) decide its Automatic Skip Driver state; the
 user's retry (Control Panel > Display, `CIUKI-ACCEL RETRY`) resets it.
 
+**Sectors 10 and 11 (fx-kmod K1, `CKA1`).** The reserved range that
+`scripts/build_image.py` writes as zero and Setup's formatter leaves zero
+(`DISK_R_RESERVED` 9-31) now has one more owner: the device-keyed attempt
+store of loadable audio and network modules
+(`src/kernel/core/keyed_attempt.c`, `docs/design/kernel-modules.md` KM11,
+owner decision R2-2). **Partition sectors 10 and 11** hold two copies of one
+record, `CKA1`: sequence-numbered, CRC-32 protected, written alternately
+(the non-current copy first, then a flush), so a cut leaves the old or the
+new record. It binds with `bootstat` (same device and partition, same
+conditions: no test request, a durable device, a black-box descriptor) and
+is evaluated by the same Automatic Skip Driver policy as DM8
+(`src/kernel/include/ciuki/keyed_attempt.h`): two failed attempts hold the
+key, one exemption per run of failures for an unrelated panic, the user's
+retry clears it. A damaged record is repaired from the other copy or rebuilt
+empty with `recovered` set, and `recovered` clears at the first completed
+boot (the same completion as above). Sectors 12-31 stay reserved. The
+loader never reads or writes sectors 10 and 11, and no system call writes
+raw sectors of the system volume.
+
 ### 2.2 Startup menu (loader)
 
 A normal start keeps the 3-second hint line, now
@@ -145,7 +166,7 @@ CiukiOS 1.0.0 alpha Startup Menu
 ================================
 
   1. Normal
-  2. Logged (boot log on screen)
+  2. Logged (start with diagnostic logging)
   3. Safe mode
   4. Step-by-step confirmation
   5. Command prompt only

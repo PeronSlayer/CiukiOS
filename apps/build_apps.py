@@ -78,6 +78,9 @@ def main():
     load("apps_desktop_build", ROOT / "apps/desktop/build_desktop.py").build()
     load("apps_tcc_build", ROOT / "apps/tcc/build_tcc.py").build()
     load("win32_builtins", ROOT / "scripts/win32/builtins.py").build()
+    # fx-voodoo12 round 4: the Voodoo Graphics/Voodoo2 GL modules and Glide
+    # DLLs (build/apps/win32/voodoo, cached on their inputs; not builtins).
+    load("win32_voodoo", ROOT / "scripts/win32/voodoo.py").build()
     load("apps_w32srv_build", ROOT / "apps/w32srv/build_w32srv.py").build()
     load("apps_netsurf_build", ROOT / "sdk/netsurf/build.py").build()
     load("apps_accounts_build", ROOT / "apps/accounts/build_accounts.py").build()

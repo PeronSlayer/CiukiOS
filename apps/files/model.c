@@ -451,6 +451,7 @@ static const struct { const char *ext, *type; enum fm_kind kind; } types[] = {
     {"m3u", N_("Music Playlist"), FM_KIND_AUDIO},
     {"wav", N_("Wave Sound"), FM_KIND_AUDIO}, {"mid", N_("MIDI Sequence"), FM_KIND_AUDIO},
     {"rmi", N_("MIDI Sequence"), FM_KIND_AUDIO}, {"sf2", N_("SoundFont Bank"), FM_KIND_FILE},
+    {"sf3", N_("SoundFont Bank"), FM_KIND_FILE},
     {"com", N_("MS-DOS Application"), FM_KIND_APP}, {"exe", N_("Application"), FM_KIND_APP},
     {"elf", N_("ELF Program"), FM_KIND_FILE}, {"img", N_("Disk Image"), FM_KIND_FILE},
     {"lnk", N_("Shortcut"), FM_KIND_FILE}, {"pif", N_("MS-DOS Shortcut"), FM_KIND_APP},
@@ -1332,7 +1333,12 @@ int fm_find_begin(struct fm_model *m, unsigned ch, uint64_t now, struct fm_find_
     /* One shared Latin type-ahead (apps/desktop/utf8_match.h): case pairs
      * including accented letters; a repeated letter cycles its matches. */
     size_t need=ciuki_match_repeated(m->find,m->find_length);
-    f->start=fresh || need<m->find_length ? m->active+1 : m->active;
+    /* fx-uninst32: a listing nothing was chosen in yet (focus on its first row, no selection: what fm_navigate
+     * leaves) has no current row, so the search starts at row 0 and row 0 can match. Windows: a list view
+     * without a focused item (Wine comctl32/listview.c LISTVIEW_ProcessLetterKeys, startidx = 0). The first
+     * letter used to skip row 0 for the next row starting with it. */
+    int none=!m->active && !m->anchor && !m->entries[0].selected;
+    f->start=none ? 0 : fresh || need<m->find_length ? m->active+1 : m->active;
     f->need=(unsigned)need; f->done=0;
     return 0;
 }

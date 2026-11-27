@@ -3,12 +3,16 @@
 /* Copyright (C) 2001-2005 Thomas Winischhofer, Vienna, Austria.
  * Native SiS registry and resource glue.
  * PCI generation mapping: Linux v6.12 drivers/video/fbdev/sis/sis_main.h,
- * Thomas Winischhofer. Engine/cursor derivations keep notices in their files.
- * No BIOS interpreter, mode programming, AGP or host DMA is imported. */
+ * Thomas Winischhofer. Retired donor provenance remains in import.json.
+ * Mode/output/2D programming is exclusively the whole upstream DDX. */
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
+#include <ciuki/kpages.h>
+#include <ciuki/display.h>
+#include <ciuki/dos_video_modes.h>
+#include "../../../../../third_party/xf86-video-sis-0.12.0/ciuki/sis_port.h"
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include <ciuki/swdib.h>
@@ -55,6 +59,14 @@ static const struct pci_func *gpu;
 static bool authorized, marker_owned, blocked;
 static int reg_claim=-1, port_claim=-1, scratch_claim=-1;
 static gen_t reg_gen, port_gen, scratch_gen;
+static int color_claim=-1, mono_claim=-1, vga_claim=-1;
+static gen_t color_gen, mono_gen, vga_gen;
+static void *vga_window;
+static uint8_t *vga_mapping;
+static uint32_t frame_capacity;
+static uint16_t mio_port;
+static int mio_claim=-1;
+static gen_t mio_gen;
 static void *reg_window, *cursor_window;
 static volatile uint8_t *registers;
 static uint8_t *cursor_mapping;
@@ -76,15 +88,15 @@ static const struct accel_ops ops={
     .pattern_rect=sis_pattern,.cursor_set=sis_cursor_set,.cursor_move=sis_cursor_move,
     .cursor_show=sis_cursor_show,.stop=runtime_stop,.capabilities=sis_capabilities,
     .cpu_ready=sis_cpu_ready,.set_pause=sis_pause,.cursor_off=cursor_off,
-    .wait_vblank=sis_wait_vblank
+    .wait_vblank=sis_wait_vblank,.dpms=sis_dpms
 };
 static bool safe_extent(uint32_t base,uint32_t size)
 {
     if (base<0x100000 || !size || size>UINT32_MAX-base) return false;
     uint64_t end=(uint64_t)base+size;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->length>UINT64_MAX-e->base) return false;
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
@@ -101,68 +113,104 @@ static bool eligible(const struct fb_device *d)
     if (!driver || !sis_mode_supported(d) || d->width<16 || d->height<16) {
         engine.reason="unsupported_mode_or_owner"; return false;
     }
-    uint32_t mmio=p->bar[1]&~15u, vram=g_boot.display.vram_bytes;
+    uint32_t mmio=p->bar[1]&~15u, vram=bootinfo_get()->display.vram_bytes;
     if (!safe_extent(mmio,SIS_MMIO_BYTES) ||
         ((uint64_t)mmio< (uint64_t)d->phys+vram && (uint64_t)mmio+SIS_MMIO_BYTES>d->phys) ||
         !safe_extent(d->phys,vram)) {
         engine.reason="invalid_aperture"; return false;
     }
-    /* Exact firmware VRAM extent; reserve a disjoint page for the cursor
-     * and, on 315, a 512 KiB local MMIO command queue. No RAM reservations. */
-    uint32_t queue=driver==&sis315_driver ? SIS_QUEUE_BYTES : 0;
-    if (vram<queue+SIS_CURSOR_BYTES) { engine.reason="insufficient_vram"; return false; }
-    uint32_t end=driver==&sis315_driver ? (vram-queue)&~(SIS_QUEUE_BYTES-1) : vram&~4095u;
-    if (end<SIS_CURSOR_BYTES || end-SIS_CURSOR_BYTES<d->size ||
-        ((end-SIS_CURSOR_BYTES)>>10)>(driver==&sis300_driver ? 0xffffu : 0xfffffu) || d->phys>UINT32_MAX-vram) {
+    /* Upstream reserves queue, cursor and XAA scanline buffers at the top.
+     * The 3D heap ends before this reservation, never inside the DDX layout. */
+    if ((vram&4095u) || vram<SIS_DDX_SCRATCH_BYTES || vram-SIS_DDX_SCRATCH_BYTES<d->size || d->phys>UINT32_MAX-vram) {
         engine.reason="insufficient_vram"; return false;
     }
     gpu=p; engine.generation=driver==&sis300_driver ? SIS_300 : SIS_315;
-    engine.cursor_offset=end-SIS_CURSOR_BYTES; engine.queue_offset=end;
+    engine.cursor_offset=vram-SIS_DDX_SCRATCH_BYTES;
+    engine.queue_offset=vram-SIS_QUEUE_BYTES;
     claim_cursor_phys=d->phys+engine.cursor_offset;
-    claim_scratch_end=d->phys+end+queue;
+    claim_scratch_end=d->phys+vram;
     return true;
 }
+#ifdef CIUKI_SIS_HOST
+extern uint32_t sis_host_read(unsigned,unsigned);
+extern void sis_host_write(unsigned,unsigned,uint32_t);
+extern uint8_t sis_host_index_read(bool,uint8_t);
+extern void sis_host_index_write(bool,uint8_t,uint8_t);
+extern uint64_t sis_host_now(void);
+#endif
 static uint32_t hw_read(void *ctx,unsigned reg,unsigned width)
 {
     (void)ctx;
+#ifdef CIUKI_SIS_HOST
+    return sis_host_read(reg,width);
+#else
     if (width==8) return registers[reg];
     if (width==16) return *(volatile uint16_t *)(registers+reg);
     return *(volatile uint32_t *)(registers+reg);
+#endif
 }
 static void hw_write(void *ctx,unsigned reg,unsigned width,uint32_t value)
 {
     (void)ctx;
+#ifdef CIUKI_SIS_HOST
+    sis_host_write(reg,width,value);
+#else
     if (width==8) registers[reg]=(uint8_t)value;
     else if (width==16) *(volatile uint16_t *)(registers+reg)=(uint16_t)value;
     else *(volatile uint32_t *)(registers+reg)=value;
+#endif
 }
 static uint8_t hw_index_read(void *ctx,bool cr,uint8_t index)
 {
-    (void)ctx; uint16_t port=io_base+(cr ? 0x54 : 0x44);
+    (void)ctx;
+#ifdef CIUKI_SIS_HOST
+    return sis_host_index_read(cr,index);
+#else
+    uint16_t port=io_base+(cr ? 0x54 : 0x44);
     uint8_t saved=inb(port); outb(port,index); uint8_t value=inb(port+1); outb(port,saved);
     return value;
+#endif
 }
 static void hw_index_write(void *ctx,bool cr,uint8_t index,uint8_t value)
 {
-    (void)ctx; uint16_t port=io_base+(cr ? 0x54 : 0x44);
+    (void)ctx;
+#ifdef CIUKI_SIS_HOST
+    sis_host_index_write(cr,index,value);
+#else
+    uint16_t port=io_base+(cr ? 0x54 : 0x44);
     uint8_t saved=inb(port); outb(port,index); outb(port+1,value); outb(port,saved);
+#endif
 }
 static uint64_t hw_now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
+#ifdef CIUKI_SIS_HOST
+    return sis_host_now();
+#else
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
     uint64_t c=ktime_cycles();
-    return c/g_tsc_per_ms*1000+c%g_tsc_per_ms*1000/g_tsc_per_ms;
+    return c/ktime_tsc_per_ms()*1000+c%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms();
+#endif
 }
 static void hw_drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 /* fx-deskaccel: SISINPSTAT = RelIO + INPUTSTATOFFSET (0x5A), sis_regs.h. */
-static uint8_t hw_input_status(void *ctx) { (void)ctx; return inb(io_base+0x5a); }
+static uint8_t hw_input_status(void *ctx)
+{
+    (void)ctx;
+#ifdef CIUKI_SIS_HOST
+    extern uint8_t sis_host_in(uint16_t);
+    return sis_host_in((uint16_t)(io_base+0x5a));
+#else
+    return inb(io_base+0x5a);
+#endif
+}
 static bool release_proof(int handle,gen_t gen)
 {
     (void)gen;
     if (!engine.cpu_safe || engine.active || engine.configured) return false;
     if (handle==reg_claim && registers) { vmm_revoke_mmio((void *)registers,SIS_MMIO_BYTES); registers=0; }
-    if (handle==scratch_claim && cursor_mapping) { vmm_revoke_mmio(cursor_mapping,SIS_CURSOR_BYTES); cursor_mapping=0; engine.cursor=0; }
+    if (handle==scratch_claim && cursor_mapping) { vmm_revoke_mmio(cursor_mapping,frame_capacity); cursor_mapping=0; engine.cursor=0; }
+    if (handle==vga_claim && vga_mapping) { vmm_revoke_mmio(vga_mapping,65536); vga_mapping=0; }
     return true;
 }
 static void release_claim(int *handle,gen_t gen)
@@ -179,6 +227,7 @@ static void cleanup(void)
 {
     if (engine.active || !engine.cpu_safe || engine.configured) return;
     release_claim(&scratch_claim,scratch_gen); release_claim(&reg_claim,reg_gen); release_claim(&port_claim,port_gen);
+    release_claim(&mio_claim,mio_gen); release_claim(&vga_claim,vga_gen); release_claim(&mono_claim,mono_gen); release_claim(&color_claim,color_gen);
 }
 static int runtime_stop(void *ctx)
 {
@@ -194,7 +243,7 @@ static int runtime_stop(void *ctx)
     /* The mode service must not enter firmware with native aliases or
      * claims still live. Resource proofs/revocation do no VFS or ATA I/O. */
     cleanup();
-    if (scratch_claim>=0 || reg_claim>=0 || port_claim>=0) {
+    if (scratch_claim>=0 || reg_claim>=0 || port_claim>=0 || vga_claim>=0 || mono_claim>=0 || color_claim>=0 || mio_claim>=0) {
         sis_quarantine(&engine,"resource_release_failed"); return -EIO;
     }
     return 0;
@@ -269,23 +318,186 @@ static const struct accel_ops *start_with_io(const struct fb_device *d,const str
     }
     return &ops;
 }
+static bool map_mio(void);
 static bool map_resources(void)
 {
-    if (reg_claim>=0 || port_claim>=0 || scratch_claim>=0) {
+    if (reg_claim>=0 || port_claim>=0 || scratch_claim>=0 || vga_claim>=0 || color_claim>=0 || mono_claim>=0 || mio_claim>=0) {
         engine.reason="resource_lease_retained"; return false;
     }
     io_base=gpu->bar[2]&~3u;
     if (!acquire(&port_claim,&port_gen,RES_PORT,io_base,io_base+0x80,"sis-ports") ||
         !acquire(&reg_claim,&reg_gen,RES_MMIO,gpu->bar[1]&~15u,(gpu->bar[1]&~15u)+SIS_MMIO_BYTES,"sis-registers") ||
-        !acquire(&scratch_claim,&scratch_gen,RES_MMIO,claim_cursor_phys,claim_scratch_end,"sis-scratch")) {
+        !acquire(&scratch_claim,&scratch_gen,RES_MMIO,claim_cursor_phys,claim_scratch_end,"sis-scratch") ||
+        !acquire(&color_claim,&color_gen,RES_PORT,0x3c0,0x3e0,"sis-vga-color") ||
+        !acquire(&mono_claim,&mono_gen,RES_PORT,0x3b0,0x3bc,"sis-vga-mono") ||
+        !acquire(&vga_claim,&vga_gen,RES_MMIO,0xa0000,0xb0000,"sis-vga-memory")) {
         engine.reason="resource_conflict"; cleanup(); return false;
     }
     if (!reg_window) reg_window=vmm_reserve_mmio(SIS_MMIO_BYTES);
-    if (!cursor_window) cursor_window=vmm_reserve_mmio(SIS_CURSOR_BYTES);
+    if (!cursor_window) { frame_capacity=bootinfo_get()->display.vram_bytes; cursor_window=vmm_reserve_mmio(frame_capacity); }
+    if (!vga_window) vga_window=vmm_reserve_mmio(65536);
     registers=reg_window ? vmm_replace_mmio(reg_window,SIS_MMIO_BYTES,gpu->bar[1]&~15u,SIS_MMIO_BYTES) : 0;
-    cursor_mapping=cursor_window ? vmm_replace_mmio(cursor_window,SIS_CURSOR_BYTES,claim_cursor_phys,SIS_CURSOR_BYTES) : 0;
-    if (!registers || !cursor_mapping) {
+    cursor_mapping=cursor_window && frame_capacity==bootinfo_get()->display.vram_bytes ?
+        vmm_replace_framebuffer(cursor_window,frame_capacity,gpu->bar[0]&~15u,frame_capacity) : 0;
+    vga_mapping=vga_window ? vmm_replace_mmio(vga_window,65536,0xa0000,65536) : 0;
+    if (!registers || !cursor_mapping || !vga_mapping || !map_mio()) {
         engine.reason="mapping_failed"; cleanup(); return false;
+    }
+    return true;
+}
+/* DDX services borrow only the claims above; no secondary hardware owner. */
+static int ddx_map(void *ctx,enum xddx_map_kind kind,uint64_t physical,uint32_t bytes,void **out)
+{
+    (void)ctx;
+    if (!gpu || !out) return -EINVAL;
+    if (kind==XDDX_MAP_REGISTERS && registers && physical==(gpu->bar[1]&~15u) && bytes==SIS_MMIO_BYTES) *out=(void *)registers;
+    else if (kind==XDDX_MAP_FRAMEBUFFER && cursor_mapping && physical==(gpu->bar[0]&~15u) && bytes==frame_capacity) *out=cursor_mapping;
+    else if (kind==XDDX_MAP_VGA && vga_mapping && physical==0xa0000 && bytes==65536) *out=vga_mapping;
+    else return -EOPNOTSUPP;
+    return 0;
+}
+static void ddx_unmap(void *ctx,enum xddx_map_kind k,void *address,uint32_t bytes)
+{ (void)ctx;(void)k;(void)address;(void)bytes; /* revoked after LeaveVT/CloseScreen */ }
+static bool ddx_port_owned(uint16_t port)
+{ return (mio_port && port==mio_port) || (port>=io_base && port<io_base+128) || (port>=0x3c0 && port<0x3e0) || (port>=0x3b0 && port<0x3bc); }
+#ifdef CIUKI_SIS_HOST
+extern uint8_t sis_host_in(uint16_t);
+extern void sis_host_out(uint16_t,uint8_t);
+extern uint32_t sis_host_config(const struct pci_func *,unsigned);
+extern void sis_host_config_write(const struct pci_func *,unsigned,unsigned,uint32_t);
+extern const uint8_t *sis_host_bios(void);
+#define DDX_IN sis_host_in
+#define DDX_OUT sis_host_out
+#define DDX_BIOS sis_host_bios()
+#define ddx_config sis_host_config
+#define ddx_config_write sis_host_config_write
+#else
+#define DDX_IN inb
+#define DDX_OUT outb
+#define DDX_BIOS ((const uint8_t *)P2V(0xc0000u))
+static uint32_t ddx_config(const struct pci_func *p,unsigned offset)
+{
+    uint32_t flags=irq_save();
+    outl(0xcf8,0x80000000u|((uint32_t)p->bus<<16)|((uint32_t)p->dev<<11)|((uint32_t)p->fn<<8)|offset);
+    uint32_t value=inl(0xcfc); irq_restore(flags); return value;
+}
+static void ddx_config_write(const struct pci_func *p,unsigned offset,unsigned width,uint32_t value)
+{
+    uint32_t flags=irq_save();
+    outl(0xcf8,0x80000000u|((uint32_t)p->bus<<16)|((uint32_t)p->dev<<11)|((uint32_t)p->fn<<8)|(offset&0xfcu));
+    if(width==8) outb((uint16_t)(0xcfc+(offset&3)),(uint8_t)value); else outl(0xcfc,value);
+    irq_restore(flags);
+}
+#endif
+static uint8_t ddx_in(void *ctx,uint16_t port)
+{
+    (void)ctx;
+    if(engine.access_failed) return 255;
+    if(ddx_port_owned(port)) return DDX_IN(port);
+    engine.access_failed=true; return 255;
+}
+static void ddx_out(void *ctx,uint16_t port,uint8_t value)
+{
+    (void)ctx;
+    if(engine.access_failed) return;
+    if(ddx_port_owned(port)) DDX_OUT(port,value); else engine.access_failed=true;
+}
+static uint32_t ddx_read(void *ctx,unsigned offset,unsigned width)
+{
+    if(engine.access_failed) return UINT32_MAX;
+    return hw_read(ctx,offset,width);
+}
+static void ddx_write(void *ctx,unsigned offset,unsigned width,uint32_t value)
+{
+    if(!engine.access_failed) hw_write(ctx,offset,width,value);
+}
+static void ddx_delay(void *ctx,unsigned us)
+{ uint64_t until=hw_now(ctx)+us; while(hw_now(ctx)<until) __asm__ volatile("pause"); }
+static void *ddx_alloc(void *ctx,size_t bytes) { (void)ctx; return kpages_alloc(bytes); }
+static void ddx_free(void *ctx,void *p,size_t bytes) { (void)ctx; kpages_free(p,bytes); }
+static int ddx_config_read(void *ctx,unsigned offset,uint32_t *value)
+{ (void)ctx; if(!gpu || !value || offset>252 || (offset&3)) return -EINVAL; *value=ddx_config(gpu,offset); return 0; }
+static int ddx_pci_at(void *ctx,unsigned index,struct xddx_pci_function *f)
+{
+    (void)ctx; const struct pci_func *p=pci_get(index);
+    if (!p) return -ENOENT;
+    *f=(struct xddx_pci_function){.bus=p->bus,.device=p->dev,.function=p->fn,.revision=p->revision,
+        .vendor_id=p->vendor,.device_id=p->device,.subvendor_id=p->sub_vendor,.subdevice_id=p->sub_device,
+        .device_class=(uint32_t)p->class_code<<16|(uint32_t)p->subclass<<8|p->prog_if};
+    return 0;
+}
+static int ddx_pci_read(void *ctx,uint8_t bus,uint8_t dev,uint8_t fn,unsigned offset,uint32_t *value)
+{
+    (void)ctx;
+    if (!value || offset>252 || (offset&3)) return -EINVAL;
+    for(unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        if(p && p->bus==bus && p->dev==dev && p->fn==fn) { *value=ddx_config(p,offset); return 0; }
+    }
+    return -ENODEV;
+}
+static int ddx_pci_write(void *ctx,uint8_t bus,uint8_t dev,uint8_t fn,unsigned offset,unsigned width,uint32_t value)
+{
+    (void)ctx;
+    if(bus || dev || fn || !gpu) return -EPERM;
+    const struct pci_func *bridge=0;
+    for(unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        if(p && p->bus==bus && p->dev==dev && p->fn==fn) { bridge=p; break; }
+    }
+    if(!bridge || bridge->vendor!=0x1039 || bridge->class_code!=6 || bridge->subclass) return -EPERM;
+    bool old=gpu->device==0x5300 || gpu->device==0x6300;
+    if(width==32 && old && (bridge->device==0x0540 || bridge->device==0x0630 || bridge->device==0x0730) &&
+       (offset==0x50 || offset==0xa0)) {
+        uint32_t mask=offset==0x50 ? (bridge->device==0x0730 ? 0x600u : 0x0f000000u) :
+                                                  (bridge->device==0x0730 ? 0xff000000u : 0x0f000000u);
+        uint32_t previous=ddx_config(bridge,offset);
+        if((value&~mask)!=(previous&~mask)) return -EPERM;
+    } else if(!(width==8 && gpu->device==0x6330 && (bridge->device==0x0760 || bridge->device==0x0761) && mio_port &&
+        ((offset==0x7e && (value==0x21 || value==0x25)) || (offset==0x8d && (value==3 || value==11))))) return -EPERM;
+    ddx_config_write(bridge,offset,width,value);
+    uint32_t readback=ddx_config(bridge,offset&0xfcu);
+    if(width==8) readback=readback>>(8*(offset&3))&255;
+    return readback==value ? 0 : -EIO;
+}
+static int ddx_rom(void *ctx,uint8_t *out,unsigned bytes)
+{
+    (void)ctx; const uint8_t *rom=DDX_BIOS;
+    if (!gpu || !rom || !out || rom[0]!=0x55 || rom[1]!=0xaa || !rom[2]) return -ENODEV;
+    unsigned size=(unsigned)rom[2]*512, pcir=rom[0x18]|(unsigned)rom[0x19]<<8;
+    if(size>65536 || pcir<0x1c || pcir>size-0x18 || memcmp(rom+pcir,"PCIR",4) ||
+       (rom[pcir+4]|(unsigned)rom[pcir+5]<<8)!=0x1039 ||
+       (rom[pcir+6]|(unsigned)rom[pcir+7]<<8)!=gpu->device || rom[pcir+15]!=3) return -ENODEV;
+    unsigned n=bytes<size ? bytes : size;
+    memcpy(out,rom,n); if(n<bytes) memset(out+n,0,bytes-n);
+    return 0;
+}
+static void ddx_log(void *ctx,const char *format,va_list args)
+{
+    (void)ctx; static unsigned count;
+    if(count++>=24) return;
+    char text[160]; kvsnprintf(text,sizeof(text),format,args); klog("[sis] ddx %s",text);
+}
+static const struct xddx_services ddx_services={
+    .map=ddx_map,.unmap=ddx_unmap,.reg_read=ddx_read,.reg_write=ddx_write,
+    .port_in=ddx_in,.port_out=ddx_out,.delay_us=ddx_delay,.now_us=hw_now,
+    .alloc=ddx_alloc,.free=ddx_free,.rom=ddx_rom,.config_read=ddx_config_read,.log=ddx_log,
+    .pci_at=ddx_pci_at,.pci_read=ddx_pci_read,.pci_write=ddx_pci_write
+};
+static bool map_mio(void)
+{
+    mio_port=0;
+    if(gpu->device==0x6330) for(unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        if(p && !p->bus && p->dev==2 && !p->fn && p->vendor==0x1039) {
+            uint32_t base=ddx_config(p,0x74)&65535u;
+            if(base && base<=65535u-0x85) {
+                mio_port=(uint16_t)(base+0x85);
+                if(!acquire(&mio_claim,&mio_gen,RES_PORT,mio_port,mio_port+1,"sis-mio")) {
+                    engine.reason="mio_conflict"; return false;
+                }
+            }
+        }
     }
     return true;
 }
@@ -296,6 +508,7 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     cleanup();
     if (!map_resources()) { authorized=false; blocked=true; return 0; }
     const struct sis_io io={0,hw_read,hw_write,hw_index_read,hw_index_write,hw_now,hw_drain,hw_input_status};
+    sis_ddx_bind(&engine,gpu,&ddx_services);
     return start_with_io(d,&io);
 }
 /* leaves of the SETTINGS folder (system_settings_path; attempt_files grammar) */
@@ -364,7 +577,7 @@ static bool recoverable(const char *trigger,const char **why)
 static int recover(const char **why)
 {
     if (!recoverable("mode_change",why)) return -EPERM;
-    if (!engine.cpu_safe || engine.configured || reg_claim>=0 || scratch_claim>=0 || port_claim>=0) {
+    if (!engine.cpu_safe || engine.configured || engine.ddx || reg_claim>=0 || scratch_claim>=0 || port_claim>=0 || vga_claim>=0 || mono_claim>=0 || color_claim>=0 || mio_claim>=0) {
         *why="unproven_stop"; return -EIO;
     }
     recoveries++;
@@ -386,11 +599,15 @@ static void record(void)
     if (engine.generation==SIS_300 && engine.active && !engine.quarantined)
         sis3d_boot_diagnostic(&engine,fbdev_get());
     if (!record_seen || record_active!=engine.active || record_quarantined!=engine.quarantined ||
-        record_reason!=engine.reason || (record_operations!=engine.operations && g_ticks-record_tick>=1000)) {
+        record_reason!=engine.reason || (record_operations!=engine.operations && ktime_ticks()-record_tick>=1000)) {
+        struct sis_info info; sis_port_info(engine.ddx,&info);
+        klog("[sis] ddx=0.12.0 vram=%u scratch=%u queue=%u:%u cursor=%u bridge=%08x:%08x timeouts=%u/%u",
+            info.vram_bytes,info.scratch_first,info.queue_offset,info.queue_bytes,info.cursor_offset,
+            info.bridge_flags,info.bridge_flags2,info.engine_timeouts,info.retrace_timeouts);
         klog("[accel] driver=sis%u ready=%u quarantined=%u cpu_ready=%u operations=%llu reason=%s",
             engine.generation==SIS_300 ? 300u : 315u,engine.active,engine.quarantined,engine.cpu_safe,engine.operations,engine.reason);
         record_seen=true; record_active=engine.active; record_quarantined=engine.quarantined;
-        record_reason=engine.reason; record_tick=g_ticks; record_operations=engine.operations;
+        record_reason=engine.reason; record_tick=ktime_ticks(); record_operations=engine.operations;
     }
     cleanup();
     /* A 3D charge retains the 2D access leases for a later idle-proven
@@ -399,6 +616,10 @@ static void record(void)
         if (reg_claim>=0) registry_quarantine(reg_claim,reg_gen);
         if (scratch_claim>=0) registry_quarantine(scratch_claim,scratch_gen);
         if (port_claim>=0) registry_quarantine(port_claim,port_gen);
+        if (color_claim>=0) registry_quarantine(color_claim,color_gen);
+        if (mono_claim>=0) registry_quarantine(mono_claim,mono_gen);
+        if (vga_claim>=0) registry_quarantine(vga_claim,vga_gen);
+        if (mio_claim>=0) registry_quarantine(mio_claim,mio_gen);
     }
 }
 static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel)(void *),void *ctx)
@@ -407,7 +628,7 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned i=0;i<4 && !e;i++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!i) e=sis_cursor_show(&engine,false);
         else if (i==1) e=sis_cursor_set(&engine,&transparent);
         else if (i==2) e=sis_cursor_move(&engine,0,0);
@@ -416,10 +637,32 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     if (!sis_cursor_hide(&engine)) { sis_quarantine(&engine,"cursor_disable_failed"); if (!e) e=-EIO; }
     return e;
 }
+#include "modes.inc"
 #define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_,mask_) { \
-    .render3d=family_,.id=id_,.claim_prefix="sis",.attempt_files={"accel.cfg",marker_,three_},.attempt_3d_mask=mask_,.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
+    .modes=&modes,.mode_adapter=mode_adapter,.render3d=family_,.id=id_,.claim_prefix="sis",.attempt_files={"accel.cfg",marker_,three_},.attempt_3d_mask=mask_,.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
     .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
+/* fx-kmod K2 (KM3, KM10.5, section 11): SIS.CKM's exit (both providers share this engine state)
+ * returns the kernel MMIO windows this load reserved once and kept across stops: registers, the
+ * frame-buffer window (named cursor_window: cursor and frame mapping) and the VGA window of
+ * start(), and the 3D owner's heap window. The settled stop revoked the aliases and released
+ * the claims; an unsettled stop is QUARANTINED and never reaches exit (the guard keeps them). */
+extern void sis3d_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int sis3d_probe_join(void);
+void sis_module_exit(void)
+{
+    (void)sis3d_probe_join();
+    if (!registers && !cursor_mapping && !vga_mapping && reg_claim<0 && port_claim<0 && scratch_claim<0 &&
+        color_claim<0 && mono_claim<0 && vga_claim<0 && mio_claim<0) {
+        if (reg_window) vmm_release_mmio(reg_window,SIS_MMIO_BYTES);
+        if (cursor_window) vmm_release_mmio(cursor_window,frame_capacity);
+        if (vga_window) vmm_release_mmio(vga_window,65536);
+        reg_window=cursor_window=vga_window=0; frame_capacity=0;
+    }
+    sis3d_module_release();
+}
 const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"sis300.cfg",&render_family,"accel-3d-sis300-1039-%04x.cfg",1u<<2);
 const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"sis315.cfg",&software_family,0,0);

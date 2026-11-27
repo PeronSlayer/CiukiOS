@@ -85,7 +85,10 @@ dosboot_enter:
     cmp dword [found_size], 0x1fa00 ; final extent 00600h..20000h
     ja .error
     push eax
-    mov eax, 0x40000            ; above ALL loader scratch (ends at 3E000h)
+    ; Above the loader scratch this path uses (it ends at 3E000h). The VBE
+    ; capture of the kernel path (3E000h..46040h, video_select) is never
+    ; written on this path: dosboot_enter runs before it and does not return.
+    mov eax, 0x40000
     mov edx, 0x61000            ; staging plus a separate 4 KiB initial stack
     call extent_ram
     jc .error

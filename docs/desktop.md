@@ -46,6 +46,41 @@ prompt; an early-ending program may leave a Finished window so its output
 can be read. Game inclusion does not guarantee every sound, gameplay or LAN
 path. Win32/OpenGL, NetSurf and hardware compatibility remain incomplete.
 
+**Collect logs for CiukiOS** (Programs > Accessories > System Tools; also the
+Hardware Report window, Help's Help menu and the Collect logs button of a
+program error or a failed shut down) saves one file, `CIUKILOG.ZIP`, for a
+problem report: the hardware report, the build identity, the boot logs of
+this boot, the previous one and the last one that did not end normally, the
+black box, crash, hang and startup records, the last self-test report and the
+driver states. Choose the destination (USB stick, floppy, another or a mapped
+network drive, Documents); the window shows the size estimate, the progress
+and, afterwards, which parts could not be collected. User, computer and
+network names, user folders and personal document names, addresses, e-mail/IRC/Telegram
+names, typed text, keys pressed, window titles and program output are
+removed before saving. Program, executable, module, symbol and Start-menu/shortcut
+names are kept without requiring an installation record; personal accounts and
+directories in their paths are removed. Nothing is uploaded. The filter is an
+allow-list: each record keeps only the message texts and the values of the
+kinds its format declares (numbers, codes, device identifiers, diagnostic
+program names and paths under the program/system roots; `log_schema.inc`,
+generated from the sources by `scripts/gen_log_schema.py`), a record of an unknown kind
+keeps only its tag. An earlier `CIUKILOG.ZIP` is replaced only
+by a complete new file; where that cannot be done safely (an NTFS disk, a
+network drive) the new file is `CIUKIL01.ZIP` or the next free name, claimed
+before it is written, and the window names it; files an interrupted
+collection left behind are removed by the next one. When the
+system does not start, Safe mode and the Setup CD's Rescue > Collect logs to
+USB save the same file (Rescue shows the expected size first, then the
+progress while reading and while writing to the stick; Cancel or Esc stops
+it with nothing saved), and Rescue's Save report to USB goes through the same
+filter. Startup menu 2
+"Logged (start with diagnostic logging)" keeps the most verbose records on
+disk for an early hang. See the
+[release notes](release-notes-1.0-beta.md) "How to report a problem";
+implementation and evidence: `apps/hwreport/bundle.[ch]`, `scrub.c`,
+`log_schema.inc`, `collect.[ch]`, `collect_ui.c`, `uninstall.c`,
+[validation](validation/fx-testerlogs.md).
+
 ## f2-34 resize research (2026-10-12)
 
 Before implementation, the existing fixed CONFIGURE/client surfaces, frame hit

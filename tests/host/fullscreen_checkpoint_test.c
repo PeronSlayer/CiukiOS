@@ -15,6 +15,7 @@
 #undef irq_restore
 #define irq_save() 0x200u
 #define irq_restore(f) ((void)(f))
+#include <ciuki/task.h>
 struct ciuki_boot_info g_boot;
 struct task *g_current;
 volatile uint64_t g_ticks;

@@ -2,6 +2,7 @@
 #ifndef UC_MESA_MOCK_H
 #define UC_MESA_MOCK_H
 #include "ciuki_mesa.h"
+#include <ciuki/abi.h>
 #include "src/kernel/drivers/video/unichrome/mesa_drm.h"
 #include "via_drm.h"
 #include <assert.h>
@@ -62,7 +63,7 @@ static int uc_control(void *ctx,unsigned command,void *data,size_t bytes) {
     }
     /* fx-viadrm: VIA_DMA_INITIALIZED is forwarded; its refusal (no AGP ring
      * on the PIO port) selects PCICMD and is not a verifier rejection. */
-    if(e && command!=DRM_VIA_DMA_INIT) { m->rejected++;fprintf(stderr,"uc control command=%u error=%d\n",command,e); }return e;
+    if(e && command!=DRM_VIA_DMA_INIT && command!=CIUKI_DRM_IOCTL_MAP && command!=CIUKI_DRM_IOCTL_UNMAP) { m->rejected++;fprintf(stderr,"uc control command=%u error=%d\n",command,e); }return e;
 }
 static struct uc_mesa_config uc_layout(void) {
     return (struct uc_mesa_config){.chipset=0x3122,.width=640,.height=480,.color_bits=32,.depth_bits=24,

@@ -1,8 +1,28 @@
 /* Production prompt idle, indexed text diff and input-to-present policy.
  * Clock/scheduler/surface seams are deterministic, not T23 timing evidence.
  * SPDX-License-Identifier: GPL-2.0-only */
+static bool accreg_input_idle;
+static void accreg_shell_wait(void)
+{
+    CHECK(idle_vm->idle.sleeping);
+    CHECK(dosvm_shell_idle(idle_vm)==accreg_input_idle);
+    sleep_hook=0;dosvm_idle_wake(idle_vm);
+}
 static void test_doswinlag(void)
 {
+    /* An EXEC return between batch lines followed by a device HLT or
+     * cooperative yield must not close the DOS Box as a finished program.
+     * DOSVM_IDLE_16 through idle_wait is the blocking BIOS keyboard read;
+     * the count of empty peeks is not an input wait (dosvm_pmwvesa_test.inc). */
+    for(unsigned reason=0;reason<DOSVM_IDLE_REASONS;reason++) {
+        struct dosvm *batch=idle_test_vm();v86_start();batch->monitor.pic[0].imr=255;
+        batch->launch_armed=batch->launch_exec=batch->launch_returned=true;
+        accreg_input_idle=reason==DOSVM_IDLE_28 || reason==DOSVM_IDLE_16;
+        sleep_hook=accreg_shell_wait;idle_wait(batch,(enum dosvm_idle_reason)reason);
+        CHECK(dosvm_shell_idle(batch)==accreg_input_idle);
+        destroy(batch,true);empty();idle_vm=0;
+    }
+    puts("PASS fx-accreg batch completion: HLT/cooperative yields keep running, shell input permits completion");
     struct dosvm *v=idle_test_vm(); v86_start();
     v->monitor.pic[0].imr=255;
     /* Empty prompt peeks slower than one host tick must still release CPU.

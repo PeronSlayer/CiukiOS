@@ -49,7 +49,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     struct mga_mesa_config c=mga_layout(2);
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
     model.gpu.config=c;
-    struct mga_mesa_host h={&model.gpu,mga_allocate,mga_free,mga_decode};
+    struct mga_mesa_host h={&model.gpu,mga_allocate,mga_free,mga_decode,NULL,NULL};
     model.gpu.drm=mga_mesa_create(&h,&c);assert(model.gpu.drm);
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=2,.generation=model.generation,
         .width=640,.height=480,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
@@ -87,7 +87,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={2,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,mga_mesa_reply_bytes};
+    const struct drm_driver driver={2,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,mga_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;

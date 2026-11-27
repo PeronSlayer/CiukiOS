@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* fx-midisf: one renderer endpoint ("CiukiOS Wavetable Synth") for native,
  * Win32 and DOS MIDI. The kernel only copies bounded byte events; the
  * desktop's MIDI worker owns the SoundFont, synthesis and PCM output.
@@ -15,9 +17,15 @@ static unsigned head,count,generation;
 static const void *sources[CIUKI_SYNTH_SOURCES];
 static bool closing[CIUKI_SYNTH_SOURCES];
 static unsigned closes;
-static struct ciuki_synth_event queue[QUEUE];
+static struct ciuki_synth_event *queue;
+int midi_queue_reserve(void)
+{
+    if (queue) return 0;
+    queue=kpages_alloc(QUEUE*sizeof(*queue));
+    return queue ? 0 : -ENOMEM;
+}
 static void signal_renderer(void) { if(midi_service_signal)midi_service_signal(); }
-bool midi_service_ready(void) {return renderer && enabled;}
+bool midi_service_ready(void) {return queue && renderer && enabled;}
 unsigned midi_service_epoch(void) {return generation;}
 bool midi_service_pending(const struct file_description *d)
 { return renderer!=d || !enabled || __atomic_load_n(&count,__ATOMIC_RELAXED) || __atomic_load_n(&closes,__ATOMIC_RELAXED); }
@@ -66,6 +74,7 @@ void midi_service_detach(struct file_description *d)
 {if(d && renderer==d){renderer=NULL;enabled=false;clear();signal_renderer();}}
 int midi_service_control(struct file_description *d,struct ciuki_synth_batch *r)
 {
+    if (!queue) return -ENOMEM;
     if(!d || r->count || r->generation || r->enabled>1 || r->reserved || r->wait_ms>CIUKI_SYNTH_WAIT_MAX)return -EINVAL;
     if(r->wait_ms && r->action!=CIUKI_SYNTH_POLL)return -EINVAL;
     for(unsigned i=0;i<CIUKI_SYNTH_EVENTS;i++)if(r->events[i].source || r->events[i].byte)return -EINVAL;

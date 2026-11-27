@@ -31,6 +31,19 @@ from games_edition_fixture import installed_fixture
 
 
 COMMIT = "a" * 40
+# fx-relbeta: the built commit's corresponding-source inventory for the fixture
+# media (one vendored import, the pinned Wine archive) and its third_party/ tree.
+FIXTURE_IMPORTS = ["wine"]
+FIXTURE_INVENTORY = {
+    "schema_version": 1,
+    "vendored": {"wine": {"licence": "LGPL-2.1-or-later", "shipped": "binary", "source": "CIUKIOS.TXZ",
+                          "notices": ["third_party/wine/COPYING.LIB"]}},
+    "external": {"wine-10.0": {"file": "build/downloads/wine-10.0.tar.xz", "pin": "config/wine-pin.json",
+                               "key": "archive_sha256", "licence": "LGPL-2.1-or-later", "shipped": "binary",
+                               "source": "WINE100.TXZ", "notices": ["third_party/wine/COPYING.LIB"]}},
+    "downloads": {"wine-10.0.tar.xz": {"external": ["wine-10.0"]},
+                  "dos-titles": {"shipped": "data", "reason": "fixture Games edition trees"}},
+    "private_roots": [], "allowed_host_text": []}
 
 
 def run(*args):
@@ -94,10 +107,10 @@ def fixture(root, stage="stable"):
         item.size = len(data)
         archive.addfile(item, io.BytesIO(data))
     config = {"source_tree": {"include": ["scripts/", "config/", "third_party/wine/"]},
-              "archives": {"CIUKIOS.ZIP": {"kind": "source-tree"},
+              "archives": {"CIUKIOS.TXZ": {"kind": "source-tree"},
                            "WINE100.TXZ": {"kind": "pinned", "pin": "config/wine-pin.json", "key": "archive_sha256"}},
               "components": [{"id": "system", "class": "copyleft", "paths": ["/system/"],
-                              "archives": ["CIUKIOS.ZIP", "WINE100.TXZ"],
+                              "archives": ["CIUKIOS.TXZ", "WINE100.TXZ"],
                               "licence_files": ["third_party/wine/COPYING.LIB"]}]}
     blobs = {"config/version.json": json.dumps({"version": version}).encode(),
              "config/cd-components.json": json.dumps(config).encode(),
@@ -106,20 +119,22 @@ def fixture(root, stage="stable"):
              "third_party/wine/patches/0001.patch": b"fixture patch\n",
              "third_party/wine/SOURCE-OFFER.txt": b"fixture source offer\n",
              "third_party/wine/COPYING.LIB": b"fixture component notice\n",
-             "CHANGELOG.md": f"# Changelog\n\n## {version} (unreleased)\n\nFixture release.\n\n## 0.9.2\nOld.\n".encode()}
+             "CHANGELOG.md": f"# Changelog\n\n## {version} (unreleased)\n\nFixture release.\n\n## 0.9.2\nOld.\n".encode(),
+             release.RELEASE_SOURCES: json.dumps(FIXTURE_INVENTORY).encode(),
+             release.TESTER_README: (ROOT / release.TESTER_README).read_bytes()}
     installed_fixture(root, 20)
     for name in (release.build_games_edition.CATALOG, release.build_games_edition.PINS):
         blobs[name] = (root / name).read_bytes()
     source_files = {}
-    with zipfile.ZipFile(tree / "SOURCES/CIUKIOS.ZIP", "w") as archive:
+    with tarfile.open(tree / "SOURCES/CIUKIOS.TXZ", "w:xz") as archive:
         for name, data in blobs.items():
             if name == "CHANGELOG.md":
                 continue
-            entry = zipfile.ZipInfo("ciukios/" + name)
-            entry.create_system = 3
-            entry.external_attr = 0o100644 << 16
-            archive.writestr(entry, data)
-            source_files[entry.filename] = ("100644", hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest())
+            entry = tarfile.TarInfo("ciukios/" + name)
+            entry.size = len(data)
+            entry.mode = 0o644
+            archive.addfile(entry, io.BytesIO(data))
+            source_files[entry.name] = ("100644", hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest())
     # Release text is read from the built commit, outside this fixture's source-tree includes.
     for channel in ("alpha", "beta", "rc"):
         blobs[f"docs/release-notes-1.0-{channel}.md"] = f"# Fixture {channel} notes\n\n{channel} limitations.\n".encode()
@@ -280,7 +295,8 @@ class StableReleaseTests(unittest.TestCase):
             return original_command(*args, root=root)
         for name, value in (("command", transport),
                             ("git_bytes", lambda root, commit, name: self.blobs[name]),
-                            ("source_files", lambda *args: deepcopy(self.source_files))):
+                            ("source_files", lambda *args: deepcopy(self.source_files)),
+                            ("tracked_imports", lambda *args: list(FIXTURE_IMPORTS))):
             mock = patch.object(release, name, value)
             mock.start()
             self.addCleanup(mock.stop)
@@ -363,7 +379,7 @@ class StableReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:
             tree, sources, notices = release.audit_inputs(self.info(), Path(temporary))
             self.assertTrue((tree / "CIUKBOOT.IMG").is_file())
-            self.assertEqual({p.name for p in sources}, {"CIUKIOS.ZIP", "WINE100.TXZ"})
+            self.assertEqual({p.name for p in sources}, {"CIUKIOS.TXZ", "WINE100.TXZ"})
             self.assertEqual(len(notices), 3)
 
     def test_games_approval_commit_and_missing_pin_refused(self):
@@ -434,6 +450,8 @@ class StableReleaseTests(unittest.TestCase):
                 self.assertEqual(sha, release.digest(destination / name))
             with zipfile.ZipFile(destination / (prefix + "sources.zip")) as archive:
                 self.assertIn("SOURCES/WINE100.TXZ", archive.namelist())
+            # fx-relbeta: every group carries the built commit's tester README.
+            self.assertEqual((destination / (prefix + "TESTERS.md")).read_bytes(), self.blobs[release.TESTER_README])
         with zipfile.ZipFile(destination / "ciukios-1.0.0-games-disk.zip") as archive:
             self.assertEqual(hashlib.sha256(archive.read("ciukios.img")).hexdigest(), self.games["image_sha256"])
         with zipfile.ZipFile(destination / "ciukios-1.0.0-games-notices.zip") as archive:
@@ -496,7 +514,7 @@ class StableReleaseTests(unittest.TestCase):
             run("qemu-img", "compare", "-f", "raw", "-F", "vmdk", self.root / "build/f0/ciukios.img", temp / "ciukios-stream.vmdk")
         self.assertEqual(release.digest(destination / (stem + "-base-setup.iso")), self.cd["iso"]["sha256"])
         with zipfile.ZipFile(destination / (stem + "-base-sources.zip")) as archive:
-            self.assertEqual(set(archive.namelist()), {"SOURCES/CIUKIOS.ZIP", "SOURCES/WINE100.TXZ"})
+            self.assertEqual(set(archive.namelist()), {"SOURCES/CIUKIOS.TXZ", "SOURCES/WINE100.TXZ"})
         with zipfile.ZipFile(destination / (stem + "-base-notices.zip")) as archive:
             self.assertEqual(len(archive.namelist()), 3)
         notes = (destination / "RELEASE-NOTES.md").read_text()
@@ -552,16 +570,39 @@ class StableReleaseTests(unittest.TestCase):
                 with self.assertRaises(release.Refusal):
                     audit.file(archive_path, "bad.zip", scratch)
 
-    def test_source_zip_mismatch_is_refused(self):
-        source = self.root / "iso-tree/SOURCES/CIUKIOS.ZIP"
+    def test_source_archive_mismatch_is_refused(self):
+        source = self.root / "iso-tree/SOURCES/CIUKIOS.TXZ"
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:
-            bad = Path(temporary) / "bad.zip"
-            with zipfile.ZipFile(source) as original, zipfile.ZipFile(bad, "w") as archive:
-                for entry in original.infolist():
-                    data = original.read(entry)
-                    archive.writestr(entry, data + b"changed" if entry.filename.endswith("wine-upper.json") else data)
+            bad = Path(temporary) / "bad.txz"
+            with tarfile.open(source, "r:xz") as original, tarfile.open(bad, "w:xz") as archive:
+                for entry in original.getmembers():
+                    data = original.extractfile(entry).read()
+                    if entry.name.endswith("wine-upper.json"):
+                        data += b"changed"
+                    entry.size = len(data)
+                    archive.addfile(entry, io.BytesIO(data))
             with self.assertRaisesRegex(release.Refusal, "differs from built commit"):
-                release.verify_source_zip(bad, self.root, COMMIT, self.info()["config"])
+                release.verify_source_archive(bad, self.root, COMMIT, self.info()["config"])
+
+    def test_source_archive_modes_links_and_duplicate_entries_are_refused(self):
+        source = self.root / "iso-tree/SOURCES/CIUKIOS.TXZ"
+        for case in ("mode", "link", "duplicate"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(dir=self.root) as temporary:
+                bad = Path(temporary) / "bad.txz"
+                with tarfile.open(source, "r:xz") as original, tarfile.open(bad, "w:xz") as archive:
+                    for i, entry in enumerate(original.getmembers()):
+                        data = original.extractfile(entry).read()
+                        if not i and case == "mode":
+                            entry.mode = 0o755
+                        if not i and case == "link":
+                            entry.type = tarfile.SYMTYPE
+                            entry.linkname = "other.c"
+                            entry.size = 0
+                        archive.addfile(entry, io.BytesIO(data))
+                        if not i and case == "duplicate":
+                            archive.addfile(entry, io.BytesIO(data))
+                with self.assertRaises(release.Refusal):
+                    release.verify_source_archive(bad, self.root, COMMIT, self.info()["config"])
 
     def test_ovf_schema_rule_checks_reject_invalid_descriptors(self):
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:

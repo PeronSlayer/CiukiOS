@@ -54,7 +54,21 @@ static bool socket_subject(const struct process *p,const struct socket_object *s
     const struct ciuki_credential *c=security_credential(p);
     return security_process_live(p) && c && c->uid==s->security_uid && c->session_id==s->security_session;
 }
-static struct socket_object sockets[CIUKI_SOCKET_MAX];
+static struct socket_object *sockets;
+int socket_buffers_reserve(void)
+{
+    if (!sockets) sockets=kpages_alloc(CIUKI_SOCKET_MAX*sizeof(*sockets));
+    return sockets ? 0 : -ENOMEM;
+}
+int cu_socket_boot_ready(void) { return sockets!=NULL; }
+unsigned cu_socket_boot_pages(void)
+{ return (CIUKI_SOCKET_MAX*sizeof(*sockets)+4095u)/4096u; }
+void cu_socket_boot_account(void)
+{
+#ifndef LWIP_HOST
+    ledger_move(V2P(sockets),cu_socket_boot_pages(),MM_KERNEL,MM_NET);
+#endif
+}
 static unsigned object_generation, tcp_count, udp_count, listeners;
 static sys_mbox_t commands;
 static bool workers_ready;
@@ -139,7 +153,7 @@ static void traffic_records(uint64_t now)
     sys_arch_unprotect(f);
     if (!due) return;
     unsigned lines = 0, suppressed = 0;
-    for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++) {
+    for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++) {
         struct traffic_record r; bool take;
         f = sys_arch_protect();
         take = sockets[i].used && traffic_moved(&sockets[i]);
@@ -242,7 +256,7 @@ void cu_socket_test_hook(unsigned) __attribute__((weak));
 uint32_t net_socket_count(void)
 {
     sys_prot_t f = sys_arch_protect(); unsigned n = 0;
-    for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++) n += sockets[i].used;
+    for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++) n += sockets[i].used;
     sys_arch_unprotect(f); return n;
 }
 void net_socket_snapshot(struct ciuki_net_socket_list *list)
@@ -253,7 +267,7 @@ void net_socket_snapshot(struct ciuki_net_socket_list *list)
     if (!security_process_live(caller) || !credential) return;
     bool system=security_device_system(caller), admin=security_device_admin(caller);
     sys_prot_t f=sys_arch_protect();
-    for(unsigned i=0;i<CIUKI_SOCKET_MAX;i++) {
+    for(unsigned i=0;sockets && i<CIUKI_SOCKET_MAX;i++) {
         struct socket_object *s=&sockets[i];if(!s->used || s->pending || s->closing || s->family==AF_IPX)continue;
         if (!system && (s->security_uid==CIUKI_UID_SYSTEM ||
             (!admin && (s->security_uid!=credential->uid || s->security_session!=credential->session_id)))) continue;
@@ -317,7 +331,7 @@ static int error_number(err_t e)
 static void notify(struct netconn *conn, enum netconn_evt evt, u16_t length)
 {
     sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++) {
+    for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++) {
         struct socket_object *s = &sockets[i]; if (!s->used || s->conn != conn) continue;
         if (evt == NETCONN_EVT_RCVPLUS) { s->receive_events++; if (length) s->traffic_in++; }
         if (evt == NETCONN_EVT_RCVMINUS) s->receive_events--;
@@ -489,7 +503,7 @@ void ciuki_tcp_urgent(struct tcp_pcb *pcb)
 {
     struct netconn *c = pcb->callback_arg; if (!c) return;
     sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++)
+    for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++)
         if (sockets[i].used && sockets[i].conn == c && sockets[i].type == SOCK_STREAM) { urgent_note(&sockets[i], pcb); break; }
     sys_arch_unprotect(f);
     cu_changed();
@@ -871,7 +885,7 @@ static int attempt(struct request *r)
         if (!s->listening) {
             ip_addr_t local; u16_t local_port;
             if (netconn_getaddr(c, &local, &local_port, 1) == ERR_OK && local_port) {
-                for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++) {
+                for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++) {
                     struct socket_object *other = &sockets[i];
                     if (!other->used || !other->listening || other->closing) continue;
                     uint32_t other_ip = other->local.address;
@@ -1069,7 +1083,7 @@ static void control_worker(void *unused)
     (void)unused;
     for (;;) {
         bool worked = false;
-        for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++) {
+        for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++) {
             struct socket_object *s = &sockets[i]; sys_prot_t f = sys_arch_protect();
             bool close = s->used && s->closing && !s->active && !s->holds && !s->watchers;
             bool half = s->used && !s->closing && !s->active && s->shut != s->control_shut;
@@ -1118,6 +1132,7 @@ static void control_worker(void *unused)
 }
 int cu_sockets_init(void)
 {
+    if (!sockets) return -ENOMEM;
     if (workers_ready) return 0;
     if (!requests && !(requests = kpages_alloc_owner(REQUESTS * sizeof(*requests), MM_NET))) return -ENOMEM;
     if (sys_mbox_new(&commands, REQUESTS) != ERR_OK) return -ENOMEM;
@@ -1160,7 +1175,7 @@ static unsigned process_sockets(struct process *p)
         uint64_t bit = 1ULL << ((struct socket_object *)o - sockets);
         if (!(seen & bit)) { seen |= bit; n++; }
     }
-    for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++)
+    for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++)
         if (sockets[i].used && sockets[i].pending && sockets[i].origin == p && sockets[i].origin_pid == p->pid) n++;
     return n;
 }
@@ -1175,7 +1190,7 @@ static struct socket_object *reserve_socket(struct process *p, unsigned type, in
     if (*error) { sys_arch_unprotect(f); return NULL; }
     if (((type == SOCK_STREAM || type == SOCK_SEQPACKET) ? tcp_count >= 32 : udp_count >= 16)) *error = -ENOBUFS;
     struct socket_object *s = NULL;
-    for (unsigned i = 0; !*error && i < CIUKI_SOCKET_MAX; i++) if (!sockets[i].used) {
+    for (unsigned i = 0; !*error && sockets && i < CIUKI_SOCKET_MAX; i++) if (!sockets[i].used) {
         s = &sockets[i]; memset(s, 0, sizeof(*s)); s->used = true; s->references = 1;
         s->object = (struct proc_object){ retain, release, true }; s->type = type; s->flags = O_RDWR;
         s->local.family = AF_INET; s->peer.family = AF_INET;
@@ -1261,6 +1276,9 @@ int net_socket_listen(struct process *p, int fd, int backlog, const struct net_s
 }
 static int retry(struct process *p, int fd, struct request *r, unsigned timeout)
 {
+    /* SO_*TIMEO bounds blocking waits, not a nonblocking worker attempt.
+     * Queuing delay must not hide ready data or send-buffer capacity. */
+    if ((r->socket->flags & O_NONBLOCK) || (r->flags & MSG_DONTWAIT)) timeout = 0;
     unsigned gen = r->fd_generation; uint64_t end = timeout ? cu_now() + timeout : UINT64_MAX;
     r->deadline = end;
     for (;;) {
@@ -1586,7 +1604,7 @@ void ciuki_sockets_address_lost(uint32_t address)
 {
     ciuki_lwip_assert_core();
     sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++) {
+    for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++) {
         struct socket_object *s = &sockets[i];
         if (!s->used || s->closing || !s->conn) continue;
         uint32_t local = s->local.address;
@@ -1763,7 +1781,7 @@ int net_resolve_query(struct process *p,struct ciuki_resolve_query *q,const char
     }
     sys_arch_unprotect(f);return 0;
 }
-unsigned cu_socket_bytes(void) { return sizeof(sockets) + sizeof(lookups); }
+unsigned cu_socket_bytes(void) { return CIUKI_SOCKET_MAX*sizeof(*sockets) + sizeof(lookups); }
 unsigned cu_socket_object_bytes(void) { return sizeof(struct socket_object); }
 unsigned cu_request_bytes(void) { return sizeof(struct request); }
 #ifdef LWIP_HOST
@@ -1781,7 +1799,7 @@ bool cu_socket_test_control_pending(struct process *p, int fd)
 void cu_socket_dump(void)
 {
     sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++) if (sockets[i].used) {
+    for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++) if (sockets[i].used) {
         struct socket_object *s = &sockets[i];
         fprintf(stderr, "socket %u refs=%u holds=%u active=%u watchers=%u close=%u control=%u error=%d conn=%p\n",
             i, s->references, s->holds, s->active, s->watchers, s->closing, s->control, s->error, (void *)s->conn);

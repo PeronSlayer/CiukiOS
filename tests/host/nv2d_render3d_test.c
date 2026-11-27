@@ -88,7 +88,8 @@ static void all_candidates(void)
         software_caps();
         assert(!claims && !maps && !file_ops && !m.reads && !m.traced);
     }
-    puts("PASS 168 family matches: AUTO/SOFTWARE, safe mode, accel=0 and 3d=probe; zero hardware caps, allocations, MMIO or markers; hardware-required refused");
+    printf("PASS %u family matches: AUTO/SOFTWARE, safe mode, accel=0 and 3d=probe; zero hardware caps, allocations, MMIO or markers; hardware-required refused\n",
+           (unsigned)nv2d_driver.match_count);
 }
 
 static uint32_t resource_render(uint32_t context,enum render3d_kind kind)
@@ -237,6 +238,7 @@ static void software_corpus(uint16_t device)
 }
 int main(void)
 {
+    kfam_load(&ckm_module,metas,1,NULL,0);   /* fx-kmod K2: NVIDIA.CKM's stub, as nv2d_adapter_test.c's main */
     all_candidates();
     const uint16_t devices[]={0x0020,0x0110,0x0170,0x0200,0x0250};
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) software_corpus(devices[i]);

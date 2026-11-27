@@ -30,6 +30,8 @@ int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* rec
 #include "session.h"
 #include <unistd.h>
 extern pid_t waitpid(pid_t, int *, int);
+void W32API mouse_event(DWORD,DWORD,DWORD,DWORD,uintptr_t);
+UINT W32API SendInput(UINT,const void *,int);
 #include <pthread.h>
 #include <sched.h>
 #include <sys/syscall.h>
@@ -626,8 +628,8 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
   for (UINT i = 0; i < 18; i++)
     desk_put32(b + i * 4, words[i]);
 }
-static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
-static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
+static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000,6,10,1};
+static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000,6,10,1};
 static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_policy),.timeout=600,.saver=1};
 #include "g5_clipboard_fixture.h"
 /* fx-dinputdirect: the kernel's routed mouse records (CIUKI_INPUT_LEASE_FD). */
@@ -857,13 +859,14 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       for(UINT part=0;part<(use_appearance_snapshot ? DESK_APPEARANCE_PARTS : 1u);part++) {
         CHECK(in_tail-in_head<256);
         struct ciuki_message *state=&incoming[in_tail++%256];
-        desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
-        for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
+        UINT snapshot_values=use_appearance_snapshot ? DESK_INPUT_V2_VALUES : DESK_INPUT_VALUES;
+        desk_v3_message(state,DESK_INPUT_STATE,snapshot_values*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
+        for(UINT k=0;k<snapshot_values;k++)desk_put32(state->data+16+k*4,shared_input[k]);
         if(flags&DESK_INPUT_THREAD_LAYOUT)desk_put32(state->data+16,value);
-        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);
-        desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags|(use_appearance_snapshot && snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0));
+        desk_put32(state->data+16+snapshot_values*4,key);
+        desk_put32(state->data+20+snapshot_values*4,flags|(use_appearance_snapshot && snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0));
         if(use_appearance_snapshot) {
-          UINT at=24+DESK_INPUT_VALUES*4;
+          UINT at=24+snapshot_values*4;
           desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
           for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
             uint32_t byte=0;CHECK(ap_unhex(snapshot_appearance+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
@@ -900,10 +903,10 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
           for(UINT part=0;part<DESK_APPEARANCE_PARTS;part++) {
             CHECK(in_tail-in_head<256);
             struct ciuki_message *state=&incoming[in_tail++%256];
-            desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+8+DESK_APPEARANCE_PART_BYTES,0,0,0);
-            for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
-            desk_put32(state->data+20+DESK_INPUT_VALUES*4,snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0);
-            UINT at=24+DESK_INPUT_VALUES*4;
+            desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_V2_VALUES*4+8+8+DESK_APPEARANCE_PART_BYTES,0,0,0);
+            for(UINT k=0;k<DESK_INPUT_V2_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
+            desk_put32(state->data+20+DESK_INPUT_V2_VALUES*4,snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0);
+            UINT at=24+DESK_INPUT_V2_VALUES*4;
             desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
             for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
               uint32_t byte=0;CHECK(ap_unhex(snapshot_appearance+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
@@ -2073,8 +2076,8 @@ static void settings_allocation_failure(void)
  * The file adapters reject any admission; resident desktop settings and
  * owner-thread PONG must still complete, including a due settings refresh. */
 static struct desk_packet appearance_half(const struct appearance *value,UINT serial,UINT part) {
-  struct ciuki_message m;UINT at=24+DESK_INPUT_VALUES*4;
-  desk_v3_message(&m,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES,0,0,0);
+  struct ciuki_message m;UINT at=24+DESK_INPUT_V2_VALUES*4;
+  desk_v3_message(&m,DESK_INPUT_STATE,DESK_INPUT_V2_VALUES*4+16+DESK_APPEARANCE_PART_BYTES,0,0,0);
   CHECK(m.length<=CIUKI_MESSAGE_PAYLOAD_MAX);
   desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);
   if(value) {
@@ -2376,6 +2379,27 @@ static void test_input(void) {
   CHECK(SetCursorPos(50, 60));
   POINT p;
   CHECK(GetCursorPos(&p) && p.x == 50 && p.y == 60);
+  mouse_event(1,7,(DWORD)-11,0,0);
+  CHECK(GetCursorPos(&p) && p.x==64 && p.y==38);
+  mouse_event(0x8001,32768,32768,0,0);
+  CHECK(GetCursorPos(&p) && p.x==GetSystemMetrics(0)/2 && p.y==GetSystemMetrics(1)/2);
+  /* Exercise the PE32 INPUT packet entry point too, including level 2's
+   * second threshold on the original distance (7 stays doubled). */
+  DWORD packet[7]={0,7,(DWORD)-11,0,1,0,0};
+  static const POINT expected[3]={{57,49},{64,38},{64,16}};
+  for(int level=0;level<3;level++) {
+    int params[3]={6,10,level};
+    CHECK(SystemParametersInfoA(4,0,params,0) && SetCursorPos(50,60));
+    CHECK(SendInput(1,packet,sizeof(packet))==1);
+    CHECK(GetCursorPos(&p) && p.x==expected[level].x && p.y==expected[level].y);
+  }
+  packet[1]=packet[2]=32768;packet[4]=0x8001;
+  CHECK(SendInput(1,packet,sizeof(packet))==1);
+  CHECK(GetCursorPos(&p) && p.x==GetSystemMetrics(0)/2 && p.y==GetSystemMetrics(1)/2);
+  int restored_mouse[3]={6,10,1};
+  CHECK(SystemParametersInfoA(4,0,restored_mouse,0));
+  CHECK(SetCursorPos(50,60));
+  puts("PASS fx-mouseaccel mouse_event/SendInput: relative levels 0/1/2, original-distance second threshold, absolute coordinates unchanged");
   HCURSOR cursor = LoadCursorA(0, (char *)(uintptr_t)32512);
   CHECK(cursor);
   SetCursor(cursor);
@@ -6191,6 +6215,18 @@ static void test_spi(void) {
   int faster[3] = {4, 12, 2};
   CHECK(SystemParametersInfoA(4, 0, faster, 0) &&
         SystemParametersInfoA(3, 0, mouse, 0) && mouse[1] == 12);
+  CHECK(shared_input[DESK_INPUT_MOUSE_THRESHOLD1-1]==4 && shared_input[DESK_INPUT_MOUSE_THRESHOLD2-1]==12 && shared_input[DESK_INPUT_MOUSE_ACCELERATION-1]==2);
+  CHECK(saved_input[DESK_INPUT_MOUSE_THRESHOLD1-1]==6); /* no SPIF_UPDATEINIFILE */
+  int invalid_mouse[3]={2,3,3};
+  CHECK(!SystemParametersInfoA(4,0,invalid_mouse,1) && GetLastError()==87);
+  CHECK(shared_input[DESK_INPUT_MOUSE_THRESHOLD2-1]==12);
+  int defaults_mouse[3]={6,10,1};
+  CHECK(SystemParametersInfoW(4,0,defaults_mouse,3) && SystemParametersInfoW(3,0,mouse,0));
+  CHECK(!memcmp(mouse,defaults_mouse,sizeof(mouse)) && saved_input[DESK_INPUT_MOUSE_THRESHOLD2-1]==10);
+  CHECK(SystemParametersInfoA(113,0,(void *)11,1) && SystemParametersInfoA(112,0,&value,0) && value==11);
+  CHECK(saved_input[DESK_INPUT_MOUSE_SPEED-1]==11);
+  CHECK(SystemParametersInfoA(113,0,(void *)10,1));
+  puts("PASS fx-mouseaccel SPI shared atomic roundtrip, A/W, invalid input, persistence flags, independent speed");
   BOOL beep = 0;
   CHECK(SystemParametersInfoA(1, 0, &beep, 0) && beep);
   {
@@ -7087,6 +7123,7 @@ static void test_production_gdi(void) {
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
 #include "bksp_test.inc" /* fx-bksp */
+#include "modkeys_test.inc"
 #include "xprocwin_test.inc" /* fx-xprocwin */
 #include "wormsmouse_foreign_test.inc" /* fx-wormsmouse round 3 */
 #include "hlnew_test.inc" /* fx-hlnew */
@@ -8611,6 +8648,7 @@ static void run(void) {
   test_modal_prompt_wire();
   test_instfocus();
   test_bksp(); /* fx-bksp */
+  test_modkeys();
   test_lifecycle();
   test_victim_send_frame();
   test_clip_wait_terminated();

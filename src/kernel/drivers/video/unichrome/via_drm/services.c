@@ -393,6 +393,9 @@ void drm_legacy_ioremap(struct drm_local_map *map, struct drm_device *dev)
 void drm_legacy_ioremapfree(struct drm_local_map *map, struct drm_device *dev)
 {
     (void)dev;
+    /* A STOP wait that expired cannot release the aperture underneath a
+     * regulator which may still fetch it. The owner retains the AGP bind. */
+    if (CUR && (CUR->req.expired || CUR->lost)) return;
     if (map->handle && CUR && P->iounmap) P->iounmap(P->ctx, map->handle, (uint32_t)map->size);
     map->handle = NULL;
 }
@@ -507,18 +510,21 @@ static void wait_vblank_reply(struct drm_device *dev, unsigned int pipe, struct 
  * steps; its 3000 ms timeout is upstream's. */
 int ciuki_via_wait_vblank_ioctl(struct drm_device *dev, union drm_wait_vblank *vbl)
 {
-    if (!dev->irq_enabled) return -EOPNOTSUPP;      /* drm_wait_vblank_supported */
+    if (!dev->irq_enabled) return -EOPNOTSUPP;
     if (vbl->request.type & _DRM_VBLANK_SIGNAL) return -EINVAL;
     if (vbl->request.type & ~(_DRM_VBLANK_TYPES_MASK | _DRM_VBLANK_FLAGS_MASK | _DRM_VBLANK_HIGH_CRTC_MASK))
         return -EINVAL;
     unsigned flags = vbl->request.type & _DRM_VBLANK_FLAGS_MASK;
     unsigned high = vbl->request.type & _DRM_VBLANK_HIGH_CRTC_MASK;
     unsigned pipe = high ? high >> _DRM_VBLANK_HIGH_CRTC_SHIFT : (flags & _DRM_VBLANK_SECONDARY ? 1u : 0u);
-    if (pipe >= dev->num_crtcs) return -EINVAL;
-    if (flags & _DRM_VBLANK_EVENT) return -EINVAL;
+    if (pipe >= dev->num_crtcs || (flags & _DRM_VBLANK_EVENT)) return -EINVAL;
+    struct uc_via_device *d=dev->ciuki;
+    ciuki_via_enter(d);
     int ret = ciuki_via_vblank_get(dev, pipe);
-    if (ret) return ret;
+    if (ret) { ciuki_via_leave(d);return ret; }
+    unsigned long irq=ciuki_via_irq_save();
     u64 seq = ciuki_via_vblank_count(dev, pipe), req;
+    ciuki_via_irq_restore(irq);
     switch (vbl->request.type & _DRM_VBLANK_TYPES_MASK) {
     case _DRM_VBLANK_RELATIVE:
         req = seq + vbl->request.sequence;
@@ -529,27 +535,36 @@ int ciuki_via_wait_vblank_ioctl(struct drm_device *dev, union drm_wait_vblank *v
         req = widen_32_to_64(vbl->request.sequence, seq);
         break;
     default:
-        ciuki_via_vblank_put(dev, pipe);
-        return -EINVAL;
+        ciuki_via_vblank_put(dev, pipe);ciuki_via_leave(d);return -EINVAL;
     }
     if ((flags & _DRM_VBLANK_NEXTONMISS) && vblank_passed(seq, req)) {
         req = seq + 1;
         vbl->request.type &= ~_DRM_VBLANK_NEXTONMISS;
         vbl->request.sequence = (unsigned int)req;
     }
-    if (req != seq) {
-        unsigned long end = ciuki_via_jiffies() + (3000u * HZ) / 1000u;
-        for (;;) {
-            struct drm_vblank_crtc *v = &dev->vblank[pipe];
-            if (vblank_passed(ciuki_via_vblank_count(dev, pipe), req) || !v->enabled) break;
-            if (time_after_eq(ciuki_via_jiffies(), end)) { ret = -EBUSY; break; }
-            if (ciuki_via_signal_pending()) { ret = -EINTR; break; }
-            (void)schedule_timeout(1);
+    uint64_t start=d->p.now_us(d->p.ctx);
+    unsigned steps=0;
+    if (req != seq) for (;;) {
+        irq=ciuki_via_irq_save();
+        bool passed=vblank_passed(ciuki_via_vblank_count(dev,pipe),req) || !dev->vblank[pipe].enabled;
+        ciuki_via_irq_restore(irq);
+        if(passed || !dev->irq_enabled) break;
+        if(d->p.now_us(d->p.ctx)-start>=3000000u || ++steps>3000000u/US_PER_JIFFY+1u) {
+            d->stats.waits_expired++;ret=-EBUSY;break;
         }
+        if(d->p.caller_ending && d->p.caller_ending(d->p.ctx)) { ret=-EINTR;break; }
+        /* A task may submit or draw while this thread sleeps. Keep no
+         * request state or module-current frame across the scheduler. */
+        ciuki_via_leave(d);
+        d->p.sleep_us(d->p.ctx,US_PER_JIFFY);
+        d->stats.sleeps_us+=US_PER_JIFFY;
+        uc_via_poll(d);
+        ciuki_via_enter(d);
     }
-    if (ret != -EINTR) wait_vblank_reply(dev, pipe, &vbl->reply);
-    ciuki_via_vblank_put(dev, pipe);
-    return ret;
+    irq=ciuki_via_irq_save();
+    if(ret!=-EINTR) wait_vblank_reply(dev,pipe,&vbl->reply);
+    ciuki_via_irq_restore(irq);
+    ciuki_via_vblank_put(dev,pipe);ciuki_via_leave(d);return ret;
 }
 
 /* ---- drm_irq.c (v6.1.100) legacy install/uninstall -------------------------------- */

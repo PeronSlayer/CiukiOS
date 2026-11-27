@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production personality mechanisms on the native process RAM fixture.
  * Only hardware/scheduling/VFS endpoints are mocked.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -1663,6 +1664,13 @@ static void model_key_fill(const char *path, uint32_t size, struct file_image_ke
         .drive = 2, .drive_generation = model_drive_generation, .size = size,
         .parent = (uint32_t)object | 2u, .index = (uint32_t)(object >> 32) & 0xffffu, .first = (uint32_t)(object >> 48) | 2u };
 }
+/* fx-peimage (kernel_paged_test.inc): generated images past the snapshot
+ * bound, opened as paged files of a modelled fdtable.c backing. */
+struct big_image;
+static struct big_image *big_for(const char *path);
+static uint32_t big_file_bytes(const struct big_image *b);
+static void big_open(struct big_image *b, struct ciuki_file *out);
+static bool big_reopen_changed;
 int file_image_key_as(struct px_node *cwd, const struct security_subject *subject, const char *path,
                       struct file_image_key *key)
 {
@@ -1672,6 +1680,7 @@ int file_image_key_as(struct px_node *cwd, const struct security_subject *subjec
     const struct model_key_file *f = model_key_file(path);
     if (f && f->gone) return -ENOENT;
     if (f && f->denied) return -EACCES;
+    if (big_for(path)) { model_key_fill(path, big_file_bytes(big_for(path)), key); return 0; }
     struct ciuki_file file = {0};
     int err = proc_get_file_ops()->open(cwd, path, &file); /* resolution only: not counted as a read */
     if (err) return err;
@@ -1685,6 +1694,16 @@ int file_image_open_keyed_as(struct px_node *cwd, const struct security_subject 
     (void)subject;
     *key = (struct file_image_key){0};
     if (!model_keys) return -EOPNOTSUPP;
+    if (big_for(path)) {
+        const struct model_key_file *f = model_key_file(path);
+        if (f && f->gone) return -ENOENT;
+        if (f && f->denied) return -EACCES;
+        big_open(big_for(path), out);
+        model_key_reads++;
+        model_key_fill(path, big_file_bytes(big_for(path)), key);
+        if (big_reopen_changed) { big_reopen_changed = false; key->write_generation += 1000; }
+        return 0;
+    }
     int err = proc_get_file_ops()->open(cwd, path, out);
     if (err) return err;
     model_key_reads++;
@@ -1977,6 +1996,20 @@ static void exe_identity(struct proc_thread *t, char hex[65], struct ciuki_w32_c
     CHECK(!w32_compat_call(t, a));
     CHECK(!ua_read(t->process->memory, hex, t->teb + 1024, 65) && !hex[64]);
 }
+/* fx-peimage round 2: W32_COMPAT action 3 into a fresh page of t's process. */
+static void exe_attributes(struct proc_thread *t, struct ciuki_w32_compat_attributes *out)
+{
+    struct ciuki_w32_vm buffer = request(0, PAGE_SIZE, W32_MEM_RESERVE | W32_MEM_COMMIT, W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(t->process->memory, &buffer));
+    struct ciuki_w32_compat_args a = { .action = W32_COMPAT_ATTRIBUTES, .settings = buffer.address, .bytes = sizeof(*out) };
+    struct task *current = g_current;
+    g_current = t->task; /* copy_to_user writes the current process */
+    CHECK(!w32_compat_call(t, &a));
+    g_current = current;
+    CHECK(!ua_read(t->process->memory, out, buffer.address, sizeof(*out)));
+    CHECK(a.timestamp == out->link_date && a.image_size == out->image_size && a.file_size == out->file_size);
+    CHECK(!w32_vm_free(t->process->memory, &(struct ciuki_w32_vm){ .address = buffer.address, .flags = W32_MEM_RELEASE }));
+}
 static void test_exe_cache(void)
 {
     memset(model_key_files, 0, sizeof(model_key_files));
@@ -2042,6 +2075,13 @@ static void test_exe_cache(void)
     CHECK(sha256_bytes_hashed == hashed && !strcmp(hex, expected));
     CHECK(cached_id.timestamp == snapshot_id.timestamp && cached_id.image_size == snapshot_id.image_size &&
           cached_id.file_size == snapshot_id.file_size && cached_id.image_size == 0x3000);
+    {   /* fx-peimage round 2: action 3 over the snapshot (file layout) and the cached entry (image layout). */
+        static struct ciuki_w32_compat_attributes x, y;
+        exe_attributes(ta, &x);
+        exe_attributes(tb, &y);
+        CHECK(!memcmp(&x, &y, sizeof(x)) && x.link_date == snapshot_id.timestamp && x.image_size == 0x3000 &&
+              x.file_size == sizeof(pe_data) && !x.flags && !x.version_bytes && sha256_bytes_hashed == hashed);
+    }
     /* ntdll's HEADERS of the image path binds the retained entry, once. */
     struct ciuki_w32_loader_args h;
     CHECK(!cache_headers(tb, "/fixture.exe", &h) && h.bytes == 512 && h.source == sizeof(pe_data));
@@ -2142,6 +2182,7 @@ static void test_exe_cache(void)
     w32_image_cache_flush();
     CHECK(!image_cache_valid());
 }
+#include "kernel_paged_test.inc"
 #include "../../../src/kernel/proc/win32/counter.c"
 static uint64_t shared_cycles(void) { return __builtin_ia32_rdtsc(); }
 static unsigned shared_extents(const struct uaddr *u)
@@ -2413,6 +2454,10 @@ static void test_win32_handover(void)
 #endif
 int main(int argc, char **argv)
 {
+    struct image_entry *bootmap_backing=image_cache;
+    image_cache=NULL;
+    CHECK(!cache_slot() && !cache_find(NULL) && !cache_lru_idle_variant());
+    image_cache=bootmap_backing;
     if (argc == 2 && !strcmp(argv[1], "--context-extended")) { test_context_extended_precedence(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--context-zero")) { test_context_zero_fcw(); return 0; }
     if (argc == 3 && !strcmp(argv[1], "--pe")) {
@@ -2444,6 +2489,6 @@ int main(int argc, char **argv)
     }
 #endif
     test_context_extended_precedence();test_context_zero_fcw();
-    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_paged_image();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

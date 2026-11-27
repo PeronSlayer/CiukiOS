@@ -150,6 +150,7 @@ static const char *acceleration_reason(const char *reason, int quarantined)
     if (!strcmp(reason,"safe_mode")) return _("CiukiOS is running in Safe Mode");
     if (!strcmp(reason,"startup_choice") || !strcmp(reason,"boot_disabled")) return _("disabled at startup");
     if (!strcmp(reason,"pending")) return _("the startup test has not completed");
+    if (!strcmp(reason,"cursor_only")) return _("the hardware draws only the pointer");
     if (!strcmp(reason,"no_driver") || !strcmp(reason,"unsupported")) return _("no compatible hardware driver");
     if (!strcmp(reason,"config_unqualified")) return _("this configuration has not passed the hardware test");
     if (quarantined) return _("the driver stopped after a hardware error");
@@ -185,7 +186,7 @@ void cp_engine_refresh(struct cp_app *a)
     engine.display_name[sizeof(engine.display_name)-1]=0;
     engine.reason[sizeof(engine.reason)-1]=0;
     a->engine_bound=available && engine.driver_id[0] && strcmp(engine.driver_id,"swdib");
-    a->retry_available=a->engine_bound && (!engine.ready || engine.quarantined) && a->host.accel_retry;
+    a->retry_available=a->engine_bound && (!engine.ready || engine.quarantined || !strcmp(engine.reason,"attempt_retained")) && a->host.accel_retry;
     snprintf(a->chip_name,sizeof(a->chip_name),"%s",a->engine_bound ?
         (engine.display_name[0] ? engine.display_name : engine.driver_id) : _("Not reported"));
     snprintf(a->driver_name,sizeof(a->driver_name),"%s",a->engine_bound ? engine.driver_id : _("Software renderer"));
@@ -219,6 +220,9 @@ void cp_engine_refresh(struct cp_app *a)
         _("3D / OpenGL: hardware status unavailable") : caps.features ?
         _("3D / OpenGL: hardware acceleration available") :
         _("3D / OpenGL: software rendering; hardware has not passed qualification"));
+    if (engine.ready && !strcmp(engine.reason,"attempt_retained"))
+        snprintf(a->render3d_line,sizeof(a->render3d_line),_("3D / OpenGL: software rendering: %s"),
+            acceleration_reason(engine.reason,0));
     char card[160],driver[96];
     snprintf(card,sizeof(card),_("Adapter: %s"),a->adapter_name);
     snprintf(driver,sizeof(driver),_("Driver: %s"),a->driver_name);
@@ -317,7 +321,8 @@ void cp_display_sync(struct cp_app *a)
     for (unsigned i = 0; i < a->depth_count; i++) a->depth_items[i].selected = i == a->depth;
     w = du_get(a->ui, CP_APPLY);
     if (w) w->disabled = a->mode_state || a->display_write ||
-        (!a->display_dirty && (!active_mode(a) || !cp_display_selected_mode(a) || cp_display_selected_mode(a)==active_mode(a)));
+        (!a->display_dirty && !a->board.dirty /* fx-voodoo12 round 3, fx-integfix6 */ &&
+         (!active_mode(a) || !cp_display_selected_mode(a) || cp_display_selected_mode(a)==active_mode(a)));
     w=du_get(a->ui,CP_OK); if (w) w->disabled=a->mode_state || a->display_write;
     w=du_get(a->ui,CP_DISPLAY_TABS_ID); if (w) w->disabled=a->mode_state || a->display_write;
     w = du_get(a->ui, CP_REFRESH); if (w) w->disabled = a->mode_state != CP_MODE_IDLE;

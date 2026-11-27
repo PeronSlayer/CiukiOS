@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import unittest
-from .test_desktop import ROOT, SHELL_SOURCES, load
+from .test_desktop import ROOT, SHELL_SOURCES, load, CONTROL_INCLUDES
 from .frame_review import capture
 
 
@@ -32,6 +32,9 @@ class DesktopV3Tests(unittest.TestCase):
         result = subprocess.run([str(binary), str(portrait), str(out)], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fx-ddraw8 LEASE_EVENT', result.stdout)
+        self.assertIn('PASS fx-mouseaccel volatile mouse tuple/speed', result.stdout)
+        self.assertIn('PASS fx-mouseaccel normal/shutdown motion:', result.stdout)
+        self.assertIn('PASS fx-mouseaccel desktop logon/lock gate:', result.stdout)
         self.assertIn('PASS fx-followups1 Win32 tooltips fade in on show', result.stdout)
         self.assertIn('PASS fx-gamekeys v3 slow client', result.stdout)
         self.assertIn('PASS fx-bksp desktop TEXT routing', result.stdout)
@@ -184,7 +187,7 @@ class DesktopV3Tests(unittest.TestCase):
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', *icons.defines(),
                         '-I', str(ROOT / 'apps/control'), '-I', str(ROOT / 'apps/libdeskui'),
                         '-I', str(ROOT / 'src/kernel/include'), '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
-                        *ft.includes(), *(str(ROOT / s) for s in sources), str(library), '-pthread', '-lm', '-o', str(binary)],
+                        *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), '-pthread', '-lm', '-o', str(binary)],
                        check=True, env=env)
         result = subprocess.run([str(binary), str(out)], capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -198,4 +201,5 @@ class DesktopV3Tests(unittest.TestCase):
             capture('f5-09-' + name, data, 560, 436)
         # fx-integ18: reviewed both themes with the merged First/Next inventory controls.
         # fx-sshchk: re-reviewed; an unknown size is an empty Size cell (no "0 KB").
+        # fx-appwiz: reviewed both themes; Remove is disabled until a row is selected.
         self.assertEqual(record, json.loads((ROOT / 'tests/host/desktop/v3-control-goldens.json').read_text()))

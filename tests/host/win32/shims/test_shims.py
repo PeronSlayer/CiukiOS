@@ -56,3 +56,4 @@ class ShimTests(unittest.TestCase):
         self.assertIn('PASS fx-d3dinteg SHIMS.INI',result.stdout)
         self.assertIn('PASS fx-hlplay-gl registry-once syntax',result.stdout)
         self.assertIn('PASS fx-hlplay-gl SHIMS.INI',result.stdout)
+        self.assertIn('PASS fx-peimage round 2 attributes',result.stdout)

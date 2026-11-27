@@ -72,3 +72,125 @@ units, relocatable link, FPU/SIMD audit, 3,350,528-byte ceiling proof).
 Sanitized runtime host checks require a lead rerun: LeakSanitizer cannot
 inspect threads inside this sandbox and exits unsuccessfully at shutdown.
 Leak detection remains enabled.
+
+
+## fx-bootmap2 — resident backing after the driver ports
+
+Recorded 2026-11-25T15:34:04+01:00, against directive baseline `e1bb10b45`.
+This section supersedes the earlier static boot/ram capture decision for the
+current integration tree; the earlier kernel-link evidence above is historical.
+
+`kmain` now reserves 31 permanent backing families after `vmm_init` and
+`kheap_init`, before scheduling and interrupts. The existing HID and DOS slot
+reservations retain their earlier position. Every new family uses
+`kpages_alloc`: page-aligned NORMAL-only runs, charged to `MM_KERNEL`, fully
+zeroed before publication, retained for the kernel lifetime. Allocation failure
+returns `-ENOMEM`; callers retain a local unavailable state and IRQ hooks never
+allocate. Optional caches miss safely; early logging retains bounded fallback
+storage. Capacity and memory quotas of the operating subsystems are unchanged.
+
+The moved families cover ISA PnP, input lease records, console history, mounted
+storage/ScanDisk, OWNER, VM audio, UART/boot/black-box/network logs, ATA, CD audio,
+pagefile state, MIDI, presenter bands, joystick settings, Win32 image/activity
+records, registry/IRQ chains and their isolated fixture, device queries, and
+resident diagnostic workspaces. In this baseline `audioroute/native.c` already
+allocates its native context at bind and releases it after drain; the large
+static `lease` is in `proc/lease_input.c`, whose records move here.
+
+Early backing remains 32 console lines, 8 KiB protected boot capture plus eight
+256-byte RAM records and their metadata, a 4 KiB black-box tail, a 16 KiB UART
+queue, and a 4 KiB netlog ring. Successful promotion preserves wrapped order,
+record metadata, partial lines/UART records, tickets and counters. A failed
+promotion keeps that bounded early backing. UART needs more than its 8 KiB
+evidence reserve, so the static queue is 16 KiB.
+
+The paging and lwIP primary sources cited above still apply: the bootstrap map
+stays 16 MiB and the lwIP PBUF pool and network budget remain intact. The
+[Linux v6.12 IRQ documentation](https://www.kernel.org/doc/html/v6.12/core-api/genericirq.html)
+distinguishes handler/descriptor setup from interrupt flow. The implementation
+decision is to keep every IRQ-visible record resident and reserve its backing
+before IRQ registration; callbacks only access already published backing.
+The Windows 98 Resource Kit chapter 28, “Memory Paging” (`wrkc28_4.htm`,
+lines 57–73 in the owner's read-only `build/rskt` text), describes the virtual
+mapping model; it supplies no reason to change Ciuki's bootstrap window or
+application quotas.
+
+### Object measurements; final link pending
+
+Exact command run here (individual target compilations only):
+
+```bash
+nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 -B tests/host/test_bootmap2.py --measure
+```
+
+The helper compiles 33 affected translation units before/after with the kernel
+CFLAGS, includes baseline private probe fragments, and sums section sizes with
+`llvm-size -A`. `llvm-nm` also confirms that the included registry fixture and
+the real registry define no duplicate external symbols, and no object retains
+a reference to the removed `play_runtime` data symbol.
+
+| Measurement | Bytes |
+| --- | ---: |
+| Measured input-object BSS reduction | 1,812,692 |
+| Text growth | 10,009 |
+| Read-only data reduction | 856 |
+| Initialized data growth | 28 |
+| Net loadable input-section reduction | 1,803,511 |
+| Directive baseline physical end | `0x00da6000` |
+| Projected page-aligned physical end | `0x00bee000` |
+| Projected spare after 256 table + nine DMA pages | 3,182,592 (777 pages; 3.03515625 MiB) |
+| Requested spare | 3,145,728 (768 pages) |
+| Projected margin above the request | 36,864 (nine pages) |
+
+The last three computed values are projections from input-object deltas, not
+linked-ELF measurements. Linker layout/alignment must be confirmed by the lead.
+The target build guard still enforces its existing 2 MiB floor; the lead must
+also check the directive's stronger 3 MiB target using the actual physical end.
+
+Lead command, outside this sandbox, after checking host memory:
+
+```bash
+free -m
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- nice -n 19 python3 -B scripts/build_kernel.py
+llvm-nm -n build/f0/VMM.ELF | rg '__kernel_end$'
+```
+
+Subtract `0xc0000000` from the reported virtual end, then require
+`0x01000000 - physical_end - (256 + 9) * 4096 >= 3 * 1024 * 1024`.
+No kernel link, OS image build, QEMU, hardware run or image SHA evidence was
+produced here.
+
+Host verification covers failed/successful/idempotent reservations for every
+family, early capture and wrapped promotion, unavailable public/IRQ paths,
+NORMAL exhaustion/fragmentation without DMA fallback, both ledger modes,
+ATA families, CD audio, storage shutdown, OWNER, input, MIDI, VM audio and Win32
+cache/runtime fixtures. All host commands ran serially at nice 19 with the
+owner-authorized `ASAN_OPTIONS=detect_leaks=0`. H1 execution was excluded.
+The allocator-only cold-unit checks retain heap/stack ASan and UBSan but use
+`-mllvm -asan-globals=0` so unrelated hardware callback tables can be discarded;
+complete runtime fixtures retain global instrumentation. LeakSanitizer/H1 and
+the full integration suites require the lead's outside-sandbox rerun.
+
+Detailed sizes, commands, outcomes and two pre-existing broader-suite issues
+are recorded in `build/codex/bootmap2-report.md`; machine-readable measurements
+are in `build/codex/bootmap2-bss.json`.
+
+
+## fx-bootmap3 — additional permanent backing
+
+Research before implementation: the Linux v6.12 two-level paging definitions,
+lwIP 2.2.1 `mem.c` and
+[`memp.c`](https://github.com/lwip-tcpip/lwip/blob/STABLE-2_2_1_RELEASE/src/core/memp.c),
+and Linux v6.12 generic IRQ documentation
+linked above were checked again. The owner's read-only Resource Kit chapter 28
+(`wrkc28_4.htm`, Memory Paging, lines 57–73) was also read. Keep the four-PDE
+bootstrap mapping, all pool counts, allocator alignment and lifetime. Reserve
+zeroed NORMAL/MM_KERNEL storage after the final map and heap, before workers
+or interrupts. Failure leaves the affected service unavailable; IRQ callbacks
+never allocate. Network backing transferred to MM_NET at stack admission must
+still count against its existing 4 MiB ceiling.
+
+The port may replace lwIP pool declarations through a shadow `lwip/memp.h`:
+the upstream allocator and pool geometry remain unchanged; mutable descriptors
+receive their backing once, before `memp_init`. No upstream source edit is
+needed for this seam. Measurement and verification: `build/codex/bootmap3-report.md`.

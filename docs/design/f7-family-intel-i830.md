@@ -1,5 +1,12 @@
 # Intel gen2 3D backend — Review round 1
 
+> **Superseded for 3D (fx-i915, 2026-11-25 01:45).** The backend this document
+> describes (`intel2d/intel3d*.c`) is retired; gen2/gen3 hardware 3D is the complete
+> Mesa 7.11.2 classic i915 / Mesa 21.3.9 Gallium i915 client over the Linux v6.1.100
+> i915 module port: [f7-family-intel-gen2-gen3.md](f7-family-intel-gen2-gen3.md).
+> The GTT, publication and ownership findings below remain the reference the port's
+> hand-over follows; the sections on the retired backend are history.
+
 Date checked with `date -Is`: 2026-10-26T22:18:11+01:00. Implements **Lead amendment 1** of
 [f7-22](../directives/f7-22-intel-i830.md), including D-F2/D-F3/D-F6/D-F7.
 This document supersedes the earlier partial source-availability assessment.
@@ -370,3 +377,22 @@ results. A short Q1 recheck cannot establish an unmeasured full-size target.
 The host owner fixtures cover deferred execution, stale queued work and
 restored budget refusal; backend models remain host evidence, not silicon
 qualification. See [research and validation](../validation/f7-bgqual.md).
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+The active gen2/gen3 path is the unified i915 module described in f7-family-intel-gen2-gen3.md. Its ordinary desktop worker/first OPEN now performs functional admission; no hardware-check-page prerequisite or colour oracle remains. Historical chip-evidence holds do not apply.

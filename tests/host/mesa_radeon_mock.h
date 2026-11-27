@@ -35,6 +35,20 @@ struct mock {
     int stuck, fail_submit;
     unsigned char *saved;
     unsigned saved_command, saved_bytes;
+    /* fx-legacydrm round 5 (L.10): a flip client. Its ring may program
+     * CRTC_OFFSET(_CNTL) and CRTC2's (radeon_do_init_pageflip,
+     * radeon_cp_dispatch_flip); no colour target is ever the shown plane. */
+    int flip_allowed;
+    unsigned flips_seen, homes, hidden_draws;
+    /* fx-legacydrm round 5 (L.9): the asynchronous transport's engine,
+     * running the queued submissions late (see mock_queue). */
+    struct {
+        int on;
+        unsigned lag, tick_every, ticks;
+        struct { uint32_t *words; unsigned n; } q[64];
+        unsigned head, count, max_pending;
+        unsigned queued, buffer_waits, frame_waits, irq_waits, other_waits, refreshes, dma_checked, gart_checked;
+    } async;
 };
 
 static struct radeon_mesa_config layout(uint32_t pci, uint32_t family, int r200, unsigned bits)
@@ -99,10 +113,24 @@ static void decode(struct mock *m, const uint32_t *p, unsigned count)
             for (unsigned i = 0; i < n; i++) {
                 unsigned r = one ? reg : reg + 4 * i;
                 assert(r < sizeof(m->registers));
-                /* Never scanout, CRTC or memory-controller programming. */
-                assert(r != 0x224 && r != 0x228 && r != 0x324 && r != 0x148 && r != 0x14c);
+                /* Never memory-controller programming; scanout/CRTC only
+                 * for a flip client (fx-legacydrm round 5). */
+                assert(r != 0x148 && r != 0x14c);
+                if (r == 0x224 || r == 0x228 || r == 0x324 || r == 0x328) {
+                    assert(m->flip_allowed && one == 0 && n == 1);
+                    if (r == 0x224 || r == 0x324) assert(p[at] == m->config.front || p[at] == m->config.back);
+                    if (r == 0x228 || r == 0x328) assert(p[at] & (1u << 16));   /* RADEON_CRTC_OFFSET_FLIP_CNTL */
+                    if (r == 0x224) {
+                        assert(at >= 3 && p[at - 3] == (0x1720u >> 2) && (p[at - 2] & (1u << 17))); /* WAIT_UNTIL_3D_IDLE */
+                        m->flips_seen++;
+                    }
+                }
                 m->registers[r / 4] = p[at + i];
                 if (r == 0x1c40) assert(is_target(m, p[at + i]));          /* RB3D_COLOROFFSET */
+                if (r == 0x1c40 && m->flip_allowed && m->registers[0x224 / 4]) {
+                    assert(p[at + i] != FB_BASE + m->registers[0x224 / 4]);   /* never the shown plane */
+                    m->hidden_draws++;
+                }
                 if (r == 0x1c24) assert(p[at + i] == FB_BASE + m->config.depth); /* RB3D_DEPTHOFFSET */
                 if (r == 0x1598) { /* DST_WIDTH_HEIGHT starts a register-programmed 2D blit */
                     uint32_t src = (m->registers[0x1428 / 4] & 0x3fffffu) << 10;
@@ -155,6 +183,8 @@ static void decode(struct mock *m, const uint32_t *p, unsigned count)
             case 0x9a00: { /* PAINT_MULTI: colour clear into a private target */
                 uint32_t po = p[at + 1], target = (po & 0x3fffffu) << 10;
                 assert(target == FB_BASE + m->config.front || target == FB_BASE + m->config.back);
+                /* fx-legacydrm round 5: radeon_cp_dispatch_clear's page swap */
+                if (m->flip_allowed && m->registers[0x224 / 4]) assert(target != FB_BASE + m->registers[0x224 / 4]);
                 m->clears++;
                 break;
             }
@@ -196,11 +226,125 @@ static int submit(void *ctx, const uint32_t *p, unsigned n, const struct radeon_
     m->submits++;
     return 0;
 }
-static int idle(void *ctx) { return ((struct mock *)ctx)->stuck ? -5 : 0; }
+/* fx-legacydrm round 5 (L.9): the engine of the asynchronous transport. It
+ * keeps up to `lag` queued submissions undecoded; every `tick_every`-th
+ * read of its ages (time passing) completes one, and a wait completes them
+ * in order until the awaited scratch register reaches its target. The
+ * scratch registers are the ones the decoded PACKET0 writes set
+ * (LAST_FRAME/DISPATCH/CLEAR/SWI at 0x15e0-0x15ec). Hazards: a DMA buffer
+ * copy or a GART heap write must not change bytes a pending submission
+ * still reads (its BITBLT source buffer; the first words of its vertex
+ * and index arrays). */
+static void engine_one(struct mock *m)
+{
+    unsigned i = m->async.head;
+    decode(m, m->async.q[i].words, m->async.q[i].n);
+    free(m->async.q[i].words);
+    m->async.q[i].words = NULL;
+    m->async.head = (i + 1) % 64u;
+    m->async.count--;
+    m->submits++;
+}
+static void engine_drain(struct mock *m) { while (m->async.count) engine_one(m); }
+/* The GPU addresses a submission reads: BITBLT_MULTI sources, R100 vertex
+ * buffers, LOAD_VBPNTR arrays, R200 index buffers. */
+static void reads_of(const uint32_t *p, unsigned count, void (*seen)(void *, uint32_t, int), void *ctx)
+{
+    for (unsigned at = 0; at < count;) {
+        uint32_t header = p[at++];
+        unsigned kind = header >> 30;
+        if (kind == 2) continue;
+        unsigned n = ((header >> 16) & 0x3fffu) + 1;
+        if (kind == 3) {
+            unsigned op = header & 0xff00u;
+            if (op == 0x9b00) seen(ctx, (p[at + 1] & 0x3fffffu) << 10, 1);
+            if (op == 0x2300) seen(ctx, p[at], 0);
+            if (op == 0x3300) seen(ctx, p[at + 1], 0);
+            if (op == 0x2f00) {
+                unsigned arrays = p[at] & ~0xc000u, i = 1;
+                for (unsigned k = 0; k < arrays; k++) { if (!(k & 1)) i++; seen(ctx, p[at + i], 0); i++; }
+            }
+        }
+        at += n;
+    }
+}
+struct hazard { struct mock *m; uint32_t lo, hi; const unsigned char *data; int dma; };
+static void hazard_seen(void *ctx, uint32_t gpu, int blit)
+{
+    struct hazard *h = ctx;
+    if (h->dma) {
+        if (blit) assert(!(gpu >= h->lo && gpu < h->hi)); /* the CP still reads this buffer */
+        return;
+    }
+    if (blit || gpu < h->lo || gpu + 8 > h->hi) return;
+    uint32_t at = gpu - GART_BASE - RADEON_MESA_HEAP_OFFSET;
+    assert(!memcmp(h->data + (gpu - h->lo), h->m->gart + at, 8)); /* pending vertex/index words rewritten */
+}
+static void hazard_check(struct mock *m, struct hazard *h)
+{
+    for (unsigned k = 0, i = m->async.head; k < m->async.count; k++, i = (i + 1) % 64u)
+        reads_of(m->async.q[i].words, m->async.q[i].n, hazard_seen, h);
+}
+static int mock_queue(void *ctx, const uint32_t *p, unsigned n, const struct radeon_mesa_dma *dma, unsigned ndma)
+{
+    struct mock *m = ctx;
+    if (m->fail_submit) return -5;
+    for (unsigned i = 0; i < ndma; i++) {
+        assert(dma[i].offset >= RADEON_MESA_BUFFERS_OFFSET && dma[i].bytes <= RADEON_MESA_BUFFER_BYTES);
+        struct hazard h = {m, GART_BASE + dma[i].offset, GART_BASE + dma[i].offset + RADEON_MESA_BUFFER_BYTES, NULL, 1};
+        hazard_check(m, &h);
+        m->async.dma_checked++;
+        m->uploads++;
+        m->uploaded += dma[i].bytes;
+    }
+    if (m->async.count == 64u) engine_one(m);
+    unsigned slot = (m->async.head + m->async.count) % 64u;
+    m->async.q[slot].words = malloc(n * sizeof(uint32_t) + 4);
+    assert(m->async.q[slot].words);
+    memcpy(m->async.q[slot].words, p, n * sizeof(uint32_t));
+    m->async.q[slot].n = n;
+    m->async.count++;
+    m->async.queued++;
+    if (m->async.count > m->async.max_pending) m->async.max_pending = m->async.count;
+    while (m->async.count > m->async.lag) engine_one(m);
+    return 0;
+}
+static int mock_ages(void *ctx, uint32_t *scratch, unsigned reg, uint32_t target)
+{
+    struct mock *m = ctx;
+    if (m->stuck) return -5;
+    if (m->async.tick_every && ++m->async.ticks % m->async.tick_every == 0 && m->async.count) engine_one(m);
+    int counted = 0;
+    for (;;) {
+        for (unsigned i = 0; i < 4; i++) scratch[i] = m->registers[0x15e0 / 4 + i];
+        if (reg >= 4 || scratch[reg] >= target) return 0;
+        if (!m->async.count) return -16; /* nothing left that could reach it: a hung engine */
+        if (!counted++) {
+            if (reg == 1) m->async.buffer_waits++;
+            else if (reg == 0) m->async.frame_waits++;
+            else if (reg == 3) m->async.irq_waits++;
+            else m->async.other_waits++;
+        }
+        engine_one(m);
+    }
+}
+static int idle(void *ctx)
+{
+    struct mock *m = ctx;
+    if (m->stuck) return -5;
+    if (m->async.on) engine_drain(m);
+    return 0;
+}
 static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
 {
     struct mock *m = ctx;
     assert(at <= RADEON_MESA_HEAP_BYTES && bytes <= RADEON_MESA_HEAP_BYTES - at);
+    if (m->async.on) {
+        uint32_t lo = GART_BASE + RADEON_MESA_HEAP_OFFSET + at;
+        struct hazard h = {m, lo, lo + bytes, data, 0};
+        hazard_check(m, &h);
+        m->async.gart_checked++;
+    }
     memcpy(m->gart + at, data, bytes);
     m->gart_writes++;
     m->gart_bytes += bytes;
@@ -212,6 +356,24 @@ static int gart_write_user(void *ctx, uint32_t at, const struct radeon_mesa_user
 {
     struct mock *m = ctx;
     assert(at <= RADEON_MESA_HEAP_BYTES && bytes <= RADEON_MESA_HEAP_BYTES - at);
+    if (m->async.on) {
+        /* fx-legacydrm round 5: a 32-bit client on the asynchronous CP (the
+         * production transport pairs gart_write_user with queue/ages): the
+         * caller's bytes read once, then gart_write's check against the
+         * engine's pending reads before they land. */
+        unsigned char *copy = malloc(bytes ? bytes : 1u);
+        assert(copy);
+        if (bytes && u->read(u->ctx, copy, address, bytes)) { free(copy); return -14; }
+        uint32_t lo = GART_BASE + RADEON_MESA_HEAP_OFFSET + at;
+        struct hazard h = {m, lo, lo + bytes, copy, 0};
+        hazard_check(m, &h);
+        m->async.gart_checked++;
+        memcpy(m->gart + at, copy, bytes);
+        free(copy);
+        m->gart_writes++; m->gart_user_writes++;
+        m->gart_bytes += bytes;
+        return 0;
+    }
     if (bytes && u->read(u->ctx, m->gart + at, address, bytes)) return -14;
     m->gart_writes++; m->gart_user_writes++;
     m->gart_bytes += bytes;
@@ -250,6 +412,11 @@ static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
         if (!e) {
             a->sequence_lo = r.scratch[0]; a->sequence_hi = r.scratch[1];
             a->ordinal_lo = r.scratch[2]; a->ordinal_hi = r.scratch[3]; a->pitch = r.value;
+            /* fx-legacydrm round 5: mesa_owner.c results() and control_out:
+             * the SAREA counters in the record header copied back. */
+            struct cm_radeon_wire *w = data;
+            w->argument[5] = r.sarea[0]; w->argument[6] = r.sarea[1]; w->argument[7] = r.sarea[2];
+            w->argument[9] = CM_RADEON_REPLY_SAREA;
         }
         return e;
     }
@@ -260,5 +427,18 @@ static int exchange(void *ctx, struct ciuki_w32_render3d_args *a, void *data)
 static int control(void *ctx, unsigned command, void *data, size_t bytes)
 {
     return cm_radeon_wire_control(ctx, exchange, command, data, bytes);
+}
+/* fx-legacydrm round 5: CIUKI_DRM_AGES of the device (the SDK's usleep
+ * refresh of Mesa's register copy): one read of the engine's ages. */
+static int display_ages(void *ctx, struct ciuki_drm_ages *g)
+{
+    struct mock *m = ctx;
+    uint32_t s[4];
+    int e = mock_ages(m, s, RADEON_MESA_NO_WAIT, 0);
+    if (e) return e;
+    m->async.refreshes++;
+    g->count = 4;
+    for (unsigned i = 0; i < 4; i++) g->age[i] = s[i];
+    return 0;
 }
 #endif

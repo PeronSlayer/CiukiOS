@@ -17,6 +17,11 @@
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
 #include "rage128.h"
+#include "ddx.h"
+#include <ciuki/hw_delay.h>
+#include <ciuki/vga_ports.h>
+#include <ciuki/dos_video_modes.h>
+#include <ciuki/display.h>
 #include "regs.h"
 
 #include "rage3d.h"
@@ -50,6 +55,13 @@ static volatile uint32_t *registers;
 static volatile uint8_t *cursor_mapping;
 static void *register_window, *cursor_window;
 static int register_claim=-1, cursor_claim=-1;
+static int vga_claim=-1, colour_claim=-1, mono_claim=-1;
+static gen_t vga_gen, colour_gen, mono_gen;
+static void *vga_window;
+static uint8_t *vga_mapping;
+static struct r128_arena arena;
+static struct xddx_pci xpci;
+static uint32_t ddx_vram;
 static gen_t register_gen, cursor_gen;
 static struct fb_device active_fb;
 static int (*engine_stop)(void *);
@@ -69,9 +81,9 @@ static bool safe_extent(uint32_t base, uint32_t bytes)
 {
     if (base<0x100000 || !bytes || bytes>UINT32_MAX-base) return false;
     uint64_t end=(uint64_t)base+bytes;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -102,11 +114,11 @@ static void write_reg(void *ctx, unsigned reg, uint32_t value)
 static uint64_t now_us(void *ctx)
 {
     (void)ctx;
-    if (g_cpu_tsc && g_tsc_per_ms) {
+    if (cpu_tsc_available() && ktime_tsc_per_ms()) {
         uint64_t cycles=read_tsc_serialized();
-        return (cycles/g_tsc_per_ms)*1000+(cycles%g_tsc_per_ms)*1000/g_tsc_per_ms;
+        return (cycles/ktime_tsc_per_ms())*1000+(cycles%ktime_tsc_per_ms())*1000/ktime_tsc_per_ms();
     }
-    return g_ticks*1000;
+    return ktime_ticks()*1000;
 }
 static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static bool access_valid(void *ctx)
@@ -126,8 +138,9 @@ static bool release_proof(int handle, gen_t generation)
     (void)generation;
     if (!engine.cpu_safe || !engine.cursor_hidden) return false;
     if (handle==cursor_claim && cursor_mapping) {
-        vmm_revoke_mmio((void *)cursor_mapping,PAGE_SIZE); cursor_mapping=0;
+        vmm_revoke_mmio((void *)cursor_mapping,R128_PORT_TAIL_BYTES); cursor_mapping=0;
     }
+    if (handle==vga_claim && vga_mapping) { vmm_revoke_mmio(vga_mapping,65536); vga_mapping=0; }
     if (handle==register_claim && registers) {
         vmm_revoke_mmio((void *)registers,R128_MMIO_BYTES); registers=0;
     }
@@ -148,6 +161,9 @@ static void release_claim(int *handle, gen_t generation)
 static void release_access(void)
 {
     release_claim(&cursor_claim,cursor_gen);
+    release_claim(&vga_claim,vga_gen);
+    release_claim(&colour_claim,colour_gen);
+    release_claim(&mono_claim,mono_gen);
     release_claim(&register_claim,register_gen);
     engine.cursor=0;
 }
@@ -158,30 +174,81 @@ static int stop_driver(void *ctx)
     if(e)return e;
     e=engine_stop ? engine_stop(s) : -EIO;
     if (e) return e;
+    if(!r128_ddx_leased())r128_ddx_close();
     release_access();
     s->touched=false; s->cursor_loaded=false;
     if (!s->quarantined) s->reason="stopped";
     return register_claim<0 && cursor_claim<0 ? 0 : -EIO;
 }
+static int sv_map(void *ctx,enum xddx_map_kind k,uint64_t phys,uint32_t bytes,void **out)
+{
+    (void)ctx;
+    if(k==XDDX_MAP_REGISTERS && phys==xpci.bar[2] && bytes==R128_MMIO_BYTES && registers){*out=(void *)registers;return 0;}
+    if(k==XDDX_MAP_FRAMEBUFFER && phys==xpci.bar0 && bytes==ddx_vram && cursor_mapping){
+        /* Only the cursor tail is dereferenced by the native DDX profile;
+         * fbScreenInit registers a frame, X pixmaps/Xv requests aren't exposed. */
+        *out=(void *)((uintptr_t)cursor_mapping-engine.cursor_offset);return 0;
+    }
+    if(k==XDDX_MAP_VGA && phys==0xa0000 && bytes==65536 && vga_mapping){*out=vga_mapping;return 0;}
+    return -ENODEV;
+}
+static void sv_unmap(void *ctx,enum xddx_map_kind k,void *p,uint32_t bytes)
+{ (void)ctx;(void)k;(void)p;(void)bytes; }
+static uint32_t sv_read(void *ctx,uint32_t off,unsigned width)
+{
+    (void)ctx;if(!registers || (width!=8&&width!=16&&width!=32) || off>R128_MMIO_BYTES-width/8)return UINT32_MAX;
+    volatile uint8_t *p=(volatile uint8_t *)registers+off;
+    return width==8?*p:width==16?*(volatile uint16_t *)p:*(volatile uint32_t *)p;
+}
+static void sv_write(void *ctx,uint32_t off,unsigned width,uint32_t value)
+{
+    (void)ctx;if(!registers || (width!=8&&width!=16&&width!=32) || off>R128_MMIO_BYTES-width/8)return;
+    volatile uint8_t *p=(volatile uint8_t *)registers+off;
+    if(width==8)*p=(uint8_t)value;else if(width==16)*(volatile uint16_t *)p=(uint16_t)value;else *(volatile uint32_t *)p=value;
+}
+static uint8_t sv_in(void *ctx,uint16_t port)
+{ (void)ctx;return (ciuki_vga_color_port(port) || ciuki_vga_mono_port(port))?inb(port):255; }
+static void sv_out(void *ctx,uint16_t port,uint8_t value)
+{ (void)ctx;if(ciuki_vga_color_port(port) || ciuki_vga_mono_port(port))outb(port,value); }
+static void sv_delay(void *ctx,unsigned us){(void)ctx;(void)hw_delay_us(us,HW_DELAY_STEP_US,0);}
+static void *sv_alloc(void *ctx,size_t n){(void)ctx;return r128_arena_alloc(&arena,n);}
+static void sv_free(void *ctx,void *p,size_t bytes){(void)ctx;(void)bytes;r128_arena_free(&arena,p);}
+static int sv_rom(void *ctx,uint8_t *out,unsigned bytes)
+{
+    (void)ctx;const volatile uint8_t *rom=(const volatile uint8_t *)P2V(0xc0000);
+    if(!xpci.primary || !out || bytes>65536 || rom[0]!=0x55 || rom[1]!=0xaa || !rom[2])return -ENODEV;
+    unsigned size=(unsigned)rom[2]*512;
+    if(size>65536)size=65536;
+    unsigned pcir=rom[0x18]|(unsigned)rom[0x19]<<8;
+    if(pcir<0x1c || pcir>size-0x18 || rom[pcir]!='P'||rom[pcir+1]!='C'||rom[pcir+2]!='I'||rom[pcir+3]!='R'||
+       (rom[pcir+4]|(unsigned)rom[pcir+5]<<8)!=0x1002 || rom[pcir+0x0f]!=3)return -ENODEV;
+    for(unsigned i=0;i<bytes;i++)out[i]=i<size?rom[i]:0;
+    return 0;
+}
+static const struct xddx_services services={.map=sv_map,.unmap=sv_unmap,.reg_read=sv_read,.reg_write=sv_write,
+    .port_in=sv_in,.port_out=sv_out,.delay_us=sv_delay,.now_us=now_us,.alloc=sv_alloc,.free=sv_free,.rom=sv_rom};
 static int setup(void *ctx)
 {
     (void)ctx;
     struct r128_io io={0,read_reg,write_reg,now_us,drain,access_valid};
-    int e=r128_engine_init(&engine,&active_fb,io,cursor_mapping,engine.cursor_offset);
-    if (engine.touched) { engine_stop=engine.ops.stop; engine.ops.stop=stop_driver; }
+    int e=r128_ddx_start(&engine,&xpci,&services,&active_fb,io);
+    if(engine.touched){engine_stop=engine.ops.stop;engine.ops.stop=stop_driver;}
     return e;
 }
-static const struct accel_ops *start(const struct fb_device *d, struct vfs *unused)
+static int vga_lease(int *claim,gen_t *generation,enum res_type type,uint32_t base,uint32_t bytes)
 {
-    (void)unused;
-    if (!persisted || !eligible(d)) return 0;
-    const struct pci_func *p=display_driver_owner();
-    if (!p || !probe(p)) return 0;
+    *claim=registry_claim(type,base,base+bytes,"rage128-vga",false);if(*claim<0)return *claim;
+    *generation=registry_get((unsigned)*claim)->generation;return registry_activate(*claim,*generation);
+}
+static int acquire(const struct pci_func *p,const struct fb_device *d)
+{
     active_fb=*d;
+    xpci=(struct xddx_pci){.vendor=p->vendor,.device=p->device,.revision=p->revision,.primary=true,.bar0=p->bar[0]&~15u};
+    xpci.bar[0]=xpci.bar0;xpci.bar[2]=p->bar[2]&~15u;xpci.bar_bytes[2]=R128_MMIO_BYTES;
     uint32_t base=p->bar[2]&~15u;
-    if (register_claim>=0 || cursor_claim>=0) { engine.reason="retained_resources"; return 0; }
+    if (register_claim>=0 || cursor_claim>=0) { engine.reason="retained_resources"; return -EIO; }
     register_claim=registry_claim(RES_MMIO,base,base+R128_MMIO_BYTES,"rage128-registers",false);
-    if (register_claim<0) { engine.reason="register_claim_failed"; return 0; }
+    if (register_claim<0) { engine.reason="register_claim_failed"; return -EIO; }
     register_gen=registry_get((unsigned)register_claim)->generation;
     if (registry_activate(register_claim,register_gen)) { engine.reason="register_activate_failed"; goto clean; }
     if (!register_window) register_window=vmm_reserve_mmio(R128_MMIO_BYTES);
@@ -189,34 +256,50 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *unus
     if (!registers) { engine.reason="register_map_failed"; goto clean; }
     uint32_t memory=read_reg(0,R128_CONFIG_MEMSIZE);
     if (!memory || memory==UINT32_MAX || memory>0x08000000u ||
-        d->size>memory || d->size>g_boot.display.vram_bytes) {
+        d->size>memory || d->size>bootinfo_get()->display.vram_bytes) {
         engine.reason="invalid_vram_extent"; goto clean;
     }
+    ddx_vram=memory;xpci.bar_bytes[0]=memory;
     /* A failed optional reservation disables only the cursor. Never overlap
      * the active framebuffer lease or infer memory through destructive probes. */
-    uint32_t extent=memory<g_boot.display.vram_bytes ? memory : g_boot.display.vram_bytes;
-    if (extent>=PAGE_SIZE && safe_extent(d->phys,extent)) {
-        uint32_t offset=(extent-PAGE_SIZE)&~(PAGE_SIZE-1u);
+    uint32_t extent=memory<bootinfo_get()->display.vram_bytes ? memory : bootinfo_get()->display.vram_bytes;
+    if (extent>=R128_PORT_TAIL_BYTES && safe_extent(d->phys,extent)) {
+        uint32_t offset=(extent-R128_PORT_TAIL_BYTES)&~(PAGE_SIZE-1u);
         if (offset>=PAGE_ALIGN_UP(d->size)) {
             uint32_t phys=d->phys+offset;
-            cursor_claim=registry_claim(RES_MMIO,phys,phys+PAGE_SIZE,"rage128-cursor",false);
+            cursor_claim=registry_claim(RES_MMIO,phys,phys+R128_PORT_TAIL_BYTES,"rage128-cursor",false);
             if (cursor_claim>=0) {
                 cursor_gen=registry_get((unsigned)cursor_claim)->generation;
                 if (!registry_activate(cursor_claim,cursor_gen)) {
-                    if (!cursor_window) cursor_window=vmm_reserve_mmio(PAGE_SIZE);
-                    cursor_mapping=cursor_window ? vmm_replace_mmio(cursor_window,PAGE_SIZE,phys,PAGE_SIZE) : 0;
+                    if (!cursor_window) cursor_window=vmm_reserve_mmio(R128_PORT_TAIL_BYTES);
+                    cursor_mapping=cursor_window ? vmm_replace_mmio(cursor_window,R128_PORT_TAIL_BYTES,phys,R128_PORT_TAIL_BYTES) : 0;
                 }
                 if (!cursor_mapping) release_claim(&cursor_claim,cursor_gen);
                 else engine.cursor_offset=offset;
             }
         }
     }
-    /* All engine writes, including setup, happen under presenter + drawing
-     * exclusion. The donor's destructive reset is deliberately not imported. */
-    if (!fbdev_accel_probe(d,setup,0)) return &engine.ops;
-    if (engine.touched) return 0;
+    if(!cursor_mapping || extent!=memory){engine.reason="ddx_tail_unavailable";goto clean;}
+    if(vga_lease(&colour_claim,&colour_gen,RES_PORT,CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END-CIUKI_VGA_COLOR_FIRST) ||
+       vga_lease(&mono_claim,&mono_gen,RES_PORT,CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END-CIUKI_VGA_MONO_FIRST) ||
+       vga_lease(&vga_claim,&vga_gen,RES_MMIO,0xa0000,65536)){engine.reason="vga_lease_failed";goto clean;}
+    if(!vga_window)vga_window=vmm_reserve_mmio(65536);
+    vga_mapping=vga_window?vmm_replace_mmio(vga_window,65536,0xa0000,65536):0;
+    if(!vga_mapping){engine.reason="vga_map_failed";goto clean;}
+    /* Upstream reset and engine setup run under presenter exclusion. */
+    return 0;
 clean:
-    release_access();
+    release_access();return -EIO;
+}
+static const struct accel_ops *start(const struct fb_device *d, struct vfs *unused)
+{
+    (void)unused;
+    if (!persisted || !eligible(d)) return 0;
+    const struct pci_func *p=display_driver_owner();
+    if (!p || !probe(p)) return 0;
+    if(acquire(p,d))return 0;
+    if (!fbdev_accel_probe(d,setup,0)) return &engine.ops;
+    if (!engine.touched) release_access();
     return 0;
 }
 static const struct accel_ops *fallback(void)
@@ -321,7 +404,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline, bool (*ca
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned step=0;step<4 && !e;step++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!step) e=ops->cursor_show(ops->ctx,false);
         else if (step==1) e=ops->cursor_set(ops->ctx,&transparent);
         else if (step==2) e=ops->cursor_move(ops->ctx,-2,-4);
@@ -332,7 +415,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline, bool (*ca
 }
 static int check_begin(struct vfs *vfs, bool *retained)
 {
-    if (!(g_boot.flags&CBI_F_HW_CHECK) || !retained) return -EPERM;
+    if (!(bootinfo_get()->flags&CBI_F_HW_CHECK) || !retained) return -EPERM;
     const char *reason;
     if (display_accel_disabled(&reason) || blocked || engine.quarantined) return -EIO;
     int e=marker_read(vfs,retained);
@@ -362,11 +445,133 @@ static int selftest(uint64_t deadline, void (*line)(void *, const char *), void 
     }
     return e;
 }
+/* Application/DOS mode transaction: the presenter stopped the desktop
+ * before begin, and owns recovery after end. Only the established legacy
+ * tuples are advertised; unsupported requests stay on the VESA provider. */
+static const struct pci_func *mode_gpu;
+static struct fb_device mode_desktop;
+static void *linear_window;
+static volatile uint8_t *linear;
+static uint16_t linear_mode;
+static unsigned mode_strikes;
+static bool mode_published;
+static const struct pci_func *single_adapter(void)
+{
+    const struct pci_func *found=0;unsigned count=0;
+    for(unsigned i=0;i<pci_count();i++){const struct pci_func *p=pci_get(i);if(p && p->class_code==3){found=p;count++;}}
+    return count==1 && probe(found)?found:0;
+}
+static bool mode_supported(const struct fb_device *f,uint16_t id)
+{
+    const struct dos_video_mode *m=dos_video_mode(id);const struct pci_func *p=single_adapter();
+    if(!m || !p || !f || !f->present || !dos_video_native_legacy(id) || mode_strikes>=3 || engine.quarantined || blocked ||
+       (p->bar[0]&~15u)!=f->phys || f->size<DOS_VBE_LEGACY_BYTES)return false;
+    struct xddx_layout l={m->bpp,m->bpp,m->pitch/(m->bpp/8)};
+    struct xddx_mode want={m->width,m->height,0};
+    return !r128_port_mode_valid(p->device,&l,&want,bootinfo_get()->display.vram_bytes/1024);
+}
+static int mode_prepare(const struct fb_device *f,uint16_t id)
+{
+    if(!mode_supported(f,id))return -EOPNOTSUPP;
+    if(r128_ddx_leased() || linear)return -EBUSY;
+    mode_gpu=single_adapter();mode_desktop=*f;
+    if(!linear_window)linear_window=vmm_reserve_mmio(DOS_VBE_LEGACY_BYTES);
+    return linear_window?0:-ENOMEM;
+}
+static bool mode_frame_leased(void)
+{
+    const struct resource *r=registry_get((unsigned)mode_desktop.handle);
+    return r && r->generation==mode_desktop.generation && r->state==RS_QUIESCING && r->type==RES_MMIO &&
+        r->start==mode_desktop.phys && r->end-r->start>=DOS_VBE_LEGACY_BYTES;
+}
+static int mode_enter(uint16_t id)
+{
+    const struct dos_video_mode *m=dos_video_mode(id);
+    if(!m || !mode_gpu || !dos_video_native_legacy(id) || !mode_frame_leased())return -EOPNOTSUPP;
+    int e=register_claim>=0?0:acquire(mode_gpu,&mode_desktop);
+    if(!e)e=r128_ddx_mode(&xpci,&services,m->width,m->height,m->bpp,m->pitch);
+    if(e && e!=-EOPNOTSUPP)mode_strikes++;
+    return e;
+}
+static int mode_begin(uint16_t id)
+{
+    linear_mode=0;mode_published=false;
+    if(!mode_gpu || !linear_window || r128_ddx_leased())return -EBUSY;
+    int e=display_fullscreen_checkpoint("native-claim",0);if(e)return e;
+    e=mode_enter(id);if(e)return e;
+    linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,mode_desktop.phys,DOS_VBE_LEGACY_BYTES);
+    if(!linear)return -ENOMEM;
+    linear_mode=id;return 0;
+}
+static int mode_set(uint16_t id)
+{
+    if(!r128_ddx_leased() || mode_published)return -EIO;
+    linear_mode=0;int e=mode_enter(id);if(!e)linear_mode=id;return e;
+}
+static int mode_end(void)
+{
+    linear_mode=0;
+    if(linear)vmm_revoke_mmio((void *)linear,DOS_VBE_LEGACY_BYTES);linear=0;
+    if(!r128_ddx_leased() && register_claim<0)return 0;
+    int e=0;if(r128_ddx_leased()) {
+        if(register_claim<0)e=acquire(mode_gpu,&mode_desktop);
+        if(!e)e=r128_ddx_mode_end();
+    }
+    if(e){engine.cpu_safe=false;engine.quarantined=true;engine.reason="ddx_restore_failed";return e;}
+    engine.cpu_safe=true;engine.cursor_hidden=true;release_access();
+    return register_claim<0 && cursor_claim<0?0:-EIO;
+}
+static void mode_complete(bool recovered){if(recovered)mode_published=false;}
+static int mode_write(uint32_t offset,const void *data,uint32_t bytes)
+{
+    if(!linear || !data || offset>DOS_VBE_LEGACY_BYTES || bytes>DOS_VBE_LEGACY_BYTES-offset)return -EIO;
+    const uint8_t *src=data;for(unsigned i=0;i<bytes;i++)linear[offset+i]=src[i];return 0;
+}
+static int mode_lfb(struct display_lfb *out)
+{
+    const struct dos_video_mode *m=dos_video_mode(linear_mode);
+    if(!out || !m || !linear || !mode_frame_leased())return -EOPNOTSUPP;
+    uint32_t cache=0;if(!vmm_cache_alias_ok(mode_desktop.phys,DOS_VBE_LEGACY_BYTES,cache)) {
+        cache=PTE_PCD|PTE_PWT;if(!vmm_cache_alias_ok(mode_desktop.phys,DOS_VBE_LEGACY_BYTES,cache))return -EOPNOTSUPP;
+    }
+    *out=(struct display_lfb){.physical=mode_desktop.phys,.bytes=DOS_VBE_LEGACY_BYTES,.pitch=m->pitch,
+        .width=m->width,.height=m->height,.bpp=m->bpp,.cache_flags=cache,.mapped=linear};return 0;
+}
+static int mode_publish(struct fb_device *out)
+{
+    const struct dos_video_mode *m=dos_video_mode(linear_mode);struct display_lfb lfb;
+    if(!out || !m || m->bpp!=16 || mode_lfb(&lfb))return -EOPNOTSUPP;
+    *out=(struct fb_device){.phys=lfb.physical,.size=m->pitch*m->height,.pitch=m->pitch,.width=m->width,.height=m->height,
+        .bpp=m->bpp,.red_size=5,.red_pos=11,.green_size=6,.green_pos=5,.blue_size=5,.mode_id=m->number};
+    vmm_revoke_mmio((void *)linear,DOS_VBE_LEGACY_BYTES);linear=0;mode_published=true;
+    release_access();return register_claim<0 && cursor_claim<0?0:-EIO;
+}
+static const struct display_mode_provider modes={.supported=mode_supported,.prepare=mode_prepare,.begin=mode_begin,
+    .write=mode_write,.end=mode_end,.complete=mode_complete,.lfb=mode_lfb,.publish=mode_publish,.indexed_dac_bits=8,.set_mode=mode_set};
+
+/* fx-kmod K2 (KM3, KM10.5, section 11): RAGE128.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across stops: register, cursor-tail and VGA windows of the
+ * engine session, the DOS full-screen window (prepare) and the Mesa platform's aperture window.
+ * The settled stop revoked the aliases and released the claims; an unsettled stop is QUARANTINED
+ * and never reaches exit, and the guard keeps the windows then. */
+extern void rage128_mesa_module_release(void);
+void rage128_module_exit(void)
+{
+    if (!registers && !cursor_mapping && !vga_mapping && !linear && register_claim<0 && cursor_claim<0 &&
+        vga_claim<0 && colour_claim<0 && mono_claim<0) {
+        if (register_window) vmm_release_mmio(register_window,R128_MMIO_BYTES);
+        if (cursor_window) vmm_release_mmio(cursor_window,R128_PORT_TAIL_BYTES);
+        if (vga_window) vmm_release_mmio(vga_window,65536);
+        if (linear_window) vmm_release_mmio(linear_window,DOS_VBE_LEGACY_BYTES);
+        register_window=cursor_window=vga_window=linear_window=0;
+    }
+    rage128_mesa_module_release();
+}
 const struct display_driver rage128_driver={
     .render3d=&render_family,
     .id="rage128", .attempt_files={ATTEMPT_LEAF}, .name="ATI Rage 128 / Rage 128 Pro",
     .matches=matches,.match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,
-    .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
+    .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,.modes=&modes,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,
     .record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,
     .check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test
@@ -377,7 +582,7 @@ struct r128_engine *r128_mesa_display(uint32_t generation,struct vfs **vfs,uint3
 {
     if(!engine.active || engine.quarantined || generation!=active_fb.generation || !access_valid(NULL))return NULL;
     uint32_t n=read_reg(NULL,R128_CONFIG_MEMSIZE);
-    if(!n || n==UINT32_MAX || n>g_boot.display.vram_bytes)n=g_boot.display.vram_bytes;
+    if(!n || n==UINT32_MAX || n>bootinfo_get()->display.vram_bytes)n=bootinfo_get()->display.vram_bytes;
     if(n>32u*1024u*1024u)n=32u*1024u*1024u;
     if(cursor_mapping && n>engine.cursor_offset)n=engine.cursor_offset;
     if(vfs)*vfs=marker_vfs;if(memory)*memory=n;

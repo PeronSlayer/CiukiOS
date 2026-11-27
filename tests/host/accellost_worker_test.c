@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production fbdev marker worker, DM8 persistence and resource registry.
  * Only device idle/cursor/pixel boundaries are modelled. No guest execution.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -9,6 +10,7 @@ static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t f) { (void)f; }
 static uint32_t read_eflags(void) { return 0x200; }
 static uint16_t cpu_inw(uint16_t p) { (void)p; return 0; }
+static void cpu_outw(uint16_t p, uint16_t v) { (void)p; (void)v; }   /* registry.c pci_write16 (BAR sizing) */
 static void outb(uint16_t p,uint8_t v) { (void)p; (void)v; }
 static void outl(uint16_t p,uint32_t v) { (void)p; (void)v; }
 static uint32_t inl(uint16_t p) { (void)p; return 0; }

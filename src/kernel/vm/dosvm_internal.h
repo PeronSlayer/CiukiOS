@@ -16,6 +16,7 @@
 #include "dos_identity.h"
 #include "dosvm_floppy.h"
 #include "dosvm_uart.h"
+#include "dosvm_area.h"
 #include <ciuki/dos_video_modes.h>
 int dosvm_game_remove_reserve(unsigned game);
 void dosvm_game_remove_release(unsigned game);
@@ -538,6 +539,7 @@ struct dosvm {
     bool fullscreen_suspended;
     bool window_marking;
     uint8_t window_idle; /* zero: default; otherwise sensitivity + 1 */
+    struct dosvm_area area_runtime; /* content-free self-test observations */
     /* fx-pif: POLICY guest_keys (CIUKI_DOSVM_KEY_*), the Windows shortcut keys
      * this program receives; and the CREATE conventional total in KB (640
      * unless limited), reported by INT 12h and 0040:0013. */
@@ -577,6 +579,11 @@ struct dosvm {
      * the last reason (negative errno), e.g. the QEMU std-VGA readback (f3-29). */
     uint32_t fullscreen_refusals;
     int fullscreen_refusal;
+    /* fx-vbefull: the running program's last VESA mode set (4F02h) was
+     * refused the full screen with the windowed continuation. Its next VBE
+     * discovery is VGA only (dosvm_vga_vbe.c); cleared by an entry and when
+     * a program starts (INT 21h 4B00h). */
+    bool vbe_set_refused;
     uint32_t continuation;
     struct kwait wake;
     struct kwait present_wait; /* request dependency on the VM worker */
@@ -593,7 +600,7 @@ struct dosvm {
     const struct task *present_waiter;
     bool present_dispatch;
     struct {
-        bool sleeping, seen;
+        bool sleeping, seen, input_wait;
         uint64_t last_tick, poll_tick;
         uint32_t events, blocks, reasons, count[DOSVM_IDLE_REASONS], polls, busy_permille;
         /* Observe the real INT 16h return, including guest IVT hooks. Fixed
@@ -1105,6 +1112,7 @@ int dosvm_vbe_present(struct dosvm *, int (*)(void *, unsigned, const void *, un
  * dosvm_vga_bank_collect() moves the open window's D bits to the buffer. */
 #define DOSVM_VBE_WINDOW_FUNCTION 0x0104u /* F000:0104, 4F01h WinFuncPtr */
 #define DOSVM_VBE_PM_TABLE 0x3D00u        /* F000:3D00, beyond the complete mode list */
+#define DOSVM_VBE_FIRMWARE_TEXT 0x3E00u   /* F000:3E00, four 64-byte firmware strings (fx-vbefull) */
 bool dosvm_vbe_window(const struct dosvm *, uint32_t linear, uint32_t *buffer);
 uint32_t dosvm_vbe_frame(struct dosvm *, unsigned page);
 void dosvm_vbe_mark(struct dosvm *, unsigned page, uint32_t pages);
@@ -1127,6 +1135,8 @@ bool dosvm_fullscreen_vga_lease(const struct dosvm *);
 bool dosvm_fullscreen_service(void);
 #define DOSVM_FULLSCREEN_PIN_WAIT_MS 3000u
 bool dosvm_shell_idle(const struct dosvm *);
+bool dosvm_program_returned(const struct dosvm *);
+bool dosvm_shell_ready(const struct dosvm *);
 bool dosvm_compat_rte200(struct dosvm *, struct v86_frame *);
 int dosvm_vga_fault(struct dosvm *, struct v86_frame *);
 void dosvm_vga_burst(struct dosvm *, struct v86_frame *);

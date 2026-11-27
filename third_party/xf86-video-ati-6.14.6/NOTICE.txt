@@ -1,0 +1,5 @@
+xf86-video-ati 6.14.6, Copyright ATI Technologies Inc., VA Linux Systems Inc.
+and the respective authors identified in every upstream source file.
+See upstream/COPYING and the notices in upstream/src/ (including AtomBios).
+The entire upstream release and its archive are preserved without modification.
+The CiukiOS portrait and project assets are not part of this release.

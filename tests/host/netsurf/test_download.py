@@ -225,7 +225,7 @@ class BrowserDownloads(unittest.TestCase):
                         '-L' + str(base / 'prefix/lib'), '-Wl,--start-group',
                         *[str(p) for p in sorted((base / 'prefix/lib').glob('*.a')) if p.name != 'libnsfb.a'],
                         '-Wl,--end-group', '-Wl,--whole-archive', '-lnsfb', '-Wl,--no-whole-archive', '-ldeskui', '-lm', '-pthread',
-                        '-Wl,--wrap=main,--wrap=ciuki_net_start,--wrap=ciuki_net_poll,--wrap=browser_window_navigate,--wrap=open,--wrap=read,--wrap=fsync,--wrap=nsfb_event,--wrap=ciuki_browser_present,--wrap=getaddrinfo,--wrap=realloc,--wrap=fetch_send_callback,--wrap=download_context_get_filename,--wrap=download_context_get_url,--wrap=download_context_get_total_length,--wrap=download_context_abort,--wrap=download_context_destroy', '-o', str(binary)]
+                        '-Wl,--wrap=main,--wrap=ciuki_net_start,--wrap=ciuki_net_poll,--wrap=browser_window_navigate,--wrap=open,--wrap=read,--wrap=write,--wrap=fsync,--wrap=nsfb_event,--wrap=ciuki_browser_present,--wrap=getaddrinfo,--wrap=realloc,--wrap=fetch_send_callback,--wrap=download_context_get_filename,--wrap=download_context_get_url,--wrap=download_context_get_total_length,--wrap=download_context_abort,--wrap=download_context_destroy', '-o', str(binary)]
         subprocess.run(link_command, check=True)
         if os.environ.get('CIUKI_DOWNLOAD_REPLAY') == '1':
             native_store = OUT / 'native-store.o'
@@ -331,6 +331,8 @@ class BrowserDownloads(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual((Path(folder) / 'result.txt').read_bytes(), b'Ciuki')
                 self.assertIn('PASS real file-dialog default name, proxy username/cancel and Open payload after dialog close', result.stdout)
+                # fx-dlcancel: the keyboard's stream (each make followed by its TEXT) through every key that opens a dialog.
+                self.assertIn('PASS a key that opens or closes a dialog keeps its character out of the dialog\'s text field', result.stdout)
                 self.assertIn('PASS drive-spelled Save with content readback', result.stdout)
                 self.assertIn('PASS process teardown reaps cancelled copy', result.stdout)
                 print(result.stdout, end='')

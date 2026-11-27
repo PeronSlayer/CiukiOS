@@ -13,6 +13,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/sync.h>
 #include <ciuki/work.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
 #include <ciuki/cost_probe.h>
 
 struct kwaiter {
@@ -33,6 +34,31 @@ static gen_t last_gen;
 static bool propagating;
 /* f1-98: tasks with a reservation dependency (task.depends_on), unordered. */
 static struct task *dependents;
+/* Sleeping locks and wait queues retain storage until their last user leaves.
+ * The global lists, unlike copied lock-order diagnostics, are live references.
+ * UP: the module fence and this IRQ-masked walk exclude concurrent entries. */
+unsigned ksync_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t f = irq_save();
+    for (const struct kmutex *m = held; m; m = m->held_next)
+        n += ksync_addr_in((uintptr_t)m, lo, hi) ||
+             ksync_addr_in((uintptr_t)m->name, lo, hi) ||
+             ksync_addr_in(m->site, lo, hi);
+    for (const struct kwaiter *w = waiters; w; w = w->all_next)
+        n += ksync_addr_in((uintptr_t)w->queue, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->cond, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->arg, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->ticket, lo, hi);
+    for (const struct kwait *q = owned_queues; q; q = q->owned_next)
+        n += ksync_addr_in((uintptr_t)q, lo, hi) ||
+             ksync_addr_in((uintptr_t)q->owner_died, lo, hi) ||
+             ksync_addr_in((uintptr_t)q->ticket_cancelled, lo, hi);
+    for (const struct task *t = dependents; t; t = t->depend_next)
+        n += ksync_addr_in((uintptr_t)t->depend_object, lo, hi);
+    irq_restore(f);
+    return n;
+}
 static void donation_scan_charge(void)
 { if (g_current && g_current->cost) g_current->cost->donation_scans++; }
 
@@ -287,6 +313,7 @@ void kwait_set_owner(struct kwait *q, struct task *owner)
 /* F0-46 timers: AVL ordering, intrusive due FIFO, no allocation. */
 static struct ktimer *timer_root, *timer_first, *timer_due_head, *timer_due_tail;
 static struct ktimer_stats timer_stats;
+static struct ktimer *timer_inflight;   /* the entry whose callback runs (ktimer_references) */
 
 static unsigned timer_height(struct ktimer *t) { return t ? t->height : 0; }
 static void timer_height_update(struct ktimer *t)
@@ -367,6 +394,40 @@ static void timer_due_remove(struct ktimer *t)
     t->prev = t->next = 0;
     timer_stats.due--;
 }
+/* fx-kmod rearm_refused (KM10.4 step 4). Everything in this region stays free
+ * of klog and kwait: host harnesses compile it on its own (the marker comment
+ * above and "End F0-46 timers" below). ktimer_arm may run in an IRQ, so the
+ * record is formatted in task context: a small ring carries the timer and
+ * callback addresses to ktimer_refusal_record (below the region). */
+void ktimer_refusal_record(uint32_t timer, uint32_t callback) __attribute__((weak));
+#define TIMER_REFUSED_RING 8u
+static struct { uint32_t timer, callback; } timer_refused[TIMER_REFUSED_RING];
+static unsigned timer_refused_head, timer_refused_count;
+static void timer_refused_work(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t f = irq_save();
+        if (!timer_refused_count) { irq_restore(f); return; }
+        uint32_t timer = timer_refused[timer_refused_head].timer;
+        uint32_t callback = timer_refused[timer_refused_head].callback;
+        timer_refused_head = (timer_refused_head + 1) % TIMER_REFUSED_RING;
+        timer_refused_count--;
+        irq_restore(f);
+        if (ktimer_refusal_record) ktimer_refusal_record(timer, callback);
+    }
+}
+/* Called with IRQs off. */
+static void timer_rearm_refused(struct ktimer *t, ktimer_fn callback)
+{
+    timer_stats.rearm_refused++;
+    if (t->refused || timer_refused_count == TIMER_REFUSED_RING) return;
+    t->refused = true;
+    unsigned at = (timer_refused_head + timer_refused_count++) % TIMER_REFUSED_RING;
+    timer_refused[at].timer = (uint32_t)(uintptr_t)t;
+    timer_refused[at].callback = (uint32_t)(uintptr_t)callback;
+    kwork_queue(timer_refused_work, 0);
+}
 bool ktimer_cancel(struct ktimer *t)
 {
     uint32_t f = irq_save();
@@ -382,6 +443,7 @@ void ktimer_arm(struct ktimer *t, uint64_t deadline, unsigned kind, void *owner,
                 const uint32_t *generation, ktimer_fn callback)
 {
     uint32_t f = irq_save();
+    if (t->shutdown) { timer_rearm_refused(t, callback); irq_restore(f); return; }
     ktimer_cancel(t);
     t->deadline = deadline; t->kind = kind; t->owner = owner;
     t->owner_generation = generation; t->generation = generation ? *generation : 0;
@@ -399,6 +461,23 @@ void ktimer_arm(struct ktimer *t, uint64_t deadline, unsigned kind, void *owner,
     t->state = KTIMER_ARMED; timer_stats.armed++;
     timer_balance(parent);
     irq_restore(f);
+}
+/* KM10.7: armed, due and in-flight timers whose node, callback, owner or
+ * generation cell lies in [lo, hi). */
+static bool timer_in(const struct ktimer *t, uint32_t lo, uint32_t hi)
+{
+    return ksync_addr_in((uintptr_t)t, lo, hi) || ksync_addr_in((uintptr_t)t->callback, lo, hi) ||
+           ksync_addr_in((uintptr_t)t->owner, lo, hi) || ksync_addr_in((uintptr_t)t->owner_generation, lo, hi);
+}
+unsigned ktimer_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t f = irq_save();
+    for (const struct ktimer *t = timer_first; t; t = t->next) n += timer_in(t, lo, hi);
+    for (const struct ktimer *t = timer_due_head; t; t = t->next) n += timer_in(t, lo, hi);
+    if (timer_inflight) n += timer_in(timer_inflight, lo, hi);
+    irq_restore(f);
+    return n;
 }
 static void timer_work(void *arg);
 void ktimer_tick(uint64_t now)
@@ -424,6 +503,7 @@ bool ktimer_run_one(void)
     struct ktimer *t = timer_due_head;
     if (!t) { irq_restore(f); return false; }
     timer_due_remove(t); t->state = KTIMER_IN_FLIGHT; t->executing = true;
+    timer_inflight = t;
     uint64_t revision = t->revision;
     bool live = t->owner_generation && t->generation && *t->owner_generation == t->generation;
     ktimer_fn callback = t->callback;
@@ -435,6 +515,7 @@ bool ktimer_run_one(void)
     if (live) timer_stats.completed++; else timer_stats.stale++;
     t->executing = false;
     if (t->revision == revision && t->state == KTIMER_IN_FLIGHT) t->state = KTIMER_IDLE;
+    timer_inflight = 0;
     irq_restore(f);
     return true;
 }
@@ -463,6 +544,45 @@ void ktimer_wait_task(struct task *t, uint64_t deadline)
 }
 /* End F0-46 timers. */
 
+/* fx-kmod (KM10.4 step 4): outside the extracted region, these use kwait/klog. */
+bool kmod_owner_of(uint32_t address, char *name) __attribute__((weak));
+void ktimer_refusal_record(uint32_t timer, uint32_t callback)
+{
+    char name[16] = "-";
+    if (kmod_owner_of) {
+        char owner[16] = {0};
+        if (kmod_owner_of(callback, owner) && owner[0]) ksync_copy_text(name, sizeof(name), owner);
+    }
+    klog("[kmod] rearm_refused name=%s timer=%08x", name, (unsigned)timer);
+}
+static bool timer_quiet(void *arg) { return !((struct ktimer *)arg)->executing; }
+bool ktimer_shutdown_sync(struct ktimer *t)
+{
+    uint32_t f = irq_save();
+    t->shutdown = true;
+    irq_restore(f);
+    ktimer_cancel(t);
+    if (!t->executing) return true;
+    /* The work thread runs every callback: called from inside the callback
+     * (or any work item) it can only wait for itself. */
+    if (kwork_current && kwork_current()) return false;
+    /* A callback is bounded to 1 ms (work.h): poll once per tick, at most
+     * one second, on a queue nobody wakes (the wait ends by its deadline). */
+    static struct kwait idle;
+    uint64_t limit = deadline_after_ms(1000);
+    while (t->executing && !deadline_passed(limit))
+        kwait_wait_until(&idle, timer_quiet, t, deadline_after_ms(1));
+    return !t->executing;
+}
+bool ktimer_reset(struct ktimer *t)
+{
+    uint32_t f = irq_save();
+    bool quiet = !t->executing;
+    if (quiet) { t->shutdown = false; t->refused = false; }
+    irq_restore(f);
+    return quiet;
+}
+
 static void thread_context(void)
 {
     if (!(read_eflags() & 0x200) || !g_current || g_current->state != T_RUNNING)
@@ -484,6 +604,14 @@ bool deadline_passed(uint64_t d)
     irq_restore(f);
     return passed;
 }
+
+#if !__STDC_HOSTED__
+/* fx-kmod K2 (KM4): read-only accessors that replace the mutable data exports
+ * g_ticks, g_tsc_per_ms and g_cpu_tsc (kernel.h, timing.h). */
+uint64_t ktime_ticks(void) { return ktime_read_u64(&g_ticks); }
+uint64_t ktime_tsc_per_ms(void) { return ktime_read_u64((const volatile uint64_t *)&g_tsc_per_ms); }
+bool cpu_tsc_available(void) { return g_cpu_tsc; }
+#endif
 
 uint64_t ktime_cycles(void)
 {
@@ -741,13 +869,25 @@ static __attribute__((noreturn)) void mutex_panic(const char *what, const struct
 #define KSYNC_ORDER_FATAL_DEFAULT (__STDC_HOSTED__ != 0)
 #endif
 bool ksync_order_fatal = KSYNC_ORDER_FATAL_DEFAULT;
-struct order_class { const char *name; uintptr_t init_site; };
+/* fx-kmod KM10.7.1 rule 1: the class name is a bounded copy, never the
+ * pointer a module's kmutex_init_named supplied. */
+#define ORDER_NAME_BYTES 32u
+struct order_class { char name[ORDER_NAME_BYTES]; bool named; uintptr_t init_site; };
+static struct order_class order_class_of(const struct kmutex *m)
+{
+    struct order_class c = { .named = m->name != 0, .init_site = m->init_site };
+    ksync_copy_text(c.name, sizeof(c.name), m->name);
+    return c;
+}
 static struct { struct order_class want, held; } order_pairs[KSYNC_ORDER_PAIRS];
 static struct ksync_order_stats order_stats;
 static bool order_reporting;
 static bool class_is(const struct order_class *c, const struct kmutex *m)
 {
-    if (c->name || m->name) return c->name && m->name && !strncmp(c->name, m->name, 64);
+    if (c->named || m->name) {
+        struct order_class now = order_class_of(m);
+        return c->named && now.named && !strncmp(c->name, now.name, ORDER_NAME_BYTES);
+    }
     return c->init_site == m->init_site;
 }
 /* True when this (want, held) class pair is new and gets its one record. */
@@ -759,8 +899,8 @@ static bool order_note(const struct kmutex *want, const struct kmutex *held_lock
         if (class_is(&order_pairs[i].want, want) && class_is(&order_pairs[i].held, held_lock)) fresh = false;
     if (fresh && order_stats.pairs == KSYNC_ORDER_PAIRS) { order_stats.dropped++; fresh = false; }
     else if (fresh) {
-        order_pairs[order_stats.pairs].want = (struct order_class){ want->name, want->init_site };
-        order_pairs[order_stats.pairs].held = (struct order_class){ held_lock->name, held_lock->init_site };
+        order_pairs[order_stats.pairs].want = order_class_of(want);
+        order_pairs[order_stats.pairs].held = order_class_of(held_lock);
         order_stats.pairs++;
     }
     irq_restore(f);
@@ -776,6 +916,32 @@ static void order_report(const struct kmutex *want, uintptr_t site, const struct
          mutex_class(held_lock, &b), (unsigned long)(uint32_t)(uintptr_t)held_lock, (unsigned long)(uint32_t)held_lock->site,
          g_current ? g_current->name : "boot", order_stats.pairs);
     order_reporting = false;
+}
+/* KM10.7: lock-order records whose init site lies in [lo, hi) (a module's
+ * kmutex_init caller). The names are copies, so only the site can point in. */
+unsigned ksync_order_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t f = irq_save();
+    for (unsigned i = 0; i < order_stats.pairs; i++)
+        n += ksync_addr_in(order_pairs[i].want.init_site, lo, hi) +
+             ksync_addr_in(order_pairs[i].held.init_site, lo, hi);
+    irq_restore(f);
+    return n;
+}
+/* Drops every pair with such a site; the table stays compact and `pairs`
+ * shrinks, so the dropped counter and the violation count are unchanged. */
+void ksync_order_forget(uint32_t lo, uint32_t hi)
+{
+    uint32_t f = irq_save();
+    unsigned keep = 0;
+    for (unsigned i = 0; i < order_stats.pairs; i++) {
+        bool in = ksync_addr_in(order_pairs[i].want.init_site, lo, hi) ||
+                  ksync_addr_in(order_pairs[i].held.init_site, lo, hi);
+        if (!in) order_pairs[keep++] = order_pairs[i];
+    }
+    order_stats.pairs = keep;
+    irq_restore(f);
 }
 void ksync_order_snapshot(struct ksync_order_stats *out)
 {

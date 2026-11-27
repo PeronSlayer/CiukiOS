@@ -50,8 +50,8 @@ static bool shadow_enabled(void)
 }
 /* MM48C10 on the Savage4 family (savage_accel.c 166-170):
  * ((lo & 0x1fffe0) << 11) | ((hi & 0x1fffe0) >> 5). */
-static unsigned threshold_hi(void) { return (m.reg[0x48c10/4]&0xffffu)<<5; }
-static unsigned threshold_lo(void) { return (m.reg[0x48c10/4]>>16)<<5; }
+static unsigned threshold_hi(void) { return (m.reg[0x48c10/4]&0xffffu) << (test_engine.chip==SAVAGE_3D || test_engine.chip==SAVAGE_MX ? 0 : 5); }
+static unsigned threshold_lo(void) { return (m.reg[0x48c10/4]>>16) << (test_engine.chip==SAVAGE_3D || test_engine.chip==SAVAGE_MX ? 0 : 5); }
 static void shadow_schedule(unsigned w,uint32_t value)
 {
     chip.word[w].pending=true; chip.word[w].value=value; chip.word[w].due=bus.cpu_ns+chip.latency_ns;
@@ -102,11 +102,11 @@ static void bus_write(void *ctx,uint32_t offset,uint32_t value)
 }
 static uint32_t bus_read(void *ctx,uint32_t offset)
 {
-    if (offset!=SAVAGE_STATUS && offset!=SAVAGE_EVENT_STATUS) return model_read(ctx,offset);
+    if (offset!=test_engine.status_reg && offset!=(test_engine.chip==SAVAGE_3D || test_engine.chip==SAVAGE_MX ? 0x48c04u : SAVAGE_EVENT_STATUS)) return model_read(ctx,offset);
     bus.cpu_ns+=bus.read_ns; bus.reads++; if (bus.in_queue) bus.status_reads_in_queue++;
     retire();
-    if (offset==SAVAGE_EVENT_STATUS) return bus.event;
-    return bus.count ? bus.count : 0x00e00000u;
+    if (offset!=test_engine.status_reg) return bus.event;
+    return bus.count ? bus.count : test_engine.chip==SAVAGE_3D || test_engine.chip==SAVAGE_MX ? 0x00080000u : 0x00e00000u;
 }
 static uint64_t bus_now(void *ctx) { (void)ctx; retire(); return bus.cpu_ns/1000u; }
 static int bus_delay(void *ctx,uint32_t us) { (void)ctx; bus.cpu_ns+=(uint64_t)us*1000u; retire(); return 0; }
@@ -132,17 +132,24 @@ static void bind_bus(struct savage2d *s)
     s->io.write32=bus_write; s->io.read32=bus_read; s->io.now_us=bus_now; s->io.delay_us=bus_delay; s->io.drain=bus_drain;
     bus.write_ns=450; bus.read_ns=1000; bus.parse_ns=50;
 }
-static void start_super(void)
+static uint32_t startup_read(void *ctx,uint32_t offset)
+{
+    if (offset==SAVAGE_EARLY_STATUS) return 0x00080000u;
+    if (offset==0x48c04u) return model_read(ctx,SAVAGE_EVENT_STATUS);
+    return model_read(ctx,offset);
+}
+static void start_status_chip(enum savage_chip family)
 {
     prepare(32); m.exact_clock=true;
     CHECK(!test_engine.ops.stop(&test_engine));
     memset(&test_engine,0,sizeof(test_engine));
-    struct savage_io io=model_io();
-    CHECK(!savage2d_start_chip(&test_engine,&io,&device,SAVAGE_SUPER,m.cursor_page,0x100000,0x7e0000));
+    struct savage_io io=model_io(); io.read32=startup_read;
+    CHECK(!savage2d_start_chip(&test_engine,&io,&device,family,m.cursor_page,0x100000,0x7e0000));
     test_engine.render3d_qualified=true;
     memset(&chip,0,sizeof(chip)); memset(shadow_page,0xee,sizeof(shadow_page));
     bind_bus(&test_engine);
 }
+static void start_super(void) { start_status_chip(SAVAGE_SUPER); }
 /* A GPU-bound stream: three Quake III-sized frames with a GPU slower than
  * the PIO, so the COB fills and the FIFO credit waits run. */
 struct stream { int error; unsigned total; uint64_t reads_in_queue, fifo_waits, shadow_reads, shadow_waits; };
@@ -855,8 +862,28 @@ static void area_attempt_closed(void)
     area_boot_end();
     puts("Savage shadow area attempt: a marker that cannot be written keeps the area off; a refused area ends its attempt at once; a drawer holding the drawing claim leaves it off for the activation PASS");
 }
+/* Round 3: use the real DDX's class-specific page/threshold program and
+ * the real owner's event/latency proof, including a broken bus-master path. */
+static void family_status_pages(void)
+{
+    for (enum savage_chip family=SAVAGE_3D;family<=SAVAGE_SUPER;family++) {
+        start_status_chip(family);
+        CHECK(!savage2d_shadow_enable(&test_engine,shadow_page,SHADOW_PHYS));
+        CHECK(test_engine.shadow_on && test_engine.shadow_qualified==1 && chip.writes1==1);
+        CHECK(threshold_hi()==test_engine.shadow_hi && threshold_lo()==test_engine.shadow_lo);
+        CHECK(!savage2d_shadow_disable(&test_engine,"test") && !test_engine.shadow_on);
+        finish();
+        start_status_chip(family); chip.broken=true;
+        CHECK(!savage2d_shadow_enable(&test_engine,shadow_page,SHADOW_PHYS));
+        CHECK(!test_engine.shadow_on && test_engine.shadow_refused==1 && !strcmp(test_engine.shadow_reason,"no_update"));
+        CHECK(test_engine.active && test_engine.cpu_safe && !test_engine.quarantined);
+        finish();
+    }
+    puts("Savage family shadow status: all seven DRI classes program upstream thresholds, prove the page, disable cleanly; broken page falls back to registers PASS");
+}
 int main(void)
 {
+    family_status_pages();
     feed_model();
     shadow_on_stream();
     shadow_event_poll();

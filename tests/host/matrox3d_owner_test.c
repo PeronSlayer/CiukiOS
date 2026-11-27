@@ -149,6 +149,10 @@ void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
     model.ram=p; model.first=phys-0xe0000000; model.bytes=bytes; return p;
 }
 void vmm_revoke_mmio(void *p,uint32_t bytes) { assert(!locked3 && p && bytes); }
+/* fx-kmod K2 (KM10.5): MATROX.CKM's exit gives the 3D owner's heap window back (matrox3d_module_release). */
+static unsigned window_releases3;
+void vmm_release_mmio(void *p,uint32_t bytes) { assert(!locked3 && p && bytes); window_releases3++; }
+void matrox3d_module_release(void);
 int fbdev_render3d_prepare(uint32_t generation)
 { assert(!locked3 && !prepared3 && generation==42); prepared3=true; return 0; }
 void fbdev_render3d_prepared(void) { assert(!locked3 && prepared3); prepared3=false; }
@@ -160,6 +164,14 @@ int fbdev_render3d_enter(uint32_t generation)
     locked3=1; model.locks=1; return 0;
 }
 void fbdev_render3d_leave(void) { assert(locked3); locked3=0; model.locks=0; }
+/* fx-legacydrm round 6: matrox3d_owner.c's park/resume ops reach these. This
+ * fixture's owner paths (qualification, render3d requests) never park a claim:
+ * no Mesa client and no retained ring here (mesa_mga_owner_test.c covers
+ * them), so any call is a failure (fx-xddxinteg round 3: the fixture linked
+ * again). */
+void fbdev_render3d_park_screen(bool clear) { (void)clear; assert(!"park_screen without a Mesa ring"); }
+void fbdev_render3d_park(void) { assert(!"park without a Mesa ring"); }
+int fbdev_render3d_resume(uint32_t generation) { (void)generation; assert(!"resume without a Mesa ring"); return -EIO; }
 static void *attach_alloc(void *ctx,size_t bytes) { (void)ctx; return kmalloc(bytes); }
 static void attach_free(void *ctx,void *p) { (void)ctx; kfree(p); }
 static uint64_t attach_now(void *ctx) { (void)ctx; return model.time; }
@@ -259,9 +271,17 @@ int main(int argc,char **argv)
     }
     if (variant3==17) assert(!commits && !model.writes && released3==1);
     assert(variant3==7 ? page_bytes3>0 : page_bytes3==0);
+    /* fx-kmod K2 (KM10.5): the exit gives the heap window back at most once, and nothing while the
+     * owner still holds its heap claim (a quarantined owner keeps it). */
+    matrox3d_module_release(); unsigned released=window_releases3;
+    matrox3d_module_release(); assert(window_releases3==released && released<=1 && (released==0 || reserves3));
     /* Destroy the emulated device/boot, then free all retained allocations.
      * This is fixture teardown, not a production quarantine-release path. */
     for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);
     assert(takeovers3==offers3);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     printf("owner marker/claim pre-write variant %u PASS\n",variant3); return 0;
 }
+
+/* Isolated native-hook fixture: no module is being removed here. */
+bool display_driver_enter(struct display_binding_ref *ref) { *ref=(struct display_binding_ref){0}; return true; }
+void display_driver_leave(const struct display_binding_ref *ref) { (void)ref; }

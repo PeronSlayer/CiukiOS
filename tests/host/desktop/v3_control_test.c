@@ -28,7 +28,9 @@ int main(int argc,char **argv)
                !strcmp(tabs->items[2].text[0],"Startup Disk"));
         du_render(&u); char name[80]; snprintf(name,sizeof(name),"%s-add-remove",themes[t]); at_save(argv[1],name,&u);
         assert(a.uninstall_count==2 && du_get(&u,982)->count==2);
+        assert(a.uninstall_selected==CP_PROGRAM_MAX && !du_get(&u,982)->selection_active && du_get(&u,983)->disabled);
         struct du_event select={.type=DU_EV_SELECT,.id=982,.index=1}; u.event(&u,&select,u.user);
+        assert(a.uninstall_selected==1 && du_get(&u,982)->selection_active && !du_get(&u,983)->disabled);
         struct du_event run={.type=DU_EV_ACTIVATE,.id=983}; u.event(&u,&run,u.user); assert(removed==t && du_dialog_id(&u)==987);
         struct du_rect button=du_dialog_button(&u,0);at_click(&u,button.x+button.w/2,button.y+button.h/2);
         assert(removed==t+1);

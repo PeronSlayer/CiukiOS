@@ -8,6 +8,7 @@
  * (shell.h). Integer-only. */
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "desktop.h"
+#include <ciuki/mouse_motion.h>
 #include "numeric_alt.h"
 #include "utf8_match.h"
 #include "../libdeskui/internal.h"
@@ -1083,6 +1084,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             int at = program_index(d, programs[k].name);
             if (at >= 0 && !strcmp(programs[k].category, "system-tools"))
                 item(m, _(programs[k].label), programs[k].icon, SH_ACT_LAUNCH, at, 0);
+            /* fx-testerlogs: the beta testers' one action, beside the Hardware Report it extends. */
+            if (at >= 0 && !strcmp(programs[k].name, "hwreport"))
+                item(m, _("Collect logs for CiukiOS"), "package-x-generic", SH_ACT_COLLECT_LOGS, 0, 0);   /* its result: one ZIP */
         }
         if (program_index(d,"files")>=0)
             for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
@@ -2014,6 +2018,7 @@ static void act(struct desktop *d, const struct sh_item *it)
         d->action = it->arg; break;
     case SH_ACT_ABOUT: desk_about(d); break;
     case SH_ACT_HELP: launch_named(d, "help", NULL); break;
+    case SH_ACT_COLLECT_LOGS: launch_named(d, "hwreport", "--collect"); break;   /* fx-testerlogs */
     case SH_ACT_DISK_TOOL:
         if (it->arg>=0 && (unsigned)it->arg<FM_DISK_TOOL_COUNT) launch_named(d,"files",fm_disk_tools[it->arg].argument);
         break;
@@ -6088,7 +6093,8 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     default: {
         int width,height;
         du_message_size(d->v3_dialog_kind==1&&d->v3_details_open?d->v3_details:d->sh.message_text,d->sh.message_kind,d->sh.confirm==SH_CONFIRM_RESTART_UNCERTAIN ? 3 : d->sh.confirm ? 2 : 1,(int)d->width-20,&width,&height);
-        if(d->v3_dialog_kind==1){if(width<420)width=420;if(d->v3_details_open){width=610;height=320;}}
+        if(d->v3_dialog_kind==1){if(width<480)width=480;if(d->v3_details_open){width=610;height=320;}}
+        if(d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED && width<340) width=340;
         *w=(uint32_t)width; *h=(uint32_t)height;
     }
     }
@@ -6283,6 +6289,7 @@ void desk_internal_closed(struct desktop *d, int index)
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->v3_dialog_kind) {
         if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);
+        desk_hard_error_answer(d,0);   /* fx-peimage round 2: closing the prompt is Cancel */
         d->v3_dialog_kind=0; d->v3_dialog_pid=0;
     }
     if (d->clients[index].internal == DESK_INTERNAL_AUTOPLAY) d->sh.autoplay.open=0;
@@ -6498,7 +6505,10 @@ static struct desk_box end_task_box(const struct desktop *d, struct desk_box con
 #include "run_ui.inc"
 static struct desk_box message_button_box(const struct desktop *d, struct desk_box content, int index)
 {
-    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2||d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
+    /* fx-testerlogs: a program fault has Close, Details and Collect logs; a failed shut down OK and Collect logs. */
+    int count=d->v3_dialog_kind==1 ? 3 : d->v3_dialog_kind==2||d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY||
+              d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR||
+              d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
     if (!d->v3_dialog_kind && d->sh.confirm!=SH_CONFIRM_CLEANUP) return button_box(content,index,count);
     return (struct desk_box){content.x+content.w-12-(count-index)*140-(count-index-1)*8,
                             content.y+content.h-33,140,23};
@@ -6775,9 +6785,13 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
             break;
         }
         push_button(&c, message_button_box(d,content,0),
-                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") : d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY ? _("Retry") : _("OK"),1);
+                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") :
+                    d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY || d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR ? _("Retry") : _("OK"),1);
         if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,1),_("Details"),0);
+        if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,2),_("Collect &logs..."),0);
+        if (d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED) push_button(&c,message_button_box(d,content,1),_("Collect &logs..."),0);
         if (d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) push_button(&c,message_button_box(d,content,1),_("Close"),0);
+        if (d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);   /* fx-peimage round 2 */
         if (d->v3_dialog_kind==2) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);
         break;
     }
@@ -6920,8 +6934,14 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
             d->v3_details_open=!d->v3_details_open;
             uint32_t w,h;internal_size(d,DESK_INTERNAL_MESSAGE,&w,&h);
             cl->frame=desk_frame(w,h,cl->frame.x,cl->frame.y);damage_all(d);
-        } else if ((d->v3_dialog_kind==2 || d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) && desk_contains(message_button_box(d,content,1),x,y)) {
+        } else if ((d->v3_dialog_kind==2 || d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY || d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR) &&
+                   desk_contains(message_button_box(d,content,1),x,y)) {
+            desk_hard_error_answer(d,0);   /* fx-peimage round 2: Cancel (no-op for the other kinds) */
             d->v3_dialog_kind=0; desk_request_close(d,index);
+        } else if ((d->v3_dialog_kind==1 && desk_contains(message_button_box(d,content,2),x,y)) ||
+                   (d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED && desk_contains(message_button_box(d,content,1),x,y))) {
+            /* fx-testerlogs: the dialog stays; the collector opens beside it. */
+            launch_named(d,"hwreport","--collect");
         }
         return 1;
     }
@@ -7633,10 +7653,11 @@ void desk_shell_tick(struct desktop *d)
 void desk_shell_scale_motion(struct desktop *d, int32_t *dx, int32_t *dy)
 {
     int num = d->shell ? cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8;
-    if (num == 8) return;
-    int32_t ax = *dx * num + d->sh.motion_rx, ay = *dy * num + d->sh.motion_ry;
-    *dx = ax / 8; *dy = ay / 8;
-    d->sh.motion_rx = ax - *dx * 8; d->sh.motion_ry = ay - *dy * 8;
+    unsigned t1=d->shell ? (unsigned)d->sh.cfg.mouse_threshold1 : 6u;
+    unsigned t2=d->shell ? (unsigned)d->sh.cfg.mouse_threshold2 : 10u;
+    unsigned accel=d->shell ? (unsigned)d->sh.cfg.mouse_acceleration : 1u;
+    *dx=ciuki_mouse_motion(*dx,t1,t2,accel,(unsigned)num,&d->sh.motion_rx);
+    *dy=ciuki_mouse_motion(*dy,t1,t2,accel,(unsigned)num,&d->sh.motion_ry);
 }
 void desk_shell_clock_damage(struct desktop *d, uint64_t previous)
 {
@@ -8024,6 +8045,9 @@ static int internal_key(struct desktop *d, int index, int code, int value)
             else if (code==DU_KEY_ESC || code==0x31 || (d->sh.confirm!=SH_CONFIRM_CLEANUP && label_key(_("&No"),code))) confirm_answer(d,index,0);                      /* Esc, N */
             return 1;
         }
+        if((d->v3_dialog_kind==1 || d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED) && label_key(_("Collect &logs..."),code)){
+            launch_named(d,"hwreport","--collect"); return 1;   /* fx-testerlogs: L */
+        }
         if(d->v3_dialog_kind==1&&(code==DU_KEY_TAB||code==0x20)){
             d->v3_details_open=!d->v3_details_open;
             uint32_t w,h;internal_size(d,DESK_INTERNAL_MESSAGE,&w,&h);
@@ -8032,7 +8056,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         if (code==DU_KEY_ENTER || code==DU_KEY_SPACE) {
             if (d->v3_dialog_kind) (void)desk_v3_dialog_accept(d);
             desk_request_close(d,index);
-        } else if (code==DU_KEY_ESC) { if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);d->v3_dialog_kind=0; desk_request_close(d,index); }
+        } else if (code==DU_KEY_ESC) { if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);desk_hard_error_answer(d,0);d->v3_dialog_kind=0; desk_request_close(d,index); }
         return 1;
     }
 }
@@ -8701,8 +8725,15 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 memcpy(d->sh.icon_typeahead+d->sh.icon_typeahead_length,text,bytes);d->sh.icon_typeahead_length+=bytes;
                 d->sh.icon_typeahead[d->sh.icon_typeahead_length]=0; d->sh.icon_typeahead_ns=d->now_ns;
                 size_t need=ciuki_match_repeated(d->sh.icon_typeahead,d->sh.icon_typeahead_length);
-                for (int off=1;off<=d->sh.icon_count;off++) {
-                    int k=(s+off+d->sh.icon_count)%d->sh.icon_count;
+                /* fx-uninst32: a run of different letters goes on from the focused icon, which stays while it
+                 * still matches (Wine comctl32/listview.c LISTVIEW_ProcessLetterKeys: "with some accumulated
+                 * search data available start with current focus"); every letter of a prefix two icons share
+                 * used to hop to the other one. One letter, new or repeated, starts after the focused icon;
+                 * without a focused icon the search starts at the first one. */
+                int run=need>bytes;
+                int from=s<0 ? 0 : s+(run ? 0 : 1);
+                for (int off=0;off<d->sh.icon_count;off++) {
+                    int k=(from+off)%d->sh.icon_count;
                     if(d->sh.icons[k].hidden) continue;
                     char shown[FM_NAME];
                     if (ciuki_match_prefix(icon_shown(&d->sh.icons[k],shown,sizeof(shown)),d->sh.icon_typeahead,need)) { select_only(d,k); break; }
@@ -8775,6 +8806,7 @@ void desk_shell_reset(struct desktop *d)
     d->sh.text_editor=NULL;d->sh.text_editor_mode=0;
     free(d->sh.shutdown_ui);d->sh.shutdown_ui=NULL;d->sh.shutdown_ui_window=0;
     cfg_defaults(&d->sh.cfg);
+    d->input_volatile_mask=0;
     pp_defaults(&d->sh.power_cfg);
     d->sh.power_disk_sent = CIUKI_POWER_UNKNOWN;
     d->sh.custom_drag=d->sh.custom_item=-1;
@@ -8802,7 +8834,6 @@ void desk_shell_apply(struct desktop *d)
     d->sh.wall_valid = 0;
     if (d->sh.levels) desk_menu_close(d);
     d->shell_caret_next=0;d->shell_caret_hidden=0;
-    d->input_volatile_mask=0;
     d->pointer_trail_count=0;
     d->input_change_flags=2;d->input_change_key=0;
     desk_preferences_changed(d);d->input_change_flags=0;

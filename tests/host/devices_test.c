@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* F2-41: production inventory and syscall marshalling, synthetic retained
  * hardware/registry state. Never device I/O or guest evidence.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -27,7 +28,9 @@ static void irq_restore(uint32_t);
 #include <ciuki/display_driver.h>
 #include <ciuki/ac97.h>
 #include <ciuki/audio_backend.h>
+const struct audio_dma_ops audioroute_native_ops = {0};
 #include <ciuki/net.h>
+#include <ciuki/kmod.h>   /* before registry.c defines its weak scanners (fx-kmod K1) */
 #include <ciuki/usb.h>
 #include <ciuki/com.h>
 #include <ciuki/thinkpad_ec.h>
@@ -77,6 +80,7 @@ static void outb(uint16_t p, uint8_t v) { (void)p; (void)v; writes++; }
 static void outl(uint16_t p, uint32_t v) { (void)p; (void)v; writes++; }
 static uint32_t inl(uint16_t p) { (void)p; assert(!"unexpected PCI read"); return 0; }
 static uint16_t cpu_inw(uint16_t p) { (void)p; assert(!"unexpected PM read"); return 0; }
+static void cpu_outw(uint16_t p, uint16_t v) { (void)p; (void)v; writes++; }   /* registry.c pci_write16 */
 static int extended;
 static void (*cpu_hook)(void);
 static int cpu_mode;   /* 0 = Pentium III signature only, 1 = Pentium III-M (function 2 caches), 2 = AMD Athlon (8000_0005h/6h) */
@@ -150,6 +154,7 @@ static struct ciuki_firmware_page user_firmware;
 static struct ciuki_hardware_info user_hardware;
 static bool hardware_active, resource_active;
 static struct ciuki_resource_status user_resource;
+static struct ciuki_driver_catalog user_catalog;   /* fx-kmod K1 */
 #include <ciuki/ledger.h>
 #include <ciuki/desktop.h>
 static struct mm_ledger resource_memory;
@@ -178,11 +183,11 @@ int firmware_inventory_page(struct ciuki_firmware_page *p)
 }
 static int accessible = 1, copy_error;
 bool ua_range(const struct uaddr *u, uint32_t a, uint32_t n, uint32_t prot)
-{ (void)u; ranges++; assert((n == sizeof(user) || n == sizeof(user_firmware) || n == sizeof(user_hardware) || n == sizeof(user_resource)) && prot == (PROT_READ | PROT_WRITE)); return accessible && a == 0x1000; }
+{ (void)u; ranges++; assert((n == sizeof(user) || n == sizeof(user_firmware) || n == sizeof(user_hardware) || n == sizeof(user_resource) || n == sizeof(user_catalog)) && prot == (PROT_READ | PROT_WRITE)); return accessible && a == 0x1000; }
 int copy_from_user(void *out, uint32_t a, uint32_t n)
 { assert(a == 0x1000 && (n == 8 || n == 20)); if (copy_error) return copy_error; memcpy(out, resource_active ? (void *)&user_resource : hardware_active ? (void *)&user_hardware : n == 8 ? (void *)&user : (void *)&user_firmware, n); return 0; }
 int copy_to_user(uint32_t a, const void *in, uint32_t n)
-{ assert(a == 0x1000 && (n == sizeof(user) || n == sizeof(user_firmware) || n == sizeof(user_hardware) || n == sizeof(user_resource))); copies++; if (copy_error) return copy_error; memcpy(n == sizeof(user_resource) ? (void *)&user_resource : n == sizeof(user_hardware) ? (void *)&user_hardware : n == sizeof(user) ? (void *)&user : (void *)&user_firmware, in, n); return 0; }
+{ assert(a == 0x1000 && (n == sizeof(user) || n == sizeof(user_firmware) || n == sizeof(user_hardware) || n == sizeof(user_resource) || n == sizeof(user_catalog))); copies++; if (copy_error) return copy_error; memcpy(n == sizeof(user_catalog) ? (void *)&user_catalog : n == sizeof(user_resource) ? (void *)&user_resource : n == sizeof(user_hardware) ? (void *)&user_hardware : n == sizeof(user) ? (void *)&user : (void *)&user_firmware, in, n); return 0; }
 extern bool storage_readonly_info(unsigned,char *,unsigned) __attribute__((weak));
 static bool volume_locked;
 bool storage_readonly_info(unsigned drive,char *text,unsigned bytes)
@@ -191,6 +196,22 @@ bool storage_readonly_info(unsigned drive,char *text,unsigned bytes)
     if (!volume_locked || drive!=2) return false;
     strcpy(text,"chain_bounds; cluster=8192; file=BOOT.LOG");return true;
 }
+/* fx-kmod K1 (KM13): a fake loader manifest and module status for the driver catalogue. */
+#define FAKE_MODULES 24u
+#define FAKE_PROVIDERS_PER 8u
+static struct kmod_manifest_header fake_header;
+static struct kmod_manifest_module fake_modules[FAKE_MODULES];
+static struct kmod_manifest_provider fake_providers[FAKE_MODULES * FAKE_PROVIDERS_PER];
+static struct kmod_module_status fake_status[FAKE_MODULES];
+static struct kmod_manifest fake_manifest = { &fake_header, fake_modules, fake_providers, NULL, NULL };
+static bool fake_loader = true;
+static uint32_t fake_generation = 7, fake_completions = 5;
+const struct kmod_manifest *kmod_manifest(void) { return fake_loader ? &fake_manifest : NULL; }
+bool kmod_module_status(unsigned m, struct kmod_module_status *out)
+{ if (m >= fake_header.module_count) return false; *out = fake_status[m]; return true; }
+uint32_t kmod_generation(void) { return fake_generation; }
+uint32_t kmod_request_completions(void) { return fake_completions; }
+const char *kmod_reason_name(enum kmod_reason r) { return r == KMOD_R_ASD_SKIPPED ? "asd_skipped" : r == KMOD_R_HASH ? "hash" : "other"; }
 #include "../../src/kernel/core/devices.c"
 
 static unsigned changes;
@@ -206,12 +227,14 @@ static const struct ciuki_device_record *device(unsigned id)
 }
 static void second_nic_catalogue(void)
 {
+    /* The NIC ports of fx-netsis900, fx-netforcedeth and fx-netr8169 (the
+     * integration merge 536f21b54 had left both lanes' lines interleaved). */
     static const struct netif_driver new_drivers[] = {
-        {.name="e1000"}, {.name="pcnet"}, {.name="tulip"}, {.name="3c905"}, {.name="rhine"}
+        {.name="e1000"}, {.name="pcnet"}, {.name="tulip"}, {.name="3c905"}, {.name="rhine"}, {.name="sis900"}, {.name="forcedeth"}, {.name="r8169"}
     };
     struct pci_func saved[2] = {pci[0],pci[1]};
     assert(!net_count() && !net_get(0));
-    for (unsigned n = 0; n < 5; n++) {
+    for (unsigned n = 0; n < ARRAY_SIZE(new_drivers); n++) {
         nic_context.driver = &new_drivers[n]; nic_context.pci = pci[0];
         nic_context.ready = nic_context.running = true; nic_context.quarantined = false;
         nic_context.reason = "ready"; nic_count = 1;
@@ -319,8 +342,184 @@ static void resource_query_test(void)
     resource_active=false;
     puts("PASS ER-6 resource inventory: ledger, reclaim, console, fullscreen, validation");
 }
+/* ---- fx-kmod K1 (KM13): the driver catalogue, a size-dispatched query of call 76 ------------ */
+static struct ciuki_devices_info catalogue_devices;
+static struct ciuki_driver_catalog catalogue;
+static const struct ciuki_driver_entry *entry(const char *name)
+{
+    for (unsigned i = 0; i < catalogue.count; i++) if (!strcmp(catalogue.entries[i].name, name)) return &catalogue.entries[i];
+    assert(!"missing catalogue row"); return NULL;
+}
+static void fake_module(unsigned m, const char *file, unsigned class_id, unsigned providers, const char *prefix)
+{
+    snprintf(fake_modules[m].name, sizeof(fake_modules[m].name), "%s", file);
+    fake_modules[m].class_id = class_id;
+    for (unsigned k = 0; k < providers; k++) {
+        struct kmod_manifest_provider *p = &fake_providers[fake_header.provider_count++];
+        snprintf(p->id, sizeof(p->id), "%s%u", prefix, k); snprintf(p->name, sizeof(p->name), "Provider %s%u", prefix, k);
+        p->class_id = class_id; p->module = m; p->index = k;
+    }
+    snprintf(fake_status[m].name, sizeof(fake_status[m].name), "%s", file);
+    if (m >= fake_header.module_count) fake_header.module_count = m + 1;
+}
+static void catalogue_cases(void)
+{
+    assert(catalog_class(CKM_ADDIN)==CIUKI_DEVICE_DISPLAY);
+    /* Built-in rows of every class, with an empty manifest (no module rows). */
+    fake_loader = false;
+    memset(&catalogue_devices, 0, sizeof(catalogue_devices));
+    strcpy(catalogue_devices.devices[0].driver, "fbdev"); catalogue_devices.devices[0].state = CIUKI_DEVICE_READY;
+    strcpy(catalogue_devices.devices[1].driver, "e1000"); catalogue_devices.devices[1].state = CIUKI_DEVICE_ABSENT;
+    strcpy(catalogue_devices.devices[2].driver, "e1000"); catalogue_devices.devices[2].state = CIUKI_DEVICE_READY;
+    catalogue_devices.count = 3;
+    devices_catalog(&catalogue, &catalogue_devices);
+    assert(catalogue.version == CIUKI_DRIVER_CATALOG_VERSION && catalogue.size == sizeof(catalogue));
+    assert(catalogue.count == ARRAY_SIZE(builtins) && catalogue.count == 27 && !catalogue.flags);
+    assert(catalogue.count > CIUKI_DRIVERS_MAX);                               /* more than the sixteen rows of version 3 */
+    assert(!strcmp(catalogue.entries[0].name, "loader") && catalogue.entries[0].class_id == CIUKI_DEVICE_SYSTEM);
+    assert(catalogue.entries[0].kind == CIUKI_DRIVER_KIND_BUILTIN && catalogue.entries[0].state == CIUKI_DRIVER_LIVE);
+    assert(!catalogue.entries[0].file[0] && !catalogue.entries[0].reason[0] && !strcmp(catalogue.entries[0].build, CIUKI_BUILD_ID));
+    assert(entry("fbdev")->class_id == CIUKI_DEVICE_DISPLAY && entry("fbdev")->bound_devices == 1);
+    assert(entry("e1000")->class_id == CIUKI_DEVICE_NETWORK && entry("e1000")->bound_devices == 1);   /* an ABSENT record is not bound */
+    assert(entry("ac97")->class_id == CIUKI_DEVICE_SOUND && entry("ata-pio")->class_id == CIUKI_DEVICE_DISK);
+    assert(entry("lpt")->class_id == CIUKI_DEVICE_PORT && entry("i8042")->class_id == CIUKI_DEVICE_KEYBOARD);
+    assert(catalogue.generation == fake_generation + fake_completions);        /* loader generation + request completions */
+    /* The version-3 record is unchanged: its rows still come from the same table, in the same order. */
+    devices_snapshot(&snapshot);
+    assert(snapshot.version == CIUKI_DEVICES_VERSION && snapshot.size == sizeof(snapshot) && sizeof(snapshot) == 38572);
+    assert(snapshot.driver_count >= 12);
+    for (unsigned i = 0; i < 11; i++) {   /* row 11 is the audio slot, named after the selected transport */
+        if (strcmp(snapshot.drivers[i].name, builtins[i].name) || strcmp(snapshot.drivers[i].policy, builtins[i].policy))
+            fprintf(stderr, "row %u: [%s] [%s] vs [%s] [%s]\n", i, snapshot.drivers[i].name, snapshot.drivers[i].policy, builtins[i].name, builtins[i].policy);
+        assert(!strcmp(snapshot.drivers[i].name, builtins[i].name) && !strcmp(snapshot.drivers[i].policy, builtins[i].policy));
+        assert(!strcmp(snapshot.drivers[i].build, CIUKI_BUILD_ID));
+    }
+    /* The builtins table keeps its version-3 order: the first sixteen rows. */
+    static const char *const v3[16] = {"loader","pic","pit","rtc","uart","isa-dma-guard","pci-inventory","fbdev","i8042","firmware-input",
+                                       "ata-pio","ac97","e100","rtl8139","ne2000","usb-host"};
+    for (unsigned i = 0; i < 16; i++) assert(!strcmp(builtins[i].name, v3[i]));
+
+    /* Module rows: one per provider of every manifest module, after the built-in rows. */
+    fake_loader = true;
+    memset(&fake_header, 0, sizeof(fake_header)); memset(fake_modules, 0, sizeof(fake_modules));
+    memset(fake_providers, 0, sizeof(fake_providers)); memset(fake_status, 0, sizeof(fake_status));
+    fake_module(0, "CIRRUS.CKM", CKM_DISPLAY, 1, "cirrus");
+    fake_module(1, "SAVAGE.CKM", CKM_DISPLAY, 1, "savage");
+    fake_module(2, "AUDX.CKM", CKM_AUDIO, 2, "audx");
+    fake_module(3, "NICX.CKM", CKM_NET, 1, "nicx");
+    fake_module(4, "SKIPPED.CKM", CKM_DISPLAY, 1, "skip");
+    fake_module(5, "GOING.CKM", CKM_NET, 1, "going");
+    fake_header.provider_count = 7;   /* fake_module counted them */
+    for (unsigned i = 0; i < 6; i++) { fake_status[i].state = KMOD_FREE; }
+    fake_status[0].state = KMOD_LIVE; fake_status[0].bindings = 1; fake_status[0].loads = 2; fake_status[0].unloads = 1;
+    fake_status[0].ro_bytes = 12288; fake_status[0].rw_bytes = 4096;
+    for (unsigned i = 0; i < 8; i++) fake_status[0].sha256[i] = (uint8_t)(0xa0 + i);
+    fake_status[1].state = KMOD_RELEASED; strcpy(fake_status[1].reason, "hash");
+    fake_status[2].state = KMOD_LIVE; fake_status[2].bindings = 0;                   /* loaded with no binding */
+    fake_status[3].state = KMOD_DEFUNCT; strcpy(fake_status[3].reason, "scan:retained");
+    fake_status[4].state = KMOD_FREE; strcpy(fake_status[4].reason, "attempt:asd_skipped");
+    fake_status[5].state = KMOD_GOING;
+    fake_generation = 41; fake_completions = 3;
+    strcpy(catalogue_devices.devices[3].driver, "cirrus0"); catalogue_devices.devices[3].state = CIUKI_DEVICE_READY;
+    catalogue_devices.count = 4;
+    devices_catalog(&catalogue, &catalogue_devices);
+    assert(catalogue.count == 27 + 7 && !catalogue.flags && catalogue.generation == 44);
+    const struct ciuki_driver_entry *c = entry("cirrus0");
+    assert(c == &catalogue.entries[27] && c->kind == CIUKI_DRIVER_KIND_MODULE && c->class_id == CIUKI_DEVICE_DISPLAY);
+    assert(!strcmp(c->file, "CIRRUS.CKM") && c->state == CIUKI_DRIVER_LIVE && c->bound_devices == 1);
+    assert(c->loads == 2 && c->unloads == 1 && c->ro_bytes == 12288 && c->rw_bytes == 4096 && !c->reason[0]);
+    assert(!strcmp(c->policy, "Loadable driver: Provider cirrus0"));
+    assert(strlen(c->build) == (strlen(CIUKI_BUILD_ID) < 14 ? strlen(CIUKI_BUILD_ID) : 14) + 17 && !strncmp(c->build, CIUKI_BUILD_ID, strlen(CIUKI_BUILD_ID) < 14 ? strlen(CIUKI_BUILD_ID) : 14));
+    assert(!strcmp(c->build + strlen(c->build) - 17, "+a0a1a2a3a4a5a6a7"));
+    assert(entry("savage0")->state == CIUKI_DRIVER_FAILED && !strcmp(entry("savage0")->reason, "hash") && entry("savage0")->bound_devices == 0);
+    assert(entry("savage0")->build[0] && !strchr(entry("savage0")->build, '+'));        /* no hash recorded: the build ID alone */
+    assert(entry("audx0")->state == CIUKI_DRIVER_LOADED && entry("audx1")->state == CIUKI_DRIVER_LOADED);
+    assert(entry("audx0")->class_id == CIUKI_DEVICE_SOUND && !strcmp(entry("audx1")->file, "AUDX.CKM"));
+    assert(entry("nicx0")->state == CIUKI_DRIVER_DEFUNCT && entry("nicx0")->class_id == CIUKI_DEVICE_NETWORK);
+    assert(entry("skip0")->state == CIUKI_DRIVER_SKIPPED && !strcmp(entry("skip0")->reason, "attempt:asd_skipped"));
+    assert(entry("going0")->state == CIUKI_DRIVER_LOADED);
+    fake_status[5].state = KMOD_RELEASED;
+    devices_catalog(&catalogue, &catalogue_devices);
+    assert(entry("going0")->state == CIUKI_DRIVER_AVAILABLE && entry("cirrus0")->state == CIUKI_DRIVER_LIVE);
+    fake_status[0].state = KMOD_FREE; fake_status[0].bindings = 0;
+    devices_catalog(&catalogue, &catalogue_devices);
+    assert(entry("cirrus0")->state == CIUKI_DRIVER_AVAILABLE);                            /* a manifest module that is not loaded */
+
+    /* More rows than the record holds: truncated at CIUKI_DRIVER_CATALOG_MAX, the first rows intact. */
+    memset(&fake_header, 0, sizeof(fake_header)); memset(fake_modules, 0, sizeof(fake_modules));
+    memset(fake_providers, 0, sizeof(fake_providers)); memset(fake_status, 0, sizeof(fake_status));
+    for (unsigned m = 0; m < FAKE_MODULES; m++) { char f[16]; snprintf(f, sizeof(f), "MOD%02u.CKM", m); fake_module(m, f, CKM_NET, FAKE_PROVIDERS_PER, "p"); }
+    devices_catalog(&catalogue, &catalogue_devices);
+    assert(catalogue.count == CIUKI_DRIVER_CATALOG_MAX && (catalogue.flags & CIUKI_DRIVER_CATALOG_TRUNCATED));
+    assert(!strcmp(catalogue.entries[0].name, "loader") && !strcmp(catalogue.entries[27].file, "MOD00.CKM"));
+    assert(catalogue.entries[95].kind == CIUKI_DRIVER_KIND_MODULE && !strcmp(catalogue.entries[95].file, "MOD08.CKM"));
+    /* A provider that points at a module that does not exist is skipped, never read. */
+    memset(&fake_header, 0, sizeof(fake_header)); memset(fake_modules, 0, sizeof(fake_modules)); memset(fake_providers, 0, sizeof(fake_providers));
+    fake_module(0, "CIRRUS.CKM", CKM_DISPLAY, 1, "cirrus");
+    fake_providers[0].module = 9;
+    devices_catalog(&catalogue, &catalogue_devices);
+    assert(catalogue.count == 27);
+
+    /* The call: size dispatch beside the version-3 record, header and range validation, one copy out. */
+    memset(&fake_header, 0, sizeof(fake_header)); memset(fake_modules, 0, sizeof(fake_modules)); memset(fake_providers, 0, sizeof(fake_providers));
+    fake_module(0, "CIRRUS.CKM", CKM_DISPLAY, 1, "cirrus"); fake_status[0].state = KMOD_FREE;
+    memset(&user_catalog, 0, sizeof(user_catalog));
+    user.version = CIUKI_DRIVER_CATALOG_VERSION; user.size = sizeof(user_catalog);
+    unsigned c0 = copies, r0 = ranges;
+    assert(devices_query(0x1000, sizeof(user_catalog)) == 0 && copies == c0 + 1 && ranges == r0 + 1);
+    assert(user_catalog.version == CIUKI_DRIVER_CATALOG_VERSION && user_catalog.size == sizeof(user_catalog) && user_catalog.count == 28);
+    assert(!strcmp(user_catalog.entries[27].name, "cirrus0") && user_catalog.entries[27].state == CIUKI_DRIVER_AVAILABLE);
+    assert(user_catalog.generation == fake_generation + fake_completions);
+    memset(&user_catalog, 0xaa, sizeof(user_catalog));                                  /* the whole record is rewritten, tail zeroed */
+    assert(devices_query(0x1000, sizeof(user_catalog)) == 0 && user_catalog.entries[95].name[0] == 0 && user_catalog.reserved[2] == 0);
+    c0 = copies;
+    user.version = CIUKI_DRIVER_CATALOG_VERSION + 1; assert(devices_query(0x1000, sizeof(user_catalog)) == -EINVAL && copies == c0);
+    user.version = CIUKI_DRIVER_CATALOG_VERSION; user.size = 8; assert(devices_query(0x1000, sizeof(user_catalog)) == -EINVAL && copies == c0);
+    user.size = sizeof(user_catalog);
+    accessible = 0; assert(devices_query(0x1000, sizeof(user_catalog)) == -EFAULT && copies == c0); accessible = 1;
+    assert(devices_query(UINT32_MAX - 10, sizeof(user_catalog)) == -EFAULT && copies == c0);
+    copy_error = -EFAULT; assert(devices_query(0x1000, sizeof(user_catalog)) == -EFAULT); copy_error = 0;
+    assert(devices_query(0x1000, sizeof(user_catalog) - 1) == -EINVAL);                 /* no other size is a catalogue */
+    puts("PASS devices catalogue: built-in rows of every class, module rows with states, more than 16 drivers, truncation, size dispatch");
+}
+
+/* fx-kmod K2 (directive "Disable/driver override for every bus as Windows
+ * 98 does"): devices_control_target answers the control request from the
+ * live snapshot with the boot admission's own rule (profile_governed). */
+static void control_target_cases(void)
+{
+    unsigned bus = 99;
+    assert(!devices_control_target(0x71000, &bus) && bus == CIUKI_BUS_LEGACY);              /* LPT1 */
+    bus = 99; assert(!devices_control_target(0x72000, &bus) && bus == CIUKI_BUS_LEGACY);    /* the gameport */
+    bus = 99; assert(!devices_control_target(CIUKI_DEVICE_ACCELERATOR_ID, &bus) && bus == CIUKI_BUS_LOADER);
+    assert(!devices_control_target(0x30000, &bus));   /* the firmware display */
+    assert(!devices_control_target(0x30002, &bus));   /* the keyboard */
+    assert(devices_control_target(0x7fffe, &bus) == -ENODEV);   /* listed on no bus */
+    /* every listed record: governed exactly when the boot admission governs it */
+    devices_snapshot(&snapshot);
+    unsigned governed = 0;
+    for (unsigned i = 0; i < snapshot.count; i++) {
+        const struct ciuki_device_record *d = &snapshot.devices[i];
+        int e = devices_control_target(d->id, &bus);
+        bool first = true;   /* a duplicated id answers for its first record, as the search does */
+        for (unsigned k = 0; k < i; k++) if (snapshot.devices[k].id == d->id) first = false;
+        if (!first) continue;
+        assert(e == 0 && bus == d->bus_type); governed++;
+    }
+    assert(governed >= 6);
+    struct devices_buffers *keep = devices_storage;
+    devices_storage = NULL;
+    assert(devices_control_target(0x71000, &bus) == -ENOMEM);
+    devices_storage = keep;
+    printf("PASS devices control target: %u records on every bus, boot-critical devices included, unknown ids -ENODEV\n", governed);
+}
 int main(void)
 {
+    struct devices_buffers *bootmap_backing=devices_storage;
+    devices_storage=NULL;
+    devices_snapshot(&snapshot);
+    assert(snapshot.flags & CIUKI_DEVICES_TRUNCATED);
+    devices_storage=bootmap_backing;
     resource_query_test();
     hardware_active=true;
     user_hardware=(struct ciuki_hardware_info){.version=3,.size=sizeof(user_hardware)};
@@ -611,6 +810,8 @@ int main(void)
     lpt_record.flags=CIUKI_LPT_QUARANTINED;
     devices_snapshot(&snapshot); assert(device(0x71000)->state==CIUKI_DEVICE_QUARANTINED);
     puts("PASS devices LPT: separate extents, DMA, raw VM owner/generation, driver catalogue and quarantine");
+    catalogue_cases();
+    control_target_cases();
     assert(!writes);
     puts("PASS devices: retained registry, PCI/64-bit BARs, NIC binding/readiness/quarantine/failure, quarantine, firmware leases, CPUID, zeroed marshalling and bounds");
     fflush(stdout);

@@ -5,6 +5,8 @@
  * program name in /Programs (the argument of du_help_topic). */
 #include "help.h"
 #include "l10n.h"
+#include "../hwreport/report_destination.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -905,6 +907,29 @@ N_("Hardware conflicts\n\n"
 "Select the troubleshooter below. Compare Hardware Report with the device\n"
 "documentation and the last working configuration. Record device and driver\n"
 "changes. Turn the power off before moving internal hardware.\n")},
+{"reportproblem", N_("Reporting a problem"), NC_("help book", "Troubleshooting"),
+ N_("report;problem;logs;collect;beta;tester;crash;hang;privacy;CIUKILOG.ZIP"),
+N_("Reporting a problem\n\n"
+"Collect logs for CiukiOS saves, in one file named CIUKILOG.ZIP, what the\n"
+"CiukiOS team needs to study a problem: the hardware report, the logs of\n"
+"this boot, the previous one and the last one that failed, the black box,\n"
+"crash, hang and startup records, the last self-test report, the driver\n"
+"states and the installed build.\n\n"
+"Open it from Start > Programs > Accessories > System Tools, from Hardware\n"
+"Report, from the Help menu of this window or from the Collect logs button\n"
+"of a program error or of a failed shut down. Choose where to save the file\n"
+"(a USB stick, a floppy disk, another disk or Documents) and click Save.\n\n"
+"Before saving, user, computer and network names, user folders and file\n"
+"names, IP and MAC addresses, e-mail, IRC and Telegram names and typed text\n"
+"are removed. Nothing is sent automatically. Open %s; the report page\n"
+"is linked there. Upload the ZIP by hand through the form, with a\n"
+"description of the problem. You can use another computer with Internet\n"
+"access.\n\n"
+"When CiukiOS does not start: start it in Safe mode and collect the logs\n"
+"there, or start the computer from the Setup CD and use Rescue > Collect\n"
+"logs, which reads the installed disk and saves on a USB stick. For a\n"
+"computer that stops early, choose \"Start with diagnostic logging\" in the\n"
+"Startup menu (hold Ctrl or press F8 at startup) once, then collect.\n")},
 {"graphics-trouble", N_("Windows game graphics problems"), NC_("help book", "Troubleshooting"),
  N_("graphics;Windows games;DirectX;OpenGL;display"),
 N_("Windows game graphics problems\n\n"
@@ -961,7 +986,17 @@ static int compare_nocase(const char *a, const char *b)
  * id lookups see); every displayed or searched string goes through these. */
 const char *help_title(unsigned topic) { return topic < help_topic_count ? _(help_topics[topic].title) : ""; }
 const char *help_keywords(unsigned topic) { return topic < help_topic_count ? _(help_topics[topic].keywords) : ""; }
-const char *help_text(unsigned topic) { return topic < help_topic_count ? _(help_topics[topic].text) : ""; }
+const char *help_text(unsigned topic)
+{
+    if (topic >= help_topic_count) return "";
+    const char *text = _(help_topics[topic].text);
+    if (!strcmp(help_topics[topic].id,"reportproblem")) {
+        static char report[4096];
+        snprintf(report,sizeof(report),text,CIUKI_REPORT_URL);
+        return report;
+    }
+    return text;
+}
 
 int help_topic_find(const char *id)
 {

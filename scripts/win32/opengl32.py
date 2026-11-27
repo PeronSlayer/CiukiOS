@@ -71,7 +71,11 @@ def audit_object(disassembly,packed=False,linked=False,mesa_asm=False):
    continue
   # Upstream spantmp2.h (459-463) ends its MMX/SSE span readers with an
   # inline EMMS; those functions are installed only on CPUID MMX/SSE.
-  if op=='emms' and not mm and not xmm and re.search(r'_(?:MMX|SSE2?)$',function):
+  # i915's intel_span.c (78-100) names them TAG2(x,y) = intel_##x##y##_<format>,
+  # so the CPUID suffix is followed by the format; its RGB565 TAG2 lacks the
+  # paste before y (upstream), naming the MMX reader ReadRGBASpany_RGB565.
+  if op=='emms' and not mm and not xmm and (re.search(r'_(?:MMX|SSE2?)$',function) or
+                                            re.search(r'_ReadRGBASpan(?:_(?:MMX|SSE2?)_[A-Z0-9]+|y_RGB565)>?:?$',function)):
    instructions.append(line.strip());continue
   # Upstream SSE code that nothing calls (via_tex.c 928 and via_tris.c 58
   # are #if 0); build() checks in the link map that it is not in the DLL.
@@ -129,7 +133,7 @@ def build(out,base=0x76000000,flags=None):
  for obj in sorted((objdir/'mesa').glob('*.o')):
   try:audit_object(subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(obj)],text=True),mesa_asm=obj.name.endswith('.S.o'))
   except ValueError as e:raise ValueError(f'Mesa ISA {obj.name}: {e}') from e
- libraries=[imports(objdir,'kernel32',['GetModuleHandleA@4','GetProcAddress@8','GetTickCount@0','Sleep@4']),imports(objdir,'ntdll',['w32_get_services','w32_strcmp','w32_shim_current','w32_diag']),imports(objdir,'gdi32',['ChoosePixelFormat@8','SetPixelFormat@12','GetPixelFormat@4','DescribePixelFormat@16','GetDeviceCaps@8','w32_gdi_gl_size@12','StretchDIBits@52','CreateDIBSection@24','DeleteObject@4','w32_gdi_gl_glyph@24'])]
+ libraries=[imports(objdir,'kernel32',['GetModuleHandleA@4','GetProcAddress@8','GetTickCount@0','Sleep@4','SetLastError@4']),imports(objdir,'ntdll',['w32_get_services','w32_strcmp','w32_shim_current','w32_diag']),imports(objdir,'gdi32',['ChoosePixelFormat@8','SetPixelFormat@12','GetPixelFormat@4','DescribePixelFormat@16','GetDeviceCaps@8','w32_gdi_gl_size@12','StretchDIBits@52','CreateDIBSection@24','DeleteObject@4','w32_gdi_gl_glyph@24'])]
  libraries.append(crt)
  definition=out/'opengl32.def';definition.write_text('LIBRARY opengl32.dll\nEXPORTS\n'+''.join(f' {name}={value}\n' for name,value in sorted(exports.items())))
  from scripts.win32 import win98_versions  # fx-inst-sysfacts

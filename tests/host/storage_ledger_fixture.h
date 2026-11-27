@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Host storage fixtures supply a retained boot snapshot to production probes.
  * Production append/order behavior is tested by runtime_init_test.c.
  * SPDX-License-Identifier: GPL-2.0-only */

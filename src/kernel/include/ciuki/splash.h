@@ -10,6 +10,7 @@
 #ifndef CIUKI_SPLASH_H
 #define CIUKI_SPLASH_H
 #include <stdbool.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stdint.h>
 
 enum splash_phase {
@@ -58,6 +59,6 @@ void console_splash_update(const char *text, uint32_t permille);
  * worker: `2D engine: NO (<reason>)`, `2D engine: OK (drawing: software)`
  * until the engine has drawn a presenter's request, then
  * `2D acceleration: YES`. Thread context; a no-op off screen. */
-void console_splash_accel(bool accelerated, bool used, const char *reason);
+CKM_EXPORT void console_splash_accel(bool accelerated, bool used, const char *reason);
 
 #endif

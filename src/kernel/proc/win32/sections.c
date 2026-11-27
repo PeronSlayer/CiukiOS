@@ -28,6 +28,20 @@ static int section_authorize(struct file_description *d, bool write)
 }
 
 #include "image_section.h"
+static void paged_unregister(struct section_data *s);
+/* fx-peimage (fdtable.c, uaddr.c): weak for the personality harnesses that
+ * link neither; there no section is ever paged. */
+#pragma weak file_image_backing_of
+#pragma weak file_image_backing_read
+#pragma weak file_image_backing_get
+#pragma weak file_image_backing_put
+#pragma weak file_image_backing_hold
+#pragma weak file_image_backing_unhold
+#pragma weak file_image_backing_attached
+#pragma weak file_image_backing_bytes
+#pragma weak ua_w32_shared_frame
+#pragma weak file_image_backing_medium
+#pragma weak w32_hard_error
 static struct w32_view *view_at(struct uaddr *u, uint32_t va)
 {
     struct process *p = w32_process_for_memory(u);
@@ -61,10 +75,27 @@ static bool section_page_dirty(const struct section_data *s, unsigned index, uin
     uint8_t digest[32]; sha256(P2V(s->pages[index]), n, digest);
     return memcmp(digest, s->clean + index * 32, 32) != 0;
 }
+static int paged_page_in(struct section_data *s, unsigned index, uint32_t *out);
+static uint32_t section_page_fill(struct section_data *s, unsigned index);
+/* The page at index, populated if absent: -ENOMEM, or for a paged image
+ * section the page-in's error (ENXIO medium gone, EIO read error). */
+static int section_page_get(struct section_data *s, unsigned index, uint32_t *out)
+{
+    *out = s->pages[index];
+    if (*out)
+        return 0;
+    if (s->paged)
+        return paged_page_in(s, index, out);
+    *out = section_page_fill(s, index);
+    return *out ? 0 : -ENOMEM;
+}
 static uint32_t section_page(struct section_data *s, unsigned index)
 {
-    if (s->pages[index])
-        return s->pages[index];
+    uint32_t page;
+    return section_page_get(s, index, &page) ? 0 : page;
+}
+static uint32_t section_page_fill(struct section_data *s, unsigned index)
+{
     uint32_t page = pmm_alloc();
     if (!page)
         return 0;
@@ -129,6 +160,12 @@ void w32_section_destroy(struct w32_object *o)
             w32_accounts.pages--;
         }
     if (s->committed && ledger_promise) ledger_promise(MM_USER_SHARED,0,-(int32_t)s->committed);
+    if (s->paged) {
+        paged_unregister(s);
+        file_image_backing_put(s->backing);
+        w32_free(s->layout, sizeof(*s->layout));
+        w32_free(s->paged_flags, s->count);
+    }
     w32_release(s->file);
     w32_free(s->clean, s->count * 32);
     w32_free(s->pages, s->count * 4);
@@ -136,7 +173,9 @@ void w32_section_destroy(struct w32_object *o)
     w32_free(s, sizeof(*s));
     w32_accounts.sections--;
 }
-static int section_initialize(struct w32_object *o, uint32_t kind, uint32_t bytes, uint32_t protect)
+/* fx-peimage: paged: no commitment up front (each resident page commits
+ * itself, paged_page_in) and one flag byte per page. */
+static int section_initialize_mode(struct w32_object *o, uint32_t kind, uint32_t bytes, uint32_t protect, bool paged)
 {
     if (!bytes || bytes > CIUKI_W32_APP_LIMIT - CIUKI_W32_LOW)
         return -EINVAL;
@@ -152,18 +191,21 @@ static int section_initialize(struct w32_object *o, uint32_t kind, uint32_t byte
     kmutex_init(&s->lock);
     s->pages = w32_alloc(s->count * 4);
     s->protection = w32_alloc(s->count * 4);
-    if (!s->pages || !s->protection) {
+    s->paged = paged;
+    s->paged_flags = paged ? w32_alloc(s->count) : 0;
+    if (!s->pages || !s->protection || (paged && !s->paged_flags)) {
         w32_free(s->pages, s->count * 4);
         w32_free(s->protection, s->count * 4);
+        w32_free(s->paged_flags, paged ? s->count : 0);
         w32_free(s, sizeof(*s));
         return -ENOMEM;
     }
-    if (ledger_commit && !ledger_commit(MM_USER_SHARED,s->count)) {
+    if (!paged && ledger_commit && !ledger_commit(MM_USER_SHARED,s->count)) {
         w32_free(s->pages,s->count*4); w32_free(s->protection,s->count*4);
         w32_free(s,sizeof(*s)); return -ENOMEM;
     }
-    if (!ledger_commit && ledger_promise) ledger_promise(MM_USER_SHARED,0,s->count);
-    s->committed=s->count;
+    if (!paged && !ledger_commit && ledger_promise) ledger_promise(MM_USER_SHARED,0,s->count);
+    s->committed=paged ? 0 : s->count;
     for (unsigned i = 0; i < s->count; i++) {
         s->protection[i] = protect;
         if (!((i+1)&15u)) kpreempt_point();
@@ -173,6 +215,10 @@ static int section_initialize(struct w32_object *o, uint32_t kind, uint32_t byte
     o->section_protect = protect;
     w32_accounts.sections++;
     return 0;
+}
+static int section_initialize(struct w32_object *o, uint32_t kind, uint32_t bytes, uint32_t protect)
+{
+    return section_initialize_mode(o, kind, bytes, protect, false);
 }
 static int section_flush(struct section_data *s, bool locked)
 {
@@ -286,8 +332,8 @@ int w32_view_access(struct uaddr *u, uint32_t va, bool write)
     struct section_data *s = v->section->u.section;
     unsigned local = (va - v->base) / PAGE_SIZE, index = (v->offset / PAGE_SIZE) + local;
     kmutex_lock(&s->lock);
-    uint32_t page = section_page(s, index);
-    int err = page ? 0 : -ENOMEM;
+    uint32_t page = 0;
+    int err = section_page_get(s, index, &page);
     if (!err && v->cow && write && v->credits && v->credits[local] && v->credits[local] != UINT32_MAX) {
         uint32_t credit = pmm_alloc();
         if (!credit) { kmutex_unlock(&s->lock); v->active--; return -ENOMEM; }
@@ -335,6 +381,8 @@ static void view_free(struct w32_view *v)
         s->views--;
     if (v->file.volume && w32_image_file_views)
         w32_image_file_views--; /* fx-hlacc3: the file is no longer mapped by this view */
+    if (v->paged)
+        file_image_backing_unhold(s->backing); /* fx-peimage */
     w32_release(v->section);
     w32_release(v->object);
     w32_accounts.views--;
@@ -387,6 +435,14 @@ static int map_view(struct process *p, struct w32_object *o, uint32_t *address, 
         s->writer = p->pid;
         s->writable_views++;
         v->registered = true;
+    }
+    /* fx-peimage: a view of a paged image keeps its file attached and in use. */
+    if (s->paged) {
+        if (file_image_backing_hold(s->backing)) {
+            view_free(v);
+            return -ENXIO;
+        }
+        v->paged = true;
     }
     int err = 0;
     if (cow) {
@@ -834,7 +890,7 @@ struct w32_object *w32_image_section_find(const struct w32_image *im, const uint
     for (struct w32_object *it = w32_objects; it; it = it->next)
         if (it->type == W32_OBJ_SECTION && it->u.section) {
             struct section_data *s = it->u.section;
-            if (it->section_limit && s->kind == W32_SEC_IMAGE && !s->relocated && s->image_base == im->base
+            if (it->section_limit && s->kind == W32_SEC_IMAGE && !s->relocated && !s->paged && s->image_base == im->base
                 && s->bytes == im->bytes && !memcmp(s->digest, digest, 32)) {
                 w32_retain(it);
                 return it;
@@ -842,6 +898,7 @@ struct w32_object *w32_image_section_find(const struct w32_image *im, const uint
         }
     return 0;
 }
+static void image_protections(struct section_data *s, const struct w32_image *im);
 /* A new unrelocated image section seeded from f: headers, each section's
  * raw data, per-page protections. Published (section_limit) only when
  * complete; the caller holds the one reference. */
@@ -867,7 +924,19 @@ static int image_section_create(const struct ciuki_file *f, const struct w32_ima
     for (unsigned i = 0; !err && i < im->count; i++)
         err = image_seed(s, f, im->section[i].rva, im->section[i].offset,
                          im->section[i].offset ? im->section[i].raw : 0);
-    for (uint32_t page = 0; !err && page < PAGE_ALIGN_UP(im->bytes); page += PAGE_SIZE) {
+    if (!err)
+        image_protections(s, im);
+    if (!err)
+        o->section_limit = im->bytes;
+    else
+        w32_release(o);
+    *out = err ? 0 : o;
+    return err;
+}
+/* Per-page protection from the section characteristics. */
+static void image_protections(struct section_data *s, const struct w32_image *im)
+{
+    for (uint32_t page = 0; page < PAGE_ALIGN_UP(im->bytes); page += PAGE_SIZE) {
         uint32_t prot = page < im->headers ? PROT_READ : 0;
         for (unsigned i = 0; i < im->count; i++) {
             const struct w32_section *sec = &im->section[i];
@@ -883,13 +952,339 @@ static int image_section_create(const struct ciuki_file *f, const struct w32_ima
         s->protection[page / PAGE_SIZE] = !prot ? W32_PAGE_NOACCESS
             : prot & PROT_EXEC ? (prot & PROT_WRITE ? W32_PAGE_EXECUTE_WRITECOPY : W32_PAGE_EXECUTE_READ)
                                : (prot & PROT_WRITE ? W32_PAGE_WRITECOPY : W32_PAGE_READONLY);
+        if (!((page / PAGE_SIZE + 1) & 255u))
+            kpreempt_point();
     }
-    if (!err)
-        o->section_limit = im->bytes;
-    else
+}
+/* ---- fx-peimage: demand-paged image sections ----------------------------
+ * A PE image whose loader view exceeds the snapshot bound is never copied
+ * whole: its section holds the PE layout and the file's backing, and each
+ * page is read from the file when a view first touches it (or the kernel
+ * reads it), exactly the bytes image_section_create would have seeded.
+ * Windows maps image sections this way and discards their clean pages under
+ * memory pressure, reading them again from the file (Windows 98 Resource Kit
+ * ch. 26 "Optimizing Paging", ch. 28 "Memory Paging"; Wine 10.0
+ * ntdll/unix/virtual.c map_image_into_view maps the file).
+ *
+ * Accounting: a resident page commits one MM_USER_SHARED page and gives it
+ * back when it is discarded or freed; nothing is committed for pages never
+ * touched. A page the relocation of a variant wrote (PAGED_DIRTY) is no
+ * longer the file's byte and is never discarded. Copy-on-write credits of
+ * writable pages stay per view, as for every image view. A page-in that
+ * finds no commitment or frame first discards clean pages of its own
+ * section (second chance); the reclaim worker trims every paged section
+ * under pressure (w32_image_paged_trim, from w32_image_cache_trim). */
+#define PAGED_DIRTY 1u
+#define PAGED_YOUNG 2u
+#define PAGED_SYNC_DISCARD 16u
+#define PAGED_ALIASES 16u
+#define W32_PAGED_SECTIONS 64u
+static struct w32_object *paged_sections[W32_PAGED_SECTIONS];
+static struct { uint32_t page_ins, discards, errors, refused; } w32_paged_stats;
+static int paged_register(struct section_data *s)
+{
+    for (unsigned i = 0; i < W32_PAGED_SECTIONS; i++)
+        if (!paged_sections[i]) {
+            paged_sections[i] = s->object;
+            s->slot = i + 1;
+            return 0;
+        }
+    return -ENOMEM;
+}
+static void paged_unregister(struct section_data *s)
+{
+    if (s->slot && s->slot <= W32_PAGED_SECTIONS && paged_sections[s->slot - 1] == s->object)
+        paged_sections[s->slot - 1] = 0;
+    s->slot = 0;
+}
+/* Fill dst with the bytes of image page index (see struct w32_paged_layout). */
+static int paged_fill(struct section_data *s, unsigned index, uint8_t *dst)
+{
+    const struct w32_paged_layout *l = s->layout;
+    uint32_t start = index * PAGE_SIZE, end = start + PAGE_SIZE;
+    memset(dst, 0, PAGE_SIZE);
+    for (unsigned i = 0; i <= l->count; i++) {
+        uint32_t va = i ? l->run[i - 1].rva : 0, off = i ? l->run[i - 1].offset : 0,
+                 len = i ? l->run[i - 1].raw : l->headers;
+        if ((i && !off) || !len || va >= end || va + len <= start)
+            continue;
+        uint32_t lo = va > start ? va : start, hi = va + len < end ? va + len : end;
+        uint32_t file = off + (lo - va), n = hi - lo;
+        if (file >= l->view)
+            continue;
+        if (n > l->view - file)
+            n = l->view - file;
+        int err = file_image_backing_read(s->backing, file, dst + (lo - start), n);
+        if (err)
+            return err;
+    }
+    return 0;
+}
+struct paged_alias {
+    struct uaddr *u;
+    uint32_t base, offset, bytes;
+};
+/* Every view of s (no yield: the view lists are stable on this
+ * uniprocessor kernel); -EBUSY with a view being unmapped or too many. An
+ * active view (a fault or protection change in progress, possibly the very
+ * page-in asking for a frame) stays mapped: the pins of its accesses and
+ * transactions keep their pages (ua_w32_shared_frame). */
+static int paged_aliases(struct section_data *s, struct paged_alias *out)
+{
+    unsigned n = 0;
+    if (s->views > PAGED_ALIASES)
+        return -EBUSY;
+    for (unsigned i = 0; i < CIUKI_PROCESS_MAX; i++) {
+        struct process *p = proc_reserved_at_slot(i);
+        for (struct w32_view *v = p && p->w32 ? p->w32->views : 0; v; v = v->next) {
+            if (!v->section || v->section->u.section != s)
+                continue;
+            if (v->busy || n == PAGED_ALIASES)
+                return -EBUSY;
+            out[n++] = (struct paged_alias){ p->memory, v->base, v->offset, v->bytes };
+        }
+    }
+    return (int)n;
+}
+/* Discard up to `want` clean resident pages of s, s->lock held. A page
+ * recently read in or referenced through any view since the last pass gets
+ * a second chance; a pinned alias keeps it. Never yields. */
+static uint32_t paged_discard(struct section_data *s, uint32_t want)
+{
+    struct paged_alias alias[PAGED_ALIASES];
+    int n = ua_w32_shared_frame ? paged_aliases(s, alias) : -ENOSYS;
+    if (n < 0 || !s->resident)
+        return 0;
+    uint32_t freed = 0;
+    for (uint32_t scanned = 0; freed < want && scanned < 2 * s->count; scanned++) {
+        unsigned i = s->hand;
+        s->hand = s->hand + 1 < s->count ? s->hand + 1 : 0;
+        uint32_t frame = s->pages[i];
+        if (!frame || (s->paged_flags[i] & PAGED_DIRTY))
+            continue;
+        if (s->paged_flags[i] & PAGED_YOUNG) {
+            s->paged_flags[i] &= (uint8_t)~PAGED_YOUNG;
+            continue;
+        }
+        bool keep = false;
+        for (int k = 0; k < n; k++) {
+            uint32_t at = i * PAGE_SIZE;
+            if (at < alias[k].offset || at - alias[k].offset >= alias[k].bytes)
+                continue;
+            if (ua_w32_shared_frame(alias[k].u, alias[k].base + (at - alias[k].offset), frame, false))
+                keep = true; /* referenced (bit cleared now) or pinned */
+        }
+        if (keep)
+            continue;
+        for (int k = 0; k < n; k++) {
+            uint32_t at = i * PAGE_SIZE;
+            if (at >= alias[k].offset && at - alias[k].offset < alias[k].bytes)
+                ua_w32_shared_frame(alias[k].u, alias[k].base + (at - alias[k].offset), frame, true);
+        }
+        mm_free(frame, MM_USER_SHARED);
+        s->pages[i] = 0;
+        s->resident--;
+        w32_accounts.pages--;
+        if (s->committed) {
+            s->committed--;
+            if (ledger_promise)
+                ledger_promise(MM_USER_SHARED, 0, -1);
+        }
+        w32_paged_stats.discards++;
+        freed++;
+    }
+    return freed;
+}
+/* Read image page index of a paged section from its file; s->lock held. */
+static int paged_page_in(struct section_data *s, unsigned index, uint32_t *out)
+{
+    if (!file_image_backing_attached(s->backing))
+        return -ENXIO;
+    bool committed = !ledger_commit;
+    for (unsigned attempt = 0; !committed; attempt++) {
+        committed = ledger_commit(MM_USER_SHARED, 1);
+        if (!committed && (attempt == 2 || !paged_discard(s, PAGED_SYNC_DISCARD)))
+            break;
+    }
+    if (!committed) {
+        w32_paged_stats.refused++;
+        return -ENOMEM;
+    }
+    if (!ledger_commit && ledger_promise)
+        ledger_promise(MM_USER_SHARED, 0, 1);
+    uint32_t page = pmm_alloc();
+    if (!page && paged_discard(s, PAGED_SYNC_DISCARD))
+        page = pmm_alloc();
+    int err = page ? 0 : -ENOMEM;
+    struct mm_page_descriptor *descriptor = page && pmm_descriptor ? pmm_descriptor(page) : 0;
+    if (!err) {
+        mm_claim(page, 1, MM_USER_SHARED);
+        if (descriptor) {
+            descriptor->backing_kind = MM_BACKING_FILE;
+            descriptor->backing_slot = index;
+            descriptor->io_in_flight = 1;
+        }
+        err = paged_fill(s, index, P2V(page));
+        if (descriptor)
+            descriptor->io_in_flight = 0;
+        if (err)
+            mm_free(page, MM_USER_SHARED);
+    }
+    if (err) {
+        if (ledger_promise)
+            ledger_promise(MM_USER_SHARED, 0, -1);
+        if (err == -ENOMEM)
+            w32_paged_stats.refused++;
+        else
+            w32_paged_stats.errors++;
+        return err;
+    }
+    s->pages[index] = page;
+    s->resident++;
+    s->committed++;
+    w32_accounts.pages++;
+    s->paged_flags[index] = PAGED_YOUNG;
+    w32_paged_stats.page_ins++;
+    *out = page;
+    return 0;
+}
+/* A paged section of backing b with im's layout; protections by the caller. */
+static int paged_section(struct w32_object *o, struct file_image_backing *b, const struct w32_paged_layout *from,
+                         const struct w32_image *im)
+{
+    struct section_data *s = o->u.section;
+    s->layout = w32_alloc(sizeof(*s->layout));
+    if (!s->layout)
+        return -ENOMEM;
+    if (from)
+        *s->layout = *from;
+    else {
+        s->layout->headers = im->headers;
+        s->layout->view = file_image_backing_bytes(b);
+        s->layout->count = im->count;
+        for (unsigned i = 0; i < im->count; i++) {
+            s->layout->run[i].rva = im->section[i].rva;
+            s->layout->run[i].offset = im->section[i].offset;
+            s->layout->run[i].raw = im->section[i].raw;
+        }
+    }
+    int err = paged_register(s);
+    if (err)
+        return err;
+    s->backing = b;
+    file_image_backing_get(b);
+    return 0;
+}
+int w32_image_section_new_paged(const struct ciuki_file *f, const struct w32_image *im, const uint8_t digest[32],
+                                struct w32_object **out)
+{
+    *out = 0;
+    struct file_image_backing *b = file_image_backing_of ? file_image_backing_of(f) : 0;
+    if (!b || file_image_backing_bytes(b) != f->bytes)
+        return -EINVAL;
+    struct w32_object *o = w32_object_new(W32_OBJ_SECTION);
+    if (!o)
+        return -ENOMEM;
+    int err = section_initialize_mode(o, W32_SEC_IMAGE, im->bytes, W32_PAGE_EXECUTE_READWRITE, true);
+    if (err) {
         w32_release(o);
-    *out = err ? 0 : o;
+        return err;
+    }
+    o->section_limit = 0;
+    struct section_data *s = o->u.section;
+    s->image_base = im->base;
+    memcpy(s->digest, digest, 32);
+    err = paged_section(o, b, 0, im);
+    if (!err)
+        image_protections(s, im);
+    if (err) {
+        w32_release(o);
+        return err;
+    }
+    o->section_limit = im->bytes;
+    *out = o;
+    return 0;
+}
+bool w32_image_section_paged(const struct w32_object *o)
+{
+    const struct section_data *s = o ? o->u.section : 0;
+    return s && s->paged;
+}
+bool w32_view_paged(struct uaddr *u, uint32_t va)
+{
+    struct w32_view *v = view_at(u, va);
+    const struct section_data *s = v && v->section ? v->section->u.section : 0;
+    return s && s->paged;
+}
+/* fx-peimage round 2: the medium of the paged image mapped at va is gone
+ * (w32_fault). Windows 9x asks for the disk and goes on once it is back
+ * (volume tracking: the disk with the same serial number; Microsoft KB
+ * Q129973, KB 150582); Windows NT raises {No Disk} or {Wrong Volume} and its
+ * file system resubmits the read after Retry. So: while the disk is not
+ * back, the "insert the disk" prompt (w32_hard_error); Retry looks for the
+ * same file on the same disk (file_image_backing_medium) and, attached
+ * again, the access is retried; Cancel (or no prompt possible) leaves -ENXIO
+ * for STATUS_IN_PAGE_ERROR. Prompts are serialized system-wide; a thread
+ * that faults meanwhile waits for the open prompt and looks again. */
+static bool w32_media_prompting;
+static struct kwait media_prompt_done;
+static bool media_prompt_free(void *arg)
+{
+    const struct process *p = arg;
+    return !w32_media_prompting || p->state != PROC_LIVE;
+}
+int w32_paged_media_prompt(struct proc_thread *t, uint32_t va)
+{
+    struct process *p = t->process;
+    struct w32_view *v = view_at(p->memory, va);
+    const struct section_data *s = v && v->section ? v->section->u.section : 0;
+    struct w32_object *o = s && s->paged ? v->section : 0;
+    if (!o || !file_image_backing_medium || !w32_hard_error)
+        return -ENXIO;
+    w32_retain(o);
+    struct file_image_backing *b = s->backing;
+    int err = -ENXIO;
+    while (p->state == PROC_LIVE) {
+        if (w32_media_prompting) {
+            kwait_wait_until(&media_prompt_done, media_prompt_free, p, w32_now() + 1000);
+            continue;
+        }
+        struct file_image_medium m;
+        int state = file_image_backing_medium(b, p->cwd, p->subject, &m);
+        if (!state) {
+            err = 0;
+            break;
+        }
+        if (state != -ENXIO && state != -EXDEV)
+            break;
+        w32_media_prompting = true;
+        uint32_t answer = w32_hard_error(t, state == -EXDEV ? W32_HARD_ERROR_WRONG_VOLUME : W32_HARD_ERROR_NO_DISK,
+                                         m.drive, m.serial, m.serial_valid, m.label);
+        w32_media_prompting = false;
+        kwait_wake_all(&media_prompt_done);
+        if (answer != W32_HARD_ERROR_RETRY)
+            break;
+    }
+    w32_release(o);
     return err;
+}
+uint32_t w32_image_paged_trim(uint32_t want)
+{
+    static unsigned next;
+    uint32_t freed = 0;
+    for (unsigned k = 0; k < W32_PAGED_SECTIONS && freed < want; k++) {
+        struct w32_object *o = paged_sections[(next + k) % W32_PAGED_SECTIONS];
+        if (!o || !o->u.section)
+            continue;
+        w32_retain(o);
+        struct section_data *s = o->u.section;
+        kmutex_lock(&s->lock);
+        freed += paged_discard(s, want - freed);
+        kmutex_unlock(&s->lock);
+        w32_release(o);
+    }
+    next++;
+    return freed;
 }
 /* `known`: the image digest when the caller already hashed these exact,
  * immutable bytes (w32_loader_image); NULL hashes them here. */
@@ -1207,7 +1602,17 @@ int w32_image_section_read(struct w32_object *o, uint32_t offset, void *dst, uin
         uint32_t index = offset / PAGE_SIZE, within = offset % PAGE_SIZE, n = PAGE_SIZE - within;
         if (n > bytes)
             n = bytes;
-        if (s->pages[index])
+        if (!s->pages[index] && s->paged) {
+            /* fx-peimage: the bytes are the file's, read in on demand. */
+            uint32_t page = 0;
+            kmutex_lock(&s->lock);
+            int err = section_page_get(s, index, &page);
+            if (!err)
+                memcpy(out, (uint8_t *)P2V(page) + within, n);
+            kmutex_unlock(&s->lock);
+            if (err)
+                return err;
+        } else if (s->pages[index])
             memcpy(out, (uint8_t *)P2V(s->pages[index]) + within, n);
         else
             memset(out, 0, n);
@@ -1223,7 +1628,7 @@ int w32_image_section_clone(struct w32_object *source, struct w32_object **out)
     struct w32_object *o = w32_object_new(W32_OBJ_SECTION);
     if (!o)
         return -ENOMEM;
-    int err = section_initialize(o, W32_SEC_IMAGE, from->bytes, W32_PAGE_EXECUTE_READWRITE);
+    int err = section_initialize_mode(o, W32_SEC_IMAGE, from->bytes, W32_PAGE_EXECUTE_READWRITE, from->paged);
     if (err) {
         w32_release(o);
         return err;
@@ -1232,9 +1637,13 @@ int w32_image_section_clone(struct w32_object *source, struct w32_object **out)
     struct section_data *s = o->u.section;
     s->image_base = from->image_base;
     memcpy(s->digest, from->digest, 32);
+    /* fx-peimage: a paged copy pages from the same file; only the pages its
+     * relocation writes become its own (PAGED_DIRTY). */
+    if (from->paged)
+        err = paged_section(o, from->backing, from->layout, 0);
     for (unsigned i = 0; !err && i < s->count; i++) {
         s->protection[i] = from->protection[i];
-        if (from->pages[i]) {
+        if (from->pages[i] && !from->paged) {
             uint32_t page = section_page(s, i);
             if (!page)
                 err = -ENOMEM;
@@ -1279,22 +1688,32 @@ static bool reloc_span(const struct w32_image *im, uint32_t rva, uint32_t n)
     }
     return true;
 }
-static uint32_t reloc_get(struct section_data *s, uint32_t rva, unsigned width)
+/* fx-peimage: a paged section's absent pages are read in, not zero; the
+ * pages relocation writes are its own from then on (PAGED_DIRTY). */
+static int reloc_get(struct section_data *s, uint32_t rva, unsigned width, uint32_t *value)
 {
-    uint32_t value = 0;
+    *value = 0;
     for (unsigned i = 0; i < width; i++) {
         uint32_t at = rva + i, page = s->pages[at / PAGE_SIZE];
-        value |= (uint32_t)(page ? ((uint8_t *)P2V(page))[at % PAGE_SIZE] : 0) << (8 * i);
+        if (!page && s->paged) {
+            int err = section_page_get(s, at / PAGE_SIZE, &page);
+            if (err)
+                return err;
+        }
+        *value |= (uint32_t)(page ? ((uint8_t *)P2V(page))[at % PAGE_SIZE] : 0) << (8 * i);
     }
-    return value;
+    return 0;
 }
 static int reloc_put(struct section_data *s, uint32_t rva, unsigned width, uint32_t value)
 {
     for (unsigned i = 0; i < width; i++) {
-        uint32_t at = rva + i, page = section_page(s, at / PAGE_SIZE);
-        if (!page)
-            return -ENOMEM;
+        uint32_t at = rva + i, page = 0;
+        int err = section_page_get(s, at / PAGE_SIZE, &page);
+        if (err)
+            return err;
         ((uint8_t *)P2V(page))[at % PAGE_SIZE] = (uint8_t)(value >> (8 * i));
+        if (s->paged)
+            s->paged_flags[at / PAGE_SIZE] |= PAGED_DIRTY;
     }
     return 0;
 }
@@ -1306,11 +1725,18 @@ static int reloc_walk(struct section_data *s, const struct w32_image *im, uint32
     for (uint32_t off = 0; off < size;) {
         if (size - off < 8 || !reloc_span(im, rva + off, 8))
             return -ENOEXEC;
-        uint32_t page = reloc_get(s, rva + off, 4), n = reloc_get(s, rva + off + 4, 4);
+        uint32_t page, n, e;
+        int err = reloc_get(s, rva + off, 4, &page);
+        if (!err)
+            err = reloc_get(s, rva + off + 4, 4, &n);
+        if (err)
+            return err;
         if (n < 8 || (n & 1) || n > size - off || !reloc_span(im, rva + off + 8, n - 8))
             return -ENOEXEC;
         for (uint32_t i = 0; i < (n - 8) / 2; i++) {
-            uint32_t e = reloc_get(s, rva + off + 8 + i * 2, 2), kind = e >> 12, at = e & 4095;
+            if ((err = reloc_get(s, rva + off + 8 + i * 2, 2, &e)))
+                return err;
+            uint32_t kind = e >> 12, at = e & 4095;
             if (kind > 4)
                 return -ENOEXEC;
             if (!kind)
@@ -1323,19 +1749,23 @@ static int reloc_walk(struct section_data *s, const struct w32_image *im, uint32
             if (kind == 4) {
                 if (i + 1 >= (n - 8) / 2)
                     return -ENOEXEC;
-                add = (int16_t)reloc_get(s, rva + off + 8 + (++i) * 2, 2);
+                uint32_t raw;
+                if ((err = reloc_get(s, rva + off + 8 + (++i) * 2, 2, &raw)))
+                    return err;
+                add = (int16_t)raw;
             }
             if (!apply)
                 continue;
-            uint32_t target = page + at, old = reloc_get(s, target, width), value = 0;
+            uint32_t target = page + at, old, value = 0;
+            if ((err = reloc_get(s, target, width, &old)))
+                return err;
             switch (kind) {
             case 1: value = (old + (delta >> 16)) & 65535; break;
             case 2: value = (old + (delta & 65535)) & 65535; break;
             case 3: value = old + delta; break;
             case 4: value = ((((uint32_t)old << 16) + (uint32_t)(int32_t)add + delta + 0x8000) >> 16) & 65535; break;
             }
-            int err = reloc_put(s, target, width, value);
-            if (err)
+            if ((err = reloc_put(s, target, width, value)))
                 return err;
         }
         off += n;
@@ -1348,11 +1778,17 @@ int w32_image_section_relocate(struct w32_object *o, const struct w32_image *im,
     struct section_data *s = o->u.section;
     if (!im->directories[11] || (im->flags & 1) || s->bytes != im->bytes || im->headers < 64)
         return -ENOEXEC;
-    uint32_t lfanew = reloc_get(s, 60, 4);
+    /* fx-peimage: page-ins (and their discards) of a paged copy take the
+     * section lock, as a view fault does. */
+    if (s->paged)
+        kmutex_lock(&s->lock);
+    uint32_t lfanew = 0;
+    int err = reloc_get(s, 60, 4, &lfanew);
     /* OptionalHeader.ImageBase: PE signature 4 + file header 20 + 28. */
-    if (lfanew > im->headers || im->headers - lfanew < 56)
-        return -ENOEXEC;
-    int err = reloc_walk(s, im, 0, false);
+    if (!err && (lfanew > im->headers || im->headers - lfanew < 56))
+        err = -ENOEXEC;
+    if (!err)
+        err = reloc_walk(s, im, 0, false);
     if (!err)
         err = reloc_walk(s, im, base - s->image_base, true);
     if (!err)
@@ -1361,5 +1797,7 @@ int w32_image_section_relocate(struct w32_object *o, const struct w32_image *im,
         s->image_base = base;
         s->relocated = true;
     }
+    if (s->paged)
+        kmutex_unlock(&s->lock);
     return err;
 }

@@ -256,7 +256,12 @@ static unsigned power_state_saves,power_state_restores;
 static unsigned power_failed_rollbacks;
 void power_devices_resume_failed(void) __attribute__((weak));
 void power_devices_resume_failed(void) { power_failed_rollbacks++; }
-int biosvm_video_power_state(bool restore) { assert(suspended);if(restore)power_state_restores++;else power_state_saves++;return power_state_error; }
+static bool kept_firmware_check; /* fx-legacydrm round 5: firmware video allowed by the power transaction */
+bool fbdev_firmware_ready(void);
+int biosvm_video_power_state(bool restore) {
+    assert(suspended);if(kept_firmware_check)assert(fbdev_firmware_ready());
+    if(restore)power_state_restores++;else power_state_saves++;return power_state_error;
+}
 int biosvm_video_switch(uint16_t id, uint8_t m[256])
 {
     assert(!accel_ports_owned);
@@ -286,7 +291,14 @@ int biosvm_video_switch_timing(uint16_t id,const uint8_t crtc[59],uint8_t m[256]
  * failure, commit and recovery lines). */
 static unsigned panel_power_successes;
 static char panel_failure_line[256],panel_commit_line[256],panel_recovery_line[256];
+/* fx-kmod K1: the [kmod] records of the display class (kmod_display_test.c). */
+static char kmod_records[8][200];
+static unsigned kmod_record_count;
 void klog(const char *fmt, ...) {
+    if (!strncmp(fmt,"[kmod] ",7)) {
+        va_list ap;va_start(ap,fmt);
+        vsnprintf(kmod_records[kmod_record_count++%8],sizeof(kmod_records[0]),fmt,ap);va_end(ap);
+    }
     if (strstr(fmt,"fullscreen_log error=")) log_errors++;
     if (strstr(fmt,"panel_power phase=%s source=savage-registers")) panel_power_successes++;
     if (strstr(fmt,"fullscreen_step=%s")) {
@@ -534,6 +546,19 @@ static int test_accel_sync(void *ctx) { assert(ctx==&accel_ports_owned);return 0
 static bool test_accel_ready(void *ctx) { assert(ctx==&accel_ports_owned);return accel_safe; }
 static const struct accel_ops test_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,
     .capabilities=test_accel_caps,.sync=test_accel_sync,.cpu_ready=test_accel_ready};
+/* fx-legacydrm round 5 (mesa-drm-port.md L.11): an accelerator with
+ * accel_ops.power. It runs under the presenter inside the transaction, never
+ * while firmware video is allowed. */
+static unsigned kept_suspends,kept_resumes;
+static int kept_suspend_error,kept_resume_error;
+static int kept_power(void *ctx,bool resume)
+{
+    assert(ctx==&accel_ports_owned && changing && presenter.owner && accel_ports_owned && !fbdev_firmware_ready());
+    if(resume){kept_resumes++;return kept_resume_error;}
+    kept_suspends++;return kept_suspend_error;
+}
+static const struct accel_ops kept_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,
+    .capabilities=test_accel_caps,.sync=test_accel_sync,.cpu_ready=test_accel_ready,.power=kept_power};
 static int test_hardware_reset(const struct fb_device *fb)
 {
     assert(fb==fbdev_get() && changing && presenter.owner);
@@ -1430,6 +1455,47 @@ static void power_display_tests(void)
     power_state_error=0;
     puts("PASS deep-sleep display: quiesced firmware save/restore, no concurrent mode change, optional-save reprogram fallback, failed-save rollback");
 }
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P5):
+ * the bound accelerator's power op keeps the mode, the framebuffer claim and
+ * its generation (no stop, no commit), so its DRI1 client stays open; every
+ * case it cannot keep falls back to today's stop path. */
+static void kept_fixture(void)
+{
+    fixture();acceleration=&kept_acceleration;accel_ports_owned=true;kept_firmware_check=true;
+    kept_suspends=kept_resumes=0;kept_suspend_error=kept_resume_error=0;
+}
+static void power_kept_tests(void)
+{
+    kept_fixture();
+    uint32_t gen=fbdev_get()->generation;unsigned before=display_change_counter();
+    assert(!fbdev_firmware_ready());
+    assert(!display_power_suspend() && suspended && switching && changing && power_state_saves==1);
+    assert(kept_suspends==1 && !kept_resumes && !accel_stops && accel_ports_owned);
+    assert(fbdev_get()->present && fbdev_get()->mapped && fbdev_get()->generation==gen && acceleration==&kept_acceleration);
+    assert(fbdev_firmware_ready() && fbdev_render3d_enter(gen)==-EBUSY);   /* P1: no 3D section meanwhile */
+    assert(display_power_suspend()==-EBUSY && display_set(&desktop,0x111)==-EBUSY);
+    assert(!display_power_resume() && !suspended && !switching && !changing && power_state_restores==1);
+    assert(kept_resumes==1 && !accel_stops && acceleration==&kept_acceleration && fbdev_get()->generation==gen);
+    assert(display_change_counter()!=before && !fbdev_firmware_ready() && !display_power_resume());
+    /* The client cannot be kept (-EBUSY, e.g. a page-flipping one): the stop path. */
+    kept_fixture();kept_suspend_error=-EBUSY;
+    assert(!display_power_suspend() && kept_suspends==1 && !kept_resumes && accel_stops==1 && !accel_ports_owned);
+    assert(!display_power_resume() && !suspended && !switching && !changing);
+    /* No firmware state to restore the same mode with: the kept path is
+     * undone (the accelerator resumed) and the stop path reprograms. */
+    kept_fixture();power_state_error=-EOPNOTSUPP;
+    assert(!display_power_suspend() && kept_suspends==1 && kept_resumes==1 && accel_stops==1);
+    assert(!display_power_resume() && !suspended && !switching && !changing);
+    /* A failed resume of the accelerator: the display comes back on the
+     * CPU path (quarantined accelerator), the generation kept. */
+    kept_fixture();kept_resume_error=-EIO;gen=fbdev_get()->generation;
+    assert(!display_power_suspend() && !display_power_resume() && kept_resumes==1);
+    assert(!acceleration && !switching && !changing && fbdev_get()->generation==gen && fbdev_get()->present);
+    kept_firmware_check=false;
+    puts("PASS kept power: accelerator power op inside one transaction, mode/framebuffer/generation kept, no 3D "
+         "section meanwhile, firmware only while parked, stop-path fallback for a refused client or no firmware state, "
+         "failed resume to the CPU path");
+}
 /* fx-panelbios: display_panel_boot_sync (init.c, before the 2D activation)
  * runs only when the boot lit a Savage panel by its register, inside one
  * firmware transaction on the unchanged mode, and gives the scanout back. */
@@ -1725,8 +1791,9 @@ static void banked_lease_tests(void)
 }
 int main(int argc,char **argv)
 {
+    if (fbdev_buffers_reserve()) return 1;
     if(argc==2) {
-        if(!strcmp(argv[1],"power-save"))power_display_tests();
+        if(!strcmp(argv[1],"power-save")) { power_display_tests();power_kept_tests(); }
         else if(!strcmp(argv[1],"banked-lease"))banked_lease_tests();
         else {assert(!strcmp(argv[1],"rounded-refresh"));rounded_refresh_tests();}
         free(aperture);free(window);free(firmware_window);return 0;
@@ -1734,6 +1801,7 @@ int main(int argc,char **argv)
     fullscreen_mode_tests();
     rounded_refresh_tests();
     power_display_tests();
+    power_kept_tests();
     panel_boot_sync_tests();
     panel_boot_sync_round2_tests();
     refresh_programming_tests();

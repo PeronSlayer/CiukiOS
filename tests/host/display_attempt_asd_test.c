@@ -33,6 +33,8 @@
 #include <ciuki/abi.h>
 #include <ciuki/bootstat.h>
 #include <ciuki/hangdiag.h>
+#include <ciuki/keyed_attempt.h>
+#include "../../src/kernel/drivers/video/attempt_session.h"
 
 void display_attempt_host_boot(void);
 bool native_layout_active(void) { return false; }
@@ -577,8 +579,168 @@ static void parser(void)
     display_attempt_panic_parse(big,sizeof(big),DISPLAY_ATTEMPT_WORKER,&p); assert(!p.found);
     puts("panic parser: last-record PANIC, context/stack/registers walk, worker and boot stacks, interrupt-like, prefix-only names, cut records, bounded PASS");
 }
+
+#define FAMILY "C:/System/Settings/accel-3d-savagefam-5333-8c2e.cfg"
+#define FAMILY_RECORD "C:/System/Settings/accel-3d-savagefam-5333-8c2e-asd.cfg"
+static const struct display_driver family_decl={.id="s3savage",
+    .attempt_files={"accel-3d-savagefam-5333-%04x.cfg"},.attempt_3d_mask=1};
+static bool session_begin(void)
+{
+    bool previous=false;
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,false,&previous));
+    return previous;
+}
+static void family_sessions(void)
+{
+    bool retained=false;
+    fresh(10);
+    assert(!session_begin() && size_of(FAMILY)); /* hangs */
+    next_boot(false,HD_EVENT_LOCKUP,0);
+    assert(session_begin() && !size_of(FAMILY)); /* software boot, durable first count */
+    assert(strstr(files[file(FAMILY_RECORD)].disk,"failures=01"));
+    assert(session_begin() && !size_of(FAMILY)); /* client restart cannot retry */
+    /* A successful 2D activation must neither end nor erase session history. */
+    assert(!display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained) && !retained);
+    savage_begin(); savage_clear();
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(!session_begin() && size_of(FAMILY)); /* retry, hangs again */
+    next_boot(false,HD_EVENT_LOCKUP,0);
+    assert(session_begin() && size_of(FAMILY));
+    assert(strstr(files[file(FAMILY_RECORD)].disk,"failures=02"));
+    unsigned before=writes;
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(session_begin() && size_of(FAMILY) && writes==before);
+    /* Another device's request is consumed, leaving this device held. */
+    put(DISPLAY_RETRY_PATH,"driver=s3savage\npci=5333:8a22\n");
+    assert(!display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained) && !retained);
+    assert(size_of(FAMILY) && size_of(FAMILY_RECORD));
+    put(DISPLAY_RETRY_PATH,savage_request);
+    assert(!display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained) && !retained);
+    assert(!size_of(FAMILY) && !size_of(FAMILY_RECORD) && !size_of(DISPLAY_RETRY_PATH));
+    assert(!session_begin());
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(!session_begin());
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    /* A successful retry ends the failure run only after a clean boot. */
+    fresh(20); put(FAMILY,"accel=attempt\n");
+    assert(session_begin());
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(!session_begin());
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    assert(strstr(files[file(FAMILY_RECORD)].disk,"phase=3"));
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(!session_begin() && !size_of(FAMILY_RECORD));
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    fresh(50); put(FAMILY,"accel=attempt\n");
+    volume.readonly=true;
+    unsigned before_readonly=writes;
+    assert(session_begin() && size_of(FAMILY) && writes==before_readonly);
+    volume.readonly=false;
+    fresh(60); history_linked=false; put(FAMILY,"accel=attempt\n");
+    assert(session_begin() && size_of(FAMILY) && !size_of(FAMILY_RECORD));
+    puts("Savage session ASD: software boot, retry, second hang held, 2D independent, device retry, clean success history PASS");
+}
+
+static void family_storage_cuts(void)
+{
+    for (unsigned cut=1; cut<=40; cut++) {
+        fresh(30); put(FAMILY,"accel=attempt\n");
+        fail_step=cut; step=0;
+        bool previous=false;
+        (void)display_attempt_session(&storage,"3d-savagefam",&savage_pci,false,&previous);
+        next_boot(false,HD_EVENT_NONE,0);
+        (void)session_begin();
+        int index=file(FAMILY_RECORD);
+        assert(index>=0 && strstr(files[index].disk,"failures=01"));
+    }
+    for (unsigned cut=1; cut<=36; cut++) {
+        fresh(40);
+        put(FAMILY,"accel=attempt\n");
+        put(FAMILY_RECORD,"failures=02\nexempt=0\nboot=0000000039\nphase=0\n");
+        put(DISPLAY_RETRY_PATH,savage_request);
+        fail_step=cut; step=0;
+        bool retained=false;
+        (void)display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained);
+        next_boot(false,HD_EVENT_NONE,0);
+        assert(!display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained) && !retained);
+        assert(!size_of(FAMILY) && !size_of(FAMILY_RECORD) && !size_of(DISPLAY_RETRY_PATH));
+        assert(!session_begin());
+        assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    }
+    puts("Savage session ASD storage cuts: 40 count/rearm/BEGIN cuts never double count, 36 device retry cuts clear marker and history before consume PASS");
+}
+
+/* fx-kmod K1: the policy is include/ciuki/keyed_attempt.h, the one DM8's files
+ * and the raw CKA1 store (tests/host/kmod_attempt_store_test.c) apply. The
+ * vectors above run it through DM8's files; this group pins the pure
+ * functions themselves, record by record, so that neither store can drift. */
+static void shared_policy(void)
+{
+    static const struct { unsigned f, e, phase; bool present, left, session, readonly; uint32_t boot; enum kattempt_action want; } rows[]={
+        /* a leftover: count below the limit, held at it */
+        {0,0,ARMED,false,true,false,false,5,KATTEMPT_COUNT},
+        {1,0,ARMED,true,true,false,false,5,KATTEMPT_COUNT},
+        {1,1,ARMED,true,true,false,false,5,KATTEMPT_COUNT},
+        {2,0,HELD,true,true,false,false,5,KATTEMPT_DISABLED},
+        {2,1,HELD,true,true,false,true,5,KATTEMPT_DISABLED},
+        /* a cut re-arm resumes, once; a read-only store resumes nothing */
+        {1,0,COUNTED,true,true,false,false,5,KATTEMPT_RESUME},
+        {1,0,COUNTED,true,false,false,false,5,KATTEMPT_RESUME},
+        {1,0,COUNTED,true,true,false,true,5,KATTEMPT_NONE},
+        /* no leftover: an activated record ends the run, anything else stays */
+        {1,0,ACTIVATED,true,false,false,false,5,KATTEMPT_CLEAR_HISTORY},
+        {1,0,ACTIVATED,true,false,false,true,5,KATTEMPT_KEPT},
+        {1,0,ARMED,true,false,false,false,5,KATTEMPT_KEPT},
+        {2,0,HELD,true,false,false,false,5,KATTEMPT_KEPT},
+        {0,0,ARMED,false,false,false,false,5,KATTEMPT_NONE},
+        /* a session never counts its own boot twice */
+        {1,0,ARMED,true,true,true,false,5,KATTEMPT_ALREADY},
+        {1,0,ARMED,true,true,true,false,6,KATTEMPT_COUNT},
+    };
+    for (unsigned i=0; i<ARRAY_SIZE(rows); i++) {
+        struct kattempt_record r={.failures=rows[i].f,.exempt=rows[i].e,.phase=rows[i].phase,.boot=5,.present=rows[i].present};
+        if (kattempt_classify(&r,rows[i].left,rows[i].session,rows[i].readonly,rows[i].boot)!=rows[i].want) {
+            fprintf(stderr,"policy row %u\n",i); assert(!"kattempt_classify");
+        }
+    }
+    struct kattempt_record r={.failures=0,.exempt=0,.phase=ARMED,.boot=3,.present=true}, n;
+    n=kattempt_count(&r,9,false); assert(n.failures==1 && !n.exempt && n.phase==COUNTED && n.boot==9);
+    r.failures=1; n=kattempt_count(&r,9,false); assert(n.failures==2 && n.phase==HELD);
+    n=kattempt_count(&r,9,true); assert(n.failures==1 && n.exempt==1 && n.phase==COUNTED);   /* unrelated: the exemption, no count */
+    struct kattempt_record m=kattempt_malformed(); assert(m.present && m.failures==1 && m.exempt==1 && m.phase==ARMED);
+    assert(kattempt_session_previous(&(struct kattempt_record){0},true,5));
+    assert(kattempt_session_previous(&(struct kattempt_record){.failures=2,.phase=HELD,.present=true},false,5));
+    assert(kattempt_session_previous(&(struct kattempt_record){.failures=1,.phase=ARMED,.boot=5,.present=true},false,5));
+    assert(!kattempt_session_previous(&(struct kattempt_record){.failures=1,.phase=ACTIVATED,.boot=5,.present=true},false,5));
+    assert(!kattempt_session_previous(&(struct kattempt_record){.failures=1,.phase=ARMED,.boot=4,.present=true},false,5));
+    puts("shared policy: classify and count rows, malformed record, session previous PASS");
+}
+
+static void shutdown_before_history(void)
+{
+    fresh(99);
+    put(FAMILY,"accel=attempt\n");put(KEY,"accel=attempt\n");
+    volume.readonly=true;
+    display_attempt_shutdown(true);
+    unsigned before=writes;
+    bool previous=true;
+    assert(display_attempt_session(&storage,"3d-savagefam",&savage_pci,false,&previous)==-ECANCELED);
+    assert(!previous && writes==before);
+    previous=true;
+    assert(display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,false,&previous,0)==-ECANCELED);
+    assert(!previous && writes==before);
+    volume.readonly=false;
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,true,0,0));
+    display_attempt_shutdown(false);
+    puts("Attempt shutdown: BEGIN cancelled before retained/read-only history; END cleanup allowed PASS");
+}
+
 static const struct { const char *name; void (*run)(void); } groups[]={
-    {"trial",trial_sequence},{"installed",installed_on_trial_machine},{"two_failures",two_failures},
+    {"shutdown",shutdown_before_history},
+    {"policy",shared_policy},
+    {"family_sessions",family_sessions},{"family_cuts",family_storage_cuts},{"trial",trial_sequence},{"installed",installed_on_trial_machine},{"two_failures",two_failures},
     {"attribution",attribution},{"breadcrumb",breadcrumb},{"scope",same_boot_and_scope},
     {"count_cut",count_cut},{"cuts_first_count",cuts_first_count},{"pending_begin",pending_begin},{"cuts_clear",cuts_clear},
     {"cuts_limit",cuts_limit},{"cuts_resume",cuts_resume},{"same_boot",same_boot_repeat},

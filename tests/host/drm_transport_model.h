@@ -9,6 +9,14 @@
  *  - CIUKI_DRM_CONTROL_REF: Savage's 28-byte record is passed as read; a
  *    ciuki_drm_ioctl_ref has its argument copied and its reply bytes copied
  *    back, and the port copies the data range through drm_user_copy.
+ *  - CIUKI_DRM_WAIT_VBLANK (fx-legacydrm round 5): direct_wait_vblank's
+ *    copy in, drm_wait_vblank on the copy (the client's checks, the
+ *    family's wait) and the copy back after every answer (_IOWR).
+ *  - CIUKI_DRM_AGES (round 5): direct_ages's drm_ages on a kernel record,
+ *    copied out after every answer (_IOR).
+ *  - the rest (OPEN, CLOSE, PRESENT, transfers): a lease's request goes
+ *    through drm_dispatch_lease, as display_present_drm_control's does
+ *    (round 5: an OPEN of the leased mode may be laid out for a page flip).
  * One address space here: a user address is the pointer itself (only a
  * 32-bit build sends CONTROL_REF). DRM_MODEL_NO_REPLY=1 in the environment
  * skips the copy back, as the transport did before round 5, so a test can
@@ -21,7 +29,7 @@
 #include <string.h>
 #include "src/kernel/drivers/video/drm/drm.h"
 static struct {
-    unsigned controls, refs, ioctl_refs, replies;
+    unsigned controls, refs, ioctl_refs, replies, vblank_waits, ages;
     uint64_t copied, replied, data_read, data_written;
 } drm_model;
 static int drm_model_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
@@ -89,6 +97,24 @@ static int drm_model_dispatch(struct render3d_service *s, uint32_t pid, struct c
         free(k);
         return e;
     }
-    return drm_dispatch(s, pid, a, data, a->bytes, fb, lease);
+    if (a->kind == CIUKI_DRM_WAIT_VBLANK) {
+        struct ciuki_drm_wait_vblank w;
+        if (a->bytes != sizeof(w) || !data) return -22;
+        memcpy(&w, data, sizeof(w));
+        /* The service/lease generation pair is drm_wait_vblank's own check here. */
+        int e = drm_wait_vblank(s, pid, a, &w, NULL, NULL);
+        memcpy(data, &w, sizeof(w));
+        drm_model.vblank_waits++;
+        return e;
+    }
+    if (a->kind == CIUKI_DRM_AGES) {
+        struct ciuki_drm_ages g;
+        if (a->bytes != sizeof(g) || !data) return -22;
+        int e = drm_ages(s, pid, a, &g);
+        memcpy(data, &g, sizeof(g));
+        drm_model.ages++;
+        return e;
+    }
+    return lease ? drm_dispatch_lease(s, pid, a, data, a->bytes, fb) : drm_dispatch(s, pid, a, data, a->bytes, fb, false);
 }
 #endif

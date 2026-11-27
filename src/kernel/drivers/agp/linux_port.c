@@ -47,6 +47,10 @@ static struct ciuki_agp_status status = { .reason = "not_started" };
 static bool started, failed, drm_live;
 static struct drm_device drm;
 static char log_line[256];
+/* fx-gpuplat round 3: user-memory objects (ciuki_agp_user_*, below). */
+#define CIUKI_AGP_USER_MAX 64u
+static struct { struct agp_memory *m; uint32_t capacity; } user_mem[CIUKI_AGP_USER_MAX];
+static void user_shutdown(void);
 
 /* ---------------------------------------------------------------- log --- */
 static void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -537,6 +541,7 @@ static void reset_port(void)
     device_count = 0; requester_dev = NULL; INIT_LIST_HEAD(&drivers);
     memset(maps, 0, sizeof(maps)); ram_dirty = false;
     memset(&drm, 0, sizeof(drm)); drm_live = false;
+    memset(user_mem, 0, sizeof(user_mem));
 }
 static void disable_with(const char *reason)
 {
@@ -555,8 +560,60 @@ static void modules_exit(void)
  * assigned, page-aligned window that the CiukiOS resource registry grants;
  * the GATT must be below 4 GiB. Register-level readback is not a gate:
  * the configure() functions above are the upstream sequences. */
+/* ---------------------------------- fx-legacydrm round 6: i81x GTT ---
+ * docs/design/mesa-drm-port.md L.12.5. An integrated i810/i815 device is
+ * its own requester (no AGP capability: intel-agp.c agp_intel_probe takes
+ * the 82810/82815 host bridge and intel_gmch_probe finds the IGD through
+ * find_gmch). The firmware's table stays the GTT (intel-gtt.c S1 hunks) and
+ * agpgart owns only the range the display owner gave (S2). */
+static struct { bool armed, active; uint32_t first, end, table; } i81x;
+static bool i81x_device(const struct pci_dev *d)
+{
+    return d && d->vendor == PCI_VENDOR_ID_INTEL &&
+        (d->device == PCI_DEVICE_ID_INTEL_82810_IG1 || d->device == PCI_DEVICE_ID_INTEL_82810_IG3 ||
+         d->device == PCI_DEVICE_ID_INTEL_82810E_IG || d->device == PCI_DEVICE_ID_INTEL_82815_CGC);
+}
+int ciuki_agp_i81x_range(uint32_t first, uint32_t entries)
+{
+    if (started) return -EBUSY;
+    if (!entries || first > 65536u || entries > 65536u - first) return -EINVAL;
+    i81x.armed = true; i81x.first = first; i81x.end = first + entries;
+    return 0;
+}
+bool ciuki_agp_i81x_table(u32 pgetbl_ctl)
+{
+    /* I810_PGETBL_ENABLED (bit 0) and a page-aligned table: the firmware's
+     * live GTT, recorded for the status and never written. */
+    if (!i81x.armed || !(pgetbl_ctl & 1u) || !(pgetbl_ctl & ~0xfffu)) {
+        emit("[agp] i81x refused pgetbl_ctl=%08x armed=%u", pgetbl_ctl, i81x.armed);
+        return false;
+    }
+    i81x.table = pgetbl_ctl & ~0xfffu; i81x.active = true;
+    return true;
+}
+void ciuki_agp_i81x_owned(int *start, int *end)
+{
+    int first = (int)i81x.first, last = (int)i81x.end;
+    if (!i81x.active) { *end = *start; return; }   /* nothing outside an armed range */
+    if (*start < first) *start = first;
+    if (*end > last) *end = last;
+    if (*end < *start) *end = *start;
+    emit("[agp] i81x clear first=%d entries=%d (firmware and 2D entries kept)", *start, *end - *start);
+}
+static bool i81x_inside(uint32_t pg_start, uint32_t pages)
+{
+    return !i81x.active || (pg_start >= i81x.first && pages <= i81x.end - pg_start && pg_start <= i81x.end);
+}
 static const char *check_bridge(struct ciuki_agp_status *s)
 {
+    if (i81x.active) {
+        /* The aperture is the IGD's own GMADR, mapped and claimed by its
+         * display owner; the GTT is the firmware's table. */
+        if (!s->aperture_base || (s->aperture_base & (PAGE_SIZE - 1)) || !s->aperture_bytes) return "aperture_unassigned";
+        if (!i81x.table) return "gatt_invalid";
+        s->gatt_phys = i81x.table;
+        return NULL;
+    }
     if (!s->aperture_base || (s->aperture_base & (PAGE_SIZE - 1)) || !s->aperture_bytes) return "aperture_unassigned";
     if ((uint64_t)s->aperture_base + s->aperture_bytes > 0x100000000ull) return "aperture_above_4g";
     if (!s->gatt_phys || (s->gatt_phys & (PAGE_SIZE - 1))) return "gatt_invalid";
@@ -624,8 +681,13 @@ int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_st
     if (!requester_dev) { disable_with(devices ? "requester_absent" : "no_memory"); started = false; if (out) *out = status; return -ENODEV; }
     /* xf86-video-savage savage_driver.c: psav->IsPCI =
      * (pci_device_get_agp_info(psav->PciInfo) == NULL); a PCI card never
-     * starts AGP. */
-    if (!pci_find_capability(requester_dev, PCI_CAP_ID_AGP)) {
+     * starts AGP. fx-legacydrm round 6: an integrated i81x device has no
+     * AGP capability; its GTT is intel-gtt.c's (armed by its owner). */
+    bool integrated = i81x_device(requester_dev);
+    if (integrated && !i81x.armed) {
+        disable_with("i81x_range_missing"); started = false; if (out) *out = status; return -ENODEV;
+    }
+    if (!integrated && !pci_find_capability(requester_dev, PCI_CAP_ID_AGP)) {
         disable_with("requester_not_agp"); started = false; if (out) *out = status; return -ENODEV;
     }
     ciuki_agp_init_agp_init();
@@ -635,6 +697,10 @@ int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_st
     if (!agp_bridge || list_empty(&agp_bridges)) {
         modules_exit();
         disable_with("no_bridge"); started = false; if (out) *out = status; return -ENODEV;
+    }
+    if (integrated && !i81x.active) {   /* another backend, or the table was refused */
+        modules_exit();
+        disable_with("i81x_gtt"); started = false; if (out) *out = status; return -ENODEV;
     }
     drm.dev = &requester_dev->dev;
     drm.driver_features = DRIVER_LEGACY;
@@ -663,7 +729,11 @@ int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_st
          status.vendor, status.device, status.chipset, status.aperture_base, status.aperture_bytes >> 20,
          status.gatt_phys, status.gatt_entries, status.mode, status.major, status.minor, status.max_pages,
          requester_dev->vendor, requester_dev->device);
-    pin_bridge(true);
+    if (i81x.active) emit("[agp] i81x firmware gtt=%08x owned_first=%u owned_entries=%u", i81x.table, i81x.first,
+                          i81x.end - i81x.first);
+    /* The firmware's table is not this port's (never pinned, never freed). */
+    if (i81x.active) { uint32_t gatt = status.gatt_phys; status.gatt_phys = 0; pin_bridge(true); status.gatt_phys = gatt; }
+    else pin_bridge(true);
     if (out) *out = status;
     return 0;
 }
@@ -680,6 +750,7 @@ void ciuki_agp_disable(const char *reason)
 void ciuki_agp_shutdown(void)
 {
     if (!drm_live) return;
+    user_shutdown();   /* fx-gpuplat round 3: user objects first (unpinned, slot arrays freed) */
     /* fx-gq3b: drm_legacy_agp_clear unbinds and frees every entry, then
      * modules_exit frees the GATT and the scratch page: unpin first. */
     if (drm.agp) {
@@ -728,7 +799,10 @@ int ciuki_agp_drm_enable(uint32_t mode)
     emit("[agp] enable requested=%08x bridge_command=%08x device_command=%08x rate=%ux sba=%u fw=%u",
          mode, bridge_cmd, device_cmd, (device_cmd & 7) == 4 ? 4u : (device_cmd & 7) == 2 ? 2u : (device_cmd & 7) == 1 ? 1u : 0u,
          (device_cmd >> 9) & 1u, (device_cmd >> 4) & 1u);
-    if (!(device_cmd & AGPSTAT_AGP_ENABLE) || !(bridge_cmd & AGPSTAT_AGP_ENABLE)) return fail("enable_readback", -EIO);
+    /* An integrated i81x device has no AGP command registers
+     * (intel_fake_agp_enable only records the mode). */
+    if (!i81x.active && (!(device_cmd & AGPSTAT_AGP_ENABLE) || !(bridge_cmd & AGPSTAT_AGP_ENABLE)))
+        return fail("enable_readback", -EIO);
     return 0;
 }
 static struct drm_agp_mem *entry(uint32_t handle)
@@ -752,6 +826,8 @@ int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle)
 int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus)
 {
     int e = live(); if (e) return fail("bind", e);
+    struct drm_agp_mem *pre = entry(handle);
+    if (pre && !i81x_inside(offset / PAGE_SIZE, (uint32_t)pre->pages)) return fail("bind_range", -EINVAL);   /* L.12.5 S2 */
     struct drm_agp_binding b = { .handle = handle, .offset = offset };
     e = drm_legacy_agp_bind(&drm, &b);
     publish();
@@ -806,6 +882,106 @@ int ciuki_agp_drm_free(uint32_t handle)
          stats.pinned_pages);
     return 0;
 }
+/* ------------------------------- fx-gpuplat round 3: user memory --- */
+/* AGP_USER_MEMORY objects whose pages the caller owns: the AGP seam of the
+ * shared Linux DRM layer (src/kernel/drivers/video/linuxdrm/linuxdrm.h
+ * struct linuxdrm_agp; ttm_agp_backend.c and radeon_agp.c call the
+ * upstream agp_* API there). The calls are generic.c v6.1.100 unchanged:
+ * agp_allocate_memory with type >= AGP_USER_TYPES (agp_generic_alloc_user:
+ * page slots, page_count 0), agp_bind_memory, agp_unbind_memory,
+ * agp_free_memory (agp_generic_free_by_type: the slot array, never the
+ * caller's pages). The bridge is the one ciuki_agp_drm_acquire gave the
+ * caller: user objects need it acquired, as drm_legacy_agp_alloc requires,
+ * so the classic users of the port and a whole module never share it.
+ * CiukiOS rules: the pages stay write-back (no PAT change of the linear
+ * map), so is_flushed is cleared before every bind and agp_bind_memory
+ * writes the CPU caches back (cache_flush, asm/agp.h flush_agp_cache:
+ * wbinvd); the pages are pinned while the GATT names them (fx-gq3b). */
+#define CIUKI_AGP_USER_HANDLE 0x40000000u   /* never a drm_agp_mem handle (those count from 1) */
+static struct agp_memory *user_entry(uint32_t handle, uint32_t *capacity)
+{
+    uint32_t i = handle - CIUKI_AGP_USER_HANDLE;
+    if (handle < CIUKI_AGP_USER_HANDLE || i >= CIUKI_AGP_USER_MAX || !user_mem[i].m) return NULL;
+    if (capacity) *capacity = user_mem[i].capacity;
+    return user_mem[i].m;
+}
+static int user_live(void) { int e = live(); return e ? e : (!drm.agp || !drm.agp->acquired) ? -EINVAL : 0; }
+int ciuki_agp_user_alloc(uint32_t pages, bool cached, uint32_t *handle)
+{
+    int e = user_live(); if (e) return fail("user_alloc", e);
+    if (!handle || !pages) return fail("user_alloc", -EINVAL);
+    for (uint32_t i = 0; i < CIUKI_AGP_USER_MAX; i++) if (!user_mem[i].m) {
+        struct agp_memory *m = agp_allocate_memory(agp_bridge, pages, cached ? AGP_USER_CACHED_MEMORY : AGP_USER_MEMORY);
+        if (!m) return fail("user_alloc", -ENOMEM);
+        user_mem[i].m = m; user_mem[i].capacity = pages;
+        *handle = CIUKI_AGP_USER_HANDLE + i; stats.allocs++;
+        emit("[agp] user alloc handle=%08x pages=%u cached=%d", *handle, pages, cached ? 1 : 0);
+        return 0;
+    }
+    return fail("user_alloc", -ENOSPC);
+}
+int ciuki_agp_user_bind(uint32_t handle, uint32_t pg_start, const uint32_t *phys, uint32_t pages)
+{
+    uint32_t capacity = 0;
+    int e = user_live(); if (e) return fail("user_bind", e);
+    struct agp_memory *m = user_entry(handle, &capacity);
+    if (!m || m->is_bound || !phys || pages > capacity) return fail("user_bind", -EINVAL);
+    if (!i81x_inside(pg_start, pages)) return fail("user_bind_range", -EINVAL);   /* fx-legacydrm L.12.5 S2 */
+    for (uint32_t i = 0; i < pages; i++) {
+        if (!phys[i] || (phys[i] & (PAGE_SIZE - 1))) return fail("user_bind", -EINVAL);
+        m->pages[i] = pfn_to_page(phys[i] >> PAGE_SHIFT);
+    }
+    m->page_count = pages;
+    m->is_flushed = false;
+    e = agp_bind_memory(m, pg_start);
+    publish();
+    if (e) { m->page_count = 0; return fail("user_bind", e); }
+    pin_memory(m, true);
+    stats.binds++; stats.bound_pages += pages;
+    emit("[agp] user bind handle=%08x pg_start=%u pages=%u pinned=%u", handle, pg_start, pages, stats.pinned_pages);
+    return 0;
+}
+int ciuki_agp_user_unbind(uint32_t handle)
+{
+    if (!drm_live) return fail("user_unbind", -ENODEV);
+    struct agp_memory *m = user_entry(handle, NULL);
+    if (!m) return fail("user_unbind", -EINVAL);
+    size_t pages = m->page_count;
+    int e = agp_unbind_memory(m);
+    publish();
+    if (e) return fail("user_unbind", e);
+    pin_memory(m, false);
+    stats.unbinds++; stats.bound_pages -= pages;
+    emit("[agp] user unbind handle=%08x pages=%u pinned=%u", handle, (unsigned)pages, stats.pinned_pages);
+    return 0;
+}
+int ciuki_agp_user_free(uint32_t handle)
+{
+    if (!drm_live) return fail("user_free", -ENODEV);
+    struct agp_memory *m = user_entry(handle, NULL);
+    if (!m) return fail("user_free", -EINVAL);
+    if (m->is_bound) { int e = ciuki_agp_user_unbind(handle); if (e) return e; }
+    m->page_count = 0;                 /* the caller's pages are not the port's to free */
+    agp_free_memory(m);
+    user_mem[handle - CIUKI_AGP_USER_HANDLE].m = NULL;
+    stats.frees++;
+    emit("[agp] user free handle=%08x", handle);
+    return 0;
+}
+/* asm/agp.h flush_agp_cache() for callers whose bound pages the CPU wrote
+ * after the bind (write-back pages, see above): wbinvd. */
+int ciuki_agp_flush(void)
+{
+    if (live()) return -ENODEV;
+    wbinvd();
+    return 0;
+}
+static void user_shutdown(void)
+{
+    for (uint32_t i = 0; i < CIUKI_AGP_USER_MAX; i++)
+        if (user_mem[i].m) (void)ciuki_agp_user_free(CIUKI_AGP_USER_HANDLE + i);
+}
+
 /* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 1): the
  * requester's driver load without AGP. Linux runs it at DRM load whatever
  * the bus (drm_pci.c drm_legacy_get_pci_dev -> pci_enable_device, then

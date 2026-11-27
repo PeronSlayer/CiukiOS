@@ -20,6 +20,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 TOOLKIT = [f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea",
                                               "icons", "icon_map", "iconx", "fileicon")]
 FLAGS = ["nice", "-n", "19", "clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
@@ -85,7 +88,7 @@ class ControlLaneTests(unittest.TestCase):
         if baseline:
             sources = [str(Path(baseline) / Path(s).name) if s in ("apps/libdeskui/dialog.c", "apps/libdeskui/commdlg.c") else s for s in sources]
             includes = [*includes,"-I",str(ROOT / "apps/libdeskui")]
-        subprocess.run([*FLAGS, *self.icon_defines, *includes, "-I", str(ROOT / "src/kernel/include"),
+        subprocess.run([*FLAGS, *CONTROL_INCLUDES, *self.icon_defines, *includes, "-I", str(ROOT / "src/kernel/include"),
                         *(str(ROOT / s) for s in sources), *extra, "-pthread", "-lm", "-o", str(binary)],
                        check=True, env=self.base, cwd=ROOT)
         return binary

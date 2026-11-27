@@ -19,6 +19,7 @@
 #ifndef CIUKI_AGP_H
 #define CIUKI_AGP_H
 #include <stdint.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdarg.h>
@@ -101,41 +102,68 @@ struct ciuki_agp_stats {
 /* Seam (drivers/agp/linux_port.c). The platform comes from
  * ciuki_agp_platform_get(): the kernel's drivers/agpgart.c or a fixture. */
 const struct ciuki_agp_platform *ciuki_agp_platform_get(void) __attribute__((weak));
-int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_status *out) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_status *out) __attribute__((weak));
 void ciuki_agp_status_get(struct ciuki_agp_status *out) __attribute__((weak));
-void ciuki_agp_disable(const char *reason) __attribute__((weak));
+CKM_EXPORT void ciuki_agp_disable(const char *reason) __attribute__((weak));
 void ciuki_agp_shutdown(void) __attribute__((weak));
 /* drm_agpsupport.c, as reached by libdrm's drmAgp* calls. */
-int ciuki_agp_drm_acquire(void) __attribute__((weak));
-int ciuki_agp_drm_release(void) __attribute__((weak));
-int ciuki_agp_drm_info(struct ciuki_agp_info *out) __attribute__((weak));
-int ciuki_agp_drm_enable(uint32_t mode) __attribute__((weak));
-int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle) __attribute__((weak));
-int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus) __attribute__((weak));
-int ciuki_agp_drm_unbind(uint32_t handle) __attribute__((weak));
-int ciuki_agp_drm_free(uint32_t handle) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_drm_acquire(void) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_drm_release(void) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_drm_info(struct ciuki_agp_info *out) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_drm_enable(uint32_t mode) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_drm_unbind(uint32_t handle) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_drm_free(uint32_t handle) __attribute__((weak));
 /* The requester's driver load on Linux v6.1.100: drm_pci.c
  * drm_legacy_get_pci_dev -> pci_enable_device (pci.c
  * pci_enable_device_flags, which first runs pci_enable_bridge on every
  * upstream bridge: decode bits of its open windows and bus mastering), then
  * savage_drv.c savage_driver_load -> pci_set_master on the requester
  * (fx-savageagp: the upstream-bridge part was missing). */
-int ciuki_agp_set_master(void) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_set_master(void) __attribute__((weak));
 /* fx-q3cpu round 6: the same driver load for a requester without AGP (the
  * agp=0 boot, or a bring-up that failed): pci_enable_device (upstream
  * bridges first) and pci_set_master on the given function, enumerating the
  * PCI functions if no bring-up did; no chipset probe, GATT or aperture.
  * Record: [pci] master device= command= bridge= bridge_command= agp=. */
-int ciuki_agp_pci_master(const struct ciuki_agp_pci *requester) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_pci_master(const struct ciuki_agp_pci *requester) __attribute__((weak));
 /* fx-savageagp: 0 when the handle's pages may be fetched by the device now:
  * bound in the GATT, pinned, and no CPU write since the last cache
  * write-back; -ENODEV/-EINVAL/-EIO otherwise. Called before every command
  * buffer of a client with an AGP texture heap. */
-int ciuki_agp_ready(uint32_t handle) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_ready(uint32_t handle) __attribute__((weak));
 /* Kernel upload path: CPU writes into bound pages, then one write-back of
  * the CPU caches before the device may read them (asm/agp.h
  * flush_agp_cache; Linux keeps these pages uncached instead). */
-int ciuki_agp_write(uint32_t handle, uint32_t offset, const void *data, uint32_t bytes) __attribute__((weak));
-int ciuki_agp_read(uint32_t handle, uint32_t offset, void *data, uint32_t bytes) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_write(uint32_t handle, uint32_t offset, const void *data, uint32_t bytes) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_read(uint32_t handle, uint32_t offset, void *data, uint32_t bytes) __attribute__((weak));
 void ciuki_agp_stats_get(struct ciuki_agp_stats *out) __attribute__((weak));
+/* fx-gpuplat round 3: AGP_USER_MEMORY objects whose pages the caller owns,
+ * for the shared Linux DRM layer's AGP seam (linuxdrm.h struct
+ * linuxdrm_agp: ttm_agp_backend.c, radeon_agp.c). Need the bridge acquired
+ * through ciuki_agp_drm_acquire. alloc: generic.c agp_allocate_memory with
+ * AGP_USER_(CACHED_)MEMORY, `pages` slots, a handle (never a drm_agp_mem
+ * handle); bind: the physical addresses enter the GATT at page pg_start
+ * (agp_bind_memory, CPU caches written back first, pages pinned while
+ * bound); unbind/free: as agp_unbind_memory/agp_free_memory, the caller's
+ * pages are never freed. flush: flush_agp_cache() (wbinvd), for CPU writes
+ * into bound pages after the bind. */
+int ciuki_agp_user_alloc(uint32_t pages, bool cached, uint32_t *handle) __attribute__((weak));
+int ciuki_agp_user_bind(uint32_t handle, uint32_t pg_start, const uint32_t *phys, uint32_t pages) __attribute__((weak));
+int ciuki_agp_user_unbind(uint32_t handle) __attribute__((weak));
+int ciuki_agp_user_free(uint32_t handle) __attribute__((weak));
+int ciuki_agp_flush(void) __attribute__((weak));
+/* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.5): an
+ * integrated i810/i815 graphics device as the requester, as the Linux i810
+ * DRM gets its ring, buffers and planes from agpgart memory bound by
+ * intel-gtt.c's i81x_gtt_driver. Called by its display owner before
+ * ciuki_agp_bringup: the GTT entries [first, first + entries) agpgart may
+ * clear and bind (after the firmware framebuffer's last entry, before the
+ * 2D owner's private pages). The firmware's table stays the GTT
+ * (PGETBL_CTL is never rewritten, disabled or freed); the aperture is the
+ * device's own BAR, already the display owner's (no claim); a bind outside
+ * the range is refused. 0 = recorded; -EINVAL for an empty or misaligned
+ * range; -EBUSY once a bring-up ran. */
+int ciuki_agp_i81x_range(uint32_t first, uint32_t entries) __attribute__((weak));
 #endif

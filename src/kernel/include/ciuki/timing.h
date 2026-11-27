@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 
 #define CRIT_BUDGET_US 100u
 
@@ -52,6 +53,12 @@ struct timing_stats {
 };
 
 extern uint64_t g_tsc_per_ms;
+/* fx-kmod K2: the calibration through an accessor (kernel.h ktime_read_u64). */
+#if __STDC_HOSTED__
+static inline uint64_t ktime_tsc_per_ms(void) { return g_tsc_per_ms; }
+#else
+CKM_EXPORT uint64_t ktime_tsc_per_ms(void);   /* 0 until calibrated */
+#endif
 void crit_begin(void);
 void crit_end(void);
 bool crit_begin_inactive(void) __attribute__((weak));

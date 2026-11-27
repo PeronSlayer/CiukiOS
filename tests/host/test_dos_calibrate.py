@@ -546,6 +546,82 @@ class SessionTests(Base):
         self.assertEqual(row['focus'], {'dos_box': True, 'record': VM_LINES[1]})
         self.assertIn('[dos-calibrate] vm=1 gen=7 frame=2 end', (session.output / (row['base'] + '.log')).read_text())
 
+    def test_fullscreen_prompt_changes_at_both_edges_settle_in_replay_and_exploration(self):
+        # fx-cxdosinst: C: at the first/last DOS prompt row changes only
+        # pixels the desktop pacing crop removes. Replay the real action
+        # shape with fresh idle records, no optional text records.
+        for replay in (False, True):
+            for y in (3, 387):
+                with self.subTest(replay=replay, y=y):
+                    value = short_steps()
+                    step = value['steps'][1]
+                    step.update(actions=[{'text': 'C:'}, {'keys': ['ret']}],
+                                settle={'kind': 'idle', 'seconds': 3, 'timeout': 12, 'changed': True})
+                    session, qmp = self.session(value, on_key={
+                        'ret#1': VM_LINES + ['[dosvm] fullscreen=1 vm=1 generation=7 mode=3']})
+                    if replay:
+                        shutil.rmtree(session.output)
+                        case = cal.bootstrap(value['title'])
+                        case['dos_install'] = {'title': value['title'], 'steps_identity': cal.steps_identity(value),
+                                               'steps': value['steps']}
+                        session = cal.InstallSession(case, 'abcd1234', self.root, self.catalog,
+                                                     read_ppm=runner.read_ppm)
+                        session.output.mkdir(exist_ok=True); session.prepared = True
+                        qmp.parser = session.parser
+                    before = ppm((0, 0, 0), 640, 400)
+                    pixels = bytearray(640 * 400 * 3)
+                    offset = (y * 640 + 10) * 3
+                    pixels[offset:offset + 3] = b'\xff\xff\xff'
+                    after = b'P6\n640 400\n255\n' + pixels
+                    original = qmp.command
+
+                    def command(name, arguments=None):
+                        if name == 'screendump' and session.phase != 'boot':
+                            qmp.frames = [after if session.index >= 1 else before]; qmp.shots = 0
+                        return original(name, arguments)
+
+                    qmp.command = command
+                    perf = '[dosvm] perf vm=1 gen=7 exits=6 busy_pm=1 idle_2f=0 idle_28=48 idle_16=0 idle_hlt=0'
+                    lines = [(0, 'L:CPU signature=1'), (0.1, 'SELECT_READY')]
+                    lines += [(t, perf) for t in range(1, 120)]
+                    drive(session, qmp, until=120, lines=lines)
+                    try:
+                        self.assertTrue(session.done, session.failed or session.pending())
+                        self.assertEqual(session.rows[1]['result'], 'idle')
+                        self.assertEqual(session.rows[1]['text_source'], 'unavailable')
+                        self.assertLess(session.rows[1]['elapsed'], 12)
+                    finally:
+                        shutil.rmtree(session.output)
+
+    def test_frame_crop_follows_only_our_vm_and_generation_and_returns_to_window(self):
+        session, qmp = self.session(short_steps())
+        session.vm = (1, 7)
+        before = ppm((0, 0, 0), 640, 400)
+        pixels = bytearray(640 * 400 * 3); pixels[0:3] = b'\xff\xff\xff'
+        after = b'P6\n640 400\n255\n' + pixels
+
+        def frames_differ():
+            qmp.frames = [before, after]; qmp.shots = 0
+            return session._frame(qmp) != session._frame(qmp)
+
+        self.assertFalse(frames_differ())  # desktop bars excluded in a window
+        for line in ('[dosvm] fullscreen=1 vm=2 generation=7 mode=3',
+                     '[dosvm] fullscreen=1 vm=1 generation=8 mode=3'):
+            session.parser.feed(line.encode() + b'\n')
+        session._observe()
+        self.assertFalse(frames_differ())
+        session.parser.feed(b'[dosvm] fullscreen=1 vm=1 generation=7 mode=3\n')
+        session._observe()
+        self.assertTrue(frames_differ())
+        session.parser.feed(b'[dosvm] fullscreen=0 vm=1 generation=7 result=0 suspended=0\n')
+        session._observe()
+        self.assertFalse(frames_differ())
+        # Same number of black cropped pixels, different display geometry.
+        qmp.frames = [before, ppm((0, 0, 0), 320, 736)]; qmp.shots = 0
+        self.assertNotEqual(session._frame(qmp), session._frame(qmp))  # geometry is part of a state
+        with patch.object(session.boot, '_pace_frame', return_value=None):
+            self.assertIsNone(session._frame(qmp))  # an unreadable picture never proves a change
+
     def test_a_stopped_dos_vm_ends_the_exploration_and_leaves_steps_not_run(self):
         value = short_steps()
         stop = ['[dosvm] lifecycle stage=stop vm=1 generation=7 reason=3 vector=13 eip=00001234']
@@ -1614,15 +1690,16 @@ class GameplayTests(Base):
         self.assertEqual(wolf['idle'], ['f10', {'wait': 2}])
         self.assertEqual(wolf['quit'][len(wolf['idle']):], ['y'])
 
-    def test_other_thirteen_drafts_preserve_catalog_inputs_and_calibration_identity(self):
-        # fx-accdos53L revises only the five failing gameplay candidates.
+    def test_other_twelve_drafts_preserve_catalog_inputs_and_calibration_identity(self):
+        # fx-accdos53L revises only the five failing gameplay candidates;
+        # fx-dosreg adds Duke Nukem II's intro wait (pinned below).
         raptor = gameplay.load_steps('raptor')
         self.assertFalse(raptor['verified'])
         title, _ = games.title_for('raptor')
         self.assertNotEqual(gameplay.steps_identity(raptor), title['calibration']['steps_identity'])
         unchanged = [t for t in games.load()[0] if t['id'] not in
-                     ('shadowwarrior', 'wacky', 'wolf3d', 'raptor', 'hocus', 'blakestone', 'terminal')]
-        self.assertEqual(len(unchanged), 13)
+                     ('shadowwarrior', 'wacky', 'wolf3d', 'raptor', 'hocus', 'blakestone', 'terminal', 'duke2')]
+        self.assertEqual(len(unchanged), 12)
         for title in unchanged:
             with self.subTest(title=title['id']):
                 value = gameplay.load_steps(title['id'])
@@ -1631,14 +1708,6 @@ class GameplayTests(Base):
                 calibration = title['calibration']
                 if calibration and calibration['single'] is not None:
                     expected = copy.deepcopy(games.acceptance_case(title)['steps'])
-                    if title['id'] == 'duke2':
-                        # The integrated catalog appends two menu quit routes
-                        # after the reviewed draft. Pin that existing delta;
-                        # this task must not rewrite another title's recipe.
-                        quit_step = next(s for s in expected if s.get('name') == 'quit')
-                        extra = ['esc', {'wait': 4}, 'q', {'wait': 3}, 'y', {'wait': 8}] * 2
-                        self.assertEqual(quit_step['actions'], games.input_actions(value['quit'] + extra))
-                        quit_step['actions'] = games.input_actions(value['quit'])
                     self.assertEqual(gameplay.recipe(value)['steps'], expected)
                     self.assertEqual(gameplay.steps_identity(value), calibration['steps_identity'])
                 else:
@@ -1648,8 +1717,23 @@ class GameplayTests(Base):
                     self.assertEqual(gameplay.steps_identity(value),
                                      'dca7ad0e2ab84db06550757c265a27f7859044b8937c7bdcd41599525902ecc8')
 
+    def test_duke2_candidate_changes_only_the_wait_before_the_first_intro_skip(self):
+        # fx-dosreg. The integrated catalog also appends two menu quit routes
+        # after the reviewed draft; that older delta stays pinned here.
+        value = gameplay.load_steps('duke2')
+        title, _ = games.title_for('duke2')
+        expected = copy.deepcopy(games.acceptance_case(title)['steps'])
+        enter = next(s for s in expected if s.get('name') == 'enter-game')
+        self.assertEqual(enter['actions'][0], {'sleep': 60})
+        enter['actions'][0] = {'sleep': 30}
+        quit_step = next(s for s in expected if s.get('name') == 'quit')
+        extra = ['esc', {'wait': 4}, 'q', {'wait': 3}, 'y', {'wait': 8}] * 2
+        self.assertEqual(quit_step['actions'], games.input_actions(value['quit'] + extra))
+        quit_step['actions'] = games.input_actions(value['quit'])
+        self.assertEqual(gameplay.recipe(value)['steps'], expected)
+
     def test_accdos_candidates_require_review_and_keep_the_full_acceptance_checks(self):
-        for identity in ('wacky', 'blakestone', 'terminal', 'raptor', 'hocus'):
+        for identity in ('wacky', 'blakestone', 'terminal', 'raptor', 'hocus', 'duke2'):
             with self.subTest(title=identity):
                 value = gameplay.load_steps(identity)
                 title, _ = games.title_for(identity)

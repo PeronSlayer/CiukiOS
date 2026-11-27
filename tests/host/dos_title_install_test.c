@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production installer controller and complete tree hashing with synthetic VFS.
  * No guest execution or device access. SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>

@@ -998,6 +998,7 @@ static void gldemo_desktop_tests(void)
 #endif
 int main(void)
 {
+    if (fbdev_buffers_reserve()) return 1;
     for (unsigned bpp = 24; bpp <= 32; bpp += 8)
         for (unsigned pad = 0; pad <= 7; pad += 7)
             for (unsigned format = 0; format < 3; format++)

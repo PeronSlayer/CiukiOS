@@ -1,4 +1,5 @@
-/* Independent SiS MMIO interpreter plus production registry/resource glue.
+#include "boot_buffers_fixture.h"
+/* Production SiS DDX owner/resource/marker glue on the same device model.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
 #include <stdio.h>
@@ -7,14 +8,22 @@
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
 #include <ciuki/swdib.h>
+#include "sis_ddx_model.h"
+static struct sis_chip chip;
+#define CIUKI_SIS_HOST 1
 #include "../../src/kernel/drivers/video/sis/register.c"
 #include "../../src/kernel/drivers/video/registry.c"
-/* The 2D fixture does not exercise the independent 3D owner. */
+#include "../../src/kernel/drivers/video/sis/module.c"
+#include "kmod_family_fixture.h"
+static unsigned sis3d_releases;
+void sis3d_module_release(void) { sis3d_releases++; }   /* sis3d_owner.c is not part of this model */
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int sis3d_probe_join(void) { joins3d++; return 0; }
 const struct render3d_backend *sis3d_backend(void) { return 0; }
 void sis3d_bind_vfs(struct vfs *v) { (void)v; }
 void sis3d_boot_diagnostic(struct sis_engine *s,const struct fb_device *fb) { (void)s; (void)fb; }
-static bool charged3d;
-int sis3d_owner_stop(struct sis_engine *s) { if (charged3d) assert(s->cpu_safe && !s->cursor_enabled); return 0; }
+int sis3d_owner_stop(struct sis_engine *s) { assert(s->cpu_safe && !s->cursor_enabled); return 0; }
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -22,122 +31,32 @@ bool g_cpu_tsc;
 uint64_t g_tsc_per_ms;
 static unsigned checks, failures;
 #define CHECK(c) do { checks++; if (!(c)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#c); failures++; } } while (0)
-static uint8_t pixels[64*64*4+64], expected[sizeof(pixels)], cursor_bytes[4096];
 static struct fb_device display;
 static struct pci_func cards[2];
-static unsigned card_count, presenter, probes, claims, maps, revokes, yields;
+static unsigned card_count, presenter, probes, claims, maps, revokes;
 static bool claim_failure, mapping_failure, activation_failure;
-static struct resource resources[8];
+static struct resource resources[64];
 static unsigned resource_count;
-struct write_event { unsigned reg, width; uint32_t value; };
-static struct {
-    uint8_t seq[256], cr[256];
-    uint32_t regs[SIS_MMIO_BYTES/4];
-    struct write_event writes[4096];
-    unsigned count, reads, fires, drains, wait_busy;
-    bool busy, dead, frozen, hang_after_fire, corrupt, sticky_cursor, unlock_failed, reject_queue;
-    uint64_t now;
-} model;
-static uint32_t getpixel(int x,int y)
-{
-    CHECK(x>=0 && y>=0 && x<(int)display.width && y<(int)display.height);
-    uint32_t v=0; unsigned bytes=display.bpp/8;
-    memcpy(&v,pixels+(unsigned)y*display.pitch+(unsigned)x*bytes,bytes); return v;
-}
-static void setpixel(int x,int y,uint32_t v)
-{
-    CHECK(x>=0 && y>=0 && x<(int)display.width && y<(int)display.height);
-    memcpy(pixels+(unsigned)y*display.pitch+(unsigned)x*(display.bpp/8),&v,display.bpp/8);
-}
-static uint32_t rop(unsigned code,uint32_t p,uint32_t src,uint32_t dst)
-{
-    uint32_t out=0;
-    for (unsigned bit=0;bit<32;bit++) {
-        unsigned index=(((p>>bit)&1)<<2)|(((src>>bit)&1)<<1)|((dst>>bit)&1);
-        out|=((code>>index)&1u)<<bit;
-    }
-    return out;
-}
-/* Register interpretation uses silicon encoding, never driver helpers or
- * swdib. Pixels therefore detect bad ROPs, pitch, depth, bases and directions. */
-static void execute(void)
-{
-    unsigned command=model.regs[0x823c/4], code=(command>>8)&255;
-    unsigned wh=model.regs[0x8218/4], w=wh&65535, h=wh>>16;
-    unsigned srcxy=model.regs[0x8208/4], dstxy=model.regs[0x820c/4];
-    int sx=srcxy>>16, sy=srcxy&65535, dx=dstxy>>16, dy=dstxy&65535;
-    int xstep=1, ystep=1;
-    CHECK(model.regs[0x8210/4]==0 && model.regs[0x8200/4]==0);
-    CHECK((model.regs[0x8214/4]&65535)==display.pitch);
-    CHECK((model.regs[0x8204/4]>>16)==(display.bpp==16 ? 0x8000u : 0xc000u));
-    if (code==0xcc) {
-        CHECK((model.regs[0x8204/4]&65535)==display.pitch);
-        if (engine.generation==SIS_300) {
-            xstep=command&0x10000 ? 1 : -1; ystep=command&0x20000 ? 1 : -1;
-        } else {
-            if (dy>sy) { ystep=-1; sy+=h-1; dy+=h-1; }
-            if (dx>sx) { xstep=-1; sx+=w-1; dx+=w-1; }
-        }
-    }
-    if (engine.generation==SIS_315) CHECK((command&0x30000)==(display.bpp==16 ? 0x10000u : 0x20000u));
-    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
-        int px=dx+(int)x*xstep, py=dy+(int)y*ystep;
-        uint32_t p=model.regs[0x821c/4], src=0;
-        if (command&0x80) {
-            unsigned row=(unsigned)py&7, shift=(row&3)*8;
-            uint8_t pattern=model.regs[(row<4 ? 0x822c : 0x8230)/4]>>shift;
-            p=(pattern&(0x80u>>((unsigned)px&7))) ? p : model.regs[0x8220/4];
-        }
-        if (code==0xcc) src=getpixel(sx+(int)x*xstep,sy+(int)y*ystep);
-        setpixel(px,py,rop(code,p,src,getpixel(px,py)));
-    }
-    if (model.corrupt) pixels[0]^=1;
-}
-static uint32_t fake_read(void *ctx,unsigned reg,unsigned width)
-{
-    (void)ctx; model.reads++;
-    CHECK(reg<SIS_MMIO_BYTES && (width==16 || width==32) && !(reg&(width/8-1)));
-    unsigned status=engine.generation==SIS_300 ? 0x8240 : 0x85cc;
-    if (reg==status && width==32) {
-        if (model.dead) return UINT32_MAX;
-        if (model.busy || model.wait_busy) { if (model.wait_busy) model.wait_busy--; return 0; }
-        return engine.generation==SIS_300 ? 0xe00000ff : 0x80000000;
-    }
-    if (reg==0x8240 && width==16) return 255;
-    uint32_t value=model.regs[reg/4]>>((reg&2)*8);
-    return width==16 ? value&65535 : value;
-}
-static void fake_write(void *ctx,unsigned reg,unsigned width,uint32_t value)
-{
-    (void)ctx;
-    CHECK(presenter==1);
-    CHECK(model.count<ARRAY_SIZE(model.writes));
-    if (model.count<ARRAY_SIZE(model.writes)) model.writes[model.count++]=(struct write_event){reg,width,value};
-    if (model.sticky_cursor && reg==0x8500) return;
-    if (width==32) model.regs[reg/4]=value;
-    else { unsigned shift=(reg&2)*8; model.regs[reg/4]=(model.regs[reg/4]&~(65535u<<shift))|((value&65535)<<shift); }
-    if (reg==0x8240) {
-        model.fires++;
-        execute();
-        if (model.hang_after_fire) model.busy=true;
-    }
-}
+uint32_t sis_host_read(unsigned off,unsigned width) { return chip_read(&chip,off,width); }
+void sis_host_write(unsigned off,unsigned width,uint32_t value) { chip_write(&chip,off,width,value); }
+uint8_t sis_host_index_read(bool cr,uint8_t i) { return chip.indexed[(cr ? 0x54 : 0x44)/2][i]; }
+void sis_host_index_write(bool cr,uint8_t i,uint8_t v) { chip.indexed[(cr ? 0x54 : 0x44)/2][i]=v; }
+uint64_t sis_host_now(void) { return chip_now(&chip); }
+int display_fullscreen_checkpoint(const char *step,int result) { (void)step; return result; }
+bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags)
+{ (void)physical;(void)bytes;(void)flags; return true; }
+uint8_t sis_host_in(uint16_t port) { return chip_in(&chip,port); }
+void sis_host_out(uint16_t port,uint8_t value) { chip_out(&chip,port,value); }
+uint32_t sis_host_config(const struct pci_func *p,unsigned off)
+{ uint32_t v; if(p->class_code==3) chip_config(&chip,off,&v); else chip_pci_read(&chip,p->bus,p->dev,p->fn,off,&v); return v; }
+void sis_host_config_write(const struct pci_func *p,unsigned off,unsigned width,uint32_t v)
+{ assert(!chip_pci_write(&chip,p->bus,p->dev,p->fn,off,width,v)); }
+const uint8_t *sis_host_bios(void) { return NULL; }
 static uint8_t fake_index_read(void *ctx,bool cr,uint8_t index)
-{ (void)ctx; return (cr ? model.cr : model.seq)[index]; }
-static void fake_index_write(void *ctx,bool cr,uint8_t index,uint8_t value)
-{
-    (void)ctx; CHECK(presenter==1);
-    if (!cr && index==5) { if (!model.unlock_failed) model.seq[index]=value==0x86 ? 0xa1 : 0; return; }
-    if (!cr && index==0x26 && model.reject_queue) return;
-    (cr ? model.cr : model.seq)[index]=value;
-}
-static uint64_t fake_now(void *ctx)
-{ (void)ctx; if (!model.frozen) model.now+=10; return model.now; }
-static void fake_drain(void *ctx) { (void)ctx; model.drains++; }
-static const struct sis_io fake_io={0,fake_read,fake_write,fake_index_read,fake_index_write,fake_now,fake_drain,0};
-static int pause_wait(void *ctx)
-{ (void)ctx; CHECK(presenter==1); yields++; return 0; }
-static int cancel_wait(void *ctx) { (void)ctx; return -EINTR; }
+{ struct sis_chip *c=ctx; return c->indexed[(cr ? 0x54 : 0x44)/2][index]; }
+static void fake_index_write(void *ctx,bool cr,uint8_t index,uint8_t v)
+{ struct sis_chip *c=ctx; c->indexed[(cr ? 0x54 : 0x44)/2][index]=v; }
+static void fake_drain(void *ctx) { (void)ctx; }
 unsigned pci_count(void) { return card_count; }
 const struct pci_func *pci_get(unsigned i) { return i<card_count ? &cards[i] : 0; }
 unsigned registry_count(void) { return resource_count; }
@@ -161,17 +80,23 @@ int registry_release(int h,gen_t gen)
 { CHECK((!presenter || (!engine.active && engine.cpu_safe)) && resources[h].generation==gen && (resources[h].state==RS_CLAIMED || resources[h].state==RS_QUIESCING)); resources[h].state=RS_RELEASED; return 0; }
 int registry_quarantine(int h,gen_t gen)
 { CHECK(resources[h].generation==gen); resources[h].state=RS_QUARANTINED; return 0; }
+void *vmm_replace_mmio(void *,uint32_t,uint32_t,uint32_t);
+void *vmm_replace_framebuffer(void *window,uint32_t capacity,uint32_t phys,uint32_t size)
+{ return vmm_replace_mmio(window,capacity,phys,size); }
 void *vmm_reserve_mmio(uint32_t size)
-{ CHECK(!presenter); return size==SIS_MMIO_BYTES ? (void *)model.regs : cursor_bytes; }
+{ CHECK(!presenter); return size==SIS_MMIO_BYTES ? (void *)chip.mmio : size==65536 ? chip.vga : chip.vram; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t size)
 { CHECK(!presenter && window && size<=capacity && phys); maps++; return mapping_failure ? 0 : window; }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *window,uint32_t capacity)
+{ CHECK(window && (capacity==SIS_MMIO_BYTES || capacity==65536 || capacity==SIS_TEST_VRAM)); window_releases++; window_released_bytes+=capacity; }
 void vmm_revoke_mmio(void *p,uint32_t size) { CHECK((!presenter || (!engine.active && engine.cpu_safe)) && p && size); revokes++; }
 const struct fb_device *fbdev_get(void) { return &display; }
 unsigned fbdev_native_capabilities(void) { return sis_capabilities(&engine); }
 bool fbdev_cpu_ready(void) { return sis_cpu_ready(&engine); }
-void framebuffer_write_drain(void) { fake_drain(0); }
-uint64_t ktime_cycles(void) { return model.now; }
-void klog(const char *fmt,...) { (void)fmt; CHECK(!presenter); }
+void framebuffer_write_drain(void) { (void)0; }
+uint64_t ktime_cycles(void) { return chip.now; }
+void klog(const char *fmt,...) { (void)fmt; }
 int fbdev_accel_probe(const struct fb_device *d,int (*fn)(void *),void *ctx)
 {
     CHECK(!presenter && d==&display); presenter=1; probes++;
@@ -210,291 +135,156 @@ int vfs_commit(struct vfs_table *table,int fd)
 int vfs_close(struct vfs_table *table,int fd)
 { (void)table; CHECK(!presenter && fd==3); closes++; return fs_failure==6 ? -FS_EIO : 0; }
 
-static void setup(enum sis_generation generation,unsigned bpp)
+
+static void setup(uint16_t device,unsigned bpp)
 {
-    memset(&model,0,sizeof(model)); memset(&g_boot,0,sizeof(g_boot));
-    memset(&engine,0,sizeof(engine)); memset(resources,0,sizeof(resources));
+    chip_init(&chip,device);
+    memset(&g_boot,0,sizeof(g_boot)); memset(&engine,0,sizeof(engine));
     engine.cpu_safe=true; engine.reason="pending";
-    memset(pixels,0xa5,sizeof(pixels)); memset(cursor_bytes,0xcc,sizeof(cursor_bytes));
-    display=(struct fb_device){.width=32,.height=32,.pitch=32*(bpp/8)+8,.size=32*(32*(bpp/8)+8),
-        .phys=0xe0000000,.mapped=pixels,.bpp=bpp,.red_size=bpp==16 ? 5 : 8,.red_pos=bpp==16 ? 11 : 16,
+    display=(struct fb_device){.width=800,.height=600,.pitch=800*(bpp/8),.size=800*600*(bpp/8),
+        .phys=SIS_TEST_FB,.mapped=chip.vram,.bpp=bpp,.red_size=bpp==16 ? 5 : 8,.red_pos=bpp==16 ? 11 : 16,
         .green_size=bpp==16 ? 6 : 8,.green_pos=bpp==16 ? 5 : 8,.blue_size=bpp==16 ? 5 : 8,
         .present=true,.handle=0,.generation=42};
+    memset(resources,0,sizeof(resources));
     resources[0]=(struct resource){RES_MMIO,display.phys,display.phys+display.size,"fbdev",42,RS_ACTIVE,false};
     resource_count=1; card_count=1;
-    cards[0]=(struct pci_func){.vendor=0x1039,.device=generation==SIS_300 ? 0x0300 : 0x0315,.class_code=3,.command=3,
-        .bar={0xe0000008,0xd0000000,0x1001}};
-    g_boot.display.vram_bytes=16*1024*1024;
-    model.seq[6]=bpp==16 ? 0x08 : 0x10; model.seq[0x20]=0x81;
-    authorized=marker_owned=blocked=false; charged3d=false; recoveries=0;
-    reg_claim=port_claim=scratch_claim=-1;
-    registers=0; reg_window=cursor_window=0; cursor_mapping=cursor_bytes;
-    presenter=probes=claims=maps=revokes=yields=0; claim_failure=mapping_failure=activation_failure=false;
+    cards[0]=(struct pci_func){.vendor=0x1039,.device=device,.class_code=3,.command=3,.dev=1,
+        .bar={SIS_TEST_FB|8,SIS_TEST_MMIO,SIS_TEST_IO|1}};
+    g_boot.display.vram_bytes=SIS_TEST_VRAM;
+    reg_claim=port_claim=scratch_claim=color_claim=mono_claim=vga_claim=mio_claim=-1;
+    registers=0; cursor_mapping=0; vga_mapping=0; reg_window=cursor_window=vga_window=0;
+    authorized=marker_owned=blocked=false; recoveries=0;
+    presenter=probes=claims=maps=revokes=0;
+    claim_failure=mapping_failure=activation_failure=false;
     marker_size=legacy_size=commits=closes=destroys=0; fs_failure=0;
     memset(&volume,0,sizeof(volume)); memset(&volume_fs,0,sizeof(volume_fs));
     volume.mounted=true; volume_fs.volumes[2]=&volume;
     CHECK(eligible(&display));
 }
-static const struct accel_ops *activate(void)
+static void finish(void)
 {
+    CHECK(!engine.ddx);
+    for(unsigned i=1;i<resource_count;i++) CHECK(resources[i].state==RS_RELEASED);
+    CHECK(!registers && !cursor_mapping && !vga_mapping);
+    free(chip.vram);
+}
+static void scenario(uint16_t device,unsigned bpp)
+{
+    setup(device,bpp);
+    CHECK(display_driver_bind(&display)==(device==0x300 ? &sis300_driver : &sis315_driver));
     CHECK(!attempt_begin(&volume_fs) && marker_size && commits==1);
-    CHECK(map_resources() && claims==3 && maps==2);
-    const struct accel_ops *a=start_with_io(&display,&fake_io);
-    CHECK(a==&ops && probes==1 && engine.cpu_safe && engine.active);
+    CHECK(map_resources() && claims==6 && maps==3);
+    struct xddx_services services=chip_services(&chip);
+    sis_ddx_bind(&engine,gpu,&services);
+    struct sis_io io={&chip,chip_read,chip_write,fake_index_read,fake_index_write,chip_now,fake_drain,0};
+    const struct accel_ops *a=start_with_io(&display,&io);
+    CHECK(a==&ops && probes==1 && engine.active && engine.cpu_safe && engine.ddx);
     CHECK(!attempt_end(&volume_fs) && !marker_size && commits==2);
-    return a;
-}
-static bool cancelled(void *ctx) { return *(bool *)ctx; }
-static void lifecycle_and_identity(enum sis_generation generation)
-{
-    setup(generation,32);
-    const struct display_driver *d=display_driver_bind(&display);
-    CHECK(d==(generation==SIS_300 ? &sis300_driver : &sis315_driver));
-    struct ciuki_display_engine_info info;
-    memset(native_count,0,sizeof(native_count));
-    memset(software_count,0,sizeof(software_count));
-    display_driver_info(&info);
-    CHECK(!info.ready && !info.native_used && !strcmp(info.display_name,d->name));
-    activate(); presenter=1;
-    display_driver_refresh(); display_driver_info(&info);
-    CHECK(info.ready && !info.native_used && info.pci_vendor==0x1039);
-    CHECK(!strcmp(info.driver_id,generation==SIS_300 ? "sis300" : "sis315"));
-    bool cancel=false;
-    CHECK(!cursor_test(&ops,100,cancelled,&cancel) && !engine.cursor_enabled);
-    unsigned n=model.fires;
-    CHECK(cursor_test(&ops,0,cancelled,&cancel)==-ETIMEDOUT && !engine.cursor_enabled && model.fires==n);
-    cancel=true; CHECK(cursor_test(&ops,100,cancelled,&cancel)==-EINTR && !engine.cursor_enabled);
-    display_driver_count(CIUKI_ENGINE_FILL,true); display_driver_info(&info);
-    CHECK(info.native_used && info.native[CIUKI_ENGINE_FILL]==1);
-    CHECK(!ops.stop(&engine) && !engine.configured && !registers && !cursor_mapping);
-    CHECK(reg_claim<0 && port_claim<0 && scratch_claim<0 && revokes==2);
-    presenter=0;
-    display.generation++; resources[0].generation=display.generation;
-    CHECK(eligible(&display) && !attempt_begin(&volume_fs) && map_resources());
-    CHECK(start_with_io(&display,&fake_io)==&ops);
-    CHECK(!attempt_end(&volume_fs)); presenter=1;
-    CHECK(!ops.stop(&engine)); presenter=0;
-}
-static void compare_pixels(void) { CHECK(!memcmp(pixels,expected,sizeof(pixels))); }
-static void expect_write(unsigned n,unsigned reg,unsigned width,uint32_t value)
-{ CHECK(n<model.count && model.writes[n].reg==reg && model.writes[n].width==width && model.writes[n].value==value); }
-static void commands(enum sis_generation generation,unsigned bpp)
-{
-    setup(generation,bpp); activate();
-    memcpy(expected,pixels,sizeof(pixels));
-    struct fb_device reference=display; reference.mapped=expected;
-    presenter=1; struct fb_rect r={3,5,7,6};
-    unsigned n=model.count;
-    uint32_t colour=swdib_pack(&display,0x123456);
-    CHECK(!ops.fill_rect(&engine,&r,colour)); swdib_fill(&reference,&r,colour); compare_pixels();
-    expect_write(n,0x8206,16,bpp==16 ? 0x8000 : 0xc000);
-    expect_write(n+1,0x8214,32,((generation==SIS_300 ? 0xffffu : 0x0fffu)<<16)|display.pitch);
-    expect_write(n+2,0x8210,32,0); expect_write(n+3,0x821c,32,colour);
-    expect_write(n+4,0x820c,32,0x00030005); expect_write(n+5,0x8218,32,0x00060007);
-    expect_write(n+6,0x823c,32,0xf000|(generation==SIS_300 ? 0x30000 : bpp==16 ? 0x10000 : 0x20000));
-    expect_write(n+7,0x8240,32,0);
-    const uint8_t pattern[8]={0x80,0x40,0x20,0x10,8,4,2,1};
-    CHECK(!ops.pattern_rect(&engine,&r,pattern,colour,0)); swdib_pattern(&reference,&r,pattern,colour,0); compare_pixels();
-    for (int dy=-3;dy<=3;dy++) for (int dx=-3;dx<=3;dx++) {
-        struct fb_rect source={5,5,12,12}; n=model.count;
-        CHECK(!ops.copy_rect(&engine,&source,5+dx,5+dy));
-        swdib_copy(&reference,&source,5+dx,5+dy); compare_pixels();
-        unsigned cmd=0xcc00;
-        unsigned sx=5, sy=5, tx=(unsigned)(5+dx), ty=(unsigned)(5+dy);
-        if (generation==SIS_300) {
-            if (dx<=0) cmd|=0x10000; else { sx+=11; tx+=11; }
-            if (dy<=0) cmd|=0x20000; else { sy+=11; ty+=11; }
-        } else cmd|=bpp==16 ? 0x10000 : 0x20000;
-        expect_write(n+4,0x8200,32,0); expect_write(n+5,0x8218,32,0x000c000c);
-        expect_write(n+6,0x8208,32,(sx<<16)|sy); expect_write(n+7,0x820c,32,(tx<<16)|ty);
-        expect_write(n+8,0x823c,32,cmd); expect_write(n+9,0x8240,32,0);
+    struct fb_rect r={0,0,8,8}; CHECK(!a->fill_rect(a->ctx,&r,0x1256));
+    struct fb_rect bad={799,599,2,2}; unsigned writes=chip.writes;
+    CHECK(a->fill_rect(a->ctx,&bad,1)==-EOPNOTSUPP && writes==chip.writes);
+    CHECK(!a->dpms(a->ctx,3) && !a->dpms(a->ctx,0));
+    struct accel_cursor c={.foreground=0xffff,.background=0,.exact_rgb=true,.foreground_rgb=0xa1b2c3};
+    c.mask[0]=c.image[0]=0x80000000u;
+    CHECK(!a->cursor_set(a->ctx,&c)); CHECK(!a->cursor_move(a->ctx,-2,3));
+    CHECK(!a->cursor_show(a->ctx,true)); CHECK(chip_reg(&chip,0x8500)&0x40000000u);
+    if(device==0x300 && bpp==16) {
+        chip.hang=true;
+        CHECK(a->sync(a->ctx)==-ETIMEDOUT && engine.quarantined && !engine.cpu_safe);
+        unsigned stopped_writes=chip.writes;
+        CHECK(a->fill_rect(a->ctx,&r,1)==-EIO && chip.writes==stopped_writes);
+        CHECK(a->stop(a->ctx)==-ETIMEDOUT && engine.ddx && registers && cursor_mapping);
+        CHECK(fallback()==&ops && !a->cpu_ready(a->ctx));
+        cleanup(); CHECK(reg_claim>=0 && scratch_claim>=0 && vga_claim>=0);
+        /* Test teardown only: restore the model and prove idle before
+         * destroying retained access; this is not automatic fault recovery. */
+        chip.hang=false; sis_port_fault_clear(engine.ddx); CHECK(!a->sync(a->ctx));
     }
-    /* Inversion preserves X, and running twice is an exact byte identity. */
-    memcpy(expected,pixels,sizeof(pixels));
-    CHECK(!sis_invert(&engine,&r));
-    for (int y=r.y;y<r.y+r.height;y++) for (int x=r.x;x<r.x+r.width;x++) {
-        unsigned offset=(unsigned)y*display.pitch+(unsigned)x*(bpp/8);
-        uint32_t v=0; memcpy(&v,expected+offset,bpp/8); v^=bpp==16 ? 0xffff : 0xffffff;
-        memcpy(expected+offset,&v,bpp/8);
+    if(bpp==32) CHECK(!modes.prepare(&display,0x111));
+    CHECK(!a->stop(a->ctx) && !engine.active && !engine.configured && engine.cpu_safe);
+    if(bpp==32) {
+        resources[0].state=RS_QUIESCING;
+        CHECK(!modes.begin(0x111));
+        struct display_lfb lfb; CHECK(!modes.lfb(&lfb) && lfb.width==640 && lfb.height==480 && lfb.bpp==16);
+        const uint32_t pixel=0x12345678; CHECK(!modes.write(0,&pixel,4));
+        CHECK(!memcmp(chip.vram,&pixel,4));
+        CHECK(modes.write(DOS_VBE_LEGACY_BYTES,&pixel,4)==-EIO);
+        CHECK(!modes.set_mode(0x101)); CHECK(!modes.lfb(&lfb) && lfb.bpp==8);
+        CHECK(!modes.set_mode(0x103)); CHECK(!modes.set_mode(0x114));
+        CHECK(!modes.end()); modes.complete(true);
+        resources[0].state=RS_ACTIVE;
     }
-    compare_pixels(); CHECK(!sis_invert(&engine,&r));
-    for (int y=r.y;y<r.y+r.height;y++) for (int x=r.x;x<r.x+r.width;x++) {
-        unsigned offset=(unsigned)y*display.pitch+(unsigned)x*(bpp/8);
-        uint32_t v=0; memcpy(&v,expected+offset,bpp/8); v^=bpp==16 ? 0xffff : 0xffffff;
-        memcpy(expected+offset,&v,bpp/8);
-    }
-    compare_pixels();
-    struct fb_rect bad={INT32_MAX,1,8,8}, empty={0,0,0,1}; n=model.count;
-    CHECK(sis_fill(&engine,&bad,0)==-EOPNOTSUPP && model.count==n);
-    CHECK(!sis_fill(&engine,&empty,0) && model.count==n);
-    CHECK(sis_copy(&engine,&r,-1,0)==-EOPNOTSUPP && model.count==n);
-    CHECK(!sis_sync(&engine) && engine.cpu_safe);
-    presenter=0;
+    finish();
 }
-static void cursors(enum sis_generation generation,unsigned bpp)
+static void failures_test(void)
 {
-    setup(generation,bpp); activate(); presenter=1;
-    struct accel_cursor shape={.foreground=bpp==16 ? 0xf800 : 0xff0000,.background=bpp==16 ? 0x07e0 : 0x00ff00};
-    shape.mask[0]=0xc0000000; shape.image[0]=0x80000001;
-    engine.cursor_loaded=false;
-    CHECK(sis_cursor_show(&engine,true)==-EINVAL);
-    CHECK(!sis_cursor_set(&engine,&shape));
-    CHECK(!engine.cursor_enabled && engine.cursor_loaded);
-    CHECK(cursor_bytes[0]==0x3f && cursor_bytes[8]==0x80);
-    for (unsigned y=0;y<64;y++) for (unsigned b=0;b<8;b++) {
-        if (y || b) { CHECK(cursor_bytes[y*16+b]==0xff); CHECK(cursor_bytes[y*16+8+b]==0); }
-    }
-    CHECK(model.regs[0x8504/4]==0x00ff00 && model.regs[0x8508/4]==0xff0000);
-    CHECK((model.regs[0x8500/4]&(generation==SIS_300 ? 0xffffu : 0xfffffu))==engine.cursor_offset/1024);
-    CHECK(!sis_cursor_move(&engine,-7,-11));
-    CHECK(model.regs[0x850c/4]==(7u<<16) && model.regs[0x8510/4]==(11u<<16));
-    unsigned n=model.count; CHECK(sis_cursor_move(&engine,INT32_MIN,0)==-EOPNOTSUPP && model.count==n);
-    CHECK(!sis_cursor_show(&engine,true) && engine.cursor_enabled);
-    CHECK(!sis_cursor_set(&engine,&shape) && !engine.cursor_enabled);
-    CHECK(!sis_cursor_show(&engine,true));
-    sis_quarantine(&engine,"host_fault"); CHECK(!engine.cursor_enabled && !sis_capabilities(&engine));
-    CHECK(!sis_sync(&engine) && engine.cpu_safe);
-    CHECK(!sis_stop(&engine) && !engine.active && !engine.configured);
-    presenter=0;
+    setup(0x300,32); CHECK(!attempt_begin(&volume_fs));
+    claim_failure=true; CHECK(!map_resources()); cleanup(); CHECK(marker_size); finish();
+    setup(0x300,32); CHECK(!attempt_begin(&volume_fs));
+    mapping_failure=true; CHECK(!map_resources()); cleanup(); CHECK(marker_size); finish();
+    setup(0x300,32); fs_failure=5; CHECK(attempt_begin(&volume_fs)<0 && !authorized && blocked); cleanup(); finish();
+    setup(0x300,32);
+    struct xddx_pci_function f; uint32_t value;
+    CHECK(!ddx_pci_at(0,0,&f) && f.vendor_id==0x1039);
+    CHECK(ddx_pci_write(0,0,0,0,0x10,32,0)==-EPERM);
+    CHECK(ddx_pci_read(0,0,31,0,0,&value)==-ENODEV);
+    CHECK(ddx_rom(0,(uint8_t *)&value,4)==-ENODEV);
+    CHECK(!engine.access_failed); ddx_out(0,0x1234,0); CHECK(engine.access_failed);
+    CHECK(ddx_in(0,0x1234)==255);
+    unsigned writes=chip.writes; ddx_write(0,0x823c,32,1); ddx_out(0,0x3c4,1);
+    CHECK(chip.writes==writes && ddx_read(0,0x8240,32)==UINT32_MAX);
+    engine.access_failed=false;
+    cleanup(); finish();
+    setup(0x6300,32); card_count=2;
+    cards[1]=(struct pci_func){.vendor=0x1039,.device=0x0630,.class_code=6};
+    CHECK(!ddx_pci_write(0,0,0,0,0x50,32,0x0a000000));
+    CHECK(chip.bridge_config[0x50/4]==0x0a000000);
+    CHECK(ddx_pci_write(0,0,0,0,0x50,32,0x0a000001)==-EPERM);
+    CHECK(!ddx_pci_write(0,0,0,0,0xa0,32,0x05000000));
+    cards[1].device=0x0730; chip.bridge_config[0x50/4]=0;
+    CHECK(!ddx_pci_write(0,0,0,0,0x50,32,0x600));
+    CHECK(ddx_pci_write(0,0,0,0,0x50,32,0x601)==-EPERM);
+    CHECK(!ddx_pci_write(0,0,0,0,0xa0,32,0xf5000000));
+    cards[1].device=0xffff;
+    CHECK(ddx_pci_write(0,0,0,0,0xa0,32,0xf5000000)==-EPERM);
+    cleanup(); finish();
 }
-static void failures_and_probe(void)
+/* fx-kmod K2: SIS.CKM (two providers). The stub of the device's generation is nominated from the
+ * manifest alone, the fake load binds the real provider, the claims and aliases of map_resources
+ * are returned by cleanup (stop), exit gives the three windows back once, and a reload works. */
+static const struct kfam_meta metas[]={KFAM_META(sis300_driver),KFAM_META(sis315_driver)};
+static void module_scenario(uint16_t device)
 {
-    for (unsigned gen=0;gen<2;gen++) {
-        setup(gen,32);
-        unsigned reads=model.reads;
-        CHECK(display_driver_bind(&display)==(gen==SIS_300 ? &sis300_driver : &sis315_driver));
-        CHECK(!model.count && reads==model.reads && !claims && !maps && !probes);
-        const unsigned ids300[]={0x0300,0x5300,0x6300};
-        const unsigned ids315[]={0x0310,0x0315,0x0325,0x5315,0x6325,0x0330,0x6330};
-        for (unsigned i=0;i<(gen ? ARRAY_SIZE(ids315) : ARRAY_SIZE(ids300));i++) {
-            cards[0].device=(gen ? ids315 : ids300)[i]; CHECK(sis_pci_supported(&cards[0],gen));
-            CHECK(!sis_pci_supported(&cards[0],!gen));
-        }
-        cards[0].device=0x6342; CHECK(!display_driver_bind(&display));
-        cards[0].device=gen ? 0x0315 : 0x0300;
-        cards[1]=cards[0]; card_count=2; CHECK(!eligible(&display)); card_count=1;
-        display.generation++; CHECK(!eligible(&display)); display.generation--;
-        display.phys++; CHECK(!eligible(&display)); display.phys--;
-        g_boot.e820_count=1; g_boot.e820[0]=(struct ciuki_e820){0xd0000000,0x10000,1,0}; CHECK(!eligible(&display));
-        g_boot.e820_count=0; g_boot.flags=CBI_F_SAFE_MODE; CHECK(!eligible(&display)); g_boot.flags=0;
-        memcpy(g_boot.options,"accel=0",8); CHECK(!eligible(&display)); g_boot.options[0]=0;
-        cards[0].bar[2]=0; CHECK(!eligible(&display)); cards[0].bar[2]=0x1001;
-        display.bpp=24; CHECK(!eligible(&display)); display.bpp=32;
-        CHECK(eligible(&display));
-        claim_failure=true; CHECK(!map_resources() && !engine.touched); claim_failure=false;
-        mapping_failure=true; CHECK(!map_resources() && !engine.touched && reg_claim<0 && port_claim<0 && scratch_claim<0); mapping_failure=false;
-        activation_failure=true; CHECK(!map_resources() && !engine.touched && reg_claim<0 && port_claim<0 && scratch_claim<0);
-        CHECK(resources[resource_count-1].state==RS_RELEASED); activation_failure=false;
-
-        setup(gen,32); activate(); presenter=1;
-        model.busy=true; model.frozen=true; reads=model.reads;
-        sis_pause(&engine,pause_wait,0);
-        CHECK(sis_sync(&engine)==-ETIMEDOUT && model.reads-reads<=SIS_POLL_LIMIT+4 && yields);
-        CHECK(engine.quarantined && !engine.cpu_safe && !sis_capabilities(&engine));
-        struct fb_rect r={0,0,1,1}; unsigned n=model.count;
-        CHECK(sis_fill(&engine,&r,1)==-EIO && model.count==n);
-        CHECK(fallback()==&ops && !engine.cpu_safe);
-        model.busy=false; CHECK(!sis_sync(&engine) && engine.cpu_safe && fallback()==0);
-        CHECK(!sis_stop(&engine)); presenter=0;
-
-        setup(gen,32); activate(); presenter=1;
-        model.hang_after_fire=true;
-        CHECK(sis_copy(&engine,&r,1,1)==-ETIMEDOUT && engine.quarantined && !engine.cpu_safe);
-        model.busy=false; model.hang_after_fire=false; CHECK(!sis_sync(&engine));
-        presenter=0;
-
-        setup(gen,32); activate(); presenter=1;
-        model.dead=true; CHECK(sis_sync(&engine)==-EIO && !engine.cpu_safe);
-        presenter=0;
-        setup(gen,32); activate(); presenter=1;
-        model.busy=true; sis_pause(&engine,cancel_wait,0); CHECK(sis_sync(&engine)==-EINTR && !engine.cpu_safe);
-        presenter=0;
-        setup(gen,32); activate(); presenter=1;
-        CHECK(!sis_cursor_set(&engine,&(struct accel_cursor){0}) && !sis_cursor_show(&engine,true));
-        model.sticky_cursor=true; sis_quarantine(&engine,"host"); CHECK(!engine.cpu_safe);
-        CHECK(sis_sync(&engine)==-EIO && !engine.cpu_safe); presenter=0;
-        setup(gen,32); CHECK(!attempt_begin(&volume_fs)); model.corrupt=true;
-        CHECK(start_with_io(&display,&fake_io) && !engine.quarantined && marker_size && engine.cpu_safe);
-        /* sis_stop programs the card (cursor off, sequencer restore): presenter context only. */
-        CHECK(!attempt_end(&volume_fs)); presenter=1; CHECK(!sis_stop(&engine)); presenter=0;
-    }
-    for (unsigned failure=1;failure<=6;failure++) {
-        setup(SIS_315,32); fs_failure=(int)failure;
-        CHECK(attempt_begin(&volume_fs)<0 && !authorized && blocked && !model.count && !probes);
-        CHECK(failure==1 || destroys==1);
-    }
-    setup(SIS_315,32); legacy_size=9; CHECK(attempt_begin(&volume_fs)<0 && legacy_size==9 && !commits);
-    setup(SIS_315,32); marker_size=9; CHECK(attempt_begin(&volume_fs)<0 && marker_size==9 && !commits);
-    setup(SIS_315,32); volume.readonly=true; CHECK(attempt_begin(&volume_fs)<0 && !authorized);
-    setup(SIS_315,32); CHECK(!attempt_begin(&volume_fs)); model.unlock_failed=true;
-    CHECK(!start_with_io(&display,&fake_io) && !model.fires && engine.cpu_safe && marker_size);
-    setup(SIS_315,32); CHECK(!attempt_begin(&volume_fs)); model.seq[0x26]=0x80;
-    CHECK(!start_with_io(&display,&fake_io) && !model.fires && engine.cpu_safe);
-    setup(SIS_300,32); CHECK(!attempt_begin(&volume_fs)); model.seq[0x27]=0x80;
-    CHECK(!start_with_io(&display,&fake_io) && !model.fires && engine.cpu_safe);
-    setup(SIS_315,32); CHECK(!attempt_begin(&volume_fs)); model.reject_queue=true;
-    CHECK(!start_with_io(&display,&fake_io) && engine.quarantined && !model.fires);
-}
-static void charged_loss(void)
-{
-    setup(SIS_300,32); const struct accel_ops *a=activate(); charged3d=true;
-    /* The backend can owe a hide until the presenter is acquired. */
-    engine.quarantined=true; engine.active=false; engine.cpu_safe=false; engine.reason="render3d_fault";
-    model.regs[0x8500/4]|=0x40000000u;
-    record(); CHECK(resources[reg_claim].state==RS_ACTIVE && resources[port_claim].state==RS_ACTIVE);
-    presenter=1;
-    CHECK(!a->cursor_off(&engine) && !(model.regs[0x8500/4]&0x40000000u));
-    CHECK(!runtime_stop(&engine) && !registers && revokes==2); presenter=0;
-    const char *why=0;
-    CHECK(recoverable("mode_change",&why) && !recover(&why));
-    resources[0].generation=++display.generation;
-    CHECK(!attempt_begin(&volume_fs) && map_resources());
-    CHECK(start_with_io(&display,&fake_io)==&ops && !attempt_end(&volume_fs));
-    CHECK(sis_capabilities(&engine)==3); presenter=1;
-    struct accel_cursor c={0};
-    CHECK(!sis_cursor_set(&engine,&c) && !sis_cursor_move(&engine,2,2) && !sis_cursor_show(&engine,true));
-    CHECK(engine.cursor_enabled && !runtime_stop(&engine)); presenter=0;
-    setup(SIS_300,32); a=activate(); charged3d=true;
-    engine.quarantined=true; engine.active=false; engine.cpu_safe=false; engine.reason="render3d_fault";
-    model.regs[0x8500/4]|=0x40000000u; model.busy=true; presenter=1;
-    CHECK(runtime_stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && registers && !revokes);
-    CHECK(!(model.regs[0x8500/4]&0x40000000u) && !sis_capabilities(&engine));
-    CHECK(fallback()==&ops && !engine.cpu_safe);
-    CHECK(!recoverable("mode_change",&why)); model.busy=false;
-    CHECK(!runtime_stop(&engine)); presenter=0;
-    puts("PASS SiS charged loss: access leases kept, idle stop, cursor off, production reactivation; busy stop guarded");
-}
-/* fx-deskaccel: SISWaitRetraceCRT1 (xf86-video-sis 0.12.0) as accel_ops.wait_vblank. */
-static unsigned status_reads, status_flip;
-static uint8_t fake_status(void *ctx)
-{ (void)ctx; status_reads++; return status_flip && status_reads>=status_flip && status_reads<status_flip*2 ? 0 : 0x08; }
-static void vblank(void)
-{
-    setup(SIS_315,32);
-    const struct accel_ops *a=activate();
-    CHECK(a->wait_vblank==sis_wait_vblank);
-    CHECK(a->wait_vblank(&engine)==-EOPNOTSUPP);        /* transport without SISINPSTAT */
-    engine.io.input_status=fake_status;
-    model.cr[0x17]=0;                                   /* CRTC stopped: nothing to wait for */
-    status_reads=0; CHECK(!a->wait_vblank(&engine) && !status_reads);
-    model.cr[0x17]=0x80; model.seq[0x1f]=0x40;          /* display powered down */
-    CHECK(!a->wait_vblank(&engine) && !status_reads);
-    model.seq[0x1f]=0; status_flip=3; status_reads=0;   /* in retrace for 2 reads, out for 3, then retrace */
-    unsigned writes=model.count, fires=model.fires;
-    CHECK(!a->wait_vblank(&engine) && status_reads==6 && model.count==writes && model.fires==fires);
-    status_flip=0; status_reads=0; model.frozen=true;   /* always in retrace: upstream watchdog */
-    CHECK(!a->wait_vblank(&engine) && status_reads==65536+1 && engine.active && !engine.quarantined);
-    model.frozen=false; status_reads=0;                 /* the clock bound ends it first */
-    CHECK(!a->wait_vblank(&engine) && status_reads<65535);
-    engine.io.input_status=0;
+    const struct display_driver *want=device==0x300 ? &sis300_driver : &sis315_driver;
+    display_driver_unbind(); setup(device,32); window_releases=0; window_released_bytes=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&display);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !strcmp(stub->id,want->id));
+    CHECK(display_driver_stub_provider(stub)==(device==0x300 ? 0 : 1) && !kfam_enters && !claims && !maps);
+    CHECK(display_driver_bind(&display)==want);
+    CHECK(!attempt_begin(&volume_fs) && map_resources() && claims==6 && maps==3);
+    kfam_clients3d=1; CHECK(!strcmp(kfam_query(),"busy_3d")); kfam_clients3d=0; CHECK(!kfam_query());
+    unsigned joins_before=joins3d;
+    sis_module_exit(); CHECK(!window_releases);     /* live: the 2D windows stay */
+    CHECK(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    cleanup(); CHECK(!registers && !cursor_mapping && !vga_mapping && reg_claim<0 && port_claim<0 && scratch_claim<0 &&
+                     color_claim<0 && mono_claim<0 && vga_claim<0 && mio_claim<0);
+    for(unsigned i=1;i<resource_count;i++) CHECK(resources[i].state==RS_RELEASED);
+    CHECK(!window_releases);
+    sis3d_releases=0; sis_module_exit();
+    CHECK(window_releases==3 && window_released_bytes==SIS_MMIO_BYTES+65536+SIS_TEST_VRAM && sis3d_releases==1);
+    CHECK(!reg_window && !cursor_window && !vga_window);
+    sis_module_exit(); CHECK(window_releases==3);                     /* nothing left to give back */
+    unsigned first=maps; CHECK(map_resources() && maps==first+3); cleanup();   /* reload: windows reserved again */
+    sis_module_exit(); CHECK(window_releases==6);
+    display_driver_unbind(); CHECK(!display_driver_bound() && kfam_enters==kfam_leaves);
+    finish();
 }
 int main(void)
 {
-    CHECK(sis300_driver.render3d->status==R3D_UNQUALIFIED && sis300_driver.render3d->backend);
-    CHECK(sis315_driver.render3d->status==R3D_SOFTWARE_ONLY && !sis315_driver.render3d->backend);
-    for (unsigned gen=0;gen<2;gen++) for (unsigned bpp=16;bpp<=32;bpp+=16) { commands(gen,bpp); cursors(gen,bpp); }
-    for (unsigned gen=0;gen<2;gen++) lifecycle_and_identity(gen);
-    failures_and_probe(); charged_loss(); vblank();
-    printf("SiS 300 / 315 / 330: %u checks, %u failures (register sequences, pixels, ownership, markers, cursor, quarantine)\n",checks,failures);
-    return failures ? 1 : 0;
+    kfam_load(&ckm_module,metas,2,NULL,0);
+    kfam_declarations(&ckm_module,0,&metas[0]); kfam_declarations(&ckm_module,1,&metas[1]);
+    module_scenario(0x300); module_scenario(0x325);
+    failures_test(); scenario(0x300,16); scenario(0x300,32); scenario(0x325,16); scenario(0x325,32);
+    fprintf(stderr,"SiS production DDX glue: %u checks, %u failures\n",checks,failures);
+    return failures!=0;
 }

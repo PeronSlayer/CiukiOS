@@ -102,11 +102,12 @@ static void unreserve(void *x) { (void)x; }
  * texture_cap > 0 cuts the texture heap to that many bytes (the minimum-heap
  * check below). */
 static uint32_t plan_keep, plan_texture_cap;
+static uint32_t plan_chipset=7;
 static struct mesa_drm_config plan_for(uint32_t token)
 {
     const uint32_t first=3145728u, end_all=3145728u+12382208u, kept=(plan_keep*4096u+4095u)&~4095u;
-    struct mesa_drm_config c={.chipset=7,.width=W,.height=H,.color_bits=32,.depth_bits=16,.heap_first=first+kept,.heap_bytes=end_all-first-kept};
-    c.color_pitch=(c.width*4u+127u)&~127u; c.depth_pitch=(c.width*2u+127u)&~127u;
+    struct mesa_drm_config c={.chipset=plan_chipset,.width=W,.height=H,.color_bits=32,.depth_bits=plan_chipset==7 ? 16 : 24,.heap_first=first+kept,.heap_bytes=end_all-first-kept};
+    c.color_pitch=(c.width*4u+127u)&~127u; c.depth_pitch=(c.width*(c.depth_bits==16 ? 2u : 4u)+127u)&~127u;
     uint32_t color=(c.color_pitch*((c.height+15)&~15u)+4095u)&~4095u, depth=(c.depth_pitch*((c.height+15)&~15u)+4095u)&~4095u;
     c.front=c.heap_first+4096; c.back=c.front+color+8192; c.depth=c.back+color+8192;
     if (token==CIUKI_DRM_DESKTOP_TOKEN) { c.back=c.front; c.depth=c.front+color+8192; }
@@ -119,7 +120,7 @@ static struct mesa_drm_config plan_for(uint32_t token)
 static struct mesa_drm_config plan(void) { return plan_for(CIUKI_DRM_DESKTOP_TOKEN); }
 static struct ciuki_drm_info info_of(const struct mesa_drm_config *c)
 {
-    return (struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=G,.width=c->width,.height=c->height,
+    return (struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=c->chipset,.generation=G,.width=c->width,.height=c->height,
         .color_bits=c->color_bits,.depth_bits=c->depth_bits,.heap_first=c->heap_first,.heap_bytes=c->heap_bytes,.front=c->front,
         .back=c->back,.depth=c->depth,.color_pitch=c->color_pitch,.depth_pitch=c->depth_pitch,.texture=c->texture,
         .texture_bytes=c->texture_bytes,.aperture_pitch=8192};
@@ -127,7 +128,8 @@ static struct ciuki_drm_info info_of(const struct mesa_drm_config *c)
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p)
 {
     (void)s;
-    assert(a->format==32 && a->levels==16 && a->width==W && a->height==H);
+    assert(a->format==32 && (a->levels==16 || a->levels==24) && a->width==W && a->height==H);
+    if (a->levels!=(plan_chipset==7 ? 16u : 24u)) return -EOPNOTSUPP;
     /* round 5: the desktop's QUERY/OPEN names the kept rows (abi.h resource) */
     assert(a->token==CIUKI_DRM_DESKTOP_TOKEN ? a->resource==plan_keep : 1);
     model.cfg=plan_for(a->token); *i=info_of(&model.cfg);
@@ -563,6 +565,26 @@ int main(void)
         plan_texture_cap=0;
         puts("PASS fx-anim3d round 5: 429 rows kept for the 2D cache, one colour plane, single-buffered context, 24 strips drawn and presented from the heap after them; Mesa offers 512 texels with CM_COMP_HEAP_MIN bytes, not a page less");
     }
+    /* Round 3: the actual compositor negotiates the upstream D24 layout
+     * on every non-SuperSavage chipset, QUERY and OPEN, through Mesa. */
+    model.gpu.on_draw=NULL; /* the S4-specific detailed decoder above */
+    for (plan_chipset=1;plan_chipset<=7;plan_chipset++) {
+        model.gpu.s3d=plan_chipset<=2;
+        uint32_t bytes=0;
+        assert(!cm_comp_query(desktop_exchange,NULL,&cfg,&bytes) && bytes);
+        assert(!cm_comp_open(&c,desktop_exchange,NULL,&cfg) && c);
+        assert(model.cfg.chipset==plan_chipset && model.cfg.depth_bits==(plan_chipset==7 ? 16u : 24u));
+        uint64_t draws=model.gpu.draws, rejected=model.gpu.rejected;
+        assert(cm_comp_image(c,img,img_w,200,40)==1 && !cm_comp_load(c,0));
+        assert(!cm_comp_draw(c,10,10,100,20,128));
+        const int32_t box[1][4]={{10,10,110,30}};
+        assert(!cm_comp_present(c,box,1) && !cm_comp_finish(c));
+        cm_comp_get_stats(c,&st);
+        assert(model.gpu.draws>draws && model.gpu.rejected==rejected);
+        assert(!st.error && !st.fallback_mask && !st.software_spans);
+        cm_comp_close(c);
+    }
+    puts("PASS fx-savagefam round 3: desktop compositor QUERY/OPEN/textured alpha draw/present all seven chipsets, no software fallback, D24 negotiation, SuperSavage D16 unchanged");
     free(small); free(img); free(model.texture); free(service);
     return 0;
 }

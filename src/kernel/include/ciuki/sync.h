@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 
 struct task;
 struct kwaiter;
@@ -30,15 +31,32 @@ struct ktimer {
     unsigned kind, height;
     enum ktimer_state state;
     bool executing;
+    /* fx-kmod KM10.4 step 4: sticky after ktimer_shutdown_sync (Linux
+     * timer_shutdown_sync, kernel/time/timer.c v6.12 1726-1762); `refused`
+     * records that the one rearm_refused record of this timer was queued. */
+    bool shutdown, refused;
 };
 struct ktimer_stats {
     uint64_t comparisons, transferred, completed, cancelled, stale;
     unsigned armed, due, max_irq_batch;
+    uint64_t rearm_refused;        /* ktimer_arm calls refused on a shut-down timer */
 };
 #define KTIMER_IRQ_BATCH 2u
-void ktimer_arm(struct ktimer *, uint64_t deadline, unsigned kind, void *owner,
+CKM_EXPORT_RETAINS(ktimer, ktimer_shutdown_sync) void ktimer_arm(struct ktimer *, uint64_t deadline, unsigned kind, void *owner,
                 const uint32_t *generation, ktimer_fn);
 bool ktimer_cancel(struct ktimer *);
+/* fx-kmod (KM10.4 step 4, Linux timer_shutdown_sync): cancels the timer,
+ * waits (task context, bounded to one second) until a callback that is
+ * running on it has returned, and makes the shutdown sticky: every later
+ * ktimer_arm on it, including a rearm by the running callback, arms nothing,
+ * is counted in ktimer_stats.rearm_refused and logged once per timer as
+ * `[kmod] rearm_refused name=<NAME.CKM> timer=<va>`. Returns true when no
+ * callback of this timer is running on return; false when called from that
+ * callback itself (the work thread cannot wait for itself) or on timeout. */
+CKM_EXPORT bool ktimer_shutdown_sync(struct ktimer *);
+/* Clears the shutdown flag of a quiet timer for reuse (a module reload);
+ * false while a callback is still running on it. */
+bool ktimer_reset(struct ktimer *);
 void ktimer_tick(uint64_t now);
 bool ktimer_run_one(void); /* IF=1, one bounded callback; no batch chaining */
 void ktimer_snapshot(struct ktimer_stats *);
@@ -87,14 +105,14 @@ struct kmutex {
  * task state or freeing its stack. It cancels waits and retires held locks.
  * task.c is outside f1-00's allowed files; its lead must install that hook. */
 typedef bool (*kwait_cond_fn)(void *arg);
-void kwait_init(struct kwait *q);
+CKM_EXPORT void kwait_init(struct kwait *q);
 /* UINT64_MAX waits for the predicate without a deadline timer. */
-bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline_ticks);
+CKM_EXPORT bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline_ticks);
 /* FIFO tickets stay reserved across safety timeouts. Task cancellation closes
  * the abandoned ticket and shifts later live tickets, preserving their order. */
 bool kwait_wait_ticket_until(struct kwait *q, kwait_cond_fn cond, void *arg,
                              uint64_t deadline_ticks, uint32_t *ticket);
-void kwait_wake_all(struct kwait *q);
+CKM_EXPORT void kwait_wake_all(struct kwait *q);
 /* Producer notification: wake satisfied predicates without an I/O boost. */
 void kwait_wake_ready(struct kwait *q);
 /* Completion-only wake; false predicates and already-ready tasks earn nothing. */
@@ -128,7 +146,7 @@ void ksync_depend_revoke(struct task *owner, const void *object) __attribute__((
  * handler. A NULL replacement revokes them; cycle-closing edges are dropped. */
 void ksync_depend_retarget(struct task *owner, struct task *replacement,
                            const void *object) __attribute__((weak));
-void kmutex_init(struct kmutex *m);
+CKM_EXPORT void kmutex_init(struct kmutex *m);
 /* A named class for lock-order records; same mutex semantics. */
 static inline void kmutex_init_named(struct kmutex *m, const char *name)
 { kmutex_init(m); m->name = name; }
@@ -164,23 +182,38 @@ static inline bool kmutex_order_conflict(const struct kmutex *held, const struct
 struct ksync_order_stats { uint32_t violations, pairs, dropped; };
 extern bool ksync_order_fatal;
 void ksync_order_snapshot(struct ksync_order_stats *out);
-void kmutex_lock(struct kmutex *m);
-bool kmutex_lock_until(struct kmutex *m, uint64_t deadline_ticks);
-void kmutex_unlock(struct kmutex *m);
+CKM_EXPORT_RETAINS(ksync, kmutex_unlock) void kmutex_lock(struct kmutex *m);
+CKM_EXPORT_RETAINS(ksync, kmutex_unlock) bool kmutex_lock_until(struct kmutex *m, uint64_t deadline_ticks);
+CKM_EXPORT void kmutex_unlock(struct kmutex *m);
 void ksync_task_exit(struct task *t);
 
 /* Deadlines are modulo 2^64, less than 2^63 ticks into the future; zero is
  * a real deadline. PIT ticks are nominal milliseconds, as in task_sleep_ms.
  * The queue's explicit state also permits expiry exactly at tick zero. */
-uint64_t deadline_after_ms(uint32_t ms);
-bool deadline_passed(uint64_t deadline_ticks);
-uint64_t ktime_cycles(void);
+CKM_EXPORT uint64_t deadline_after_ms(uint32_t ms);
+CKM_EXPORT bool deadline_passed(uint64_t deadline_ticks);
+CKM_EXPORT uint64_t ktime_cycles(void);
 bool ktime_elapsed_us(uint64_t start, uint32_t us);
 /* 0..1000 us, at most 50 us with IF=0. Returns -EINVAL for an invalid
  * bound, -ENOSYS before TSC calibration, -EFAULT for a stalled TSC. Does
  * not change IF. Callers must include pacing in their total IRQ budget. */
-int udelay(uint32_t us);
+CKM_EXPORT int udelay(uint32_t us);
 
+/* fx-kmod (KM10.7 scanners and KM10.7.1 copy on retain), shared by the
+ * services that keep text or addresses a module supplied. */
+static inline bool ksync_addr_in(uintptr_t address, uint32_t lo, uint32_t hi)
+{ uint32_t a = (uint32_t)address; return a && a >= lo && a < hi; }   /* NULL never refers */
+/* Bounded copy of `src` into dst[size]: NUL-terminated, and a longer source
+ * shows `~` as the last kept character. A NULL source copies as "". */
+static inline void ksync_copy_text(char *dst, unsigned size, const char *src)
+{
+    unsigned i = 0;
+    if (src) {
+        for (; i + 1 < size && src[i]; i++) dst[i] = src[i];
+        if (i + 1 == size && src[i] && size > 1) dst[size - 2] = '~';
+    }
+    dst[i] = 0;
+}
 typedef uint32_t gen_t;
 gen_t gen_alloc(void);             /* zero on exhaustion; never wraps/reuses */
 bool gen_matches(gen_t current, gen_t supplied);

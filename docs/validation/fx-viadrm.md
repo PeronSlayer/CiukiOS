@@ -3,8 +3,11 @@
 Directive [fx-viadrm](../directives/fx-viadrm.md) (lane 7 of
 `build/codex/cxhwmatrix-report.md`, 2026-11-25). Contract:
 [via-drm-complete.md](../design/via-drm-complete.md). This record covers
-host evidence only; no QEMU, image build or board run was performed, and the
-module is not admitted on any machine yet (contract section 11 item 4).
+host evidence only; no QEMU, image build or board run was performed. The
+[Round 2 section](#round-2) supersedes the original remaining-items table:
+the kernel platform, OpenChrome master, mapped SAREA and owner integration
+are implemented. Board evidence remains to be collected by the lead and
+testers; it introduces no new runtime admission gate.
 
 ## Upstream inputs
 
@@ -118,7 +121,7 @@ overlay; UniChrome refuses every `WAIT_IRQ`; the futex timeout arithmetic;
 aborted blits count as done; the partial-pin unpin; `1 << 31` in
 `VIA_IRQ_GLOBAL` (guarded fix).
 
-## Remaining and the evidence each needs
+## Round 1 remaining items (superseded by Round 2 below)
 
 | Piece | Status | Evidence needed |
 | --- | --- | --- |
@@ -128,3 +131,38 @@ aborted blits count as done; the partial-pin unpin; `1 << 31` in
 | User-space XvMC lock words | decision (contract 11.2) | — |
 | Ring/IRQ/DMA on CLE266, KM400, K8M800, PM800 | none | real board with agp=1, tester logs |
 | QEMU | not applicable (no VIA device model) | — |
+
+
+## Round 2
+
+The owner is now wired: UNICHROM.CKM contains the Linux module, the
+unchanged OpenChrome 0.6.0 DRI1 master unit and the kernel platform.
+The AGP allocation, ring and IRQ calls execute through the upstream master
+functions, with the existing explicit AGP-off setting and PCI fallback.
+The 32 MiB allocation includes its final 2 MiB ring, as VIADRIAgpInit does.
+
+Added evidence covers the complete production owner with a real module,
+SAREA MAP/UNMAP through the shared VM service (including partial unmap,
+address reuse and inherited alias retention), preserved DRI lock words,
+unlocked vblank waits with drawing during sleep and refused concurrent
+close, pinned kernel DMA runs, checked MMIO, IRQ detach retention, and the
+actual Mesa driver's streams through the command-regulator model. Both AGP
+modes replay 12,002 submissions / six wraps / 2,664,388 command words,
+excluding specified NOP/jump padding; PCI fallback also completes.
+
+The exact Round 2 commands and their results, sandbox exclusions and lead
+reruns are in `build/codex/viadrm-report.md`. No QEMU, systemd scope or image
+build is part of this implementer evidence. LeakSanitizer is excluded only
+by the user's sandbox override; the default test scripts retain it. No
+public syscall/SDK record changed. Real VIA boards and tester logs remain
+the evidence for interrupt routing, DMA coherency, UMA sizes and physical
+ring execution.
+
+Final serial verification passes the VIA module/platform/SAREA/replay,
+complete Mesa UniChrome and owner, WGL, UniChrome 2D/3D, shared Linux DRM,
+XDDX/DDC/I2C, OpenChrome and DRI1 IRQ checks, with LeakSanitizer and i386 H1
+excluded as directed. The full Kmod run passed 70/72 groups; its two stale
+VIA build-graph assertions were corrected, and both complete affected test
+programs passed on rerun (72 Kmod build tests and 18 display-model tests).
+The original full-run exit and successful reruns remain separate evidence;
+no second full Kmod run or default LeakSanitizer/H1 pass is claimed.

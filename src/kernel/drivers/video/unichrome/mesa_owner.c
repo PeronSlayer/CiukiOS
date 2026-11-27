@@ -2,12 +2,15 @@
 #include <ciuki/kernel.h>
 #include "unichrome3d.h"
 #include "mesa_drm.h"
+#include "via_drm/uc_via_drm.h"
 #include "../drm/drm.h"
 struct uc_client {
     struct render3d_service *service;
     struct uc3d_device *device;
     struct uc_mesa_config config;
     struct uc_mesa_drm *drm;
+    struct uc_via_file *file;
+    void *sarea_map;
 };
 static void *allocate(void *ctx,size_t bytes) { struct uc_client *c=ctx;return c->service->host.alloc(c->service->host.ctx,bytes); }
 static void deallocate(void *ctx,void *p) { struct uc_client *c=ctx;c->service->host.free(c->service->host.ctx,p); }
@@ -44,25 +47,102 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     struct uc_mesa_host host={m,allocate,deallocate,submit};m->drm=uc_mesa_create(&host,c);
     int e=m->drm?uc3d_mesa_initialize(d,c):-ENOMEM;
     if(e) { uc_mesa_destroy(m->drm);s->host.free(s->host.ctx,m);return e; }
+    struct uc_engine *engine=d->engine;
+    if(engine->drm_start) {
+        e=d->memory.enter(d->memory.ctx,d->generation);
+        if(!e) { e=engine->drm_start(engine,c->heap_first,c->heap_bytes);d->memory.leave(d->memory.ctx); }
+        if(!e && engine->drm) { m->file=uc_via_open(engine->drm,m->drm);if(!m->file) e=-ENOMEM; }
+        if(e) {
+            /* The platform retains a failed master independently; none of
+             * this unopened client's RAM has been submitted to the device. */
+            if(engine->drm_stop) (void)engine->drm_stop(engine);
+            uc_mesa_destroy(m->drm);s->host.free(s->host.ctx,m);return e;
+        }
+    }
     *out=m;return 0;
 }
 static int close_device(void *ctx) {
     if(!ctx) return 0;
     struct uc_client *m=ctx;if(m->service->busy || m->service->queued) return -EBUSY;
-    int e=uc3d_mesa_retire(m->device,&m->config);if(e) return e;
+    struct uc_engine *engine=m->device->engine;
+    int e=m->sarea_map && engine->drm_map_close ? engine->drm_map_close(m->sarea_map) : 0;
+    if(e) return e;
+    m->sarea_map=NULL;
+    e=uc3d_mesa_retire(m->device,&m->config);if(e) return e;
+    if(m->file) { e=uc_via_close(m->file);if(e) return e;m->file=NULL; }
+    if(engine->drm_stop) { e=engine->drm_stop(engine);if(e) return e; }
     struct render3d_service *s=m->service;uc_mesa_destroy(m->drm);s->host.free(s->host.ctx,m);return 0;
 }
-static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t n) {
-    struct uc_client *m=ctx;if(a->format) return -EINVAL;return uc_mesa_wire(m->drm,a->resource,data,n);
+struct via_call {
+    struct uc_client *client;
+    unsigned command;
+    void *record;
+    uint32_t bytes, address, data_bytes;
+    const struct uc_mesa_user *user;
+};
+static int call_via(void *ctx)
+{
+    struct via_call *c=ctx;
+    return uc_via_wire(c->client->file,c->command,c->record,c->bytes,c->address,c->data_bytes,c->user);
 }
-/* fx-q3cpu round 5: CONTROL_REF (ciuki_drm_ioctl_ref, or no record). */
-static int control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r) {
+static int client_wire(struct uc_client *m,unsigned command,void *record,uint32_t bytes,
+                       uint32_t address,uint32_t data_bytes,const struct uc_mesa_user *user)
+{
+    if(command==CIUKI_DRM_IOCTL_MAP || command==CIUKI_DRM_IOCTL_UNMAP) {
+        struct uc_engine *engine=m->device->engine;
+        if(!m->file || !engine->drm_map_create || !engine->drm_map_control) return -EOPNOTSUPP;
+        if(!m->sarea_map) m->sarea_map=engine->drm_map_create(uc_via_sarea(engine->drm));
+        if(!m->sarea_map) return -ENOMEM;
+        return engine->drm_map_control(m->sarea_map,drm_client_pid(m->service),command,record,bytes);
+    }
+    if(((command>>8)&255u)==CIUKI_DRM_IOCTL_TYPE) return -ENOTTY;
+    if(!m->file) return uc_mesa_wire_ref(m->drm,command,record,bytes,address,data_bytes,user);
+    struct via_call c={m,command,record,bytes,address,data_bytes,user};
+    /* via_drm.h: CMDBUFFER=8, DMA_BLIT=14. All hardware writers run
+     * inside the same save/execute/quiesce/restore transaction as PIO. */
+    if(command==8 || command==9 || command==14) return uc3d_mesa_call(m->device,&m->config,call_via,&c);
+    return call_via(&c);
+}
+struct inline_data { const void *data; uint32_t bytes; };
+static int inline_read(void *ctx,void *out,uint32_t address,uint32_t bytes)
+{
+    const struct inline_data *c=ctx;
+    if(address!=1 || bytes>c->bytes) return -EFAULT;
+    memcpy(out,c->data,bytes);return 0;
+}
+static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t n)
+{
+    struct uc_client *m=ctx;if(a->format) return -EINVAL;
+    if(!m->file) return uc_mesa_wire(m->drm,a->resource,data,n);
+    if(a->resource==8 || a->resource==10) {
+        struct inline_data c={data,n};const struct uc_mesa_user u={&c,inline_read,NULL};
+        return client_wire(m,a->resource,NULL,0,1,n,&u);
+    }
+    return client_wire(m,a->resource,data,n,0,0,NULL);
+}
+static int control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r)
+{
     struct uc_client *m=ctx;
     if(a->format || (a->bytes && a->bytes!=sizeof(r->ioctl))) return -EINVAL;
     struct uc_mesa_user user={r->user->ctx,r->user->read,r->user->write};
-    return uc_mesa_wire_ref(m->drm,a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0,
-                            a->bytes ? r->ioctl.data_address : 0,a->bytes ? r->ioctl.data_bytes : 0,&user);
+    return client_wire(m,a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0,
+                       a->bytes ? r->ioctl.data_address : 0,a->bytes ? r->ioctl.data_bytes : 0,&user);
 }
+static uint32_t control_out(uint32_t command,const void *record,uint32_t bytes)
+{
+    (void)record;
+    if(command==CIUKI_DRM_IOCTL_MAP) return bytes==sizeof(struct ciuki_drm_map) ? bytes : 0;
+    return uc_via_reply_bytes(command,bytes);
+}
+static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w)
+{
+    struct uc_client *m=ctx;if(!m->file) return -EOPNOTSUPP;
+    uint32_t wire[4]={w->type,w->sequence,0,0};
+    int e=uc_via_wait_vblank(m->file,wire);
+    w->type=wire[0];w->sequence=wire[1];w->tval_sec=wire[2];w->tval_usec=wire[3];return e;
+}
+static int poll(void *ctx)
+{ struct uc_client *m=ctx;if(m->file) uc_via_poll(m->device->engine->drm);return 0; }
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t n,bool write) {
     struct uc_client *m=ctx;return uc3d_mesa_transfer(m->device,&m->config,plane,at,data,n,write);
 }
@@ -70,5 +150,5 @@ static int present(void *ctx,const struct fb_device *fb) { struct uc_client *m=c
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
     struct uc_client *m=ctx;return uc3d_mesa_present_plane(m->device,&m->config,fb,plane);
 }
-const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */,
-    control_ref,uc_mesa_reply_bytes};
+const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane,poll,NULL /* fx-glwindow present_window */,
+    control_ref,control_out,wait_vblank, NULL /* fx-legacydrm round 5 ages */};

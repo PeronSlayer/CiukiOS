@@ -36,7 +36,6 @@
 
 /* Optional subsystems: an image or configuration without them reads as an
  * absent device, never as a link error. */
-#pragma weak render3d_qualification_report
 #pragma weak w32_render3d_selftest
 #pragma weak apm_platform_selftest
 #pragma weak biosvm_video_state_snapshot
@@ -182,13 +181,17 @@ CHECK(check_memory_end)
 }
 
 #include <ciuki/edid.h>
+#pragma weak display_driver_bound_id
+#pragma weak display_driver_enter
+#pragma weak display_driver_leave
 #pragma weak display_monitor_query
 #pragma weak display_query
 /* ---- display --------------------------------------------------------- */
 static const char *driver_name(void)
 {
-    const struct display_driver *d = display_driver_bound();
-    return d && d->id ? d->id : "none";
+    /* fx-kmod KM10.7 rule 1: the id of a module-bound driver is read under its
+     * binding and returned as the registry's own copy. */
+    return display_driver_bound_id ? display_driver_bound_id() : (display_driver_bound() ? display_driver_bound()->id : "none");
 }
 CHECK(check_display_info)
 {
@@ -313,15 +316,41 @@ CHECK(check_desktop)
 }
 static bool desktop_up(void) { return supervisor_desktop_pid() != 0; }
 
-static struct render3d_qualification_report report3d;
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.7.1 "Convert"): the bound
+ * driver's 3D qualification through its provider operation, read into
+ * built-in character arrays (display_3d_report). No built-in code names a
+ * family's symbol, and nothing here keeps a pointer into a module: the
+ * binding is entered before `bound` is read (KM10.3) and left after the
+ * copy. A refused entry (the binding is stopping), no bound driver and a
+ * driver without the operation all read as "no 3D backend". */
+static struct display_3d_report report3d;
+static void report3d_read(void)
+{
+    report3d = (struct display_3d_report){0};
+    struct display_binding_ref token = {0, 0};
+    if (display_driver_enter && !display_driver_enter(&token)) return;
+    const struct display_driver *d = display_driver_bound();
+    if (d && d->qualification_report) {
+        d->qualification_report(&report3d);
+        /* The provider's copies are bounded; a module is never trusted to
+         * have terminated them. */
+        report3d.result[sizeof(report3d.result) - 1] = 0;
+        report3d.reason[sizeof(report3d.reason) - 1] = 0;
+        report3d.marker[sizeof(report3d.marker) - 1] = 0;
+        if (report3d.phase_count > DISPLAY_3D_REPORT_PHASES) report3d.phase_count = DISPLAY_3D_REPORT_PHASES;
+        for (unsigned i = 0; i < DISPLAY_3D_REPORT_PHASES; i++)
+            report3d.phases[i].name[sizeof(report3d.phases[i].name) - 1] = 0;
+    }
+    if (display_driver_leave) display_driver_leave(&token);
+}
 static bool report3d_finished(void)
 {
-    render3d_qualification_report(&report3d);
+    report3d_read();
     return report3d.finished;
 }
 static bool report3d_scheduled(void)
 {
-    render3d_qualification_report(&report3d);
+    report3d_read();
     return report3d.scheduled || report3d.finished;
 }
 /* The 2D activation schedules the qualification (the driver's boot
@@ -337,26 +366,30 @@ static bool driver_3d_probe(struct selftest_result *r)
     const struct pci_func *p = display_driver_owner();
     const struct fb_device *fb = fbdev_get();
     if (!d || !d->qualify_3d || !p || !fb || !fb->present) return false;
+    /* KM10.3: an unlocked path into provider code enters its binding. */
+    struct display_binding_ref token = {0, 0};
+    if (display_driver_enter && !display_driver_enter(&token)) return false;
     int e = d->qualify_3d(p, fb);
+    if (display_driver_leave) display_driver_leave(&token);
     if (e == -ENOSYS) return false;
-    selftest_figures(r, "nouveau_probe=%d pci=%04x:%04x", e, p->vendor, p->device);
+    /* fx-i915 round 3: the hook serves nv2d (nouveau) and intel2d (i915). */
+    selftest_figures(r, "driver_probe=%d driver=%s pci=%04x:%04x", e, d->id ? d->id : "-", p->vendor, p->device);
     if (!e) pass(r);
     else if (e == -ENODEV || e == -EOPNOTSUPP) skip(r, "no_3d_backend");
-    else fail(r, "nouveau_probe");
+    else fail(r, "driver_probe");
     return true;
 }
 CHECK(check_3d)
 {
     UNUSED;
     if (driver_3d_probe(r)) return;
-    if (!render3d_qualification_report) { skip(r, "not_built"); return; }
-    render3d_qualification_report(&report3d);
+    report3d_read();
     if (!report3d.present) { skip(r, "no_3d_backend"); return; }
     uint64_t t0 = now();
     uint64_t grace = t0 + SCHEDULE_GRACE_MS < until ? t0 + SCHEDULE_GRACE_MS : until;
     bool scheduled = wait_for(report3d_scheduled, grace, 0);
     bool done = scheduled && wait_for(report3d_finished, until, 300);
-    struct render3d_qualification_report *p = &report3d;
+    struct display_3d_report *p = &report3d;
     selftest_figures(r, "wait_ms=%llu scheduled=%u active=%u", (unsigned long long)(now() - t0), p->scheduled, p->active);
     if (!p->scheduled && !p->finished) {
         struct ciuki_display_engine_info engine = { .version = 1, .size = sizeof(engine) };
@@ -376,12 +409,12 @@ CHECK(check_3d)
     selftest_figures(r, "fullsize=%u perspective=%u d24s8=%u rgb565=%u heap=%u required=%u free_vram=%u largest_vram=%u texture=%u",
                      p->fullsize, p->perspective, p->depth24, p->color565, p->heap_bytes, p->required,
                      p->free_vram, p->largest_vram, p->texture_bytes);
-    for (unsigned i = 0; i < p->phase_count && i < RENDER3D_QUALIFICATION_PHASES; i += 4) {
+    for (unsigned i = 0; i < p->phase_count && i < DISPLAY_3D_REPORT_PHASES; i += 4) {
         char line[SELFTEST_FIGURES] = "";
         for (unsigned k = i; k < i + 4 && k < p->phase_count; k++) {
             char key[8], value[64];
             ksnprintf(key, sizeof(key), "p%u", k);
-            ksnprintf(value, sizeof(value), "%s:%u:%d", p->phases[k].name ? p->phases[k].name : "?",
+            ksnprintf(value, sizeof(value), "%s:%u:%d", p->phases[k].name[0] ? p->phases[k].name : "?",
                       p->phases[k].us, p->phases[k].error);
             selftest_token(line, sizeof(line), key, value);
         }
@@ -393,12 +426,9 @@ CHECK(check_gl)
 {
     UNUSED;
     if (!w32_render3d_selftest) { skip(r, "not_built"); return; }
-    bool present = false;
-    if (render3d_qualification_report) {
-        render3d_qualification_report(&report3d);
-        present = report3d.present;
-        if (present && !report3d.qualified) { skip(r, "3d_not_qualified"); return; }
-    }
+    report3d_read();
+    bool present = report3d.present;
+    if (present && !report3d.qualified) { skip(r, "3d_not_qualified"); return; }
     struct render3d_selftest g = {0};
     uint64_t budget = until > now() + 500 ? until - now() - 500 : 0;
     int e = w32_render3d_selftest(&g, budget > 8000 ? 8000 : (uint32_t)budget);
@@ -1232,15 +1262,12 @@ CHECK(check_accel_after)
     selftest_token(r->figures, sizeof(r->figures), "state", why);
     if (stops) selftest_figures(r, "stop_error=%d", v.last_stop_error);
     if (retried) selftest_figures(r, "stop_retried=%u", retried);
-    bool r3d_failed = false;
-    if (render3d_qualification_report) {
-        render3d_qualification_report(&report3d);
-        r3d_failed = report3d.finished && !report3d.qualified;
-    }
+    report3d_read();
+    bool r3d_failed = report3d.finished && !report3d.qualified;
     if (r3d_failed) {
         /* fx-accellost: state_unreadable names the MMIO register and its value. */
         char value[64];
-        ksnprintf(value, sizeof(value), "%s:%08x:%08x", report3d.reason ? report3d.reason : "-", report3d.expected,
+        ksnprintf(value, sizeof(value), "%s:%08x:%08x", report3d.reason[0] ? report3d.reason : "-", report3d.expected,
                   report3d.actual);
         selftest_token(r->figures, sizeof(r->figures), "r3d", value);
     }
@@ -1253,14 +1280,14 @@ CHECK(check_accel_after)
     }
     if (recovered || refused) {
         char tokens[SELFTEST_FIGURES] = "";
-        selftest_token(tokens, sizeof(tokens), "recover_trigger", v.last_recover_trigger ? v.last_recover_trigger : "-");
-        selftest_token(tokens, sizeof(tokens), "recover_why", v.last_recover_why ? v.last_recover_why : "-");
+        selftest_token(tokens, sizeof(tokens), "recover_trigger", v.last_recover_trigger[0] ? v.last_recover_trigger : "-");
+        selftest_token(tokens, sizeof(tokens), "recover_why", v.last_recover_why[0] ? v.last_recover_why : "-");
         selftest_detail(c->id, "recover_error=%d recoveries=%u %s", v.last_recover_error, v.recoveries, tokens);
     }
     if (r3d_failed) {
         char tokens[SELFTEST_FIGURES] = "";
-        selftest_token(tokens, sizeof(tokens), "r3d_result", report3d.result ? report3d.result : "-");
-        selftest_token(tokens, sizeof(tokens), "r3d_reason", report3d.reason ? report3d.reason : "-");
+        selftest_token(tokens, sizeof(tokens), "r3d_result", report3d.result[0] ? report3d.result : "-");
+        selftest_token(tokens, sizeof(tokens), "r3d_reason", report3d.reason[0] ? report3d.reason : "-");
         selftest_detail(c->id, "r3d_phase=%u r3d_expected=%08x r3d_actual=%08x %s", report3d.failed_phase,
                         report3d.expected, report3d.actual, tokens);
     }

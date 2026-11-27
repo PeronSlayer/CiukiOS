@@ -11,6 +11,7 @@
 #include <ciuki/registry.h>
 #include <ciuki/vga_ports.h>
 #include "savage2d.h"
+#include "savage_family.h"
 #include "engine_ddx.h"
 #include <ciuki/display_driver.h>
 #include <ciuki/task.h>
@@ -466,7 +467,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
         last_idle = idle;
         bool complete = !s->event_pending;
         if (s->event_pending && status != UINT32_MAX) {
-            s->event_status = s->io.read32(s->io.ctx, SAVAGE_EVENT_STATUS);
+            s->event_status = s->io.read32(s->io.ctx, savage_family_event_reg(s->chip));
             s->mmio_reads++;
             /* One owner, one outstanding event. BIOS zero, another tag and
              * dead MMIO are never proof that this packet has executed. */
@@ -613,8 +614,8 @@ const char *savage2d_area_eligible(const struct savage2d *s,enum savage_chip chi
                                    const uint8_t *cursor,uint32_t cursor_offset)
 {
     (void)s;
-    /* The owner's event tags (and so the qualification) are SuperSavage's,
-     * as for the DRI page (shadow_qualify); upstream's area also needs the
+    /* This optional framebuffer area retains its SuperSavage qualification;
+     * the DRI page is enabled separately for every DRI class. The area needs the
      * COB for its threshold rule (bciThresholdHi, savage_driver.c 1926-1941). */
     if (chip!=SAVAGE_SUPER) return "chip";
     if (!cob_offset) return "no_cob";
@@ -833,11 +834,14 @@ static int render3d_hang(struct savage2d *s)
 }
 static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n, uint32_t wait, bool render3d)
 {
-    if (n > BCI_FIFO_WORDS - (s->supersavage ? 2u : 0u)) return -EINVAL;
+    /* A DRI status page must prove a fresh event on every supported class,
+     * as upstream ShadowWait/emit_event do, never the initial zero tag. */
+    bool event=s->supersavage || s->shadow_requested;
+    if (n > BCI_FIFO_WORDS - (event ? 2u : 0u)) return -EINVAL;
     if (sync_engine(s)) return -EIO;
     feed_restart();   /* fx-savageagp: words outside the feed accounting */
-    if (s->supersavage) {
-        s->event_before = s->io.read32(s->io.ctx, SAVAGE_EVENT_STATUS);
+    if (event) {
+        s->event_before = s->io.read32(s->io.ctx, savage_family_event_reg(s->chip));
         if (s->event_before == UINT32_MAX) return fail(s, "dead_event_mmio");
         s->event_tag = (uint16_t)(s->event_before + 1u);
         if (!s->event_tag) s->event_tag = 1;
@@ -847,7 +851,7 @@ static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n
     s->cpu_safe = false;
     s->submitted = true;
     for (unsigned i = 0; i < n; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
-    if (s->supersavage) {
+    if (event) {
         /* X.Org ShadowWait / DRM emit_event: wait for the selected engines before
          * publishing the parser tag. Poll the MMIO tag without shadow DMA.
          * Keep the burst consecutive and below the no-COB on-chip capacity. */
@@ -856,8 +860,8 @@ static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n
     }
     /* UC read flushes posted command writes before observing completion. */
     int err = wait_idle(s);
-    if (s->supersavage && initializing)
-        init_record("event", SAVAGE_EVENT_STATUS, 32, s->event_tag, s->event_status);
+    if (event && initializing)
+        init_record("event", savage_family_event_reg(s->chip), 32, s->event_tag, s->event_status);
     if (err) return render3d ? render3d_hang(s) : fault(s);
     return 0;
 }
@@ -882,7 +886,7 @@ int savage2d_drm_restore(struct savage2d *s,uint32_t mask,const uint32_t bitmap[
 {
     if (s && settle_marked(s)) return -EIO;   /* fx-deskmotion2 */
     if (!s || !bitmap || !s->active || s->quarantined || !s->cpu_safe || s->event_pending ||
-        s->chip!=SAVAGE_SUPER) return -EIO;
+        !savage_family_dri(s->chip)) return -EIO;
     const uint32_t words[]={0x960100d7u,mask,0x960400e2u,bitmap[0],bitmap[1],bitmap[2],bitmap[3]};
     int (*pause)(void *)=s->pause;s->pause=0;
     int e=send_bci_domain(s,words,ARRAY_SIZE(words),BCI_WAIT_2D|0x00010000u,true);
@@ -1093,12 +1097,17 @@ static bool window_closed(struct savage2d *s,const struct bci_budget *window)
 /* Lengths of the trusted, fully verified Linux DRM output. No client can
  * call this transport or supply raw BCI packets. Keep the ordinary render3d
  * stream's strict triangle-list contract unchanged. */
-static unsigned mesa_packet_words(uint32_t h)
+/* fx-savagefam: a DRAW_PRIM carries 8-dword vertices on the Savage3D series
+ * (skip bits 5:0, SAVAGE_SKIP_ALL_S3D) and 10-dword vertices on the
+ * Savage4 set (Linux v6.1.100 savage_state.c savage_dispatch_vb_prim
+ * vtx_size); the verifier emits nothing else. */
+static unsigned mesa_packet_words_chip(uint32_t h,bool s3d)
 {
     if((h&0xff000000u)==0x96000000u) return 1+((h>>16)&255u);
     if((h&0xf8000000u)==0x80000000u) {
-        unsigned stride=10;
-        for(unsigned i=0;i<8;i++) stride-=(h>>i)&1u;
+        if (s3d && (h&0xc0u)) return 0;
+        unsigned stride=s3d ? 8 : 10;
+        for(unsigned i=0;i<(s3d ? 6u : 8u);i++) stride-=(h>>i)&1u;
         unsigned n=(h>>16)&255u;
         return n ? 1+n*stride : 0;
     }
@@ -1107,12 +1116,14 @@ static unsigned mesa_packet_words(uint32_t h)
        (h&0xfffcffffu)==0xc0000000u) return 1;
     return 0;
 }
+/* The Savage4-set framing (host fixtures decode their bus with it). */
+static __attribute__((unused)) unsigned mesa_packet_words(uint32_t h) { return mesa_packet_words_chip(h,false); }
 /* fx-q3swap: the swap is the X.Org EXA copy, one packet so a window close
  * or yield cannot separate its E2-E5 descriptors from the blit. */
-static unsigned mesa_packet_size(const uint32_t *w,unsigned left)
+static unsigned mesa_packet_size(const struct savage2d *s,const uint32_t *w,unsigned left)
 {
     if(w[0]==0x960400e2u && left>=9 && w[5]==0x4bcc0900u) return 9;
-    return mesa_packet_words(w[0]);
+    return mesa_packet_words_chip(w[0],s && savage_family_s3d(s->chip));
 }
 static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa,bool setup_mask)
 {
@@ -1122,16 +1133,16 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
     if (!s || !words || !n || n>(mesa ? 131072u : 256u*28u) || !consumed) return -EINVAL;
     unsigned triangles=0;
     for (unsigned at=0;at<n;) {
-        unsigned size=mesa ? mesa_packet_size(words+at,n-at) : words[at]==0x800300c8u ? 22 : words[at]==0x80030008u ? 28 : 0;
+        unsigned size=mesa ? mesa_packet_size(s,words+at,n-at) : words[at]==0x800300c8u ? 22 : words[at]==0x80030008u ? 28 : 0;
         if (!size || size>n-at || (!mesa && ++triangles>256)) return -EINVAL;
         at+=size;
     }
     if (!s->active || s->quarantined) return -EIO;
-    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
+    if (!s->render3d_qualified || (mesa ? !savage_family_dri(s->chip) : s->chip!=SAVAGE_SUPER)) return -EOPNOTSUPP;
     int (*pause)(void *)=s->pause; s->pause=0;
     int e=sync_engine(s);
     if (!e) {
-        s->event_before=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+        s->event_before=s->io.read32(s->io.ctx,savage_family_event_reg(s->chip));
         if (s->event_before==UINT32_MAX) e=fail(s,"dead_event_mmio");
     }
     if (!e) {
@@ -1159,7 +1170,7 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
             /* The window is a submission limit checked between commands
              * only; the first command always goes (progress per window). */
             if (at && window_closed(s,&window)) { s->stream.closed=true; break; }
-            unsigned size=mesa ? mesa_packet_size(words+at,n-at) : words[at]==0x800300c8u ? 22 : 28;
+            unsigned size=mesa ? mesa_packet_size(s,words+at,n-at) : words[at]==0x800300c8u ? 22 : 28;
             struct bci_budget command={.start=s->io.now_us(s->io.ctx),.untimed=true,.deadline=deadline,.yield_after=yield_after};
             e=fifo_send_budget(s,words+at,size,&command);
             stream_merge(s,&command);
@@ -1207,7 +1218,7 @@ static uint32_t drm_event_word(struct savage2d *s)
 {
     if (s->shadow_on) { s->shadow_reads++; return s->shadow[1]; }
     s->mmio_reads++;
-    return s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+    return s->io.read32(s->io.ctx,savage_family_event_reg(s->chip));
 }
 int savage2d_drm_poll(struct savage2d *s)
 {
@@ -1312,24 +1323,34 @@ int savage2d_drm_finish(struct savage2d *s)
     e=wait_idle_budget(s,&budget);
     return e ? render3d_hang(s) : 0;
 }
-int savage2d_drm_validate(const uint32_t *p,unsigned n)
+static int drm_validate(const struct savage2d *s,const uint32_t *p,unsigned n)
 {
     if (!p || !n || n>131072u) return -EINVAL;
     for (unsigned at=0;at<n;) {
-        unsigned size=mesa_packet_size(p+at,n-at);
+        unsigned size=mesa_packet_size(s,p+at,n-at);
         /* Upstream logical tags must never enter this physical namespace. */
         if (!size || size>n-at || (p[at]&0xffff0000u)==BCI_EVENT) return -EINVAL;
         at+=size;
     }
     return 0;
 }
+/* The Savage4-set framing; savage2d_drm_validate_chip frames the words with
+ * the owner's register set (fx-savagefam). */
+int savage2d_drm_validate(const uint32_t *p,unsigned n) { return drm_validate(0,p,n); }
+int savage2d_drm_validate_chip(const struct savage2d *s,const uint32_t *p,unsigned n)
+{ return s ? drm_validate(s,p,n) : -EINVAL; }
+/* fx-savagefam: the Mesa/DRM transport serves every chip the X.Org DDX runs
+ * DRI on (savage_family_dri); the owner's native encoder
+ * (savage2d_render3d_packet, render3d_stream without mesa) stays the
+ * SuperSavage's. */
+static bool drm_chip(const struct savage2d *s) { return savage_family_dri(s->chip); }
 int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done,bool setup)
 {
     if (done) *done=0;
     if (!s || !done) return -EINVAL;
-    int valid=savage2d_drm_validate(p,n); if (valid) return valid;
+    int valid=savage2d_drm_validate_chip(s,p,n); if (valid) return valid;
     if (!s->active || s->quarantined) return -EIO;
-    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
+    if (!s->render3d_qualified || !drm_chip(s)) return -EOPNOTSUPP;
     if (s->drm_tail==UINT64_MAX) return -ENOSPC;
     if (settle_marked(s)) return -EIO;   /* fx-deskmotion2: the queued copy first */
     if (s->drm_count==SAVAGE_DRM_RING) {
@@ -1339,7 +1360,7 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     if (s->cpu_safe) {
         /* fx-q3cpu round 5: the rebase after an idle proof stays on the
          * register (the engine's own tag, not a wait); counted. */
-        uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS); s->mmio_reads++;
+        uint32_t raw=s->io.read32(s->io.ctx,savage_family_event_reg(s->chip)); s->mmio_reads++;
         if (raw==UINT32_MAX) return fail(s,"dead_event_mmio");
         s->drm_observed=(uint16_t)raw; s->event_tag=(uint16_t)raw;
     }
@@ -1365,7 +1386,7 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     }
     while (!e && at<n) {
         if (at && (window_closed(s,&window) || budget.reads>=SLICED_POLLS)) { s->stream.closed=true; break; }
-        unsigned size=mesa_packet_size(p+at,n-at);
+        unsigned size=mesa_packet_size(s,p+at,n-at);
         e=fifo_send_budget(s,p+at,size,&budget);
         if (!e) { at+=size; s->stream.commands++; }
     }
@@ -1401,14 +1422,14 @@ int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsi
 {
     if (done) *done=0;
     if (!s || !done) return -EINVAL;
-    int valid=savage2d_drm_validate(p,n); if (valid) return valid;
+    int valid=savage2d_drm_validate_chip(s,p,n); if (valid) return valid;
     if (!s->active || s->quarantined) return -EIO;
-    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
+    if (!s->render3d_qualified || !drm_chip(s)) return -EOPNOTSUPP;
     if (settle_marked(s)) return -EIO;
     if (s->cpu_safe) {
         /* fx-q3cpu round 5: the rebase after an idle proof stays on the
          * register (the engine's own tag, not a wait); counted. */
-        uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS); s->mmio_reads++;
+        uint32_t raw=s->io.read32(s->io.ctx,savage_family_event_reg(s->chip)); s->mmio_reads++;
         if (raw==UINT32_MAX) return fail(s,"dead_event_mmio");
         s->drm_observed=(uint16_t)raw; s->event_tag=(uint16_t)raw;
     }
@@ -1427,7 +1448,7 @@ int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsi
     }
     while (!e && at<n) {
         if (at && (window_closed(s,&window) || budget.reads>=SLICED_POLLS)) { s->stream.closed=true; break; }
-        unsigned size=mesa_packet_size(p+at,n-at);
+        unsigned size=mesa_packet_size(s,p+at,n-at);
         e=fifo_send_budget(s,p+at,size,&budget);
         if (!e) { at+=size; s->stream.commands++; }
     }
@@ -1871,7 +1892,7 @@ static int shadow_off(struct savage2d *s,const char *reason)
 static const char *status_probe(struct savage2d *s,volatile uint32_t *words,uint32_t *word0,uint32_t *word1,
                                 uint64_t *lag,int *error)
 {
-    const char *refusal=!s->supersavage ? "chip" : !s->cob_entries ? "no_cob" :
+    const char *refusal=!savage_family_dri(s->chip) ? "chip" : !s->cob_entries ? "no_cob" :
         s->shadow_hi>=BCI_FIFO_WORDS+s->cob_entries ? "thresholds" : 0;
     bool seen=false;
     *word0=*word1=0; *lag=0; *error=0;
@@ -2105,7 +2126,10 @@ static void offscreen_map(const struct fb_device *d)
     bool wc = mtrr_framebuffer_extend(d->phys, (uint32_t)extent);
     uint32_t need = PAGE_ALIGN_UP((uint32_t)bytes + ((uint32_t)phys & (PAGE_SIZE - 1u)));
     if (wc && offscreen_capacity < need) {
-        offscreen_window = vmm_reserve_mmio(need);   /* bump-allocated VA: reserved again only to grow */
+        /* Reserved again only to grow. fx-kmod K2 (KM10.5): the smaller window goes back first
+         * (offscreen_unmap revoked its alias above), so SAVAGE.CKM's exit returns the only one. */
+        if (offscreen_window) vmm_release_mmio(offscreen_window, offscreen_capacity);
+        offscreen_window = vmm_reserve_mmio(need);
         offscreen_capacity = offscreen_window ? need : 0;
     }
     if (wc && offscreen_window)
@@ -2116,7 +2140,7 @@ static void offscreen_map(const struct fb_device *d)
 }
 static uint32_t cursor_phys;
 static uint8_t *cursor_mapping;
-static void *register_window, *cursor_window;
+static void *register_window, *cursor_window, *mmio_window, *scratch_window;
 static uint64_t last_log, recorded_ops;
 /* Bounded diagnostics, emitted once per activation without a verbosity gate. */
 #define INIT_RECORDS 40u
@@ -2131,9 +2155,9 @@ static bool init_failure_fresh;
 static uint64_t hw_now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks * 1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks() * 1000;
     uint64_t cycles = ktime_cycles();
-    return cycles / g_tsc_per_ms * 1000 + cycles % g_tsc_per_ms * 1000 / g_tsc_per_ms;
+    return cycles / ktime_tsc_per_ms() * 1000 + cycles % ktime_tsc_per_ms() * 1000 / ktime_tsc_per_ms();
 }
 static uint64_t (*activation_now)(void *) = hw_now;
 static void *activation_ctx;
@@ -2279,8 +2303,8 @@ static int hw_delay(void *ctx, uint32_t us)
 static void hw_drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static void record(void)
 {
-    if (probing || !(g_boot.flags & CBI_F_DIAG_VERBOSE)) return;
-    uint64_t elapsed = g_ticks - last_log;
+    if (probing || !(bootinfo_get()->flags & CBI_F_DIAG_VERBOSE)) return;
+    uint64_t elapsed = ktime_ticks() - last_log;
     uint64_t delta = engine.operations >= recorded_ops ? engine.operations - recorded_ops : 0;
     uint64_t rate = elapsed ? delta * 1000 / elapsed : 0;
     /* fx-q3cpu round 7, appended: area=1 while X's frame-buffer status area
@@ -2292,7 +2316,7 @@ static void record(void)
         engine.operations, rate, elapsed, engine.idle_waits, engine.fallbacks, engine.quarantined, engine.status, engine.status_logged,
         engine.marked,   /* fx-deskmotion2: copies queued with a marker (copy_mark) */
         engine.area_on ? 1u : 0u, engine.ddx_shadow_ops, engine.ddx_shadow_reads, engine.ddx_tags, engine.ddx_status_reads);
-    last_log = g_ticks; recorded_ops = engine.operations;
+    last_log = ktime_ticks(); recorded_ops = engine.operations;
 }
 const struct accel_ops *savage2d_fallback_ops(void)
 {
@@ -2463,11 +2487,11 @@ static bool safe_extent(uint32_t base, uint32_t size)
 {
     if (base < 0x100000 || size > UINT32_MAX - base) return false;
     uint64_t end = (uint64_t)base + size;
-    for (unsigned i = 0; i < g_boot.e820_count; i++) {
-        const struct ciuki_e820 *e = &g_boot.e820[i];
+    for (unsigned i = 0; i < bootinfo_get()->e820_count; i++) {
+        const struct ciuki_e820 *e = &bootinfo_get()->e820[i];
         if (e->type == CBI_E820_RAM && base < e->base + e->length && end > e->base) return false;
     }
-    return !(base < g_boot.kernel_end && end > g_boot.kernel_start);
+    return !(base < bootinfo_get()->kernel_end && end > bootinfo_get()->kernel_start);
 }
 static bool cursor_idle(int handle, gen_t generation)
 {
@@ -2759,6 +2783,16 @@ static int runtime_stop(void *ctx)
         if (err) { stop_failure("port-release",err,port_claim,port_generation); hw_fault(0); engine.quarantined = true; return err; }
         port_claim = -1;
     }
+    /* fx-kmod K2 (docs/design/kernel-modules.md KM10.6 step 9, KM10.7.1):
+     * the lockup reporter was registered with the register lease (start,
+     * below) and goes with it. The stop path itself withdraws it, so a
+     * binding that ends never relies only on the display class's clear; a
+     * stop that failed above keeps it (the engine's retained state is still
+     * this module's, and the module stays loaded). hangdiag reads the pointer
+     * once per dump, and the kernel is uniprocessor: after this store no
+     * dump can enter hang_report (the Linux analogue: a notifier is
+     * unregistered before its module text goes, kernel/notifier.c v6.12). */
+    if (hangdiag_display_reporter) hangdiag_display_reporter(0);
     return 0;
 }
 /* Private migration mapping; generic storage and filename policy live in the
@@ -2815,7 +2849,7 @@ static int attempt_marker(struct vfs *vfs, bool clear, bool *previous)
 }
 int savage2d_check_begin(struct vfs *vfs, bool *retained)
 {
-    if (!(g_boot.flags & CBI_F_HW_CHECK) || !retained) return -EPERM;
+    if (!(bootinfo_get()->flags & CBI_F_HW_CHECK) || !retained) return -EPERM;
     if (engine.quarantined || engine.active) return -EIO;
     *retained=false;
     /* H is an explicit diagnostic with a disjoint VRAM target. A previous
@@ -2891,12 +2925,14 @@ static void fault_record(void)
     summary(false, reason);
 }
 /* Desktop and device list: false until a decision exists. */
+extern bool savage3d_family_blocked(void) __attribute__((weak));
 bool savage2d_summary(bool *accelerated, bool *used, const char **reason)
 {
     if (!summary_state.decided) return false;
     if (accelerated) *accelerated = summary_state.accelerated;
     if (used) *used = summary_state.used;
-    if (reason) *reason = summary_state.reason;
+    if (reason) *reason = summary_state.accelerated && savage3d_family_blocked && savage3d_family_blocked() ?
+        DISPLAY_ATTEMPT_RETAINED : summary_state.reason;
     return true;
 }
 /* f2-92: the first host-to-screen write or offscreen use is proven on the
@@ -2998,7 +3034,7 @@ void savage2d_record(void)
      * faulted has released its pin and drawing claim (EBUSY: next record). */
     if (recover_pending && fbdev_accel_recover("render3d_fault") != -EBUSY)
         recover_pending = false;
-    if (!initializing && reg_claim >= 0 && g_ticks - last_log >= 1000) record();
+    if (!initializing && reg_claim >= 0 && ktime_ticks() - last_log >= 1000) record();
 }
 /* Safe mode never reaches the activation code. */
 void savage2d_summary_safe_mode(void) { summary(false, "safe_mode"); }
@@ -3027,12 +3063,12 @@ static const char *eligibility(const struct fb_device *d, const struct pci_func 
 {
     /* BOOT.CFG is bounded by the loader and preserved in boot-info. Exact
      * space/CR/LF-delimited tokens only; no ABI flag or registry I/O needed. */
-    for (unsigned i = 0; i < sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i = 0; i < sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned start = i;
-        while (i < sizeof(g_boot.options) && g_boot.options[i] &&
-               g_boot.options[i] != ' ' && g_boot.options[i] != '\r' && g_boot.options[i] != '\n') i++;
-        if (i - start == 7 && !memcmp(g_boot.options + start, "accel=0", 7)) return "boot_disabled";
-        if (i < sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i < sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] &&
+               bootinfo_get()->options[i] != ' ' && bootinfo_get()->options[i] != '\r' && bootinfo_get()->options[i] != '\n') i++;
+        if (i - start == 7 && !memcmp(bootinfo_get()->options + start, "accel=0", 7)) return "boot_disabled";
+        if (i < sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     if (engine.quarantined || attempt_blocked)
         return engine.reason ? engine.reason : "attempt_blocked";
@@ -3053,14 +3089,14 @@ static const char *eligibility(const struct fb_device *d, const struct pci_func 
         (base & (SAVAGE_MMIO_BYTES-1u)) || base > UINT32_MAX-delta ||
         (gpu->bar[fb_bar] & ~15u) != d->phys ||
         !safe_extent(base+delta,SAVAGE_MMIO_BYTES) ||
-        !safe_extent(d->phys,d->size) || !g_boot.display.vram_bytes ||
-        d->size > g_boot.display.vram_bytes || d->size > UINT32_MAX-d->phys ||
+        !safe_extent(d->phys,d->size) || !bootinfo_get()->display.vram_bytes ||
+        d->size > bootinfo_get()->display.vram_bytes || d->size > UINT32_MAX-d->phys ||
         (d->phys < (uint64_t)base+delta+SAVAGE_MMIO_BYTES &&
          (uint64_t)d->phys+d->size > base+delta)) return "invalid_aperture";
     if(early_chip(chip) || chip==SAVAGE_2000) {
         uint32_t cob;
-        if (g_boot.display.tag != CBI_DISPLAY_TAG ||
-            !savage2d_cob_span(d,g_boot.display.vram_bytes,&cob) ||
+        if (bootinfo_get()->display.tag != CBI_DISPLAY_TAG ||
+            !savage2d_cob_span(d,bootinfo_get()->display.vram_bytes,&cob) ||
             !safe_extent(d->phys+cob,SAVAGE_COB_BYTES)) return "cob_unavailable";
     }
     /* No side effects for unsupported geometry. */
@@ -3125,7 +3161,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
     attempt_persisted = false;
     klog("[accel] savage probe pci=%04x:%04x cmd=%04x bar0=%08x bar1=%08x lfb=%08x vram=%u",
         gpu->vendor, gpu->device, gpu->command, gpu->bar[0], gpu->bar[1], d->phys,
-        g_boot.display.tag == CBI_DISPLAY_TAG ? g_boot.display.vram_bytes : 0);
+        bootinfo_get()->display.tag == CBI_DISPLAY_TAG ? bootinfo_get()->display.vram_bytes : 0);
     if (port_claim < 0) {
         port_claim = registry_claim(RES_PORT, CIUKI_VGA_COLOR_FIRST, CIUKI_VGA_COLOR_END, "savage-vga", false);
         if (port_claim < 0) { attempt_blocked = true; return decline("port_claim_failed"); }
@@ -3149,7 +3185,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
             hw_fault(0); engine.quarantined = true; return decline("register_map_failed");
         }
     }
-    uint32_t vram = g_boot.display.tag == CBI_DISPLAY_TAG ? g_boot.display.vram_bytes : 0;
+    uint32_t vram = bootinfo_get()->display.tag == CBI_DISPLAY_TAG ? bootinfo_get()->display.vram_bytes : 0;
     enum savage_chip chip = savage2d_chip(gpu->device);
     uint32_t cob = 0, layout_vram = 0;
     {
@@ -3658,14 +3694,14 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
     struct savage_sweep_result *out)
 {
     *out=(struct savage_sweep_result){.first=-1,.restored=true};
-    if (!(g_boot.flags&CBI_F_HW_CHECK)) return out->error=-EPERM;
+    if (!(bootinfo_get()->flags&CBI_F_HW_CHECK)) return out->error=-EPERM;
     const struct fb_device *d=fbdev_get(); const struct pci_func *gpu=0;
     if (eligibility(d,&gpu)) return out->error=-ENODEV;
     enum savage_chip chip=savage2d_chip(gpu->device);
     /* This configuration sweep diagnoses the qualified T23/Savage4 recipes.
      * Other families use DM9's generic native-versus-software check. */
     if (chip != SAVAGE_4 && chip != SAVAGE_SUPER) return out->error=-EOPNOTSUPP;
-    uint32_t vram=g_boot.display.tag==CBI_DISPLAY_TAG ? g_boot.display.vram_bytes : 0;
+    uint32_t vram=bootinfo_get()->display.tag==CBI_DISPLAY_TAG ? bootinfo_get()->display.vram_bytes : 0;
     if (d->size>UINT32_MAX-(PAGE_SIZE-1u)) return out->error=-ENOSPC;
     uint32_t offset=PAGE_ALIGN_UP(d->size); /* tile and mapping alignment */
     if (d->pitch>8192 || vram>32*1024*1024u || offset>vram || SAVAGE_SWEEP_BYTES>vram-offset ||
@@ -3681,7 +3717,6 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
         generations[i]=registry_get(claims[i])->generation;
         if (registry_activate(claims[i],generations[i])) { e=-EIO; out->restored=false; }
     } else e=-EBUSY;
-    static void *mmio_window,*scratch_window;
     uint8_t *scratch=0;
     if (!e) {
         if (!mmio_window) mmio_window=vmm_reserve_mmio(SAVAGE_MMIO_BYTES);
@@ -3754,8 +3789,25 @@ static int hang_report(char *out, size_t cap, bool live)
     volatile uint8_t *r = registers;
     if (!r || !s->status_reg) return ksnprintf(out, cap, "driver=savage mmio=unmapped");
     uint32_t status = *(volatile uint32_t *)(r + s->status_reg);
-    uint32_t event = *(volatile uint32_t *)(r + SAVAGE_EVENT_STATUS);
+    uint32_t event = *(volatile uint32_t *)(r + savage_family_event_reg(s->chip));
     return ksnprintf(out, cap, "driver=savage status_reg=%05x status=%08x fifo_used=%u event=%08x idle=%u",
         s->status_reg, status, status & s->fifo_mask, event,
         status != UINT32_MAX && s->idle_mask && (status & s->idle_mask) == s->idle_value);
+}
+/* fx-kmod K2 (KM3, KM10.5, section 11): SAVAGE.CKM's exit returns the kernel MMIO windows the
+ * 2D owner reserved once per load: the register and cursor windows of start(), the write-combined
+ * off-screen alias, and the two windows of the self-test sweep. The settled stop revoked every
+ * alias and released the claims (register_idle, release_access); an unsettled stop keeps the
+ * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
+void savage2d_module_release(void)
+{
+    if (registers || cursor_mapping || offscreen_alias || reg_claim >= 0 || cursor_claim >= 0 ||
+        port_claim >= 0 || offscreen_claim >= 0 || cob_claim >= 0) return;
+    if (register_window) vmm_release_mmio(register_window, SAVAGE_MMIO_BYTES);
+    if (cursor_window) vmm_release_mmio(cursor_window, PAGE_SIZE);
+    if (mmio_window) vmm_release_mmio(mmio_window, SAVAGE_MMIO_BYTES);
+    if (scratch_window) vmm_release_mmio(scratch_window, SAVAGE_SWEEP_BYTES);
+    if (offscreen_window) vmm_release_mmio(offscreen_window, offscreen_capacity);
+    register_window = cursor_window = mmio_window = scratch_window = offscreen_window = 0;
+    offscreen_capacity = 0;
 }

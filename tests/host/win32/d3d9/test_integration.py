@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.win32 import wine9_d3d, wine_d3d
+from scripts.win32 import wine9_d3d, wine_d3d, upper_dlls
 
 ROOT = wine9_d3d.ROOT
 
@@ -92,7 +92,12 @@ class Wine9IntegrationTests(unittest.TestCase):
     def test_image_builder_and_upper_target_stage_the_lane(self):
         text = (ROOT / 'scripts/build_image.py').read_text()
         self.assertIn('wine9_d3d.stage(staged_dir, staged)', text)
-        self.assertIn('dll.get("wine_d3d") is True', text)
+        self.assertIn('upper_dlls.staged_entry(dll)', text)
+        # 53406529a moved image staging selection into the shared resolver.
+        for flag in ('wine_reused', 'wine_wsh', 'wine_help', 'wine_d3d'):
+            self.assertTrue(upper_dlls.staged_entry({flag: True}), flag)
+            self.assertFalse(upper_dlls.staged_entry({flag: 'true'}), flag)
+        self.assertFalse(upper_dlls.staged_entry({}))
         self.assertIn('scripts/win32/wine9_d3d.py --cached', (ROOT / 'Makefile').read_text())
         notices = wine9_d3d.notice_sources()
         self.assertTrue(all(path.is_file() for path in notices.values()))

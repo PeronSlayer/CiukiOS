@@ -10,6 +10,7 @@
 #include "../libdeskui/internal.h"
 #include "../desktop/theme.h"
 #include "l10n.h"
+#include "../hwreport/report_destination.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -222,7 +223,11 @@ const char *st_help(enum st_page p)
     case ST_PAGE_SUMMARY: return _("Install erases ATA disk 0 and installs CiukiOS. Back returns to the previous pages; nothing has been written yet.");
     case ST_PAGE_COPY: return _("Setup is copying the files. Cancel stops at the next safe point and leaves the disk unbootable; restart Setup from the CD to install again.");
     case ST_PAGE_RESTART: return _("Remove the CD and restart. The first boot finishes the hardware setup.");
-    case ST_PAGE_RESCUE: return _("The rescue console reads the disks without writing to them. Copy logs to USB saves SETUP.LOG, SETUP.STATE, HARDWARE.TXT and the boot log of an installed system to the first USB drive.");
+    case ST_PAGE_RESCUE: {
+        static char help[1024];
+        snprintf(help,sizeof(help),_("The rescue console reads the disks without writing to them. Collect logs to USB shows the size, then saves CIUKILOG.ZIP on the first USB drive. Names, addresses and typed text are removed. Cancel or Esc stops it, saving nothing. Open %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. Nothing is sent automatically."),CIUKI_REPORT_URL);
+        return help;
+    }
     case ST_PAGE_TEXT: return _("Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page.");
     case ST_PAGE_STATUS: return _("Setup stopped on an answer-file status. Check the status and key, correct SETUP.INF and restart Setup. Rescue can save the diagnostics to USB.");
     case ST_PAGE_FAILED: return _("The page states whether the disk was changed. When installation did not complete, restart Setup from the CD to install again. Rescue can save the logs to USB.");
@@ -701,7 +706,8 @@ static void build_rescue(struct st_app *a)
     add(a, DU_CANVAS, ST_ID_REPAIR, a->r[4], NULL);
     add(a, DU_CANVAS, ST_ID_RECOVERY, a->r[5], NULL);   /* fx-bc-st2 */
     int x = CX + CW - BTN_W;
-    button(a, ST_ID_COPY_LOGS, x - 6 - 110 - 6 - 120, 120, _("Copy logs to USB"), 0, 0);
+    /* fx-testerlogs round 3 (P2-12): while the logs are collected the button cancels. */
+    button(a, ST_ID_COPY_LOGS, x - 6 - 110 - 6 - 120, 120, a->collecting ? _("Cancel") : _("Collect logs to USB"), 0, 0);
     button(a, ST_ID_REPORT, x - 6 - 110, 110, _("Hardware report"), 0, 0);
     button(a, ST_ID_CLOSE, x, BTN_W, _("Close"), 1, 0);
     du_focus(a->ui, ST_ID_COPY_LOGS);

@@ -49,6 +49,21 @@ class CreditsTests(unittest.TestCase):
         self.assertEqual([r[:4] for r in self.md], self.inc)
         self.assertEqual(len({r[1] for r in self.md}), len(self.md), "duplicate component")
 
+    def test_audioroute_source_inventory(self):
+        inventory = json.loads((ROOT / "config/release-sources.json").read_text())["vendored"]
+        includes = json.loads((ROOT / "config/cd-components.json").read_text())["source_tree"]["include"]
+        for directory in ("linux-crystal", "linux-drm-6.1.100", "linux-audioroute"):
+            with self.subTest(directory=directory):
+                row = inventory[directory]
+                self.assertEqual(row["shipped"], "binary")
+                self.assertEqual(row["source"], "CIUKIOS.TXZ")
+                self.assertIn(f"third_party/{directory}/", includes)
+                for notice in row["notices"]:
+                    self.assertTrue((ROOT / notice).is_file(), notice)
+                self.assertIn(f"third_party/{directory}/NOTICE.txt", (ROOT / "docs/credits.md").read_text())
+        self.assertIn("Unknown", inventory["linux-maestro3"]["licence"])
+        self.assertIn("WHENCE.maestro3", " ".join(inventory["linux-maestro3"]["notices"]))
+
     def test_rows_are_complete_and_one_line_in_the_dialog(self):
         for group, name, version, licence, notice, status in self.md:
             with self.subTest(name=name):

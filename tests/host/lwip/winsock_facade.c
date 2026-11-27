@@ -48,16 +48,51 @@ static uint32_t encode_pointer(uintptr_t);
 static _Thread_local struct w32_teb teb;
 _Thread_local struct w32_teb *w32_model_teb;
 static _Atomic unsigned thread_serial,allocations;
-static _Thread_local uintptr_t pointers[512];
-static _Thread_local unsigned pointer_count;
+/* ASan can give repeated calls distinct fake-stack addresses. Keep tokens
+ * stable for the entire host thread lifetime without imposing a 512-token
+ * limit on the production facade. pthread cleanup also covers cancellation. */
+static _Thread_local uintptr_t *pointers;
+static _Thread_local unsigned pointer_count,pointer_capacity;
+static pthread_key_t pointer_key;
+static pthread_once_t pointer_key_once=PTHREAD_ONCE_INIT;
+static _Atomic unsigned pointer_tables;
+static void free_pointer_table(void *p)
+{ free(p);atomic_fetch_sub(&pointer_tables,1); }
+static void init_pointer_key(void)
+{ if(pthread_key_create(&pointer_key,free_pointer_table))abort(); }
+static void clear_pointer_table(void)
+{
+    if(!pointers)return;
+    if(pthread_setspecific(pointer_key,NULL))abort();
+    free_pointer_table(pointers);pointers=NULL;pointer_count=pointer_capacity=0;
+}
 static uint32_t encode_pointer(uintptr_t p)
 {
     if(!p)return 0;
     for(unsigned i=0;i<pointer_count;i++)if(pointers[i]==p)return i+1;
-    if(pointer_count==512)abort();pointers[pointer_count++]=p;return pointer_count;
+    if(pointer_count==pointer_capacity) {
+        if(pointer_capacity>UINT32_MAX/2)abort();
+        unsigned capacity=pointer_capacity?pointer_capacity*2:512;
+        if((size_t)capacity>SIZE_MAX/sizeof(*pointers))abort();
+        uintptr_t *next=realloc(pointers,(size_t)capacity*sizeof(*pointers));if(!next)abort();
+        if(!pointer_capacity)atomic_fetch_add(&pointer_tables,1);
+        pointers=next;pointer_capacity=capacity;
+        if(pthread_once(&pointer_key_once,init_pointer_key) || pthread_setspecific(pointer_key,pointers))abort();
+    }
+    pointers[pointer_count++]=p;return pointer_count;
 }
 void *ws_test_pointer(uint32_t p)
 { if(p>pointer_count)abort();return p?(void *)pointers[p-1]:0; }
+unsigned ws_test_pointer_tables(void) { return atomic_load(&pointer_tables); }
+int ws_test_pointer_growth(void)
+{
+    static unsigned char values[1025];uint32_t tokens[1025];
+    if(encode_pointer(0) || ws_test_pointer(0))return 1;
+    for(unsigned i=0;i<1025;i++)tokens[i]=encode_pointer((uintptr_t)&values[i]);
+    for(unsigned i=0;i<1025;i++)
+        if(ws_test_pointer(tokens[i])!=&values[i] || encode_pointer((uintptr_t)&values[i])!=tokens[i])return 2;
+    return 0;
+}
 void ws_test_enter(void)
 { memset(&teb,0,sizeof(teb));w32_model_teb=&teb;teb.ClientId.UniqueThread=(void *)(uintptr_t)(atomic_fetch_add(&thread_serial,1)+1); }
 unsigned ws_test_allocations(void) { return atomic_load(&allocations); }
@@ -66,7 +101,7 @@ unsigned ws_test_blocked(void)
 unsigned ws_test_leases(void)
 { unsigned n=0;lock();for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)n+=leases[i].used;unlock();return n; }
 int ws_test_startup(void) { struct ws_data d;return WSAStartup(0x101,&d); }
-void ws_test_exit(void) { CiukiWinsockThreadExit(); }
+void ws_test_exit(void) { CiukiWinsockThreadExit();clear_pointer_table(); }
 unsigned ws_test_tid(void) { return (unsigned)(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread; }
 void ws_test_terminated(unsigned tid) { CiukiWinsockThreadCleanup(tid); }
 unsigned ws_test_dns_token(unsigned tid) {

@@ -138,6 +138,7 @@ static bool cancel_after(void *arg) { (void)arg; return ++cancel_calls >= cancel
 
 int main(int argc, char **argv)
 {
+    OK(dos_image_buffers_reserve());
     setvbuf(stdout,NULL,_IOLBF,0);
     assert(argc == 2 && !fake_open(&disk, argv[1]));
     mount_volume();

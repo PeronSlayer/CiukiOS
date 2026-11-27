@@ -353,10 +353,10 @@
         }
       ],
       "settle": {
-        "kind": "quiet",
-        "seconds": 5,
-        "timeout": 120,
-        "changed": true
+        "kind": "timeout",
+        "seconds": 20,
+        "timeout": 20,
+        "changed": false
       },
       "expectation": null,
       "verified": true

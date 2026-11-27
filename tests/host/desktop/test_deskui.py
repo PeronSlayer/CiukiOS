@@ -278,6 +278,10 @@ class DeskuiTests(unittest.TestCase):
         self.assertEqual(len(digests), 9)
         self.check_frames(digests, TOOLKIT_FRAMES, "TOOLKIT")
 
+    def test_modifier_state_and_edit_commands(self):
+        stdout, _ = self.run_harness("modkeys", ["tests/host/desktop/modkeys_test.c", *TOOLKIT])
+        self.assertIn("PASS fx-modkeys toolkit", stdout)
+
     def test_nested_dialogs(self):
         """fx-nestdlg: nested modal dialogs inside the window (the owned-window path is owned_dialogs_test.c)."""
         stdout, digests = self.run_harness("nested-dialogs", ["tests/host/desktop/nested_dialogs_test.c", *TOOLKIT], frames=True,

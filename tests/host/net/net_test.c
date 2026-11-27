@@ -1,5 +1,8 @@
 /* Register models, strict resource lifetimes and production driver code.
- * No GPL driver imported. SPDX-License-Identifier: GPL-2.0-only */
+ * SiS900 includes ported Linux hardware routines; see its pinned notices.
+ * forcedeth retains its Linux GPL-2.0-or-later source and notices.
+ * Includes the GPL Linux-derived r8169 PCI port.
+ * SPDX-License-Identifier: GPL-2.0-only */
 #define CIUKI_CPU_H
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,9 +38,11 @@ static uint32_t irq_save(void) { uint32_t f = host_flags; host_flags &= ~0x200u;
 static void irq_restore(uint32_t f) { host_flags = f; }
 static uint32_t route_read(uint16_t p, unsigned width);
 static void route_write(uint16_t p, uint32_t value);
-static uint8_t inb(uint16_t p) { return route_read(p, 1); }
+static uint8_t test_cmos_index, test_cmos_data[128];
+static uint8_t inb(uint16_t p) { return p == 0x71 ? test_cmos_data[test_cmos_index & 127] : route_read(p, 1); }
 static uint32_t inl(uint16_t p) { return route_read(p, 4); }
-static void outb(uint16_t p, uint8_t v) { (void)p; (void)v; }
+static void outb(uint16_t p, uint8_t v)
+{ if (p == 0x70) test_cmos_index = v; else if (p == 0x71) test_cmos_data[test_cmos_index & 127] = v; }
 static void outl(uint16_t p, uint32_t v) { route_write(p, v); }
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -108,11 +113,11 @@ void pmm_free(uint32_t phys)
 }
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
 {
-    CHECK(phys == 0xf0000000 && bytes == 0x20000 && uncached); map_calls++;
+    CHECK(phys == 0xf0000000 && (bytes == 0x20000 || bytes == 4096) && uncached); map_calls++;
     return map_fail ? NULL : &mmio_token;
 }
 void vmm_revoke_mmio(void *mapped, uint32_t bytes)
-{ CHECK(mapped == &mmio_token && bytes == 0x20000); unmap_calls++; }
+{ CHECK(mapped == &mmio_token && (bytes == 0x20000 || bytes == 4096)); unmap_calls++; }
 static struct resource resources[32];
 static unsigned resource_count;
 unsigned registry_count(void) { return resource_count; }
@@ -171,6 +176,10 @@ bool net_stack_driver_service(void) { stack_service_needs_yield=true; return ser
 #include "../../../src/kernel/drivers/net_tulip.c"
 #include "../../../src/kernel/drivers/net_3c90x.c"
 #include "../../../src/kernel/drivers/net_rhine.c"
+#include "reference/net_sis900.c"
+#include "../../../src/kernel/fs/fs_cmos.inc"
+#include "reference/net_forcedeth.c"
+#include "reference/net_r8169.c"
 #include "../../../src/kernel/drivers/net_arp.c"
 #include "../../../src/kernel/probes/f6_probes_net.c"
 #include "../../../src/kernel/drivers/net_dev.c"
@@ -524,6 +533,26 @@ static void test_paths(enum model_kind kind)
     CHECK(d.queue_count == NET_QUEUE_MAX && d.stats.rx_dropped == 3 && d.stats.queue_peak == NET_QUEUE_MAX);
     struct net_stats stats; netif_snapshot(&d, &stats); CHECK(stats.queued == NET_QUEUE_MAX);
     for (unsigned i = 0; i < NET_QUEUE_MAX; i++) { struct net_packet packet; CHECK(netif_pop(&d, &packet) && packet.data[0] == i); }
+    /* Test each service gate independently, so READY cannot hide a missing
+     * running/stop/suspend/quarantine gate. An attached source still drains.
+     * Acknowledge without queuing packet service or touching DMA in the ISR. */
+    bool saved_worker_wait_ready=worker_wait_ready;
+    worker_wait_init();
+    for(unsigned state=0;state<5;state++) {
+        model_receive(&h,frame,60,false);
+        d.ready=state!=0;d.running=state!=1;d.stopping=state==2;
+        d.suspended=state==3;d.quarantined=state==4;d.irq_pending=false;
+        unsigned packet_io=h.packet_io,slept=sleeps,wakes=wake_irqs;
+        uint32_t flags=irq_save();
+        d.irq_attached=false;
+        CHECK(!netif_irq(&d));
+        d.irq_attached=true;
+        CHECK(netif_irq(&d) && !netif_irq(&d));irq_restore(flags);
+        CHECK(!d.irq_pending && h.packet_io==packet_io && sleeps==slept && wake_irqs==wakes);
+        d.ready=d.running=true;d.stopping=d.suspended=d.quarantined=false;
+        netif_poll(&d);struct net_packet packet;CHECK(netif_pop(&d,&packet));
+    }
+    worker_wait_ready=saved_worker_wait_ready;
     CHECK(!netif_stop(&d) && !page_count && !d.irq_attached && !d.running && releases == (kind == M_NE ? 2u : 3u));
     CHECK(model_get(h.pci + 4, 2) == 1 && irq_removes == 1);
     CHECK(netif_transmit(&d, d.generation, frame, 60) == -19);
@@ -846,6 +875,9 @@ static void test_public_state(void)
     puts("PASS /dev/net: absent, safe mode, three adapters, carrier, stopped/quarantined, counters, readonly, ABI and copy failures");
 }
 #include "second_set_test.c"
+#include "sis900_test.inc"
+#include "forcedeth_test.inc"
+#include "r8169_test.inc"
 #include "e100_irq_test.c"
 #include "media_test.inc"
 static unsigned callback_work_us;
@@ -1003,10 +1035,19 @@ static void test_profile_admission(void)
     CHECK(!model_attach(&h, &d)); CHECK(!netif_stop(&d)); g30_driver = NULL;
     puts("PASS G30B NIC disabled/wrong-driver admission: no resource, DMA, PCI writes or IRQ changes");
 }
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
     reset_netifs();
+    if (argc == 2 && !strcmp(argv[1], "--sis900")) {
+        test_sis900(); printf("SiS900: %u checks PASS\n", checks); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--forcedeth")) {
+        test_forcedeth(); printf("forcedeth: %u checks PASS\n", checks); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--r8169")) {
+        test_r8169(); printf("r8169: %u checks PASS\n", checks); return 0;
+    }
     test_profile_admission(); test_power_sleep(); test_media_options();
     test_external_publication();
     test_smi_budget();
@@ -1019,9 +1060,12 @@ int main(void)
     test_arp();
     test_public_state();
     test_second_set();
+    test_sis900();
+    test_forcedeth();
+    test_r8169();
     test_power_barrier();
     test_external_power_barrier();
     test_worker_events();
-    printf("net: %u checks PASS (production framework, eight NIC register/DMA models, ARP)\n", checks);
+    printf("net: %u checks PASS (framework/reference NIC regressions, nine register/DMA models, ARP)\n", checks);
     return 0;
 }

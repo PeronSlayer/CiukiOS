@@ -1694,12 +1694,26 @@ uint32_t dosvm_task_esp0(const struct task *t, uint32_t normal)
  * prompt without the "still active" warning (the close-aware shell, RBIL
  * INT 2Fh/168Fh); only a running program is terminated with possible data
  * loss. Here: DOS ready, no DPMI client, no V86 EXEC frame outstanding and
- * the worker blocked in (or just back from) its idle wait. */
+ * the worker blocked in (or just back from) its input wait. A device HLT,
+ * a cooperative yield or the keyboard-peek count between batch lines does
+ * not finish the batch (idle.input_wait, idle_wait_since). */
 bool dosvm_shell_idle(const struct dosvm *v)
 {
     return v->info.state < DOSVM_STOPPING && v->info.dos_ready && !v->dpmi.active && !v->dpmi.clients &&
-        !v->exec_pending && !v->exec_overflow &&
+        !v->exec_pending && !v->exec_overflow && v->idle.input_wait &&
         (v->idle.sleeping || (v->idle.seen && g_ticks - v->idle.last_tick < 250));
+}
+/* The two STATUS facts /Programs/dosbox ends a command on (close on exit,
+ * pipes, waited programs): the armed EXEC returned to its shell with no
+ * program above it, and that shell is blocked for input with empty guest
+ * key queues. One definition for STATUS and for the host replay. */
+bool dosvm_program_returned(const struct dosvm *v)
+{
+    return v->launch_returned && !v->exec_pending && !v->exec_overflow;
+}
+bool dosvm_shell_ready(const struct dosvm *v)
+{
+    return dosvm_shell_idle(v) && v->idle.sleeping && !v->key_count && !v->kbd.count;
 }
 int dosvm_stop(struct dosvm_key key, enum dosvm_reason reason)
 {
@@ -1769,11 +1783,14 @@ static uint64_t idle_deadline(const struct dosvm *v)
     if (!v->info.dos_ready && v->boot_deadline - g_ticks < ms) until = v->boot_deadline;
     return until;
 }
-static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, const uint32_t *events);
+static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, const uint32_t *events, bool peeks);
 /* img41: an ordinary idle wait samples the event count after the input poll,
  * as before fx-kfix-r7 (sampling first let every poll-delivered event end the
- * wait at once). */
-static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason) { idle_wait_since(v, reason, 0); }
+ * wait at once). DOSVM_IDLE_16 here is a blocking BIOS keyboard read. */
+static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason) { idle_wait_since(v, reason, 0, false); }
+/* The count of empty INT 16h 01h/11h peeks reached its threshold
+ * (idle_poll_return): the same statistics row, but not an input wait. */
+static void idle_wait_peeks(struct dosvm *v) { idle_wait_since(v, DOSVM_IDLE_16, 0, true); }
 /* fx-kfix-r7 (review P2-4): a VMM service the guest polls in a loop (the
  * NetBIOS wait-NCB poll stub, STI / INT FEh / JNZ) blocks like HLT until its
  * completion (dosvm_idle_wake after `events` was sampled), a virtual IRQ or
@@ -1783,16 +1800,30 @@ uint32_t dosvm_idle_events(const struct dosvm *v) { return __atomic_load_n(&v->i
 static bool idle_safe(const struct dosvm *v);
 void dosvm_idle_block(struct dosvm *v, uint32_t events)
 {
-    if (idle_safe(v) && v->info.state < DOSVM_STOPPING) idle_wait_since(v, DOSVM_IDLE_HLT, &events);
+    if (idle_safe(v) && v->info.state < DOSVM_STOPPING) idle_wait_since(v, DOSVM_IDLE_HLT, &events, false);
     else if (read_eflags() & 0x200) kpreempt_point();
 }
-static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, const uint32_t *events)
+static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, const uint32_t *events, bool peeks)
 {
+    /* fx-pmwvesa: the caller waits for keyboard input when DOS says so with
+     * INT 28h, which its character input functions 01h-0Ch issue while they
+     * wait (RBIL INT 28h; FreeDOS kernel/chario.c read_char_sft_dev,
+     * Do_DosIdle_loop), or when it blocks in the BIOS keyboard read
+     * (dosvm_wait). HLT, INT 2Fh/1680h and the count of empty INT 16h
+     * 01h/11h peeks are scheduling hints and say nothing about input: with
+     * BREAK ON, the FreeDOS default (kernel.asm _break_ena), the kernel
+     * peeks the console at the entry of every INT 21h call (inthndlr.c,
+     * break.c check_handle_break), so the DOS calls FreeCOM makes between
+     * two lines of a batch reach the count and sleep here. Run acc-t23
+     * a6d9e315: that sleep after GWPROOF.EXE was reported as SHELL_READY and
+     * the "close on exit" DOS Box closed before PMWPROOF.EXE started. */
+    bool input = reason == DOSVM_IDLE_28 || (reason == DOSVM_IDLE_16 && !peeks);
     /* fx-duke3daudio: an observed EXEC return may still be an extender's
      * termination handler or an intermediate batch/launcher return. Only
-     * the final shell input boundary retires the devices. HLT/1680h are
-     * also used by running applications and cannot establish completion. */
-    if (v->audio.reset_pending && (reason == DOSVM_IDLE_28 || reason == DOSVM_IDLE_16) &&
+     * the final shell input boundary retires the devices. HLT/1680h and the
+     * peek count are also reached by running applications and batches and
+     * cannot establish completion. */
+    if (v->audio.reset_pending && input &&
         v->info.dos_ready && !v->exec_pending && !v->exec_overflow &&
         !v->dpmi.active && !v->dpmi.clients &&
         (!v->audio.reset_psp || (dosvm_file_current_psp &&
@@ -1807,6 +1838,11 @@ static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, cons
     dosvm_input_poll(v);
     uint32_t flags = irq_save();
     struct idle_wait w = {v, events ? *events : v->idle.events, reason == DOSVM_IDLE_HLT};
+    /* A hint leaves the announced state as it is: the prompt's own peeks
+     * and a TSR's HLT inside INT 28h do not end the shell's input wait. It
+     * ends at the next DOS call or EXEC boundary (interrupt_dispatch and
+     * the EXEC record's retirement). */
+    if (input) v->idle.input_wait = true;
     uint64_t until = idle_deadline(v);
     bool block = !idle_event(&w);
     bool clock_wait = block && !v->pit.halted;
@@ -2283,6 +2319,9 @@ bool dosvm_trap(struct trap_frame *tf)
         const uint8_t top = v->exec_pending - 1;
         if (exec_frame_popped(v, f, top)) {
             v->exec_pending = top;
+            /* fx-pmwvesa: an input wait the child announced (INT 28h, also
+             * reflected from a DPMI client) is not its parent's. */
+            v->idle.input_wait = false;
             observe_retire_seq(v, v->exec_frame[top].seq); /* the child's frames are gone with it */
             /* fx-descent2: the child's INT 21h/4Dh word is still in the
              * kernel's SDA at this IRET (fx-bc-dospipe). Termination type 1
@@ -2339,7 +2378,7 @@ bool dosvm_trap(struct trap_frame *tf)
         delivered = !e;
     }
     if (!e && poll_yield && v->info.state < DOSVM_STOPPING && idle_safe(v)) {
-        idle_wait(v, DOSVM_IDLE_16);
+        idle_wait_peeks(v);
         delivered = false;
     }
     DOSVM_EXIT_PROBE(5); /* first IRQ delivery */
@@ -2465,6 +2504,13 @@ stop_return:
 static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
 {
     struct dosvm *v = arg;
+    /* fx-pmwvesa: a DOS call outside character I/O ends the input wait DOS
+     * announced with INT 28h: its caller runs again (the shell took its
+     * line, or reads the next line of a batch). Functions 01h-0Ch announce
+     * their own wait again when they block; an INT 28h handler may only
+     * call functions above 0Ch, and the kernel's wait loop then issues INT
+     * 28h again. Before every fast answer below. */
+    if (vector == 0x21 && (uint8_t)(f->tf.eax >> 8) >= 0x0D) v->idle.input_wait = false;
     /* Fast ROM emulation bypasses only our unchanged private BIOS stub.
      * A TSR's INT 10h hook always gets the original interrupt, and the
      * compatibility path executes the stub/IRET with the original frame. */
@@ -2543,6 +2589,7 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
             v->exec_pending++;
         } else v->exec_overflow = true;
         v->launch_returned = false; v->launch_exit_valid = false;
+        v->vbe_set_refused = false; /* fx-vbefull: a new program asks the adapter afresh */
     }
     /* XMS 3.0 installation check and control-function address (2Fh/4300h,
      * 4310h) in front of the guest's INT 2Fh chain, as HIMEM.SYS hooks INT 2Fh
