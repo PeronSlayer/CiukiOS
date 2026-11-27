@@ -87,7 +87,7 @@ class S3VirgeDdx(unittest.TestCase):
             run(['clang', *flags, '-c', source, '-o', obj])
             objects.append(obj)
         binary = out / 'test'
-        common = ['-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-rdynamic', *STRICT, '-I', DDX / 'ciuki',
+        common = ['-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-rdynamic', *STRICT, *RECIPE['includes'](False), '-I', DDX / 'ciuki',
                   '-I', ROOT / 'src/kernel/include', HOST / test, *extra_sources, *objects, '-o', binary]
         run(['clang', *(SANITIZE if bits == 64 else ['-m32']), *common])
         return binary
@@ -140,6 +140,14 @@ class S3VirgeDdx(unittest.TestCase):
     def test_kernel_glue(self):
         binary = self.build('glue', 64, 's3virge_glue_test.c', [VIDEO / 's3virge/ddx.c'])
         run([binary])
+
+    def test_retained_restore2d(self):
+        run([self.build('restore2d', 64, 's3virge_restore2d_test.c')])
+
+    def test_retained_restore2d_i386(self):
+        if os.environ.get('CIUKI_SKIP_H1') == '1':
+            self.skipTest('i386 H1 execution excluded; lead reruns outside sandbox')
+        run([self.build('restore2d-i386', 32, 's3virge_restore2d_test.c')])
 
     def test_target_objects(self):
         cflags, frame_limit = kernel_flags()

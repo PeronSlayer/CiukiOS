@@ -1,5 +1,59 @@
 # Historical GPU ports (fx-gpuhist)
 
+## Retained upstream 2D restoration (Round 13 continuation)
+
+Research clock (`date -Is`): `2026-11-27T10:47:23+01:00`.
+The Linux [device-I/O guide](https://docs.kernel.org/6.1/driver-api/device-io.html)
+requires a same-device read for posted-write completion, and its
+[DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html) requires
+storage to remain valid until device access ends. The retained
+[ViRGE 1.10.4 source](https://www.x.org/releases/individual/driver/xf86-video-s3virge-1.10.4.tar.bz2)
+uses `S3VGEReset` to restore accelerator registers and `S3VEngineReset` to
+initialize its cached source/destination bases. The retained
+[Trident 1.4.0 source](https://www.x.org/releases/individual/driver/xf86-video-trident-1.4.0.tar.xz)
+installs `InitializeAccelerator` for Blade and XP. Online source-file
+requests were unavailable; inspected those exact retained original units.
+Both drivers' original Sync routines may reset on timeout and return void;
+their return alone is not a full DMA/3D retirement proof.
+
+Bind the physical transaction's `native.restore2d` to a private family port
+entry calling these existing upstream routines directly. Require the SAME
+retained transaction to be closing with native/server/device already
+detached, and require the mandatory full idle provider before and after
+restoration. Preserve the provider's original context and normalize positive
+errors to failure. A failed proof or restoration retains the outer map,
+native screen, storage pool and CPU exclusion for retry. Generation loss
+closes admission but does not erase the retained cleanup authority. Never
+call outer stop/sync recursively, clear a latched DDX fault, or use the 2D
+Sync return as the full idle proof. Restrict this entry to the exact
+implemented DRI chip IDs and XAA; existing 2D-only paths are unchanged.
+
+ViRGE also resets its cached source/destination row bases to match the zero
+bases written by `S3VGEReset`. Trident invokes its installed original
+accelerator initializer and original XAA DisableClipping hook where present.
+The existing bounded X server wait service supervises upstream accesses;
+faults and recorded engine timeouts refuse hand-back. The physical full idle
+provider remains responsible for engine/queue/DMA completion and posted
+writes. The Resource Kit's read-only chapter 30 AGP section assigns mappings
+and initialization to the system; it supplies no missing chip idle grammar.
+
+Comparing the actual native service path exposed two additional requirements:
+Trident's ordinary register/VGA callbacks reject a revoked registry
+generation, and the original service's void delay callback discards errors.
+During the direct restore call only, route byte/word/dword MMIO and VGA
+ownership checks through the retained physical cleanup authority. Preserve
+access widths with aligned, bounded ordered accesses. Latch the first
+access/delay error, suppress later restoration accesses and return the latch
+to the outer transaction even if upstream returned success. Delays retain
+the existing 1-ms safe points and 50-us interrupt-disabled fallback, with
+retained-authority checks at every safe point. Clear this temporary scope
+after every upstream return; reset its error only for a fresh cleanup retry.
+Ordinary 2D service behavior and registry admission are unchanged. No client
+or normal submission receives this authority.
+
+This supplies restoration glue, not automatic DRI registration, full D5
+resources/grammar, revocation, client authority or hardware qualification.
+
 ## Physical I/O binding (Round 13 continuation)
 
 Research clock (`date -Is`): `2026-11-27T10:03:50+01:00`.
@@ -56,10 +110,10 @@ system-to-video mappings to the system. It is context for shared ownership,
 not a register or completion specification, and is not copied into the tree.
 
 Neither a memory fence nor existing 2D sync proves full 3D/DMA idle. Full
-engine/queue idle, trusted surfaces/clips/LRU, alias revocation, direct
-upstream 2D restoration and the production native/process frontend remain
-mandatory prerequisites. No permissive provider, runtime/image admission or
-hardware result follows from this binding.
+engine/queue idle, trusted surfaces/clips/LRU, alias revocation and the
+production native/process frontend remain mandatory prerequisites. Direct
+upstream 2D restoration is bound as described above. No permissive provider,
+runtime/image admission or hardware result follows from this binding.
 
 ## Physical display transaction boundary (Round 13 continuation)
 
@@ -77,8 +131,9 @@ screen, exact framebuffer/register extents and registry generation, the
 family's original-native adapter on that same screen/PCI identity, the
 existing shared kernel storage provider and the family's fixed DMA table.
 The caller supplies a measured storage budget and the still-mandatory full
-verifier, bounded exact-chip full idle, alias revoke and 2D restore providers;
-the physical driver binds its own clock, delay and ordered I/O as above.
+verifier, bounded exact-chip full idle and alias revoke providers; the
+physical driver binds its own clock, delay, ordered I/O and direct upstream
+2D restoration as above.
 No default provider or automatic open at 2D start is appropriate. The real
 registry-backed liveness predicate must be used by the DRI transaction;
 client metadata and a provider's claimed generation are insufficient.

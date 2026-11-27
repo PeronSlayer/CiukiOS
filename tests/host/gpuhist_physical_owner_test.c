@@ -22,6 +22,7 @@
 #define RECORD struct virge_ddx
 #define FAULT s3v_port_fault
 #define INFO s3v_port_info
+#define RESTORE2D s3v_port_restore2d
 #define INFO_RECORD struct s3v_info
 #define ARENA struct virge_arena
 #define ARENA_FN(name) virge_arena_##name
@@ -43,6 +44,7 @@
 #define RECORD struct trident_ddx
 #define FAULT trident_port_fault
 #define INFO trident_port_info
+#define RESTORE2D trident_port_restore2d
 #define INFO_RECORD struct trident_info
 #define ARENA struct trident_arena
 #define ARENA_FN(name) trident_arena_##name
@@ -62,6 +64,11 @@ static int open_error, close_error;
 static int delay_error;
 static unsigned delays, safe_points, delay_total, delay_limit = 1000;
 static bool lose_generation;
+static bool restore_close, restore_lost_map;
+static unsigned restore_calls, idle_calls, idle_fail_at;
+static int restore_error, idle_error;
+static bool exercise_restore_io;
+static unsigned restore_io_failure;
 static _Alignas(4096) uint8_t mmio[REGISTER_BYTES];
 #if defined(GPUHIST_PHYSICAL_S3V) && !defined(GPUHIST_PHYSICAL_NO_MASTER)
 static unsigned masters;
@@ -194,11 +201,48 @@ bool MATCH(void *ctx, struct xddx *p, unsigned device, unsigned bus, unsigned sl
 int ATTACH(void *ctx, struct dri1_server *s, struct gpuhist_dri_transport *t)
 { (void)ctx; (void)s; (void)t; assert(false); return -EIO; }
 int DETACH(void *ctx) { (void)ctx; assert(false); return -EIO; }
+int RESTORE2D(struct xddx *p)
+{
+    assert(p == state.ddx.port && state.dri.closing && state.dri.operating &&
+           !state.dri.device.platform && !state.dri.server.device && !state.dri.native_pending &&
+           state.dri_restoring);
+    ++restore_calls;
+    assert(CLOSE() == -EBUSY && release() == -EBUSY && stop(&state.native) == -EBUSY);
+    if (exercise_restore_io) {
+        /* These are the original trusted native service entries, including
+         * byte/word accesses. They must work on the retained map after
+         * registry loss, and latch a void callback's failure for the owner. */
+        sv_write(NULL, 0x2150, 32, 0x12345678);
+        assert(sv_read(NULL, 0x2150, 32) == 0x12345678);
+        sv_write(NULL, 0x2154, 16, 0x9abc);
+        sv_write(NULL, 0x2156, 8, 0xde);
+        assert(sv_read(NULL, 0x2154, 16) == 0x9abc && sv_read(NULL, 0x2156, 8) == 0xde);
+        assert(port_owned(CIUKI_VGA_COLOR_FIRST) && port_owned(CIUKI_VGA_MONO_FIRST));
+        switch (restore_io_failure) {
+        case 1: sv_delay(NULL, 1); break; /* udelay error */
+        case 2: sv_write(NULL, 0x2151, 16, 0); break; /* unaligned */
+        case 3: assert(!port_owned(0x80)); break;
+        case 4: sv_delay(NULL, DRI1_DMA_WAIT_US + 1); break;
+        case 5: assert(sv_read(NULL, REGISTER_BYTES, 32) == UINT32_MAX); break;
+        case 6: sv_write(NULL, 0x2150, 24, 0); break;
+        }
+        sv_write(NULL, 0x2158, 32, 0xabcdef01); /* refused after any failure */
+    }
+    return restore_error;
+}
+static int full_idle(void *ctx)
+{
+    assert(ctx == &native_record && state.dri.closing && state.dri.operating);
+    ++idle_calls;
+    if (restore_lost_map) state.mapped[C_REGISTERS] = NULL;
+    return idle_calls == idle_fail_at ? idle_error : 0;
+}
 int gpuhist_dri_owner_open(struct gpuhist_dri_owner *o, const struct gpuhist_dri_owner_config *c)
 {
     assert(o == &state.dri && !o->generation && !state.native.cpu_safe &&
            !memcmp(&c->family, &FAMILY, sizeof(FAMILY)));
     ++opens; captured = *c;
+    o->hardware = c->hardware; o->native = c->native;
     o->generation = c->dma.generation; o->operating = true;
     unsigned before = touches + revokes + remaps + releases;
     assert(CLOSE() == -EBUSY && release() == -EBUSY && stop(&state.native) == -EBUSY);
@@ -219,6 +263,12 @@ int gpuhist_dri_owner_close(struct gpuhist_dri_owner *o)
     if (!o->generation) return 0;
     assert(state.acquired && state.mapped[C_REGISTERS] && state.ddx.screen);
     if (close_error) { o->closing = true; return close_error; }
+    if (restore_close) {
+        o->closing = o->operating = o->restore_pending = true;
+        int e = o->native.restore2d(o->native.ctx);
+        o->operating = false;
+        if (e) return e;
+    }
     memset(o, 0, sizeof(*o)); return 0;
 }
 
@@ -249,6 +299,9 @@ static void reset(void)
     touches = opens = closes = revokes = remaps = releases = 0;
     delays = safe_points = delay_total = 0;
     delay_error = 0; delay_limit = 1000; lose_generation = false;
+    restore_close = restore_lost_map = false;
+    restore_calls = idle_calls = idle_fail_at = 0; restore_error = idle_error = 0;
+    exercise_restore_io = false; restore_io_failure = 0;
 }
 static struct gpuhist_dri_owner_config config(void)
 {
@@ -343,7 +396,7 @@ static void physical_io(void)
     const struct dri1_dma_platform *p = &captured.hardware;
     assert(p->now_us == sv_now && p->delay_us == dri_delay && p->read32 == dri_read32 &&
            p->write32 == dri_write32 && p->log == sv_log);
-    assert(!p->idle && !p->verify && !p->revoke && !captured.native.restore2d);
+    assert(!p->idle && !p->verify && !p->revoke && captured.native.restore2d == dri_restore2d);
     /* The modeled transaction deliberately accepts an incomplete config;
      * physical binding must not synthesize these missing proofs. */
     uint32_t value = 0xdeadbeefu;
@@ -434,6 +487,76 @@ static void physical_io(void)
     assert(!CLOSE());
 #endif
 }
+static void upstream_restore(void)
+{
+    reset();
+    struct gpuhist_dri_owner_config c = config();
+    c.hardware.ctx = &native_record;
+    c.hardware.idle = full_idle;
+    assert(!OPEN(&c) && captured.native.restore2d == dri_restore2d);
+    /* A client-visible/open transaction cannot acquire cleanup authority. */
+    assert(dri_restore2d(NULL) == -EBUSY && !idle_calls && !restore_calls);
+    state.dri.closing = state.dri.operating = state.dri.restore_pending = true;
+    state.dri.native_pending = true;
+    assert(dri_restore2d(NULL) == -EBUSY && !idle_calls);
+    state.dri.native_pending = false; state.dri.server.device = &state.dri.device;
+    assert(dri_restore2d(NULL) == -EBUSY && !idle_calls);
+    state.dri.server.device = NULL; state.dri.device.platform = &state.dri.platform;
+    assert(dri_restore2d(NULL) == -EBUSY && !idle_calls);
+    state.dri.device.platform = NULL; state.ddx.lease = true;
+    assert(dri_restore2d(NULL) == -EBUSY && !idle_calls);
+    state.ddx.lease = false;
+    state.dri.hardware.idle = NULL;
+    assert(dri_restore2d(NULL) == -EINVAL && !restore_calls);
+    state.dri.hardware.idle = full_idle;
+    state.dri.operating = false;
+    restore_close = true;
+    /* First full-idle failure must precede ANY upstream restore access. */
+    idle_fail_at = 1; idle_error = -ETIMEDOUT;
+    assert(CLOSE() == -ETIMEDOUT && idle_calls == 1 && !restore_calls &&
+           state.dri.generation && !cpu_ready(&state.native));
+    idle_calls = 0; idle_error = 1;
+    assert(CLOSE() == -EIO && idle_calls == 1 && !restore_calls);
+    idle_fail_at = 0; restore_error = -EIO;
+    assert(CLOSE() == -EIO && idle_calls == 2 && restore_calls == 1);
+    restore_error = 1;
+    assert(CLOSE() == -EIO && idle_calls == 3 && restore_calls == 2);
+    restore_error = 0; idle_calls = 0; idle_fail_at = 2; idle_error = -ETIMEDOUT;
+    assert(CLOSE() == -ETIMEDOUT && idle_calls == 2 && restore_calls == 3 &&
+           state.acquired && state.ddx.screen && state.mapped[C_REGISTERS] == mmio &&
+           state.dri.restore_pending && !cpu_ready(&state.native));
+    /* Loss of admission does not discard the pinned cleanup authority. */
+    ++resources[C_REGISTERS].generation;
+    assert(!CURRENT());
+    idle_calls = 0; idle_fail_at = 0; restore_lost_map = true;
+    assert(CLOSE() == -EACCES && idle_calls == 1 && restore_calls == 3);
+    restore_lost_map = false; state.mapped[C_REGISTERS] = mmio;
+    assert(!CLOSE() && idle_calls == 3 && restore_calls == 4 && cpu_ready(&state.native));
+    assert(dri_restore2d(NULL) == -EBUSY);
+    reset(); c = config();
+    c.hardware.ctx = &native_record; c.hardware.idle = full_idle;
+    assert(!OPEN(&c));
+    ++resources[C_REGISTERS].generation;
+    restore_close = exercise_restore_io = true;
+    for (unsigned failure = 1; failure <= 6; ++failure) {
+        restore_io_failure = failure;
+        delay_error = failure == 1 ? -EIO : 0;
+        assert(CLOSE() == (failure == 1 ? -EIO : -EINVAL));
+        assert(!state.dri_restoring && state.dri.generation && !cpu_ready(&state.native));
+        assert(*(uint32_t *)(mmio + 0x2158) == 0); /* no write after a latched failure */
+    }
+    restore_io_failure = 0; delay_error = 0;
+    assert(!CLOSE() && !state.dri_restoring && cpu_ready(&state.native));
+    assert(*(uint32_t *)(mmio + 0x2158) == 0xabcdef01);
+    /* The width accessors refuse overflows and preserve failed outputs. */
+    uint32_t value = 42;
+    assert(gpuhist_dri_io_native_read(mmio, REGISTER_BYTES, 0, 24, &value) == -EINVAL && value == 42);
+    assert(gpuhist_dri_io_native_read(mmio, REGISTER_BYTES, 1, 16, &value) == -EINVAL && value == 42);
+    assert(gpuhist_dri_io_native_read(mmio, REGISTER_BYTES, 0, 8, NULL) == -EINVAL);
+    assert(gpuhist_dri_io_native_write(mmio, REGISTER_BYTES, UINT32_MAX, 8, 0) == -EINVAL);
+    assert(gpuhist_dri_io_native_write(mmio + 1, REGISTER_BYTES - 1, 0, 16, 0) == -EINVAL);
+    assert(gpuhist_dri_io_native_write(NULL, REGISTER_BYTES, 0, 32, 0) == -EINVAL);
+}
 static void retention(void)
 {
     reset(); struct gpuhist_dri_owner_config c = config();
@@ -464,7 +587,7 @@ static void retention(void)
 }
 int main(void)
 {
-    admission(); physical_io(); retention();
+    admission(); physical_io(); upstream_restore(); retention();
     puts("Historical physical owner: exact registry/screen admission, bounded ordered MMIO/time, retained cleanup, same-owner OOM/reentry/retirement, 2D/mode guards PASS");
     return 0;
 }

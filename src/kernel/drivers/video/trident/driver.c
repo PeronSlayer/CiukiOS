@@ -38,6 +38,8 @@ static struct trident {
     void *windows[NCLAIMS];
     volatile uint8_t *mapped[NCLAIMS];
     bool acquired, cursor_page, vga_window;
+    bool dri_restoring;
+    int dri_restore_error; /* upstream void I/O/delay services latch failure */
 } state = {
     .native = {.id = "trident", .name = "Trident Blade / CyberBlade", .marker = "trident.cfg",
                .reason = "pending", .cpu_safe = true},
@@ -46,8 +48,8 @@ static struct trident {
 extern const struct display_driver trident_blade_driver;
 
 /* Private DRI entry under the existing display reservation. The frontend
- * supplies measured budget and full D5/alias/idle/restore providers; the
- * physical driver binds the existing clock, delay and MMIO services. */
+ * supplies measured budget and full D5/alias/idle providers; the physical
+ * driver binds clock, delay, MMIO and direct upstream 2D restoration. */
 int trident_dri_live(void *ctx, unsigned generation)
 {
     (void)ctx;
@@ -100,6 +102,13 @@ static int dri_io_ready(void)
         state.dri.generation != state.generations[C_REGISTERS]) return -EACCES;
     return state.dri.closing ? 0 : trident_dri_live(NULL, state.dri.generation);
 }
+static int dri_restore_check(void)
+{
+    if (state.dri_restore_error) return state.dri_restore_error;
+    int e = dri_io_ready();
+    if (e) state.dri_restore_error = e;
+    return e;
+}
 static int dri_delay(void *ctx, unsigned us)
 {
     (void)ctx;
@@ -138,6 +147,32 @@ static int dri_write32(void *ctx, unsigned offset, uint32_t value)
     int e = dri_io_ready();
     return e ? e : gpuhist_dri_io_write32(state.mapped[C_REGISTERS], REGISTER_BYTES, offset, value);
 }
+static int dri_restore2d(void *ctx)
+{
+    (void)ctx;
+    /* Only the retained transaction's last cleanup phase may restore the
+     * SAME native screen. All client/native/DRM admission is already gone;
+     * the physical mapping and pool remain pinned until both idle proofs. */
+    if (!state.dri.closing || !state.dri.operating || !state.dri.restore_pending ||
+        state.dri.native_pending || state.dri.server.device || state.dri.device.platform ||
+        !state.ddx.screen || state.ddx.lease || !state.ddx.port) return -EBUSY;
+    int e = dri_io_ready();
+    if (e) return e;
+    if (!state.dri.hardware.idle) return -EINVAL;
+    e = state.dri.hardware.idle(state.dri.hardware.ctx);
+    if (!e) e = dri_io_ready();
+    if (!e) {
+        state.dri_restore_error = 0;
+        state.dri_restoring = true;
+        e = trident_port_restore2d(state.ddx.port);
+        state.dri_restoring = false;
+        if (state.dri_restore_error) e = state.dri_restore_error;
+    }
+    if (!e) e = dri_io_ready();
+    if (!e) e = state.dri.hardware.idle(state.dri.hardware.ctx);
+    if (!e) e = dri_io_ready();
+    return e > 0 ? -EIO : e;
+}
 
 int trident_dri_open(const struct gpuhist_dri_owner_config *input)
 {
@@ -167,6 +202,7 @@ int trident_dri_open(const struct gpuhist_dri_owner_config *input)
     c.hardware.port_read8 = NULL;
     c.hardware.port_write8 = NULL;
     c.server.bus_master = NULL; /* current CPU-register renderer needs no DMA master */
+    c.native.restore2d = dri_restore2d;
     c.family = gpuhist_trident_owner_family; /* no caller-selected DMA implementation */
     state.native.cpu_safe = false; /* before the first provider/hardware entry */
     e = gpuhist_dri_owner_open(&state.dri, &c);
@@ -311,6 +347,13 @@ struct mmio32 { uint32_t value; } __attribute__((packed));
 static uint32_t sv_read(void *ctx, uint32_t offset, unsigned width)
 {
     (void)ctx;
+    if (state.dri_restoring) {
+        uint32_t value = UINT32_MAX;
+        if (!dri_restore_check())
+            state.dri_restore_error = gpuhist_dri_io_native_read(state.mapped[C_REGISTERS],
+                REGISTER_BYTES, offset, width, &value);
+        return value;
+    }
     volatile uint8_t *p = state.mapped[C_REGISTERS];
     if (!p || !state.acquired || !registry_valid(state.claims[C_REGISTERS], state.generations[C_REGISTERS]) ||
         (width != 8 && width != 16 && width != 32) || offset > REGISTER_BYTES - width / 8) return UINT32_MAX;
@@ -319,6 +362,12 @@ static uint32_t sv_read(void *ctx, uint32_t offset, unsigned width)
 static void sv_write(void *ctx, uint32_t offset, unsigned width, uint32_t value)
 {
     (void)ctx;
+    if (state.dri_restoring) {
+        if (!dri_restore_check())
+            state.dri_restore_error = gpuhist_dri_io_native_write(state.mapped[C_REGISTERS],
+                REGISTER_BYTES, offset, width, value);
+        return;
+    }
     volatile uint8_t *p = state.mapped[C_REGISTERS];
     if (!p || !state.acquired || !registry_valid(state.claims[C_REGISTERS], state.generations[C_REGISTERS]) ||
         (width != 8 && width != 16 && width != 32) || offset > REGISTER_BYTES - width / 8) return;
@@ -328,6 +377,13 @@ static void sv_write(void *ctx, uint32_t offset, unsigned width, uint32_t value)
 }
 static bool port_owned(uint16_t port)
 {
+    if (state.dri_restoring) {
+        if (dri_restore_check()) return false;
+        if ((port >= CIUKI_VGA_COLOR_FIRST && port < CIUKI_VGA_COLOR_END) ||
+            (port >= CIUKI_VGA_MONO_FIRST && port < CIUKI_VGA_MONO_END)) return true;
+        state.dri_restore_error = -EINVAL;
+        return false;
+    }
     return state.acquired && ((port >= CIUKI_VGA_COLOR_FIRST && port < CIUKI_VGA_COLOR_END &&
         registry_valid(state.claims[C_COLOUR], state.generations[C_COLOUR])) ||
         (port >= CIUKI_VGA_MONO_FIRST && port < CIUKI_VGA_MONO_END &&
@@ -339,6 +395,11 @@ static void sv_out(void *ctx, uint16_t port, uint8_t value) { (void)ctx; if (por
 static void sv_delay(void *ctx, unsigned us)
 {
     (void)ctx;
+    if (state.dri_restoring) {
+        if (!dri_restore_check()) state.dri_restore_error = us > DRI1_DMA_WAIT_US ? -EINVAL :
+            hw_delay_us(us, HW_DELAY_STEP_US, dri_restore_check);
+        return;
+    }
     (void)hw_delay_us(us, HW_DELAY_STEP_US, 0);
 }
 static uint64_t sv_now(void *ctx)
