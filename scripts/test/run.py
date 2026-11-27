@@ -2233,6 +2233,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         result['overlay_path']=str(overlay)
         if '_dos_calibrate' in case or '_dos_gameplay' in case or 'dos_install' in case:
             result['dos_calibration_fixture']=accept_session.stage(overlay)
+        if case.get('dos_batchpause'):
+            import dos_batchpause
+            result['dos_batchpause_fixture'] = dos_batchpause.stage(host,image,overlay,directory,root)
         if case.get('dos_extenders'):
             import dos_extender_matrix
             result['dos_extender_fixture']=dos_extender_matrix.stage(host,image,overlay,directory,root)
