@@ -3,6 +3,10 @@
 bool network_logon_ready(uint32_t session)
 { return !system_vfs || np_logon_ready(system_vfs->network,session); }
 static uint64_t logon_now(void *unused) { (void)unused;return g_ticks; }
+/* A storage wait under this scope (SMB transfer, remembered maps) yields as
+ * every other request scope does (storage_power.c flush_pause): the waiter
+ * calls pause unconditionally (blkreq.c blk_request_wait). */
+static void logon_pause(void *unused) { (void)unused;task_sleep_ms(1); }
 int network_logon_user(struct process *p,struct vfs *v,uint32_t address,uint32_t bytes)
 {
     if(bytes!=sizeof(struct ciuki_network_logon))return -EINVAL;
@@ -16,7 +20,7 @@ int network_logon_user(struct process *p,struct vfs *v,uint32_t address,uint32_t
         else if(q->operation==CIUKI_NETWORK_LOGON_PREPARE) {
             /* One absolute transfer budget, including every SMB read. */
             struct fs_request_scope scope;
-            struct vfs_request request={.now=logon_now,.deadline=g_ticks+20000,.operation="network-logon",.site="native"};
+            struct vfs_request request={.now=logon_now,.pause=logon_pause,.deadline=g_ticks+20000,.operation="network-logon",.site="native"};
             fs_request_enter(&scope,&request);e=np_logon_prepare(v->network,q);fs_request_leave(&scope);
         } else e=np_logon_control(v->network,(struct np_identity){q->uid,0},q);
     } else if(!e && q->operation==CIUKI_NETWORK_LOGON_BIND) {
@@ -29,7 +33,7 @@ int network_logon_user(struct process *p,struct vfs *v,uint32_t address,uint32_t
             struct np_identity id={c.uid,q->session};e=np_logon_bind(v->network,id,q);
             if(!e) {
                 struct fs_request_scope scope;
-                struct vfs_request request={.now=logon_now,.deadline=g_ticks+20000,.operation="network-restore",.site="native"};
+                struct vfs_request request={.now=logon_now,.pause=logon_pause,.deadline=g_ticks+20000,.operation="network-restore",.site="native"};
                 fs_request_enter(&scope,&request);int restore=restore_identity(v,id);fs_request_leave(&scope);
                 /* Unavailable/corrupt remembered maps are a network notice,
                  * not a second authentication requirement for local access. */

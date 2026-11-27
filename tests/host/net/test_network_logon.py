@@ -22,6 +22,27 @@ def run(command, **kwargs):
 
 
 class NetworkLogonTests(unittest.TestCase):
+    def test_request_scopes_can_pause(self):
+        """B3 acc-safe-restart-shutdown panic (2026-11-27, image f527c93b): the logon
+        task's storage wait called the scope's pause callback, which the network
+        logon request lacked (eip=0 in blk_request_wait). Every kernel vfs_request
+        scope that sets now must also set pause, as blk_request_wait calls both."""
+        import re
+        root = Path(__file__).resolve().parents[3]
+        missing = []
+        for path in sorted((root / 'src/kernel').rglob('*')):
+            if path.suffix not in ('.c', '.inc', '.h') or not path.is_file():
+                continue
+            text = path.read_text(errors='replace')
+            for m in re.finditer(r'struct vfs_request\s+\w+\s*=\s*\{', text):
+                depth, j = 1, m.end()
+                while depth and j < len(text):
+                    depth += {'{': 1, '}': -1}.get(text[j], 0); j += 1
+                body = text[m.end():j]
+                if '.now' in body and '.pause' not in body:
+                    missing.append(f"{path.relative_to(root)}:{text[:m.start()].count(chr(10)) + 1}")
+        self.assertEqual(missing, [])
+
     def test_controller(self):
         OUT.mkdir(parents=True, exist_ok=True)
         sources = ['tests/host/net/network_logon_test.c', 'src/kernel/fs/vfs_network.c',
