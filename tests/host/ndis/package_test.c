@@ -345,6 +345,23 @@ static void cabinet_cases(struct dp_plan *plan,const char *media,const char *sto
         assert(dp_preview(plan,media,"synthetic.inf",&device,reason));
         path(file,media,"FILES.CAB");assert(!unlink(file));
     }
+    const char *member_names[]={"schede di rete (98)/MINI.SYS","r\xc3\xa9seau/\xe4\xb8\xad\xe6\x96\x87/MINI.SYS",
+        "\xf0\x9f\x90\x95\\MINI.SYS","drivers/mini.\xc5\xbfys"};
+    for(unsigned codec=0;codec<2;codec++) for(unsigned member=0;member<sizeof(member_names)/sizeof(*member_names);member++) {
+        n=pack_media_cab(packed,sizeof(packed),member_names[member],pe,bytes,codec,1);assert(n);put(media,"files.cab",packed,n);
+        assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
+        assert(!dp_install(plan,media,store,reason));path(installed,store,plan->manifest.package);
+        assert(!dp_verify_staged(&plan->manifest,read_package,installed,reason));size_t got=0;
+        assert(!read_package(installed,"mini.sys",0,decoded,sizeof(decoded),&got) && got==bytes && !memcmp(decoded,pe,got));
+        assert(!dp_uninstall(&device,store,reason) && !count(store));
+        /* Strip the encoding attribute after preview: invalid UTF-8 page
+         * guessing cannot be used to complete an already staged selection. */
+        if(member) {
+            packed[44+sizeof("unrelated.dat")+16+14]&=~0x80u;put(media,"files.cab",packed,n);
+            assert(dp_install(plan,media,store,reason) && !count(store));
+            packed[44+sizeof("unrelated.dat")+16+14]|=0x80u;put(media,"files.cab",packed,n);
+        }
+    }
     /* A direct one-member CAB retains the ordinary compressed-source seam. */
     n=pack_media_cab(packed,sizeof(packed),"mini.sys",pe,bytes,1,0);assert(n);put(media,"mini.sy_",packed,n);
     put(media,"synthetic.inf",inf,strlen(inf));assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
@@ -398,7 +415,7 @@ static void cabinet_cases(struct dp_plan *plan,const char *media,const char *sto
         assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(text);
     }
     assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
-    puts("PASS cabinet packages: source precedence/flags, unique basenames, ambiguous re-selection refusal, trusted reparse, ordinary installed bytes, removal and changed-source refusal");
+    puts("PASS cabinet packages: source precedence/flags, Unicode members, unique basenames, ambiguous re-selection refusal, trusted reparse, ordinary installed bytes, removal and changed-source refusal");
 }
 int main(int argc,char **argv)
 {

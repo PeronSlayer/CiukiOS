@@ -2,8 +2,9 @@
  * Private installer mechanism. SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_PRIVATE_PACK_CAB_H
 #define CIUKI_PRIVATE_PACK_CAB_H
-/* ASCII source identities use '/' internally. Cabinet names never authorize
- * a destination or another media open. Non-ASCII members remain unsupported. */
+#include "ndis_names.h"
+/* Source selectors retain their existing ASCII syntax. Cabinet names never
+ * authorize a destination or another media open. */
 static inline unsigned ciuki_pack_name_char(unsigned c)
 { return c=='\\'?'/':c>='A' && c<='Z'?c+32:c; }
 static inline int ciuki_pack_member_valid(const char *name)
@@ -24,22 +25,59 @@ static inline int ciuki_pack_member_valid(const char *name)
     }
     return component!=0;
 }
-static inline int ciuki_pack_member_equal(const char *a,const char *b)
+/* CFFILE attribute 0x80 identifies UTF-8. Do not guess a legacy cabinet code
+ * page: unflagged names still require ASCII. This scalar reader rejects short,
+ * overlong, surrogate and out-of-range sequences without replacement. */
+static inline uint32_t ciuki_pack_cab_scalar(const char **name,int utf8)
 {
-    while(*a && ciuki_pack_name_char((unsigned char)*a)==ciuki_pack_name_char((unsigned char)*b)) { a++;b++; }
+    const uint8_t *p=(const uint8_t *)*name;uint32_t c=*p++,minimum;unsigned n;
+    if(c<128) { *name=(const char *)p;return c=='\\'?'/':c; }
+    if(!utf8) return UINT32_MAX;
+    if(c>=0xc2 && c<=0xdf) { c&=31;n=1;minimum=128; }
+    else if(c>=0xe0 && c<=0xef) { c&=15;n=2;minimum=2048; }
+    else if(c>=0xf0 && c<=0xf4) { c&=7;n=3;minimum=65536; }
+    else return UINT32_MAX;
+    while(n--) { if((*p&192)!=128) return UINT32_MAX;c=(c<<6)|(*p++&63); }
+    if(c<minimum || c>0x10ffff || (c>=0xd800 && c<=0xdfff)) return UINT32_MAX;
+    *name=(const char *)p;return c;
+}
+static inline int ciuki_pack_cab_name_valid(const char *name,int utf8)
+{
+    const char *start=name;unsigned component=0;uint32_t last=0;
+    if(!name || !*name) return 0;
+    while(*name) {
+        uint32_t c=ciuki_pack_cab_scalar(&name,utf8);
+        if(c==UINT32_MAX || name-start>191) return 0;
+        if(c=='/') {
+            if(!component || last=='.' || last==' ') return 0;
+            component=0;
+        } else {
+            if(c<32 || c==127 || c=='<' || c=='>' || c==':' || c=='"' || c=='|' ||
+               c=='?' || c=='*' || (!component && c=='.') || ++component>63) return 0;
+        }
+        last=c;
+    }
+    return component && last!='.' && last!=' ';
+}
+static inline int ciuki_pack_member_equal(const char *a,const char *b,int utf8)
+{
+    while(*a && *b) {
+        uint32_t x=ciuki_pack_name_char((uint8_t)*a++),y=ciuki_pack_cab_scalar(&b,utf8);
+        if(y==UINT32_MAX || y>UINT16_MAX || cu_unicode_upper((uint16_t)x)!=cu_unicode_upper((uint16_t)y)) return 0;
+    }
     return !*a && !*b;
 }
 /* SetupAPI requests a source filename, independently of its destination. A
  * bare selector matches a member's basename; an explicit relative selector
  * remains exact. The complete table must contain exactly one match, even
  * when a root member and a nested member have the same basename. */
-static inline int ciuki_pack_member_matches(const char *selector,const char *name)
+static inline int ciuki_pack_member_matches(const char *selector,const char *name,int utf8)
 {
     int relative=0;
     for(const char *p=selector;*p;p++) if(*p=='/' || *p=='\\') { relative=1;break; }
     if(!relative)
         for(const char *p=name;*p;p++) if(*p=='/' || *p=='\\') name=p+1;
-    return ciuki_pack_member_equal(selector,name);
+    return ciuki_pack_member_equal(selector,name,utf8);
 }
 /* Private source-list notation: archive.cab/relative-member. Existing source
  * entries remain bounded relative paths; split before any namespace open. */
@@ -162,15 +200,16 @@ static inline int ciuki_pack_cab_init(struct ciuki_pack_stream *s,const char *me
     at=files_at;unsigned found=0;
     for(unsigned i=0;i<files;i++) {
         if(at>data_start || 16>data_start-at || ciuki_pack_cab_read(s,at,h,16)) return -1;
-        uint32_t bytes=ciuki_pack_u32(h),offset=ciuki_pack_u32(h+4),f=ciuki_pack_u16(h+8);at+=16;
+        uint32_t bytes=ciuki_pack_u32(h),offset=ciuki_pack_u32(h+4),f=ciuki_pack_u16(h+8);
+        int utf8=(ciuki_pack_u16(h+14)&0x80u)!=0;at+=16;
         if(f>=folders || offset>s->folders[f].bytes || bytes>s->folders[f].bytes-offset) return -1;
         char name[192];unsigned n=0;
         for(;;) {
             if(n==sizeof(name) || at>=data_start || ciuki_pack_cab_read(s,at++,name+n,1)) return -1;
             if(!name[n++]) break;
         }
-        if(!ciuki_pack_member_valid(name)) return -1;
-        if(!member || ciuki_pack_member_matches(member,name)) {
+        if(!ciuki_pack_cab_name_valid(name,utf8)) return -1;
+        if(!member || ciuki_pack_member_matches(member,name,utf8)) {
             if(found++ || !bytes) return -1;
             s->cab_folder=f;s->cab_skip=offset;s->cab_bytes=bytes;
         }

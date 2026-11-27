@@ -60,6 +60,7 @@ static inline size_t pack_media_cab(uint8_t *out,size_t capacity,const char *nam
         files+=sizeof("unrelated.dat")+16;
     }
     pack_media_u32(out+files,(uint32_t)bytes);pack_media_u32(out+files+4,(uint32_t)prefix);
+    for(const unsigned char *p=(const unsigned char *)name;*p;p++) if(*p>=128) out[files+14]|=0x80;
     memcpy(out+files+16,name,strlen(name)+1);
     size_t packed=plain+payload;
     out[block+4]=(uint8_t)packed;out[block+5]=(uint8_t)(packed>>8);

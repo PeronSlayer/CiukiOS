@@ -275,11 +275,30 @@ int ndis_flags_valid(const struct ntimage *d)
     }
     return 1;
 }
-int ndis_flags_store(struct ndis_user_host *h,uint32_t address,const void *data,uint32_t bytes)
+int ndis_flags_writable(struct ndis_user_host *h,uint32_t address,uint32_t bytes)
 {
-    if(!ndis_host_live(h) || !data || !bytes || !ndis_flags_valid(h->image)) return 0;
+    if(!ndis_host_live(h) || !bytes || !ndis_flags_valid(h->image)) return 0;
     struct pe_image *p=&h->image->pe;
     if(address<p->base || address-p->base>p->size || bytes>p->size-(address-p->base)) return 0;
+    uint32_t at=address-p->base;
+    while(bytes) {
+        uint32_t take=0;
+        for(unsigned i=0;i<p->section_count;i++) {
+            const struct pe_section *s=&p->sections[i];
+            if((s->flags&0x80000000u) && at>=s->rva && at-s->rva<s->span) {
+                take=s->span-(at-s->rva);break;
+            }
+        }
+        if(!take) return 0;
+        if(take>bytes) take=bytes;
+        at+=take;bytes-=take;
+    }
+    return 1;
+}
+int ndis_flags_store(struct ndis_user_host *h,uint32_t address,const void *data,uint32_t bytes)
+{
+    if(!data || !ndis_flags_writable(h,address,bytes)) return 0;
+    struct pe_image *p=&h->image->pe;
     uint32_t rva=address-p->base;
     const uint8_t *in=data;const struct ndis_flag_table *t=h->image->platform.flag_table;
     for(unsigned i=0;i<t->count;i++) {
@@ -463,6 +482,36 @@ int ndis_flags_page_fault(struct ndis_user_host *h,struct trap_frame *tf,uint32_
     }
     if(at>=length) return 0;
     unsigned op=c[at++],reg=0;uint32_t address=0,value=0,old=0,high=0;bool read_old=false;
+    if(op==0xc8) { /* ENTER: stage ordered pushes, including overlapping reads. */
+        if(lock || rep || length-at!=3 || !a->probe_write) return 0;
+        unsigned allocation=pe_u16(c+at),level=c[at+2]&31u;
+        unsigned bytes=(level?level+1:1)*width;
+        if(tf->user_esp>0xc0000000u || tf->user_esp<bytes+allocation) return 0;
+        address=tf->user_esp-bytes;uint32_t final=address-allocation;
+        if((fault<address || fault-address>=bytes) && (fault<final || fault-final>=width)) return 0;
+        if(!a->probe_write(a->context,final,width)) return 0;
+        uint8_t frame[128];uint32_t initial=tf->user_esp-width;
+        if(width==2) pe_put16(frame+bytes-width,(uint16_t)tf->ebp);
+        else pe_put32(frame+bytes-width,tf->ebp);
+        for(unsigned i=1;i<level;i++) {
+            if(tf->ebp<i*width || tf->ebp-i*width>0xc0000000u-width) return 0;
+            uint32_t source=tf->ebp-i*width;uint8_t *out=frame+bytes-(i+1)*width;
+            for(unsigned k=0;k<width;k++) {
+                uint32_t from=source+k;
+                if(from>=tf->user_esp-i*width && from<tf->user_esp)
+                    out[k]=frame[from-address]; /* earlier simulated pushes */
+                else if(!a->read(a->context,from,out+k,1)) return 0;
+            }
+        }
+        if(level) {
+            if(width==2) pe_put16(frame,(uint16_t)initial);else pe_put32(frame,initial);
+        }
+        if(!ndis_flags_store(h,address,frame,bytes)) return 0;
+        reg_set(&next,5,width,initial);next.user_esp=final;next.eip+=length;
+        ndis_host_retired(h,&next);
+        next.eflags=(next.eflags&~(0x3000u|0x20000u|0x4000u))|0x202u;
+        *tf=next;return 1;
+    }
     if((op>=0x50 && op<=0x57) || op==0x68 || op==0x6a || op==0xe8 ||
        (op==0xff && at<length && (((c[at]>>3)&7)==2 || ((c[at]>>3)&7)==6))) {
         /* Read every source, including ESP-relative memory and PUSH ESP,

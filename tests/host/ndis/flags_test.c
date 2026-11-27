@@ -1,6 +1,7 @@
 /* Synthetic executable bytes only. SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "src/kernel/ndis/userhost.h"
 static uint8_t memory[16384];
@@ -14,9 +15,12 @@ static int read_mem(void *c,uint32_t at,void *out,uint32_t n)
 static int write_mem(void *c,uint32_t at,const void *in,uint32_t n)
 { (void)c;if(at<0x102000 || at-0x100000>sizeof(memory) || n>sizeof(memory)-(at-0x100000)) return 0;
   memcpy(memory+(at-0x100000),in,n);return 1; }
-static const struct ndis_flag_access access={0,read_mem,write_mem};
+static int probe_mem(void *,uint32_t,uint32_t);
+static const struct ndis_flag_access access={0,read_mem,write_mem,probe_mem};
 static struct ntimage image;
 static struct ndis_user_host host;
+static int probe_mem(void *ctx,uint32_t address,uint32_t bytes)
+{ (void)ctx;return ndis_flags_writable(&host,address,bytes); }
 static void setup(void)
 {
     memset(memory,0x90,sizeof(memory));memset(&table,0,sizeof(table));
@@ -194,10 +198,178 @@ static int read_low(void *ctx,uint32_t at,void *out,uint32_t bytes)
     }
     return read_mem(ctx,at,out,bytes);
 }
+static uint32_t enter_bad_read=UINT32_MAX,enter_bad_write=UINT32_MAX,enter_probe_at,enter_probe_bytes;
+static unsigned enter_probes;
+static int enter_read(void *ctx,uint32_t at,void *out,uint32_t bytes)
+{
+    if(enter_bad_read>=at && enter_bad_read-at<bytes) return 0;
+    return read_mem(ctx,at,out,bytes);
+}
+static int enter_probe(void *ctx,uint32_t at,uint32_t bytes)
+{
+    enter_probes++;enter_probe_at=at;enter_probe_bytes=bytes;
+    if(enter_bad_write>=at && enter_bad_write-at<bytes) return 0;
+    /* Separate ordinary resident stack allocation below the PE image. Only
+     * permissions are probed there; ENTER must not write allocation bytes. */
+    if(at>=0xf0000 && at<0x100000 && bytes<=0x100000-at) return 1;
+    return probe_mem(ctx,at,bytes);
+}
+static const struct ndis_flag_access enter_access={0,enter_read,write_mem,enter_probe};
+#if defined(__x86_64__)
+/* The host's native word ENTER shares word transfers/partial BP updates with
+ * i386. Its stack is 64-bit, so this is an independent comparison of those
+ * semantics, not an i386/H1 or Ciuki protection-fault execution claim. */
+static void native_word_enter(uintptr_t sp,uintptr_t bp,unsigned nesting,unsigned allocation,uintptr_t *new_sp,uintptr_t *new_bp)
+{
+    uintptr_t out_sp=0,out_bp=0;
+#define WORD_ENTER(level,bytes) __asm__ volatile( \
+    "mov %%rsp, %%r10\n\tmov %%rbp, %%r11\n\tmov %[sp], %%rsp\n\tmov %[bp], %%rbp\n\t" \
+    ".byte 0x66,0xc8\n\t.word " #bytes "\n\t.byte " #level "\n\t" \
+    "mov %%rsp, %[out_sp]\n\tmov %%rbp, %[out_bp]\n\tmov %%r11, %%rbp\n\tmov %%r10, %%rsp" \
+    : [out_sp] "=&a" (out_sp),[out_bp] "=&d" (out_bp) : [sp] "r" (sp),[bp] "r" (bp) : "r10","r11","memory")
+#define WORD_CASE(n) case n: if(allocation==65535) { WORD_ENTER(n,65535); } else { WORD_ENTER(n,17); } break
+    switch(nesting) {
+        WORD_CASE(0);WORD_CASE(1);WORD_CASE(2);WORD_CASE(3);WORD_CASE(4);WORD_CASE(5);WORD_CASE(6);WORD_CASE(7);
+        WORD_CASE(8);WORD_CASE(9);WORD_CASE(10);WORD_CASE(11);WORD_CASE(12);WORD_CASE(13);WORD_CASE(14);WORD_CASE(15);
+        WORD_CASE(16);WORD_CASE(17);WORD_CASE(18);WORD_CASE(19);WORD_CASE(20);WORD_CASE(21);WORD_CASE(22);WORD_CASE(23);
+        WORD_CASE(24);WORD_CASE(25);WORD_CASE(26);WORD_CASE(27);WORD_CASE(28);WORD_CASE(29);WORD_CASE(30);WORD_CASE(31);
+        default:assert(0);
+    }
+#undef WORD_CASE
+#undef WORD_ENTER
+    *new_sp=out_sp;*new_bp=out_bp;
+}
+static void enter_native_comparisons(void)
+{
+    uint8_t *backing=aligned_alloc(65536,131072);assert(backing);uint8_t *native=backing+65536;
+    unsigned checks=0;
+    for(unsigned nesting=0;nesting<32;nesting++) for(int delta=-65;delta<=65;delta++) for(unsigned large=0;large<2;large++) {
+        unsigned allocation=large?65535:17;uint8_t code[]={0x66,0xc8,(uint8_t)allocation,(uint8_t)(allocation>>8),(uint8_t)nesting};
+        store_setup(code,sizeof(code));
+        for(unsigned i=128;i<sizeof(memory);i++) memory[i]=(uint8_t)(i*37+(i>>7));
+        memcpy(native,memory,sizeof(memory));struct trap_frame tf=store_frame();tf.user_esp=0x101002;tf.ebp=tf.user_esp+(uint32_t)delta;
+        uintptr_t sp,bp;native_word_enter((uintptr_t)native+0x1002,(uintptr_t)native+0x1002+delta,nesting,allocation,&sp,&bp);
+        enter_bad_read=enter_bad_write=UINT32_MAX;
+        assert(ndis_flags_page_fault(&host,&tf,0x101001,&enter_access));
+        assert(sp==(uintptr_t)native+tf.user_esp-0x100000 && bp==(uintptr_t)native+(tf.ebp&0xffffu));
+        assert(!memcmp(native,memory,sizeof(memory)));checks++;
+    }
+    free(backing);
+    printf("PASS %u native x86-64 word ENTER comparisons: overlap, nesting, partial BP and full stack allocation\n",checks);
+}
+#else
+static void enter_native_comparisons(void) { }
+#endif
+/* Independent sequential display construction. Reads see earlier writes to
+ * this scratch memory, as actual ENTER does, including bytewise overlap. */
+static void enter_reference(uint8_t *data,struct trap_frame *tf,unsigned width,unsigned allocation,unsigned nesting)
+{
+    unsigned level=nesting%32;uint32_t sp=tf->user_esp-0x100000,bp=tf->ebp-0x100000;
+    sp-=width;
+    if(width==2) pe_put16(data+sp,(uint16_t)tf->ebp);else pe_put32(data+sp,tf->ebp);
+    uint32_t initial=sp+0x100000;
+    if(level) {
+        for(unsigned i=1;i<level;i++) {
+            bp-=width;uint8_t value[4];memcpy(value,data+bp,width);sp-=width;memcpy(data+sp,value,width);
+        }
+        sp-=width;
+        if(width==2) pe_put16(data+sp,(uint16_t)initial);else pe_put32(data+sp,initial);
+    }
+    tf->ebp=width==2?(tf->ebp&0xffff0000u)|(initial&0xffffu):initial;
+    tf->user_esp=0x100000+sp-allocation;
+}
+static unsigned enter_case(unsigned word,unsigned addr16,unsigned allocation,unsigned nesting,uint32_t sp,int delta,unsigned fault_byte)
+{
+    uint8_t code[6];unsigned n=0,width=word?2:4;
+    if(word) code[n++]=0x66;
+    if(addr16) code[n++]=0x67;
+    code[n++]=0xc8;pe_put16(code+n,(uint16_t)allocation);n+=2;code[n++]=(uint8_t)nesting;
+    store_setup(code,n);
+    for(unsigned i=128;i<sizeof(memory);i++) memory[i]=(uint8_t)(i*37+(i>>7));
+    struct trap_frame tf=store_frame();tf.user_esp=sp;tf.ebp=sp+(uint32_t)delta;
+    tf.eax=0x12345678;tf.ebx=0x87654321;tf.ecx=0x10203040;tf.edx=0x40302010;
+    tf.esi=0xabcdef01;tf.edi=0x10fedcba;tf.eflags=0xed7;
+    host.virtual_if=!!(nesting&1);host.sti_shadow=!!(nesting&2);
+    if(host.sti_shadow) tf.eflags|=0x100;
+    uint8_t expected[sizeof(memory)],original[sizeof(memory)];memcpy(expected,memory,sizeof(memory));memcpy(original,memory,sizeof(memory));
+    struct trap_frame wanted=tf,before=tf;enter_reference(expected,&wanted,width,allocation,nesting);
+    unsigned bytes=(nesting%32?nesting%32+1:1)*width;
+    uint32_t fault=fault_byte<bytes?sp-bytes+fault_byte:wanted.user_esp+fault_byte-bytes;
+    wanted.eip+=n;if(host.sti_shadow) wanted.eflags&=~0x100u;
+    enter_bad_read=enter_bad_write=UINT32_MAX;enter_probes=0;
+    int result=ndis_flags_page_fault(&host,&tf,fault,&enter_access);
+    int permitted=wanted.user_esp>=0xf0000 &&
+        (wanted.user_esp+width<=0x100000 || (wanted.user_esp>=0x100080 && wanted.user_esp+width<=0x102080));
+    assert(result==permitted && enter_probes==1 && enter_probe_at==wanted.user_esp && enter_probe_bytes==width);
+    if(permitted) {
+        assert(!memcmp(&tf,&wanted,sizeof(tf)) && !memcmp(memory,expected,sizeof(memory)));
+        assert(host.virtual_if==!!(nesting&1) && !host.sti_shadow && ndis_flags_valid(&image));
+    } else {
+        assert(!memcmp(&tf,&before,sizeof(tf)) && !memcmp(memory,original,sizeof(memory)));
+        assert(host.virtual_if==!!(nesting&1) && host.sti_shadow==!!(nesting&2));
+    }
+    return 1;
+}
+static void enter_stores(void)
+{
+    unsigned checks=0;const unsigned allocation[]={0,1,17,4095,65535};
+    for(unsigned word=0;word<2;word++) for(unsigned address16=0;address16<2;address16++)
+        for(unsigned nesting=0;nesting<256;nesting++) for(unsigned i=0;i<sizeof(allocation)/sizeof(*allocation);i++)
+            checks+=enter_case(word,address16,allocation[i],nesting,0x101002,256,0);
+    /* Full/partial overlap with earlier pushes, as well as source bytes not
+     * yet written. Every offset within the maximum display is exercised. */
+    for(unsigned word=0;word<2;word++) for(unsigned nesting=0;nesting<32;nesting++)
+        for(int delta=-129;delta<=129;delta++)
+            checks+=enter_case(word,0,17,nesting,0x101002,delta,0);
+    const unsigned levels[]={0,1,2,31};
+    for(unsigned word=0;word<2;word++) for(unsigned address16=0;address16<2;address16++)
+        for(unsigned l=0;l<sizeof(levels)/sizeof(*levels);l++) {
+            unsigned level=levels[l],width=word?2:4,bytes=(level?level+1:1)*width;
+            for(unsigned byte=0;byte<bytes+width;byte++)
+                checks+=enter_case(word,address16,31,level,0x101002,-1,byte);
+        }
+    /* Probe failure at every final-operand byte and read failure at every
+     * preceding-frame byte preserve memory, all registers and shadow state. */
+    for(unsigned word=0;word<2;word++) for(unsigned cut=0;cut<125;cut++) {
+        unsigned width=word?2:4;uint8_t code[]={0x66,0xc8,31,0,31};
+        store_setup(code+!word,5-!word);struct trap_frame tf=store_frame();tf.user_esp=0x101002;tf.ebp=0x101800;
+        host.virtual_if=false;host.sti_shadow=true;tf.eflags|=0x100;
+        struct trap_frame before=tf;uint8_t snapshot[sizeof(memory)];memcpy(snapshot,memory,sizeof(memory));
+        enter_bad_read=enter_bad_write=UINT32_MAX;enter_probes=0;
+        if(cut<width) enter_bad_write=tf.user_esp-32*width-31+cut;
+        else if(cut<width+30*width) enter_bad_read=tf.ebp-30*width+cut-width;
+        else continue;
+        assert(!ndis_flags_page_fault(&host,&tf,0x101001,&enter_access));
+        assert(!memcmp(&tf,&before,sizeof(tf)) && !memcmp(memory,snapshot,sizeof(memory)) && !host.virtual_if && host.sti_shadow);checks++;
+    }
+    enter_bad_read=enter_bad_write=UINT32_MAX;
+    for(unsigned bad=0;bad<17;bad++) {
+        uint8_t code[]={0xc8,17,0,31};store_setup(code,sizeof(code));struct trap_frame tf=store_frame();tf.user_esp=0x100140;tf.ebp=0x101800;
+        uint32_t fault=tf.user_esp-4;struct ndis_flag_access a=enter_access;
+        if(bad<5) { const uint8_t prefixes[]={0xf0,0xf2,0xf3,0x64,0x65};memmove(memory+33,memory+32,4);memory[32]=prefixes[bad]; }
+        if(bad==5) a.probe_write=NULL;
+        if(bad==6) tf.user_esp=1;
+        if(bad==7) tf.user_esp=0xc0000001u;
+        if(bad==8) tf.ebp=2;
+        if(bad==9) tf.ebp=0xc0000004u;
+        if(bad==10) tf.ebp=0x200000; /* unavailable frame */
+        if(bad==11) fault=tf.user_esp;
+        if(bad==12) fault=tf.user_esp-128-18; /* neither pushes nor probe */
+        if(bad==13) image.pe.sections[1].flags&=~0x80000000u;
+        if(bad==14) { image.pe.sections[0].flags|=0x80000000u;tf.user_esp=0x100080;fault=0x10007f; }
+        if(bad==15) { image.pe.sections[1].span=128;fault=tf.user_esp-4; }
+        if(bad==16) { memory[5]=0x9d; } /* immutable site already corrupt */
+        struct trap_frame before=tf;uint8_t snapshot[sizeof(memory)];memcpy(snapshot,memory,sizeof(memory));
+        host.virtual_if=false;host.sti_shadow=true;
+        assert(!ndis_flags_page_fault(&host,&tf,fault,&a));
+        assert(!memcmp(&tf,&before,sizeof(tf)) && !memcmp(memory,snapshot,sizeof(memory)) && !host.virtual_if && host.sti_shadow);checks++;
+    }
+    printf("PASS %u mediated ENTER cases: all nesting bytes, widths/address prefixes, allocation limits, every display/probe fault byte, overlapping reads and atomic refusal\n",checks);
+}
 static void scalar_stack_stores(void)
 {
     unsigned checks=0;
-    const struct ndis_flag_access low_access={0,read_low,write_mem};
+    const struct ndis_flag_access low_access={0,read_low,write_mem,probe_mem};
     for(unsigned form=0;form<36;form++) for(unsigned word=0;word<2;word++)
         for(unsigned addr16=0;addr16<2;addr16++) for(unsigned crossing=0;crossing<2;crossing++) {
             /* ESP addressing has no 16-bit ModR/M encoding. Absolute memory
@@ -581,7 +753,7 @@ int main(void)
     padding_and_rollback();
     switch_tables();
     push_all_stores();
-    scalar_stack_stores();mediated_stores();arithmetic_stores();bit_and_conditional_stores();shift_stores();double_shift_stores();
+    scalar_stack_stores();enter_stores();enter_native_comparisons();mediated_stores();arithmetic_stores();bit_and_conditional_stores();shift_stores();double_shift_stores();
     setup();memory[0]=0x9c;memory[1]=0xfa;memory[2]=0x9c;memory[3]=0x9d;memory[4]=0x9d;
     memory[16]=0x9c; /* a separately called function saves the current virtual IF */
     memory[32]=0xcf;memory[40]=0x66;memory[41]=0x9c;memory[42]=0x66;memory[43]=0x9d;

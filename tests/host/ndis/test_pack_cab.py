@@ -27,8 +27,12 @@ def cabinet(folders, files, reserve=(0, 0, 0), checksums=True):
     rh, rf, rd = reserve
     extra = struct.pack('<HBB', rh, rf, rd) + b'H' * rh if any(reserve) else b''
     coff_files = 36 + len(extra) + len(folders) * (8 + rf)
-    entries = b''.join(struct.pack('<IIHHHH', size, start, f, 0, 0, 0x20) + name.encode() + b'\0'
-                       for name, f, start, size in files)
+    entries = bytearray()
+    for entry in files:
+        name, f, start, size = entry[:4]
+        encoded = name.encode() if isinstance(name, str) else name
+        attrs = entry[4] if len(entry) == 5 else 0x20 | (0x80 if any(c >= 128 for c in encoded) else 0)
+        entries += struct.pack('<IIHHHH', size, start, f, 0, 0, attrs) + encoded + b'\0'
     at = coff_files + len(entries)
     table, payload = bytearray(), bytearray()
     for plain, codec, level, strategy in folders:
@@ -124,6 +128,44 @@ class CabinetTests(unittest.TestCase):
             # producing any output. Selection never short-circuits validation.
             data = cabinet(folders, [('dir/mini.sys', 0, 0, 4), ('../evil.dat', 0, 4, 4)])
             self.bad(data, 'mini.sys')
+
+    def test_utf8_names_and_selected_identity_ambiguity(self):
+        for codec in (0, 1):
+            folders = [(b'ROOTNESTOTHER', codec, 9, 0)]
+            for name in ('schede di rete (98)/Mini.sys', 'r\u00e9seau/\u4e2d\u6587/MINI.SYS',
+                         '\U0001f415\\drivers\\Mini.sys', 'a[1]+b,;=/mini.sys',
+                         '\u00e9' * 63 + '/mini.sys'):
+                data = cabinet(folders, [(name, 0, 4, 4), ('other.dat', 0, 8, 5)])
+                self.good(data, b'NEST', 'mini.sys')
+                if name.isascii() and ' ' not in name and '[' not in name:
+                    self.good(data, b'NEST', name)
+            # Even a one-member cabinet validates its complete Unicode name.
+            for name in ('\u4e2d\u6587.sys', '\U0001f415.sys', '\u00c9t\u00e9.sys'):
+                self.good(cabinet(folders, [(name, 0, 4, 4)]), b'NEST')
+            # NT simple-uppercase aliases, without normalization or expanding
+            # folds. An ASCII match must not hide an alternate Unicode match.
+            for names in (('mini.sys', 'dir/mini.\u017fys'), ('s.sys', 'dir/\u017f.sys')):
+                for ordered in (names, tuple(reversed(names))):
+                    self.bad(cabinet(folders, [(ordered[0], 0, 0, 4), (ordered[1], 0, 4, 4)]), names[0])
+            self.good(cabinet(folders, [('dir/mini.\u017fys', 0, 4, 4)]), b'NEST', 'mini.sys')
+            # Unknown legacy page: no guessed CP1252/Latin-1 or UTF-8 decode.
+            for name in (b'caf\xe9/mini.sys', b'caf\xc3\xa9/mini.sys'):
+                self.bad(cabinet(folders, [(name, 0, 4, 4, 0x20)]), 'mini.sys')
+            malformed = (b'\x80', b'\xc0\xaf', b'\xc1\xbf', b'\xc2', b'\xe0\x80\xaf',
+                         b'\xed\xa0\x80', b'\xe2\x82', b'\xf0\x80\x80\xaf', b'\xf0\x9f\x90',
+                         b'\xf4\x90\x80\x80', b'\xf5\x80\x80\x80', b'\xff')
+            unsafe = ('../evil', '/absolute', 'dir/../evil', 'C:evil', 'a//b',
+                      'a\\\\b', '.hidden', 'a./b', 'a /b', 'a.', 'a ', 'a\x01b',
+                      'a\x7fb', 'a<b', 'a>b', 'a:b', 'a"b', 'a|b', 'a?b', 'a*b',
+                      '\u00e9' * 64, '\U0001f415' * 48, 'a/' * 96 + 'x')
+            for name in (*malformed, *(s.encode() for s in unsafe)):
+                # Validate an unrelated malformed entry even after selection.
+                self.bad(cabinet(folders, [('mini.sys', 0, 0, 4), (name, 0, 4, 4, 0xa0)]), 'mini.sys')
+            # Selectors still follow the source-list ASCII policy, separately
+            # from the larger cabinet's valid internal name language.
+            data = cabinet(folders, [('caf\u00e9/mini.sys', 0, 4, 4)])
+            self.bad(data, 'caf\u00e9/mini.sys')
+            self.good(data, b'NEST', 'mini.sys')
 
     def test_metadata_corruption_and_boundaries(self):
         plain = b'A' * 40000

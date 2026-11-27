@@ -30,11 +30,15 @@ struct ndis_flag_access {
     void *context;
     int (*read)(void *,uint32_t,void *,uint32_t);
     int (*write)(void *,uint32_t,const void *,uint32_t);
+    /* Nonmutating, complete resident write-permission check. Protected PE
+     * bytes use their original section permissions, never temporary PTE_W. */
+    int (*probe_write)(void *,uint32_t,uint32_t);
 };
 /* A failed emulation has no virtual-state change. Caller quarantines. */
 int ndis_flags_breakpoint(struct ndis_user_host *,struct trap_frame *,const struct ndis_flag_access *);
 int ndis_flags_valid(const struct ntimage *);
 int ndis_flags_store(struct ndis_user_host *,uint32_t,const void *,uint32_t);
+int ndis_flags_writable(struct ndis_user_host *,uint32_t,uint32_t);
 /* One bounded element of a restartable CPL3 protection-write fault. */
 int ndis_flags_page_fault(struct ndis_user_host *,struct trap_frame *,uint32_t,
                           const struct ndis_flag_access *);

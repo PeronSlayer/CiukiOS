@@ -9,6 +9,29 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/ndis/userhost'
 
 class UserHostTests(unittest.TestCase):
+    def test_resident_stack_write_probe(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        source = (ROOT/'src/kernel/ndis/userhost_kernel.c').read_text()
+        functions = []
+        for signature in ('static bool user_resident(', 'static int flag_probe_write('):
+            first = source.index(signature)
+            brace = source.index('{', first)
+            depth, end = 1, brace + 1
+            while depth:
+                depth += (source[end] == '{') - (source[end] == '}')
+                end += 1
+            functions.append(source[first:end])
+        (OUT/'flag_probe.inc').write_text('\n'.join(functions)+'\n')
+        binary = OUT/'flag-probe'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
+                        '-Wl,--gc-sections', '-I.', '-Isrc/kernel/include', '-I'+str(OUT),
+                        'tests/host/ndis/flag_probe_test.c', 'src/kernel/ndis/flags.c',
+                        'src/kernel/ndis/userhost.c', 'src/kernel/ndis/nt_runtime.c',
+                        'sdk/pe/pe.c', '-o', str(binary)], cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, env=dict(os.environ), check=True, timeout=30)
+
     def native(self, name, sources, sanitizer):
         OUT.mkdir(parents=True, exist_ok=True)
         sources = list(sources)

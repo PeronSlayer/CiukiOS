@@ -38,7 +38,8 @@ bytes still refuse; never skip an entire INIT section or trust a filename.
 The mediated scalar set is MOV (register/immediate/moffs), XCHG, ADD/OR/ADC/
 SBB/AND/SUB/XOR, INC/DEC/NOT/NEG, XADD, CMPXCHG/CMPXCHG8B, SETcc,
 BTS/BTR/BTC, shifts/rotates, POP r/m, and MOVS/STOS with optional REP. Stores
-are at most eight bytes (PUSHA/PUSHAD frames below are 16/32 bytes), REP commits
+are at most eight bytes (PUSHA/PUSHAD frames are 16/32 bytes and ENTER displays
+below are at most 128 bytes), REP commits
 one element per trap, and shift loops
 are at most 31 iterations. Integer condition codes, high byte registers,
 signed bit-string indexing and effective addresses follow the Intel manuals;
@@ -53,8 +54,8 @@ Intel leaves the destination and arithmetic flags undefined; the mediator uses
 the same bounded bit steps without claiming a particular CPU's undefined result.
 LOCK forms refuse. Tests compare defined results against native x86 and check
 refusal leaves memory, registers, virtual IF and STI state unchanged.
-Non-flat segment stores, x87/MMX/SIMD, string port input, ENTER and
-stack writes outside the PUSHA/PUSHAD continuation below remain unsupported and
+Non-flat segment stores, x87/MMX/SIMD, string port input and
+stack writes outside the continuations below remain unsupported and
 fault the host. This
 does not claim arbitrary self-modifying code/control-flow correctness.
 
@@ -367,3 +368,24 @@ allocation, PTE permission change, new target mapping or callback authority;
 physical IF/watchdog/generation fencing remain in force. ENTER's final-stack
 permission probe and overlapping frame-chain reads still need a separate
 bounded implementation, as do the other previously listed store classes.
+
+Round 9 ENTER continuation compares Intel Volume 2A
+[ENTER](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)
+with the existing protection-write mediator. ENTER masks nesting to five bits,
+copies up to thirty preceding frame pointers, appends its initial frame pointer,
+and checks write permission at the final allocated stack address. The old access
+seam cannot make that last nonmutating check. Add a private resident-write probe
+for ordinary host memory and original PE section permissions; no PTE permission
+or public SDK record changes. The host retains its flat 32-bit stack under 67;
+66 selects word transfers and a partial BP update. The independent upstream
+[i386 translation](https://raw.githubusercontent.com/qemu/qemu/v9.2.0/target/i386/tcg/translate.c)
+also distinguishes operand width from stack width. No QEMU execution is implied.
+
+Stage the complete at-most-128-byte display before publication. Reads overlapping
+earlier simulated pushes must see those staged bytes in architectural order,
+including partial overlaps; an unreadable source or unwritable final stack
+address refuses without modifying state. Validate all actual frame writes and
+immutable flag sites before one store and instruction retirement. Keep virtual
+IF, physical IF, STI retirement, watchdog and ownership behavior. This introduces
+no allocation, new mapping or callback authority. Non-flat segments, other
+unsupported store classes and original-driver runtime evidence remain work.

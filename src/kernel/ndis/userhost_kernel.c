@@ -176,6 +176,24 @@ static int flag_write(void *ctx,uint32_t address,const void *in,uint32_t bytes)
         return ndis_flags_store(h,address,in,bytes);
     return user_resident(t,address,bytes,true) && !copy_user((void *)(uintptr_t)address,in,bytes);
 }
+static int flag_probe_write(void *ctx,uint32_t address,uint32_t bytes)
+{
+    struct task *t=ctx;struct ndis_user_host *h=t->ndis_user_host;
+    if(!h || !ndis_host_live(h) || !bytes || address>=0xc0000000u || bytes>0xc0000000u-address) return 0;
+    const struct pe_image *p=&h->image->pe;
+    while(bytes) {
+        uint32_t take=bytes;
+        if(address>=p->base && address-p->base<p->size) {
+            if(take>p->size-(address-p->base)) take=p->size-(address-p->base);
+            if(!user_resident(t,address,take,false) || !ndis_flags_writable(h,address,take)) return 0;
+        } else {
+            if(address<p->base && take>p->base-address) take=p->base-address;
+            if(!user_resident(t,address,take,true)) return 0;
+        }
+        address+=take;bytes-=take;
+    }
+    return 1;
+}
 bool ndis_user_trap(struct trap_frame *tf)
 {
     if(!g_current || !g_current->ndis_user_host || (tf->cs&3)!=3 ||
@@ -189,11 +207,11 @@ bool ndis_user_trap(struct trap_frame *tf)
         int emulated=0;
         if(tf->vector==1) emulated=ndis_host_debug(h,tf);
         if(tf->vector==14) {
-            struct ndis_flag_access access={g_current,flag_read,flag_write};
+            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write};
             emulated=ndis_flags_page_fault(h,tf,read_cr2(),&access);
         }
         if(tf->vector==3) {
-            struct ndis_flag_access access={g_current,flag_read,flag_write};
+            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write};
             emulated=ndis_flags_breakpoint(h,tf,&access);
         }
         if(tf->vector==13 && as_range_ok(&g_current->as,tf->eip,1,false) &&

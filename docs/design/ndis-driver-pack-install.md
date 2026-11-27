@@ -1284,3 +1284,31 @@ existing bounded ancestor mechanism retains their existing path. Binding
 permits that declared value and its ancestors, never an unrelated sibling. Unsupported flags/views and
 malformed or over-bound operands refuse. No public ABI, allocation allowance,
 service/helper authority or executable-host policy changes.
+
+## Round 9 continuation: UTF-8 cabinet member identities
+
+Research compares the Resource Kit Appendix C `wrkappc_6.htm` File-List and
+SourceDisks sections with the current ASCII-only cabinet table reader.
+Microsoft's [CAB format reference](https://download.microsoft.com/download/4/D/A/4DA14F27-B4EF-4170-A6E6-5B1EF85B1BAA/%5BMS-CAB%5D.pdf)
+is indexed but its octet-stream response remains unreadable by the web tool;
+the shell cannot resolve that host. The inspected upstream
+[CFFILE attribute definitions](https://raw.githubusercontent.com/kyz/libmspack/master/libmspack/mspack/mspack.h)
+identify bit 0x80 as a UTF-8 filename. Its description of legacy names does
+not establish a locale-independent Windows code page. Support strict flagged
+UTF-8 names; retain ASCII for unflagged names until their page is established.
+The original Windows 98 DDK archive remains unavailable. This does not establish
+Win9x INF or loader behavior.
+
+Member identities are bounded to the existing 191 encoded bytes and 63 Unicode
+scalars per component. Permit ordinary spaces and punctuation within components,
+and UTF-8 directory/member text, while rejecting malformed encoding, controls,
+absolute/traversal paths, reserved separators and trailing dots/spaces. Source
+selectors and actual source/destination paths retain their existing ASCII
+bounds. A bare selector may match an ASCII basename below a Unicode directory;
+an explicit relative selector remains exact. Compare with the existing NT
+simple-uppercase table, without expanding folds or Unicode normalization, so
+an alternate Unicode spelling cannot conceal an ambiguous selected basename.
+Validate every entry before decoding. Names never authorize a filesystem open
+or destination. Keep stored/MSZIP codecs, workspace, manifest and transaction
+bounds unchanged. Other codecs, cabinet sets and non-ASCII source selectors
+remain separate implementation work. No upstream implementation is copied.

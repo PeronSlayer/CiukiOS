@@ -276,3 +276,12 @@ operands refuse before mutation. The protected-store mediator also supports
 scalar register/immediate/memory PUSH and direct/indirect near CALL at both
 operand widths, preserving original ESP and atomic refusal. These host models
 add no original-driver execution, Win9x ABI or hardware qualification.
+
+The UTF-8/ENTER continuation admits strictly decoded UTF-8 cabinet members
+under the existing source selection, staging and SYSTEM recovery path. Actual
+source selectors and destinations keep their existing bounds and authority.
+ENTER gains complete resident final-stack permission checks and staged ordered
+frame copies, with bounded protection-write mediation at word/dword width.
+Neither change introduces an evidence gate, writable executable mapping or
+new hardware claim. Named file/service/helper transactions, Win9x loading,
+other installer/store forms and original-driver runtime evidence remain work.

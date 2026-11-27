@@ -294,3 +294,13 @@ fixtures do not install or invoke an owner-package binary. The earlier original
 preview results and partial hardware-ledger rows are unchanged. Named file/
 service/helper effects, Win9x selection/loading, remaining registry/media/store
 forms and original-device execution remain open.
+
+The UTF-8/ENTER continuation supports flagged UTF-8 cabinet directory/member
+identities, ordinary internal spaces/punctuation and bounded case aliases,
+without allowing cabinet names to select an installation destination. Local
+and SYSTEM fixtures exercise ordinary installed bytes, removal and both recovery
+decisions for these members. ENTER adds bounded ordered frame staging and a
+resident final-stack permission probe. Host/model and native x86-64 word
+comparisons establish no i386 fault/restart, original miniport or board result.
+Existing package-preview facts and partial hardware-ledger rows remain unchanged;
+named file/service/helper effects, Win9x loading and other listed work remain.

@@ -32,6 +32,12 @@ static int flag_write(void *ctx,uint32_t address,const void *in,uint32_t bytes)
     if(address<(uintptr_t)flag_stack || address-(uintptr_t)flag_stack>=16384 || bytes>16384-(address-(uintptr_t)flag_stack)) return 0;
     memcpy((void *)(uintptr_t)address,in,bytes);return 1;
 }
+static int flag_probe_write(void *ctx,uint32_t address,uint32_t bytes)
+{
+    (void)ctx;
+    if(address>=(uintptr_t)flag_stack && address-(uintptr_t)flag_stack<16384 && bytes<=16384-(address-(uintptr_t)flag_stack)) return 1;
+    return ndis_flags_writable(&h,address,bytes);
+}
 static volatile sig_atomic_t emulating,steps,fenced,retained,cancelled,write_faults;
 static bool own(void *c,uint32_t g) { (void)c;return g==77; }
 static bool mapping(void *c,const struct ndis_host_map *m) { (void)c;(void)m;return true; }
@@ -64,10 +70,10 @@ static void handler(int signal,siginfo_t *info,void *context)
             .user_esp=(uint32_t)uc->uc_mcontext.gregs[REG_ESP]};
         int result;
         if(signal==SIGTRAP) {
-            struct ndis_flag_access access={0,flag_read,flag_write};
+            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write};
             result=tf.vector==1?ndis_host_debug(&h,&tf):ndis_flags_breakpoint(&h,&tf,&access);
         } else if(tf.vector==14) {
-            struct ndis_flag_access access={0,flag_read,flag_write};write_faults++;
+            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write};write_faults++;
             result=ndis_flags_page_fault(&h,&tf,(uint32_t)(uintptr_t)info->si_addr,&access);
             if(!result && emulating==3) {
                 ndis_host_stop(&h,"immutable-site-write",14,tf.eip,0);
