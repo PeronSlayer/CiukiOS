@@ -4743,11 +4743,8 @@ The owning application is that process. `desk_focus` now decides with
 | lease revoke by Alt+Tab or another application | capture ends | released | released (unchanged) |
 | minimise / hide of the holder, activation moves to a sibling | no release in Win32 (Wine `window.c`) | released | kept; clicks still route to the holder |
 
-Open point recorded for the lead: a window of the same *process* but another
-*thread* is another thread input on Windows (capture dormant, clip reset,
-WM_ACTIVATEAPP). The desktop's unit is the process, as the lease code
-(`desk_lease_same_app`), the POINTER admission and DESK_V3_ACTIVATE's
-"same application" word already are, so such a move keeps the state here.
+Round 1 used the client process as the unit. Round 2 (below) replaces it
+with the thread input, as Windows.
 
 USER bridge: when the desktop releases or reduces a window's pointer state
 itself (not in answer to the program's own request, `u32_pointer_changing`),
@@ -4757,6 +4754,59 @@ request re-sends the old rectangle: a stale rectangle used to ride on the
 next unrelated SetCapture), a state without RELATIVE ends the relative and
 the exclusive (DirectInput) records. The capture is cleared and
 WM_CAPTURECHANGED sent as before when the state has no CAPTURE.
+
+### Round 2 (2026-11-27): the unit is the thread input, not the process
+
+Decision 1 of the lead: follow Windows exactly. The pointer state belongs to the
+thread input state of the window that set it. Sources: Microsoft Learn
+SetCapture (capture is per thread), AttachThreadInput ("a thread can share its
+input states (such as keyboard states and the current focus window) with
+another thread"; Wine shares focus, active, capture and keys), WM_CAPTURECHANGED; Wine 10.0 `server/queue.c`
+`thread_input` (capture, focus, active are fields of the shared input),
+`attach_thread_input` (attached threads use one `thread_input`; detaching gives
+the thread a fresh one that takes the focus, capture and active window of its own windows), `set_capture_window` (stored in the calling thread's
+input), `set_foreground_input` (the clip is reset when the foreground input
+changes) and `win32u/input.c set_active_window` (WM_ACTIVATEAPP only when the
+activated window's thread differs).
+
+The identity a window carries is its Win32 thread id, `v3_win32_tid`
+(DESK_V3_WIN32_HWND, already carried by the desktop and used for the keyboard
+layout and thread-input routing), and the attachment graph is the desktop's
+`desk_thread_inputs` (thread_input.h; REGISTER/ATTACH/DETACH from USER's
+AttachThreadInput, across processes since fx-w32gaps). No ABI record, syscall or
+message number is added or changed.
+
+`pointer_survives(d, i)` now uses `same_thread_input(holder, window)`:
+
+| Activation of window I while the holder H has the state | Result |
+| --- | --- |
+| same `v3_win32_tid` (and process) | kept; no message |
+| another thread of the same process, not attached | released: `DESK_V3_POINTER_STATE` 0, USER sends WM_CAPTURECHANGED, USER resets the clip |
+| a thread attached to H's thread by AttachThreadInput (the same process or another one: one group in `desk_thread_inputs`) | kept |
+| after DETACH of that attachment | the next activation releases it; a DETACH that ends the sharing while the focus is in the other thread's window releases the state at once (`desk_pointer_sharing_changed`: the foreground thread input differs from the holder's) |
+| a window of either side without a reported thread id yet (its DESK_V3_WIN32_HWND has not arrived), or a holder without one | falls back to the client process (the round 1 rule) |
+| everything else of the round 1 table | unchanged |
+
+USER bridge: `u32_activate_thread`'s deactivation of the window that has the
+thread's focus used to call `clear_input(0)` (capture and clip) whenever the
+activation stayed inside the application, whatever the thread, so USER undid
+what the desktop kept. It now does so only when the activated window's thread
+(`DESK_V3_ACTIVATE` index, 0 when unknown) is not the same thread input
+(`u32_input_attached`): the same thread and attached threads keep capture and
+clip. When the desktop releases the state it tells the holder first
+(`DESK_V3_POINTER_STATE` 0), which ends USER's records as before. The modal
+case stays with EnableWindow's WM_CANCELMODE (windows.c).
+
+Decision 2 of the lead (accepted): a hidden or minimised holder keeps its
+capture when focus moves to a sibling, as Wine.
+
+Not modelled: DirectDraw's lease and WM_ACTIVATEAPP `same application`
+(`desk_lease_same_app`) stay per process (DirectDraw's exclusive mode belongs
+to the application; the lead decides separately); the POINTER request is still
+admitted while any window of the requesting process has the focus, so a helper
+thread that captures while another thread's window is focused is accepted and
+its state is released at the next activation (Windows would keep that capture
+dormant in the background thread input).
 
 ### Host evidence
 

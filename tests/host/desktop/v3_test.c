@@ -2476,6 +2476,79 @@ static void deskfocus_pointer_state(void)
     cleanup();
     puts("PASS fx-deskfocus desktop: capture, clip, relative and hidden pointer kept across windows of the same program, released for another program, the desktop, Alt+Tab, the Start menu and a modal window that disables the holder");
 }
+/* fx-deskfocus round 2: the pointer state belongs to the thread input, not to
+ * the process (Wine 10.0 server/queue.c thread_input, set_capture_window,
+ * attach_thread_input, set_foreground_input; Microsoft SetCapture: capture is
+ * per thread, AttachThreadInput shares the input state). Same thread: kept;
+ * another thread of the same process: released; attached threads, also across
+ * processes: kept; after DETACH: released. */
+static void df_tid(int root, int slot, uint32_t hwnd, uint32_t tid)
+{
+    struct ciuki_message m; msg(&m,DESK_V3_WIN32_HWND,8,d.clients[slot].v3_id,d.clients[slot].v3_generation);
+    m.sender_pid=d.clients[root].pid; desk_put32(m.data+16,hwnd); desk_put32(m.data+20,tid);
+    assert(!desk_v3_receive(&d,root,&m));
+}
+static void df_thread(int root, uint32_t tid, unsigned action, uint32_t peer_tid)
+{
+    struct ciuki_user_input q={0}; q.version=CIUKI_USER_INPUT_VERSION; q.size=sizeof(q); q.tid=tid; q.action=action;
+    q.peer_tid=peer_tid;
+    struct ciuki_message m; msg(&m,DESK_V3_THREAD_INPUT,sizeof(q),0,0);
+    m.sender_pid=d.clients[root].pid; m.sender_tid=tid; memcpy(m.data+16,&q,sizeof(q));
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+}
+static void deskfocus_thread_input(void)
+{
+    unsigned before;
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), c=create(root,21,2,1,0,0), b=create(root,22,3,1,0,0);
+    int root2=peer(11,84), x=create(root2,23,7,1,0,0);
+    df_tid(root,a,101,11); df_tid(root,c,102,11); df_tid(root,b,103,12); df_tid(root2,x,201,21);
+    desk_focus(&d,a); flush();
+    /* 1. Two windows of one thread: kept. */
+    df_pointer(root,1,DF_ALL); assert(d.v3_pointer_window==a+1);
+    flush(); before=fake_sent; desk_focus(&d,c); flush();
+    printf("TRACE fx-deskfocus round 2 same thread: pointer_window=%d flags=%x\n",d.v3_pointer_window,d.clients[a].v3_pointer);
+    assert(d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==DF_ALL);
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    /* 2. A window of another thread of the same process, not attached: the
+     * thread input changes, the state is released and the window told. */
+    flush(); before=fake_sent; desk_focus(&d,b); flush();
+    printf("TRACE fx-deskfocus round 2 other thread: pointer_window=%d state_message=%d\n",d.v3_pointer_window,
+           window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    assert(!d.v3_pointer_window && !d.clients[a].v3_pointer && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* 3. AttachThreadInput(12 -> 11): one thread input, kept in both ways. */
+    df_thread(root,11,CIUKI_USER_INPUT_REGISTER,0); df_thread(root,12,CIUKI_USER_INPUT_REGISTER,0);
+    df_thread(root,12,CIUKI_USER_INPUT_ATTACH,11);
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent; desk_focus(&d,b); flush();
+    assert(d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==DF_ALL);
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    desk_focus(&d,a); desk_focus(&d,c); assert(d.v3_pointer_window==a+1);
+    /* 4. DETACH while another thread's window has the focus: the sharing that
+     * kept the state ends, so does the state. */
+    desk_focus(&d,b); flush(); before=fake_sent;
+    df_thread(root,12,CIUKI_USER_INPUT_DETACH,11);
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* A DETACH that changes nothing for the holder leaves it alone. */
+    df_thread(root,12,CIUKI_USER_INPUT_ATTACH,11);
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent;
+    df_thread(root,12,CIUKI_USER_INPUT_DETACH,11);   /* focus is a: same thread as the holder */
+    assert(d.v3_pointer_window==a+1 && window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    /* After the detach another thread's window releases it on activation. */
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent; desk_focus(&d,b); flush();
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* 5. Attached across processes: kept; detached: released at once. */
+    df_thread(root2,21,CIUKI_USER_INPUT_REGISTER,0);
+    df_thread(root2,21,CIUKI_USER_INPUT_ATTACH,11);
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent; desk_focus(&d,x); flush();
+    assert(d.focus==x && d.v3_pointer_window==a+1 && window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    before=fake_sent; df_thread(root2,21,CIUKI_USER_INPUT_DETACH,11);
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* A window without a reported thread falls back to its process. */
+    struct desk_client *cc=&d.clients[c]; uint32_t saved=cc->v3_win32_tid; cc->v3_win32_tid=0;
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); desk_focus(&d,c); assert(d.v3_pointer_window==a+1);
+    cc->v3_win32_tid=saved;
+    cleanup();
+    puts("PASS fx-deskfocus round 2 desktop: the pointer state follows the thread input (same thread kept, another thread of the process released, attached threads kept also across processes, DETACH releases)");
+}
 static void mouse_route_settings(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
@@ -5411,6 +5484,6 @@ int main(int argc,char **argv)
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }
