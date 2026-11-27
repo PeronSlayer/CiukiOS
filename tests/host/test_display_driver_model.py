@@ -99,7 +99,7 @@ class DisplayDriverTests(unittest.TestCase):
         # are intentionally private to those recipes).
         recipe_paths = {node.value for node in ast.walk(builder)
                         if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and re.fullmatch(r'drivers/video(/[^/]+)+/build\.py', node.value)}
+                        and re.fullmatch(r'drivers/video(/[^/]+)+/(?:build|ddx_build)\.py', node.value)}
         self.assertTrue({'drivers/video/vesa/build.py', 'drivers/video/s3virge/build.py'} <= recipe_paths)
         for path in sorted(recipe_paths):
             recipe = runpy.run_path(str(ROOT/'src/kernel'/path))
@@ -122,7 +122,10 @@ class DisplayDriverTests(unittest.TestCase):
         module_sources = {rel for module in modules for rel in module['sources'] if rel.startswith('drivers/video/')}
         self.assertTrue(module_sources)
         for descriptor in (ROOT/'src/kernel/drivers/video').rglob('module.c'):
-            self.assertIn(descriptor.relative_to(ROOT/'src/kernel').as_posix(), module_sources)
+            # A private Linux module unit can have this name too (VIA).
+            # It belongs to its family's prebuilt recipe, while the Kmod
+            # descriptor itself is a direct family source.
+            self.assertIn(descriptor.relative_to(ROOT/'src/kernel').as_posix(), module_sources | set(sources))
         # fx-kmod integration admits the complete i740 owner and packages the
         # narrow ViRGE verifier. The i740 donor is historical/test-only; never
         # link both definitions of i740_driver into INTEL.CKM.

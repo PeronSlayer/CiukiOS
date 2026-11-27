@@ -50,7 +50,8 @@
     "radeon/radeon_surface.c",
     "radeon/radeon_surface.h",
     "xf86atomic.h",
-    "xf86drm.h"
+    "xf86drm.h",
+    "xf86drmMode.h"
   ],
   "one_tree": "fx-nv30 round 8 (directive 'Round 8': one libdrm 2.4.110 subset): the union of the former third_party/libdrm-2.4.110-radeon (fx-r300) and third_party/libdrm-2.4.110-nouveau (fx-nv30) trees; libdrm_macros.h, the one file both held, byte-identical in both, is kept once; fx-i915 round 9 (directive 'Round 9': keep every family of both sides) folded the intel subset of the former third_party/libdrm-2.4.110-intel (fx-i915 rounds 4-8) into this tree: its six common files (include/drm/drm.h, include/drm/drm_mode.h, libdrm_lists.h, libdrm_macros.h, xf86atomic.h, xf86drm.h) were byte-identical here and are kept once",
   "radeon": {

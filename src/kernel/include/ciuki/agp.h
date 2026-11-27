@@ -113,7 +113,7 @@ CKM_EXPORT int ciuki_agp_drm_info(struct ciuki_agp_info *out) __attribute__((wea
 CKM_EXPORT int ciuki_agp_drm_enable(uint32_t mode) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus) __attribute__((weak));
-int ciuki_agp_drm_unbind(uint32_t handle) __attribute__((weak));
+CKM_EXPORT int ciuki_agp_drm_unbind(uint32_t handle) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_free(uint32_t handle) __attribute__((weak));
 /* The requester's driver load on Linux v6.1.100: drm_pci.c
  * drm_legacy_get_pci_dev -> pci_enable_device (pci.c

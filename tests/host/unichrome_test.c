@@ -628,3 +628,8 @@ int uc3d_owner_stop(struct uc_engine *e) { (void)e; return 0; }
 void uc3d_boot_diagnostic(struct uc_engine *e,const struct fb_device *f,struct vfs *v,uint32_t n)
 { (void)e; (void)f; (void)v; (void)n; }
 void uc3d_desktop_presented(uint32_t generation) { (void)generation; }
+
+/* The legacy PIO-only fixture has no DRM platform. The complete platform
+ * is exercised separately by test_via_drm.py. */
+void uc_via_kernel_bind(struct uc_engine *e,const struct pci_func *p,volatile uint8_t *r,uint32_t n)
+{ (void)e;(void)p;(void)r;(void)n; }

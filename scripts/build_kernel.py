@@ -722,7 +722,8 @@ MODULES = [
      "sources": ["drivers/video/sis/engine.c", "drivers/video/sis/cursor.c", "drivers/video/sis/ddx.c", "drivers/video/sis/register.c", "drivers/video/sis/mesa_drm.c", "drivers/video/sis/mesa_owner.c", "drivers/video/sis/sis3d.c", "drivers/video/sis/sis3d_owner.c", "drivers/video/sis/module.c"],
      "recipes": ["drivers/video/sis/build.py"]},
     {"name": "UNICHROM.CKM", "class": "display",
-     "sources": ["drivers/video/unichrome/engine.c", "drivers/video/unichrome/driver.c", "drivers/video/unichrome/unichrome3d.c", "drivers/video/unichrome/unichrome3d_state.c", "drivers/video/unichrome/unichrome3d_backend.c", "drivers/video/unichrome/unichrome3d_probe.c", "drivers/video/unichrome/unichrome3d_owner.c", "drivers/video/unichrome/mesa_drm.c", "drivers/video/unichrome/mesa_owner.c", "drivers/video/unichrome/module.c"]},
+     "sources": ["drivers/video/unichrome/engine.c", "drivers/video/unichrome/driver.c", "drivers/video/unichrome/unichrome3d.c", "drivers/video/unichrome/unichrome3d_state.c", "drivers/video/unichrome/unichrome3d_backend.c", "drivers/video/unichrome/unichrome3d_probe.c", "drivers/video/unichrome/unichrome3d_owner.c", "drivers/video/unichrome/mesa_drm.c", "drivers/video/unichrome/mesa_owner.c", "drivers/video/unichrome/via_platform.c", "drivers/video/unichrome/module.c"],
+     "prebuilt": ["via_drm", "via_ddx"]},
     {"name": "TDFX.CKM", "class": "display",
      "sources": ["drivers/video/tdfx/driver.c", "drivers/video/tdfx/ddx.c", "drivers/video/tdfx/tdfx3d.c", "drivers/video/tdfx/tdfx3d_experiment.c", "drivers/video/tdfx/tdfx3d_backend.c", "drivers/video/tdfx/tdfx3d_owner.c", "drivers/video/tdfx/tdfx3d_probe.c", "drivers/video/tdfx/mesa_drm.c", "drivers/video/tdfx/mesa_owner.c", "drivers/video/tdfx/mesa_transport.c", "drivers/video/tdfx/mesa_platform.c", "drivers/video/tdfx/module.c"],
      "recipes": ["drivers/video/tdfx/build.py"],
@@ -928,6 +929,10 @@ def build_family_objects(obj: Path, linuxdrm: tuple[Path, list]) -> dict:
     out["tdfx_linux"] = combined("drivers/video/tdfx/linux/build.py", "tdfx_linux_", "tdfx_linux.o")
     # fx-gap61 (G5): the drm.git mach64 DRI1 module over mach64/mesa/port.c (mach64_mesa_* seam).
     out["mach64_dri1"] = combined("drivers/video/mach64/mesa/build.py", "mach64_dri1_", "mach64_dri1.o")
+    # fx-viadrm Round 2: whole VIA module and OpenChrome's DRI1 master
+    # belong to UNICHROM.CKM, beside the owner and its kernel platform.
+    out["via_drm"] = combined("drivers/video/unichrome/via_drm/build.py", "via_drm_", "via_drm.o")
+    out["via_ddx"] = combined("drivers/video/unichrome/via_drm/ddx_build.py", "via_ddx_", "via_ddx.o")
     # fx-svga: the Linux v6.1.100 vmwgfx module as a whole module of the layer
     # (combine_module against the library's renamed names; only vmw_port_*).
     vmwgfx = runpy.run_path(str(SRC / "drivers/video/vmwaresvga/vmwgfx/build.py"))
@@ -1401,7 +1406,7 @@ def main(argv: list[str] | None = None) -> int:
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c")] +
                     # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
                     [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
-                    [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c")] +
+                    [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c", "shared_map.c")] +
                     [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
