@@ -969,6 +969,17 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
     assert(!gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 1, 0, 0, &layout));
     layout.depth=16384;
     assert(!gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 2, 0, 0, &layout));
+    unsigned tried=attempts, allocated=native_allocations;
+    layout.texture_bytes=config.framebuffer_bytes-layout.texture;
+    assert(!gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 1, 0, 0, &layout));
+    assert(!s3v.backend && !backend.family && attempts == tried && native_allocations == allocated);
+    layout.texture=config.framebuffer_bytes-4096; layout.texture_bytes=4096;
+    assert(!gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 1, 0, 0, &layout));
+    assert(!s3v.backend && !backend.family && attempts == tried && native_allocations == allocated);
+    layout.texture=24576; layout.texture_bytes=config.framebuffer_bytes-4096-layout.texture;
+    assert(gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 1, 0, 0, &layout));
+    assert(gpuhist_s3v_ddx_unbind(&s3v));
+    layout.texture_bytes=1024*1024;
     assert(gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 1, 0, 0, &layout));
     assert(!gpuhist_trident_ddx_record(&scrn));
     int major=0, minor=0;

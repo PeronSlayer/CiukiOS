@@ -47,8 +47,11 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
         b->cpp != 2 || b->pitch < b->width * 2 || b->pitch > 4096 ||
         (b->pitch & 7) || (b->offset & 7) || b->offset >= 0x400000 ||
         !b->bytes || (uint64_t)b->pitch * b->height > b->bytes ||
-        b->framebuffer_bytes > 0x400000 || b->offset > b->framebuffer_bytes ||
-        b->bytes > b->framebuffer_bytes - b->offset ||
+        /* Original DDX/physical cursor owns the final 1 KiB of VRAM.
+         * A retained surface descriptor cannot grant those bytes to 3D. */
+        b->framebuffer_bytes <= 1024 || b->framebuffer_bytes > 0x400000 ||
+        b->offset > b->framebuffer_bytes - 1024 ||
+        b->bytes > b->framebuffer_bytes - 1024 - b->offset ||
         b->x1 >= b->x2 || b->y1 >= b->y2 || b->x2 > b->width || b->y2 > b->height)
         return -22;
     const uint32_t state[13] = {(0xb4d4u << 14) | 12u,

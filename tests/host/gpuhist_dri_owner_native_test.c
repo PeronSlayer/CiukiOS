@@ -192,6 +192,24 @@ static void prepare_refusals(const struct gpuhist_dri_physical *p, const struct 
         assert(prepare(p,&invalid,&sentinel) == -22);
         invalid=*layout; ++invalid.back;
         assert(prepare(p,&invalid,&sentinel) == -22);
+        /* A page-aligned heap ending at VRAM includes the real cursor.
+         * Failed preparation must leave the output/hold/allocation intact. */
+        invalid=*layout; invalid.texture_bytes=p->framebuffer_bytes-invalid.texture;
+        assert(prepare(p,&invalid,&sentinel) == -22 && !port.framebuffer_owner);
+        invalid=*layout; invalid.texture=p->framebuffer_bytes-4096; invalid.texture_bytes=4096;
+        assert(prepare(p,&invalid,&sentinel) == -22 && !port.framebuffer_owner);
+        invalid=*layout; invalid.texture=p->framebuffer_bytes; invalid.texture_bytes=4096;
+        assert(prepare(p,&invalid,&sentinel) == -22 && !port.framebuffer_owner);
+        /* The last complete page BEFORE the cursor page is available.
+         * Successful prepare/release uses the same actual native manager. */
+        invalid=*layout; invalid.texture_bytes=p->framebuffer_bytes-4096-invalid.texture;
+        void *edge=NULL;
+        assert(!prepare(p,&invalid,&edge) && edge && port.framebuffer_owner == edge);
+        assert(!gpuhist_s3v_native_release(edge) && !port.framebuffer_owner);
+        invalid=*layout; invalid.texture=p->framebuffer_bytes-8192; invalid.texture_bytes=4096;
+        edge=NULL;
+        assert(!prepare(p,&invalid,&edge) && edge && port.framebuffer_owner == edge);
+        assert(!gpuhist_s3v_native_release(edge) && !port.framebuffer_owner);
     } else {
         bad=*p; scrn.videoRam=16; bad.framebuffer_bytes=16384;
         assert(prepare(&bad,layout,&sentinel) == -22); scrn.videoRam=4096;

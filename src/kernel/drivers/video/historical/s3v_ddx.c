@@ -12,6 +12,20 @@ static bool physical_native_reserved;
 static unsigned long physical_native_generation;
 static struct xddx *physical_native_framebuffer; /* survives config mutation/generation loss */
 
+static bool layout_valid(const struct gpuhist_s3v_layout *layout, unsigned bytes, unsigned vram)
+{
+    /* Original s3v_driver.c reserves the final 1 KiB for the cursor, even
+     * when hidden. Page-aligned texture storage must leave its entire page.
+     * Order/subtract extents so hostile offsets never wrap into free space. */
+    if (!layout || !bytes || vram <= 1024) return false;
+    unsigned end = vram - 1024;
+    return bytes <= end && layout->back >= bytes && layout->depth >= layout->back &&
+        layout->depth - layout->back >= bytes && layout->texture >= layout->depth &&
+        layout->texture - layout->depth >= bytes && layout->texture_bytes &&
+        layout->texture <= end && layout->texture_bytes <= end - layout->texture &&
+        !((layout->back | layout->depth | layout->texture | layout->texture_bytes) & 4095u);
+}
+
 int gpuhist_s3v_native_prepare(const struct gpuhist_dri_physical *p,
                               const struct gpuhist_s3v_layout *layout, void **out)
 {
@@ -22,12 +36,7 @@ int gpuhist_s3v_native_prepare(const struct gpuhist_dri_physical *p,
     struct gpuhist_dri_screen_config c;
     int e = gpuhist_dri_native_screen(&c, p, false);
     if (e) return e;
-    unsigned bytes = p->visible_bytes;
-    if (layout->back < bytes || layout->depth < layout->back || layout->depth - layout->back < bytes ||
-        layout->texture < layout->depth || layout->texture - layout->depth < bytes ||
-        !layout->texture_bytes || layout->texture > p->framebuffer_bytes ||
-        layout->texture_bytes > p->framebuffer_bytes - layout->texture ||
-        ((layout->back | layout->depth | layout->texture | layout->texture_bytes) & 4095u)) return -22;
+    if (!layout_valid(layout, p->visible_bytes, p->framebuffer_bytes)) return -22;
     e = xddx_fbman_hold(c.port, &physical_native);
     if (e) return e;
     physical_native_framebuffer = c.port;
@@ -98,11 +107,7 @@ Bool gpuhist_s3v_ddx_bind(S3VPtr s, struct gpuhist_dri_backend *b, ScrnInfoPtr s
         bus > 255 || slot > 31 || function > 7 || device > 65535 || !layout)
         return FALSE;
     unsigned bytes = (unsigned)scrn->displayWidth * 2 * (unsigned)scrn->virtualY;
-    if (layout->back < bytes || layout->depth < layout->back || layout->depth - layout->back < bytes ||
-        layout->texture < layout->depth || layout->texture - layout->depth < bytes ||
-        !layout->texture_bytes || layout->texture > b->server->config.framebuffer_bytes ||
-        layout->texture_bytes > b->server->config.framebuffer_bytes - layout->texture ||
-        ((layout->back | layout->depth | layout->texture | layout->texture_bytes) & 4095u)) return FALSE;
+    if (!layout_valid(layout, bytes, b->server->config.framebuffer_bytes)) return FALSE;
     char busid[64];
     snprintf(busid, sizeof(busid), "PCI:%u:%u:%u", bus, slot, function);
     if (strcmp(busid, b->server->config.busid)) return FALSE;

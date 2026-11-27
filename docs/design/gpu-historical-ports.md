@@ -2585,3 +2585,30 @@ path. The original owner releases its hold only after the full existing
 transaction closes; normal unmapping can then proceed, also after generation
 loss. No new allocator, BO authority, process alias tracker, verifier or GPU
 runtime admission follows from this exclusion.
+
+## Round 13 continuation: exclude the retained hardware cursor from 3D
+
+Research before implementation: the recovered [ViRGE DDX layout](https://github.com/hatarch/dri-xc/blob/a592905214636cc30f941a0f9b921c5f4a4a5e6f/xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_driver.c#L1666)
+reserves the final 1024 VRAM bytes for the hardware cursor before placing
+textures, depth and back buffers. The physical CiukiOS driver maps that
+cursor's final page separately. The retained native hold blocks allocator
+reuse but cannot make that live cursor storage available for rendering.
+The original [Trident DDX layout](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.c#L471)
+already leaves a 4096-byte tail in both back/depth calculations; keep it.
+The [DMA lifetime guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+and [GEM resource lifetime](https://docs.kernel.org/6.1/gpu/drm-mm.html#gem-objects-lifetime)
+separate retained backing from an address descriptor. Resource Kit
+`wrkc30_3.htm:426–437` assigns graphics heaps and mappings to the system and
+driver, not to a client-provided memory-size field.
+
+Decision: apply one overflow-safe ViRGE layout check at both native prepare
+and original DDX bind. Every front/back/depth/texture extent must end before
+the reserved cursor; retain existing page alignment, so a page-aligned
+texture heap ends at most at the preceding page boundary. Refuse before
+acquiring a hold, allocating native records or publishing a family binding.
+The independent colour decoder likewise excludes the final 1024 bytes of
+the owner's VRAM extent, even for a kernel-supplied colour descriptor. Keep
+the reservation with a hidden/software cursor too: visibility is not a
+release of its backing. No budget, measured VRAM, physical reservation or
+upstream bytes change. These extent checks supply neither actual BO/clip/LRU
+pins nor the remaining full state/texture/depth grammar or runtime admission.

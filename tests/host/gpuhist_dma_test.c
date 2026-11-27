@@ -37,7 +37,7 @@ struct model {
     drm_s3v_sarea_t expected_sarea;
     bool check_sarea, revoke_copy;
     int context_error;
-    bool lose_lock_verify, lose_lock_publish, probe_scope;
+    bool lose_lock_verify, lose_lock_publish, probe_scope, cursor_overlap;
     unsigned lose_lock_read, lose_lock_write;
     struct gpuhist_s3v_binding resource_targets[16];
     bool resource_held[16];
@@ -231,6 +231,8 @@ static int pin_resources(void *ctx, unsigned owner, unsigned generation, const u
     if (device.server) assert(dri1_server_preclose(&server) < 0 && !server.closing);
     for (unsigned i = 0; i < 16; ++i) if (!m->resource_held[i]) {
         m->resource_targets[i] = target(owner, generation);
+        if (m->cursor_overlap)
+            m->resource_targets[i].bytes = m->resource_targets[i].framebuffer_bytes - 1024 + 1;
         m->resource_held[i] = true; m->resource_current = i; ++m->resource_pins;
         *pin = &m->resource_targets[i];
         return 0;
@@ -804,6 +806,28 @@ static void publication_and_lifetime(void)
     }
     puts("Shared DMA publication/lifetime: exact verified extent before writes, callback failure/revoke, idle-before-alias-revoke, retained reclaim/grant/close, post-generation cleanup and single stable final drain PASS");
 }
+static void reserved_cursor_submission(void)
+{
+    struct model m;
+    struct dri1_dma_platform p;
+    start(&m,&p);
+    int index, size;
+    assert(grant(9,1,&index,&size) == 1 && index == 0);
+    memcpy(device.buffers[0].staging,packet,sizeof(packet));
+    m.cursor_overlap=true;
+    assert(send(9,0,sizeof(packet)) == -EINVAL);
+    assert(m.verifies == 1 && !m.writes && !m.publications &&
+        m.resource_pins == 1 && !m.resource_unpins && device.buffers[0].resource_pin);
+    /* Verification failure must not erase the retained token or bypass
+     * revocation. Cleanup still needs that SAME backing after owner loss. */
+    m.alive=false; m.revoke_error=-EBUSY;
+    assert(gpuhist_s3v_dma_close(&device) == -EBUSY);
+    assert(!m.writes && !m.publications && !m.resource_unpins &&
+        device.buffers[0].resource_pin && device.dev_private);
+    m.revoke_error=0;
+    finish(&m);
+    puts("ViRGE cursor-overlap submission: no publication/MMIO, retained pin through failed revoke and generation-loss cleanup PASS");
+}
 static void state_verifier(void)
 {
     struct gpuhist_s3v_binding b = target(9, 7), saved = b;
@@ -836,7 +860,27 @@ static void state_verifier(void)
     BAD(width, 0); BAD(width, 1025); BAD(height, 0); BAD(height, 1025);
     BAD(x1, 32); BAD(y1, 32); BAD(x2, 33); BAD(y2, 33);
 #undef BAD
+    /* Exact retained colour extent before the hardware cursor, including
+     * nonzero destinations. The state packet must match that destination. */
+    b=saved; b.framebuffer_bytes=b.bytes+1024;
+    assert(!gpuhist_s3v_verify_stream(&b,packet,31));
+    --b.framebuffer_bytes;
+    assert(gpuhist_s3v_verify_stream(&b,packet,31) == -EINVAL);
+    b=saved; b.offset=b.framebuffer_bytes-1024-b.bytes;
+    memcpy(copy,packet,sizeof(packet)); copy[2]=b.offset;
+    assert(!gpuhist_s3v_verify_stream(&b,copy,31));
+    ++b.bytes; /* even one byte of a pinned descriptor may not own the cursor */
+    assert(gpuhist_s3v_verify_stream(&b,copy,31) == -EINVAL);
+    --b.bytes; b.offset+=8; copy[2]=b.offset;
+    assert(gpuhist_s3v_verify_stream(&b,copy,31) == -EINVAL);
+    b=saved; b.framebuffer_bytes=1024;
+    assert(gpuhist_s3v_verify_stream(&b,packet,31) == -EINVAL);
+    b.framebuffer_bytes=0;
+    assert(gpuhist_s3v_verify_stream(&b,packet,31) == -EINVAL);
+    b=saved; b.offset=b.framebuffer_bytes-1024; copy[2]=b.offset;
+    assert(gpuhist_s3v_verify_stream(&b,copy,31) == -EINVAL);
     puts("ViRGE complete colour-state stream: all 416 state-bit mutations, mandatory state, owner/surface/extents, CMDCHANGE and hostile suffix refusal PASS");
+    puts("ViRGE reserved cursor: exact allocation end, shifted destination, single-byte crossing and underflow refusal PASS");
 }
 int main(void)
 {
@@ -846,6 +890,7 @@ int main(void)
     memcpy(packet, state, sizeof(state));
     assert(gpuhist_s3v_triangle(32, 32, v, packet + 13, 18) == 18);
     state_verifier();
+    reserved_cursor_submission();
     dispatch();
     copied_client_submission();
     shared_sarea_submission();
