@@ -1587,6 +1587,21 @@ attachment kinds (EBADF, EPERM for grants, as before). Surfaces are unchanged
 (read-only reference). Host test: `tests/host/proc/pipe_test.c`
 `pipe_attachments`; see [the validation](../validation/fx-instexit.md).
 
+**fx-instexit round 3 (2026-11-27, design review findings P2-1 and P2-2):**
+the retention rule of the next paragraph ("closing the sender's fd MUST NOT
+invalidate them") holds for a pipe end from the moment the send retains it,
+not only once the message is queued: a send that waits for queue space MUST
+hold its attached ends against a close of the sender's descriptors until it
+queues the message or is given up; when it is given up, an end its process
+no longer holds through a descriptor MUST be treated as closed by that
+process then. A side of an anonymous pipe that a live process of the same
+credential still holds (a descriptor, an end queued for it, such a waiting
+send) MUST survive the exit of the process that created the pipe and stays
+usable by that credential only; a side nobody of that credential holds is
+revoked at that exit as before. The rule and its limits are in
+`user-security-kernel.md` ("fx-instexit round 3 amendment"). Host tests:
+`tests/host/proc/pipe_test.c` `pipe_attachment_waits`, `pipe_creator_exit`.
+
 **[F2]** Send MUST copy/pin the entire message before waiting and MUST retain
 attachment references while queued; closing the sender's fd MUST NOT invalidate
 them. O_NONBLOCK or DONTWAIT MUST select EAGAIN on full/empty queues. Closing

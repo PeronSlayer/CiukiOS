@@ -270,6 +270,124 @@ Not changed: `tests/host/test_win32_native_evidence.py` uses the long spelling a
 `b934bd87` that the case must reject, and as the place where the files are; `tests/suites/*.json` and
 `scripts/test/installer_cases.py` name files on the disk, not the program's answer.
 
+## Round 3 (2026-11-27): pipe ends in a waiting send and after their creator's exit
+
+The design review of the pipe-end transfer (`build/codex/instexit-channel-review.md`) found two P2
+defects in `src/kernel/proc/channel.c`. Both are fixed; the contract text is the "fx-instexit round 3
+amendment" in [user-security-kernel.md](../design/user-security-kernel.md) and the round 3 paragraph of
+the attachment rule in [execution-abi.md](../design/execution-abi.md).
+
+Sources (Microsoft Learn pages read on 2026-11-27; quotations are verbatim):
+
+- [Anonymous Pipe Operations](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations):
+  "An anonymous pipe exists until all pipe handles, both read and write, have been closed." "All pipe
+  handles are also closed when the process terminates." "The ReadFile call can also return if all
+  write handles to the pipe have been closed or if an error occurs before the read operation has been
+  completed."
+- [Handle Inheritance](https://learn.microsoft.com/en-us/windows/win32/sysinfo/handle-inheritance): "A
+  duplicated or inherited handle is a unique value, but it refers to the same object as the original
+  handle."
+- [Pipe Handle Inheritance](https://learn.microsoft.com/en-us/windows/win32/ipc/pipe-handle-inheritance):
+  "When a child process inherits a pipe handle, the system enables the process to access the pipe."
+  "When all write handles to the pipe are closed, the ReadFile function returns zero."
+- [CloseHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle):
+  "In general, CloseHandle invalidates the specified object handle, decrements the object's handle
+  count, and performs object retention checks. After the last handle to an object is closed, the
+  object is removed from the system."
+- [DuplicateHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle):
+  "The duplicate handle refers to the same object as the original handle."
+- [Creating a Child Process with Redirected Input and Output](https://learn.microsoft.com/en-us/windows/win32/procthread/creating-a-child-process-with-redirected-input-and-output):
+  "These pipe handles are specified in the STARTUPINFO structure, which makes them the standard handles
+  inherited by the child process."
+- Wine (reference implementation, `wine-mirror/wine` master, `server/handle.c`, `server/object.c`,
+  `server/process.c`): `inherit_handle` and `copy_handle_table` copy the parent's entry and call
+  `grab_object_for_handle( src->ptr )` (the child's entry points at the same object, one more
+  reference); `process_killed` calls `close_process_handles( process )`, whose `handle_table_destroy`
+  calls `release_object_from_handle( obj )` for each entry of that process only; `release_object`
+  destroys an object when `!--obj->refcount`. A pipe a child inherited therefore outlives its parent.
+- The Windows 98 Resource Kit (`build/rskt`) has no text on handle or anonymous-pipe lifetime; its
+  pipe material is client-side named pipes for networks (chapter 29, "Client-Side Named Pipes").
+- Repository: `src/kernel/proc/security.c` (`security_process_stopping` marks the subject not live and
+  calls `channel_security_revoke`; `security_subject_live` is false for every member of a session
+  that is not ACTIVE), `src/kernel/proc/process.c` (`proc_stop`, then `proc_collect`: thread operation
+  cleanup before the descriptors are closed; `proc_discard`: after), `src/kernel/proc/spawn.c`
+  `remote_descriptors` (pipe sides handed to a remote shell are rebound to it).
+
+### P2-1: a waiting send's ends were revoked by a concurrent close
+
+`channel_send` retains its attachments, then waits when the receiver's queue is full (64 messages).
+In that wait the attached end was referenced only by the send's own operation record. The close rule
+(`channel_fd_closed`) looked for the end in queued messages and in other processes, found neither when
+another thread of the sender closed the sender's last descriptor, and revoked the side; the send then
+completed and delivered an end that answered EACCES.
+
+Change: sends that carry attachments are listed (`pending_sends`) from before the first end is
+retained until the message is queued or the send is given up, and the one holder question of the
+close rule (`channel_end_held`) counts an end in a listed send while its sender is live and not
+stopping. When such a send is given up (`channel_cleanup`: signal, peer gone, a later attachment
+refused, the sender stopping), each attached end its process no longer holds through a descriptor is
+put through the close rule at that moment (`channel_end_closed`), so the close that found the send in
+progress takes effect instead of being lost. The same question now requires a queued attachment's
+receiving endpoint to be able to receive (open, not revoked, bound subject live); a message on an
+endpoint that can no longer receive delivers nothing and no longer holds a side.
+
+### P2-2: the creator's exit revoked ends another process still held
+
+`channel_security_revoke` (the subject's exit) revoked every side bound to the ending subject. Both
+sides of a pipe are bound to the process that created it, so a child that inherited redirected
+standard handles, the session desktop and the DOS Box holding ends received from a DOS agent, and a
+receiver with the ends still queued all lost the pipe when its creator ended (EACCES on every later
+read and write).
+
+Change: a side of an anonymous pipe that is still held (`channel_end_held`: a descriptor of another
+live process with the bound credential, an end queued for an endpoint that can receive it, the
+waiting send of another live process) is not revoked at its bound subject's exit. It stays bound to
+the ended subject, whose credential `channel_pipe_rw`, `channel_pipe_end` and
+`channel_process_prepare` still compare with every user, so only a live process with exactly that
+credential (session id included) can use it; no later close revokes it; it closes at its last
+release. Revocation at the exit is kept for a side nobody of that credential holds, and holders must
+be live: a stopping process and every member of a closing session are none. Message endpoints,
+service links, named pipes and mailslots are unchanged.
+
+Consequences worth knowing:
+
+- A reader whose writer's creator ended now drains the buffered bytes and then reads the end of file
+  (Windows: ReadFile returns the data, then zero); before, its own side was revoked and the first
+  read failed.
+- A holder that closes its descriptor of a side whose creator has ended does not revoke the side
+  (the holder is not the bound subject): an operation of another of its threads already inside the
+  end runs to its natural end, as POSIX close does for a read in progress.
+- Remote shells: their standard pipes are bound to the shell (`channel_endpoint_handoff`), so the
+  shell's children of the same REMOTE credential keep them after the shell ends, until they close
+  them or the REMOTE session ends (its members are then not live, and the sides are revoked as each
+  holder ends).
+
+### Host tests (round 3)
+
+`tests/host/proc/pipe_test.c` on the production channel, descriptor, spawn, process and security code
+(`tests/host/proc/test_pipe.py`, ASan/UBSan, leak detection on):
+
+| Test | What it checks | With the committed `channel.c` (943410eea) |
+| --- | --- | --- |
+| `pipe_attachment_waits`, queued | 64 messages fill the queue; a send with the read end and the write end twice waits; in the wait the sender's descriptors of both ends are closed, then the receiver takes one message; the send succeeds; neither side is revoked; the receiver gets the same ends, `channel_pipe_end` accepts them, it reads the 7 bytes written before, writes 4, reads them, sees the end of file; heap and pages balance | FAIL `pipe_test.c:180` (both sides revoked at the close) |
+| `pipe_attachment_waits`, interrupted | the same wait, the sender keeps a duplicate of the write end and a third reference stands for an operation inside the read end; the descriptors are closed, the send is interrupted (EINTR): the read end is revoked then (the operation gets EACCES) and closes at its release, the write end is untouched and answers EPIPE with SIGPIPE; the message with the ends was never queued | not reached (the first variant fails) |
+| `pipe_attachment_waits`, sender ends | the sending process is stopped while its send waits: the send returns EACCES, both sides are revoked (its own waiting send holds nothing), collection releases everything; the receiver drains the 64 messages and reads the end of the link | not reached |
+| `pipe_creator_exit` 1 | a child spawned with the ends as descriptors 0, 1 and 2 (`proc_spawn_file` with the map), the creator ends: no side revoked; the child's own child inherits them as standard handles, the child ends, the grandchild reads, writes, reads back, sees the end of file | FAIL `pipe_test.c:315` (run with `pipe_attachment_waits` left out of `main`) |
+| `pipe_creator_exit` 2 | the DOS agent's path: ends sent to a peer, received, close-on-exec cleared, a child spawned with them as 0, 1 and 5, the receiver closes its copies, the sender ends: the child uses the pipe to the end of file | not reached |
+| `pipe_creator_exit` 3 | the ends still queued when the sender ends: the receiver takes the message afterwards and uses the pipe | not reached |
+| `pipe_creator_exit` 4a, 4b | revocation kept: a pipe nobody else holds, and a pipe whose ends are queued on an endpoint of the ending process itself, are revoked on both sides (a kernel user of the end gets EACCES) | passes before and after |
+| `pipe_creator_exit` 4c | the only other holder has another credential (its uid changed in the fixture): both sides revoked at the creator's end, and they stay revoked for the old credential too | passes before and after |
+| `pipe_creator_exit` 4d | the only other holder is stopping (as every member of a closing session): nothing changes at its stop (it is not the creator), both sides are revoked when the creator stops | passes before and after |
+
+The earlier tests of the same binary (`native_pipes`, `pipe_attachments`) are unchanged and pass. The
+other host suites that compile `channel.c` were run on the final source; the exact commands, exit
+codes and the reason of every non-zero result are in `build/codex/instexit-report.md`, Round 3.
+
+One harness was repaired: `tests/host/control_display_wait_test.c` (`test_kernel_latency.py`) models
+its own security subject and had no `security_subject_credential`, which `pipe_attachment` has called
+since round 1, so the unit no longer linked. It now has the stub (its one subject, one credential);
+the unit builds and passes its records again.
+
 ## Owed QEMU runs (lead)
 
 1. `acc-installer-dos-from-win32`, `acc-installer-win16-winexec-bat`: expected
@@ -292,3 +410,10 @@ Not changed: `tests/host/test_win32_native_evidence.py` uses the long spelling a
    image built from this tree. What to look at first when a case that passed on 97a4e40b fails: a
    `[win32]` file record with a path below `C:\WINDOWS\TEMP` and an error (the view: 3 or 5), and the
    engine's own temporary names (`_ISTMP*.DIR`, `~nsu.tmp`, `is-*.tmp`, `IXP000.TMP`).
+5. Round 3 has no QEMU record of its own to look for: the kernel change acts where a pipe end is closed
+   or its creator ends while somebody else holds it. `acc-installer-dos-pipe` (run 2) is the case that
+   carries pipe ends through the agent, the desktop and the DOS Box; after it the whole
+   `acc-installers` suite (run 4) and, because the exit rule applies to every program that hands a
+   pipe to a child, `acc-dos-terminal` of `acc-t23`. A regression would show as a reader that never
+   sees the end of file (a side that should have been revoked or closed and was kept): a waited DOS
+   run or a Terminal pipeline that does not return.

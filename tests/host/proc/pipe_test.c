@@ -153,9 +153,256 @@ static void pipe_attachments(void)
     stop_collect(q);desktop_select(t);desktop_clean(p);
     puts("PASS pipe attachments: both ends to a same-credential peer, same access, close-on-exec, explicit inheritance after the flag is cleared, creator close in transit, EOF, refusals and reclamation");
 }
+/* fx-instexit round 3 (design review P2-1): a send that waits for queue
+ * space has retained its attached pipe ends and not yet queued them. Another
+ * thread of the sender closes the sender's descriptors of both ends in that
+ * window (schedule callback). The ends stay the send's until it queues them
+ * (the receiver then gets ends it can use: before round 3 they were revoked
+ * and answered EACCES) or until it is given up (the close then takes effect:
+ * an end the sender holds through nothing else is revoked and released, one
+ * it still holds through a duplicate is untouched). A third variant ends the
+ * sender itself while its send waits: that send delivers nothing, so it keeps
+ * nothing. */
+static struct process *wait_sender,*wait_receiver;static struct proc_thread *wait_receiver_thread;
+static struct channel *wait_pipe;static int32_t wait_fds[2],wait_link;static unsigned wait_mode;
+enum { WAIT_QUEUED,WAIT_INTERRUPTED,WAIT_SENDER_ENDS };
+static void close_during_send(void)
+{
+    on_schedule=0;
+    if(wait_mode==WAIT_SENDER_ENDS) {
+        /* The process is ended while its thread waits; the ends are its own. */
+        proc_stop(wait_sender,37,0);
+        CHECK(wait_pipe->revoked[0]&&wait_pipe->revoked[1]);
+        return;
+    }
+    CHECK(!desktop_close(wait_sender,wait_fds[0])&&!desktop_close(wait_sender,wait_fds[1]));
+    /* The waiting send holds both sides. */
+    CHECK(!wait_pipe->revoked[0]&&!wait_pipe->revoked[1]&&wait_pipe->open[0]&&wait_pipe->open[1]);
+    if(wait_mode==WAIT_QUEUED) {
+        /* The receiver takes one message: room for the waiting one. */
+        struct task *sender=g_current;desktop_select(wait_receiver_thread);
+        CHECK(channel_recv(wait_receiver,wait_link,BUFFER,0)==1);
+        g_current=sender;
+    } else proc_thread_for(g_current)->interrupted=true;
+}
+static void pipe_attachment_waits(void)
+{
+    for(unsigned mode=WAIT_QUEUED;mode<=WAIT_SENDER_ENDS;mode++) {
+        struct process *p,*q;struct proc_thread *t=make_process(proc_supervisor(),&p),*tq=make_process(proc_supervisor(),&q);
+        desktop_select(t);
+        int32_t link[2],fds[2];CHECK(!channel_connect(p,q,link));
+        unsigned heap=heap_blocks,pages=pages_used;
+        CHECK(!channel_pipe_pair(p,fds));
+        CHECK(!ua_write(p->memory,BUFFER+1024,"ciuki\r\n",7));CHECK(pipe_syscall(CIUKI_SYS_WRITE,fds[1],BUFFER+1024,7)==7);
+        struct desktop_description *r=desktop_fd(p,fds[0]),*w=desktop_fd(p,fds[1]);
+        struct channel *pipe=r->u.endpoint.channel;
+        struct ciuki_message m={.length=1,.data={'f'}},got;desktop_message(p,&m);
+        for(unsigned i=0;i<CIUKI_CHANNEL_QUEUE_MAX;i++)CHECK(!channel_send(p,link[0],BUFFER,0));
+        m=(struct ciuki_message){.length=1,.data={'r'},.fd_count=3,.fds={fds[0],fds[1],fds[1]}};desktop_message(p,&m);
+        /* A send that does not wait holds nothing afterwards. */
+        CHECK(channel_send(p,link[0],BUFFER,DONTWAIT)==-EAGAIN&&r->references==1&&w->references==1);
+        int keep=-1;
+        if(mode==WAIT_INTERRUPTED) {
+            /* The sender keeps a duplicate of the write end, and one operation
+             * of a third thread is still inside the read end (the reference
+             * channel_begin takes), so both sides can be observed afterwards. */
+            keep=desktop_dup(p,fds[1],0,false,0);CHECK(keep>=0);r->object.retain(&r->object);
+        }
+        wait_sender=p;wait_receiver=q;wait_receiver_thread=tq;wait_pipe=pipe;wait_fds[0]=fds[0];wait_fds[1]=fds[1];
+        wait_link=link[1];wait_mode=mode;on_schedule=close_during_send;
+        int sent=channel_send(p,link[0],BUFFER,0);
+        CHECK(!on_schedule&&!t->operation&&!t->cleanup);
+        if(mode==WAIT_QUEUED) {
+            CHECK(!sent&&!desktop_fd(p,fds[0])&&!desktop_fd(p,fds[1]));          /* no descriptor of the pipe is left in the sender */
+            CHECK(!pipe->revoked[0]&&!pipe->revoked[1]&&pipe->open[0]&&pipe->open[1]&&r->references==1&&w->references==2);
+            desktop_select(tq);
+            for(unsigned i=1;i<CIUKI_CHANNEL_QUEUE_MAX;i++)CHECK(channel_recv(q,link[1],BUFFER,0)==1);
+            CHECK(channel_recv(q,link[1],BUFFER,0)==1);CHECK(!ua_read(q->memory,&got,BUFFER,sizeof(got)));
+            CHECK(got.fd_count==3&&got.data[0]=='r'&&desktop_fd(q,got.fds[0])==r&&desktop_fd(q,got.fds[1])==w&&desktop_fd(q,got.fds[2])==w);
+            CHECK(channel_pipe_end(desktop_fd(q,got.fds[0]),false,q)&&channel_pipe_end(desktop_fd(q,got.fds[1]),true,q));
+            char text[8];
+            CHECK(pipe_syscall(CIUKI_SYS_READ,got.fds[0],BUFFER+1024,32)==7);     /* EACCES before round 3 */
+            CHECK(!ua_read(q->memory,text,BUFFER+1024,7)&&!memcmp(text,"ciuki\r\n",7));
+            CHECK(!ua_write(q->memory,BUFFER+1024,"got:",4));CHECK(pipe_syscall(CIUKI_SYS_WRITE,got.fds[1],BUFFER+1024,4)==4);
+            CHECK(!desktop_close(q,got.fds[1])&&!desktop_close(q,got.fds[2]));
+            CHECK(pipe_syscall(CIUKI_SYS_READ,got.fds[0],BUFFER+1024,32)==4&&!pipe_syscall(CIUKI_SYS_READ,got.fds[0],BUFFER+1024,32));
+            CHECK(!desktop_close(q,got.fds[0]));
+        } else if(mode==WAIT_INTERRUPTED) {
+            CHECK(sent==-EINTR);t->interrupted=false;
+            CHECK(!desktop_fd(p,fds[0])&&!desktop_fd(p,fds[1])&&desktop_fd(p,keep)==w);
+            /* The read end: no descriptor and no send any more, so the close
+             * took effect; the third thread's operation sees it revoked. */
+            CHECK(pipe->revoked[0]&&pipe->open[0]&&r->references==1);
+            uint8_t byte;CHECK(channel_pipe_kernel_rw(r,&byte,1,false,0,0)==-EACCES);
+            r->object.release(&r->object);CHECK(!pipe->open[0]);
+            /* The write end: the duplicate still holds it. */
+            CHECK(!pipe->revoked[1]&&pipe->open[1]&&w->references==1);
+            unsigned signals=pipe_calls;CHECK(pipe_syscall(CIUKI_SYS_WRITE,keep,BUFFER+1024,1)==-EPIPE&&pipe_calls==signals+1);
+            t->pending&=~CIUKI_SIGBIT(SIGPIPE);
+            CHECK(!desktop_close(p,keep));
+            desktop_select(tq);
+            for(unsigned i=0;i<CIUKI_CHANNEL_QUEUE_MAX;i++)CHECK(channel_recv(q,link[1],BUFFER,0)==1);
+            CHECK(channel_recv(q,link[1],BUFFER,DONTWAIT)==-EAGAIN);              /* the message with the ends was never queued */
+        } else {
+            CHECK(sent==-EACCES&&p->state==PROC_STOPPING);
+            CHECK(pipe->revoked[0]&&pipe->revoked[1]);
+            g_current=&controller;task_kill(t->task,37);proc_collect();          /* the trap boundary ends the thread; collection closes the ends */
+            desktop_select(tq);
+            for(unsigned i=0;i<CIUKI_CHANNEL_QUEUE_MAX;i++)CHECK(channel_recv(q,link[1],BUFFER,0)==1);
+            CHECK(!channel_recv(q,link[1],BUFFER,0));                             /* end of the link: no message with the ends */
+            CHECK(!desktop_close(q,link[1]));
+            stop_collect(q);
+            struct desktop_ledger l;desktop_snapshot(&l);CHECK(!l.descriptions&&!l.pages&&!l.channels&&!l.messages);
+            continue;
+        }
+        CHECK(heap_blocks==heap&&pages_used==pages);
+        CHECK(!desktop_close(q,link[1]));desktop_select(t);CHECK(!desktop_close(p,link[0]));
+        stop_collect(q);desktop_select(t);desktop_clean(p);
+    }
+    puts("PASS pipe attachment waits: a send waiting for queue space holds its ends against the sender's close until it queues them (usable by the receiver) or is given up (the close takes effect, a duplicate keeps its side); an ending sender's waiting send holds nothing");
+}
+/* fx-instexit round 3 (design review P2-2): a pipe lives while a process
+ * holds a handle to it. Microsoft Learn, "Anonymous Pipe Operations": "An
+ * anonymous pipe exists until all pipe handles, both read and write, have
+ * been closed"; "Handle Inheritance": "A duplicated or inherited handle is a
+ * unique value, but it refers to the same object as the original handle". The
+ * end of the process that created the pipe closes that process's handles
+ * only: ends another live process of the same credential holds (inherited,
+ * received as an attachment, or still queued for it) stay usable. Revocation
+ * at the creator's end is kept for every side nobody of that credential
+ * holds. */
+static struct proc_thread *spawn_inheriting(struct process *parent,const struct ciuki_spawn_fd *maps,unsigned count,struct process **out)
+{
+    struct ciuki_file file=fixture_file();struct proc_strings *s=proc_strings_new();
+    CHECK(s&&proc_strings_add(s,"child",6,false)==0);
+    CHECK(proc_spawn_file(parent,&file,s,maps,count,0,0,out)>0);proc_strings_free(s);
+    for(unsigned i=0;i<CIUKI_THREAD_MAX;i++){struct proc_thread *t=proc_thread_slot(i);if(t&&t->process==*out)return t;}
+    CHECK(false);return 0;
+}
+/* The holder reads what the creator wrote, writes, reads that back, and sees
+ * the end of file once the last write handle is closed. */
+static void pipe_used(struct process *holder,int32_t in,int32_t out,int32_t out2)
+{
+    char text[8];
+    CHECK(channel_pipe_end(desktop_fd(holder,in),false,holder)&&channel_pipe_end(desktop_fd(holder,out),true,holder));
+    CHECK(pipe_syscall(CIUKI_SYS_READ,in,BUFFER+1024,32)==7);
+    CHECK(!ua_read(holder->memory,text,BUFFER+1024,7)&&!memcmp(text,"ciuki\r\n",7));
+    CHECK(!ua_write(holder->memory,BUFFER+1024,"got:",4));CHECK(pipe_syscall(CIUKI_SYS_WRITE,out,BUFFER+1024,4)==4);
+    CHECK(pipe_syscall(CIUKI_SYS_READ,in,BUFFER+1024,32)==4);
+    CHECK(!ua_read(holder->memory,text,BUFFER+1024,4)&&!memcmp(text,"got:",4));
+    CHECK(!desktop_close(holder,out));if(out2>=0)CHECK(!desktop_close(holder,out2));
+    CHECK(!pipe_syscall(CIUKI_SYS_READ,in,BUFFER+1024,32));CHECK(!desktop_close(holder,in));
+}
+static struct channel *new_pipe(struct process *p,int32_t fds[2],struct desktop_description **r,struct desktop_description **w)
+{
+    CHECK(!channel_pipe_pair(p,fds));
+    CHECK(!ua_write(p->memory,BUFFER+1024,"ciuki\r\n",7));CHECK(pipe_syscall(CIUKI_SYS_WRITE,fds[1],BUFFER+1024,7)==7);
+    *r=desktop_fd(p,fds[0]);*w=desktop_fd(p,fds[1]);
+    return (*r)->u.endpoint.channel;
+}
+static void pipe_creator_exit(void)
+{
+    struct desktop_ledger l;
+    struct desktop_description *r,*w;int32_t fds[2],link[2];struct ciuki_message m,got;
+    /* 1. Inherited standard handles (a Win32 parent that starts a child with
+     *    redirected handles and ends): the child, then its own child after it. */
+    { struct process *p,*c,*g;struct proc_thread *t=make_process(proc_supervisor(),&p);desktop_select(t);
+      struct channel *pipe=new_pipe(p,fds,&r,&w);
+      const struct ciuki_spawn_fd maps[]={{fds[0],0},{fds[1],1},{fds[1],2}};
+      struct proc_thread *tc=spawn_inheriting(p,maps,3,&c);
+      CHECK(desktop_fd(c,0)==r&&desktop_fd(c,1)==w&&desktop_fd(c,2)==w);
+      stop_collect(p);
+      CHECK(!pipe->revoked[0]&&!pipe->revoked[1]&&pipe->open[0]&&pipe->open[1]&&r->references==1&&w->references==2);
+      struct proc_thread *tg=spawn_inheriting(c,0,0,&g);                 /* descriptors 0, 1 and 2 pass on as standard handles do */
+      CHECK(desktop_fd(g,0)==r&&desktop_fd(g,1)==w&&desktop_fd(g,2)==w);
+      stop_collect(c);(void)tc;
+      CHECK(!pipe->revoked[0]&&!pipe->revoked[1]&&pipe->open[0]&&pipe->open[1]&&r->references==1&&w->references==2);
+      desktop_select(tg);pipe_used(g,0,1,2);
+      stop_collect(g);desktop_snapshot(&l);CHECK(!l.descriptions&&!l.pages&&!l.channels&&!l.messages); }
+    /* 2. Received as attachments and passed on (the DOS agent of a Win32
+     *    caller, the session desktop, the DOS Box): the requester ends while
+     *    the program it started still runs. */
+    { struct process *p,*q,*box;struct proc_thread *t=make_process(proc_supervisor(),&p),*tq=make_process(proc_supervisor(),&q);
+      desktop_select(t);CHECK(!channel_connect(p,q,link));
+      struct channel *pipe=new_pipe(p,fds,&r,&w);
+      m=(struct ciuki_message){.length=1,.data={'r'},.fd_count=3,.fds={fds[0],fds[1],fds[1]}};
+      desktop_message(p,&m);CHECK(!channel_send(p,link[0],BUFFER,0));
+      desktop_select(tq);CHECK(channel_recv(q,link[1],BUFFER,0)==1);CHECK(!ua_read(q->memory,&got,BUFFER,sizeof(got)));
+      for(unsigned i=0;i<3;i++)CHECK(!desktop_fcntl(q,got.fds[i],F_SETFD,0));
+      /* As the desktop starts the DOS Box: 0, 1 and DESK_DOS_PIPE_FD; its own descriptor 2 is not passed. */
+      const struct ciuki_spawn_fd maps[]={{got.fds[0],0},{got.fds[1],1},{-1,2},{got.fds[2],5}};
+      struct proc_thread *tb=spawn_inheriting(q,maps,4,&box);
+      CHECK(desktop_fd(box,0)==r&&desktop_fd(box,1)==w&&!desktop_fd(box,2)&&desktop_fd(box,5)==w);
+      for(unsigned i=0;i<3;i++)CHECK(!desktop_close(q,got.fds[i]));
+      stop_collect(p);
+      CHECK(!pipe->revoked[0]&&!pipe->revoked[1]&&pipe->open[0]&&pipe->open[1]&&r->references==1&&w->references==2);
+      desktop_select(tb);pipe_used(box,0,1,5);
+      stop_collect(box);desktop_select(tq);CHECK(!desktop_close(q,link[1]));
+      stop_collect(q);desktop_snapshot(&l);CHECK(!l.descriptions&&!l.pages&&!l.channels&&!l.messages); }
+    /* 3. Still queued for the receiver when the sender ends: the receiver
+     *    takes the message afterwards and uses the ends. */
+    { struct process *p,*q;struct proc_thread *t=make_process(proc_supervisor(),&p),*tq=make_process(proc_supervisor(),&q);
+      desktop_select(t);CHECK(!channel_connect(p,q,link));
+      struct channel *pipe=new_pipe(p,fds,&r,&w);
+      m=(struct ciuki_message){.length=1,.data={'r'},.fd_count=3,.fds={fds[0],fds[1],fds[1]}};
+      desktop_message(p,&m);CHECK(!channel_send(p,link[0],BUFFER,0));
+      stop_collect(p);
+      CHECK(!pipe->revoked[0]&&!pipe->revoked[1]&&pipe->open[0]&&pipe->open[1]&&r->references==1&&w->references==2);
+      desktop_select(tq);CHECK(channel_recv(q,link[1],BUFFER,0)==1);CHECK(!ua_read(q->memory,&got,BUFFER,sizeof(got)));
+      CHECK(got.fd_count==3&&desktop_fd(q,got.fds[0])==r&&desktop_fd(q,got.fds[1])==w&&desktop_fd(q,got.fds[2])==w);
+      pipe_used(q,got.fds[0],got.fds[1],got.fds[2]);
+      CHECK(!channel_recv(q,link[1],BUFFER,0));CHECK(!desktop_close(q,link[1]));
+      stop_collect(q);desktop_snapshot(&l);CHECK(!l.descriptions&&!l.pages&&!l.channels&&!l.messages); }
+    /* 4. Revocation is kept where nobody of the credential holds the side.
+     *    The test keeps one reference to each end (what a kernel user of the
+     *    end holds) to look at the side after its creator's descriptors went. */
+    uint8_t byte=0;
+    { /* a. no other holder; b. queued on an endpoint of the ending process itself */
+      struct process *p;struct proc_thread *t=make_process(proc_supervisor(),&p);desktop_select(t);
+      struct desktop_description *r2,*w2;int32_t own[2],pair[2];
+      struct channel *pipe=new_pipe(p,fds,&r,&w),*queued=new_pipe(p,own,&r2,&w2);
+      CHECK(!channel_pair(p,pair));
+      m=(struct ciuki_message){.fd_count=2,.fds={own[0],own[1]}};desktop_message(p,&m);CHECK(!channel_send(p,pair[0],BUFFER,0));
+      r->object.retain(&r->object);w->object.retain(&w->object);r2->object.retain(&r2->object);w2->object.retain(&w2->object);
+      stop_collect(p);
+      CHECK(pipe->revoked[0]&&pipe->revoked[1]&&queued->revoked[0]&&queued->revoked[1]);
+      CHECK(r->references==1&&w->references==1&&r2->references==1&&w2->references==1);
+      CHECK(channel_pipe_kernel_rw(r,&byte,1,false,0,0)==-EACCES&&channel_pipe_kernel_rw(w,&byte,1,true,0,0)==-EACCES);
+      r->object.release(&r->object);w->object.release(&w->object);r2->object.release(&r2->object);w2->object.release(&w2->object);
+      desktop_snapshot(&l);CHECK(!l.descriptions&&!l.pages&&!l.channels&&!l.messages); }
+    { /* c. the only other holder has another credential */
+      struct process *p,*q;struct proc_thread *t=make_process(proc_supervisor(),&p),*tq=make_process(proc_supervisor(),&q);
+      desktop_select(t);CHECK(!channel_connect(p,q,link));
+      struct channel *pipe=new_pipe(p,fds,&r,&w);
+      m=(struct ciuki_message){.fd_count=2,.fds={fds[0],fds[1]}};desktop_message(p,&m);CHECK(!channel_send(p,link[0],BUFFER,0));
+      desktop_select(tq);CHECK(channel_recv(q,link[1],BUFFER,0)==1);CHECK(!ua_read(q->memory,&got,BUFFER,sizeof(got)));
+      uint32_t uid=q->subject->credential.uid;q->subject->credential.uid=uid+1;
+      stop_collect(p);
+      CHECK(pipe->revoked[0]&&pipe->revoked[1]);
+      q->subject->credential.uid=uid;desktop_select(tq);
+      CHECK(pipe_syscall(CIUKI_SYS_READ,got.fds[0],BUFFER+1024,32)==-EACCES);   /* revoked for good, also for the old credential */
+      CHECK(pipe_syscall(CIUKI_SYS_WRITE,got.fds[1],BUFFER+1024,1)==-EACCES);
+      CHECK(!channel_pipe_end(desktop_fd(q,got.fds[0]),false,q)&&!channel_pipe_end(desktop_fd(q,got.fds[1]),true,q));
+      CHECK(!desktop_close(q,got.fds[0])&&!desktop_close(q,got.fds[1])&&!desktop_close(q,link[1]));
+      stop_collect(q);desktop_snapshot(&l);CHECK(!l.descriptions&&!l.pages&&!l.channels&&!l.messages); }
+    { /* d. the only other holder is no longer live (it is ending too, as every member of a session that closes) */
+      struct process *p,*q;struct proc_thread *t=make_process(proc_supervisor(),&p),*tq=make_process(proc_supervisor(),&q);
+      desktop_select(t);CHECK(!channel_connect(p,q,link));
+      struct channel *pipe=new_pipe(p,fds,&r,&w);
+      m=(struct ciuki_message){.fd_count=2,.fds={fds[0],fds[1]}};desktop_message(p,&m);CHECK(!channel_send(p,link[0],BUFFER,0));
+      desktop_select(tq);CHECK(channel_recv(q,link[1],BUFFER,0)==1);
+      g_current=&controller;proc_stop(q,37,0);
+      CHECK(!pipe->revoked[0]&&!pipe->revoked[1]);                              /* not its creator: nothing changes yet */
+      proc_stop(p,37,0);
+      CHECK(pipe->revoked[0]&&pipe->revoked[1]);
+      proc_collect();desktop_snapshot(&l);CHECK(!l.descriptions&&!l.pages&&!l.channels&&!l.messages); }
+    puts("PASS pipe creator exit: ends inherited, received or still queued for a live process of the same credential outlive their creator (read, write, EOF, onward inheritance, reclamation); sides held by nobody, by an ending endpoint, by another credential or by a process that is not live are revoked");
+}
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;proc_init();
     native_pipes();CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);
-    pipe_attachments();CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
+    pipe_attachments();CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);
+    pipe_attachment_waits();CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);
+    pipe_creator_exit();CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
 }
