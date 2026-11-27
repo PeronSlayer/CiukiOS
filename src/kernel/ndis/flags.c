@@ -62,6 +62,93 @@ static int data_range(void *ctx,uint32_t rva,uint32_t bytes)
     }
     w->operand[first].rva=rva;w->operand[first].bytes=end-rva;return 1;
 }
+/* Consult the original HIGHLOW records, not the merged exclusion list: a
+ * previously recognized byte table must never manufacture pointer metadata. */
+static int switch_pointers(const struct pe_image *p,uint32_t load,uint32_t jump,
+                           uint32_t targets,unsigned entries)
+{
+    uint8_t seen[32]={0};unsigned code=0;
+    struct pe_directory d=p->dirs[5];unsigned records=0;
+    /* Recheck even after operands(): import binding has occurred since that
+     * pass, and malformed overlapping directories must not turn a zero block
+     * length into a nonreturning preparation loop. */
+    if(d.rva>p->size || d.size>p->size-d.rva) return 0;
+    for(uint32_t off=0;off<d.size;) {
+        if(d.size-off<8) return 0;
+        const uint8_t *b=p->image+d.rva+off;uint32_t page=pe_u32(b),n=pe_u32(b+4);
+        if(n<8 || (n&1) || n>d.size-off) return 0;
+        for(uint32_t i=8;i<n;i+=2) {
+            unsigned e=pe_u16(b+i),kind=e>>12;uint32_t rva=page+(e&4095);
+            if(!kind) continue;
+            unsigned bytes=kind==3?4:2;
+            if(kind>4 || page>rva || rva>p->size || bytes>p->size-rva ||
+               ++records>NDIS_RELOC_OPERANDS) return 0;
+            if(kind==4) { if(n-i<4) return 0;i+=2;continue; }
+            if(kind!=3) continue;
+            if(rva==load) code|=1;
+            if(rva==jump) code|=2;
+            if(rva>=targets && rva-targets<entries*4 && !((rva-targets)&3)) {
+                unsigned index=(rva-targets)/4;seen[index/8]|=(uint8_t)(1u<<(index&7));
+            }
+        }
+        off+=n;
+    }
+    if(code!=3) return 0;
+    for(unsigned i=0;i<entries;i++) if(!(seen[i/8]&(1u<<(i&7)))) return 0;
+    return 1;
+}
+static int switch_target(const struct pe_image *p,uint32_t va,uint32_t lookup,uint32_t count,
+                         uint32_t targets,uint32_t entries)
+{
+    if(va<p->base) return 0;
+    uint32_t rva=va-p->base;
+    if((rva>=lookup && rva-lookup<count) || (rva>=targets && rva-targets<entries*4)) return 0;
+    for(unsigned i=0;i<p->section_count;i++)
+        if((p->sections[i].flags&0x20000000u) && rva>=p->sections[i].rva &&
+           rva-p->sections[i].rva<p->sections[i].span) return 1;
+    return 0;
+}
+/* Exact 32-bit byte-remapped switch: CMP index,bound; JA default;
+ * MOVZX dest,byte [index+lookup]; JMP dword [dest*4+targets]. The guarded
+ * loads establish counted data extents, never an arbitrary skipped suffix.
+ * Return 0 for other encodings, -1 for a recognized but invalid table. */
+static int switch_data(struct pe_image *p,struct ndis_flag_workspace *w,
+                       const struct pe_section *section,uint32_t at)
+{
+    const uint8_t *c=p->image+at;uint32_t left=section->rva+section->span-at;
+    unsigned n,index,branch,dest;uint32_t bound;int32_t delta;
+    if(left>=3 && c[0]==0x83 && (c[1]&0xf8)==0xf8 && c[2]<128) {
+        n=3;index=c[1]&7;bound=c[2];
+    } else if(left>=6 && c[0]==0x81 && (c[1]&0xf8)==0xf8) {
+        n=6;index=c[1]&7;bound=pe_u32(c+2);
+    } else if(left>=5 && c[0]==0x3d) { n=5;index=0;bound=pe_u32(c+1); }
+    else return 0;
+    if(left-n>=2 && c[n]==0x77) { branch=2;delta=(int8_t)c[n+1]; }
+    else if(left-n>=6 && c[n]==0x0f && c[n+1]==0x87) { branch=6;delta=(int32_t)pe_u32(c+n+2); }
+    else return 0;
+    unsigned after_branch=n+branch;n=after_branch;
+    if(index==4 || left-n<14 || c[n]!=0x0f || c[n+1]!=0xb6 ||
+       (c[n+2]&0xc7)!=(0x80|index)) return 0;
+    dest=(c[n+2]>>3)&7;
+    if(dest==4 || c[n+7]!=0xff || c[n+8]!=0x24 || c[n+9]!=(0x85|(dest<<3))) return 0;
+    uint32_t lookup_va=pe_u32(c+n+3),targets_va=pe_u32(c+n+10);
+    if(bound>=4096 || lookup_va<p->base || targets_va<p->base) return -1;
+    uint32_t count=bound+1,lookup=lookup_va-p->base,targets=targets_va-p->base;
+    uint32_t code_end=at+n+14,section_end=section->rva+section->span;
+    if(lookup<code_end || targets<code_end || lookup>section_end || count>section_end-lookup ||
+       targets>section_end) return -1;
+    unsigned entries=0;
+    for(uint32_t i=0;i<count;i++) if(p->image[lookup+i]>=entries) entries=(unsigned)p->image[lookup+i]+1;
+    if(entries*4>section_end-targets || (lookup<targets+entries*4 && targets<lookup+count)) return -1;
+    if(!switch_pointers(p,at+n+3,at+n+10,targets,entries)) return -1;
+    int64_t default_rva=(int64_t)at+after_branch+delta;
+    if(default_rva<0 || default_rva>=p->size ||
+       !switch_target(p,p->base+(uint32_t)default_rva,lookup,count,targets,entries)) return -1;
+    for(unsigned i=0;i<entries;i++)
+        if(!switch_target(p,pe_u32(p->image+targets+i*4),lookup,count,targets,entries)) return -1;
+    if(!data_range(w,lookup,count)) return -1;
+    return 1;
+}
 int ndis_flags_prepare(struct pe_image *p,struct ndis_flag_workspace *w)
 {
     if(!p || !p->image || !w) return 0;
@@ -98,6 +185,9 @@ int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
              * at a sweep boundary cannot contain a flag opcode or prefix.
              * Never extend this exception to a truncated instruction tail. */
             if(s->rva+s->span-at==1 && p->image[at]==0) { at++;continue; }
+            int structured=switch_data(p,w,s,at);
+            if(structured<0) return patch_fail(w,t,at,"flag-switch-table-invalid");
+            if(structured) operand=0; /* insertion can merge/reorder ranges */
             uint32_t length=0;const char *why;
             if(!ndis_instruction_length(p->image+at,s->rva+s->span-at,&length,&why))
                 return patch_fail(w,t,at,why);
@@ -373,6 +463,21 @@ int ndis_flags_page_fault(struct ndis_user_host *h,struct trap_frame *tf,uint32_
     }
     if(at>=length) return 0;
     unsigned op=c[at++],reg=0;uint32_t address=0,value=0,old=0,high=0;bool read_old=false;
+    if(op==0x60) { /* PUSHA/PUSHAD: one complete, bounded stack frame. */
+        unsigned bytes=8*width;uint8_t frame[32];
+        if(lock || rep || at!=length || tf->user_esp<bytes) return 0;
+        address=tf->user_esp-bytes;
+        if(fault<address || fault-address>=bytes) return 0;
+        for(unsigned i=0;i<8;i++) {
+            uint32_t v=reg_get(tf,7-i); /* low address: DI,SI,BP,original SP,... */
+            if(width==2) pe_put16(frame+i*width,(uint16_t)v);
+            else pe_put32(frame+i*width,v);
+        }
+        if(!ndis_flags_store(h,address,frame,bytes)) return 0;
+        next.user_esp=address;next.eip+=length;ndis_host_retired(h,&next);
+        next.eflags=(next.eflags&~(0x3000u|0x20000u|0x4000u))|0x202u;
+        *tf=next;return 1;
+    }
     bool string=op==0xa4 || op==0xa5 || op==0xaa || op==0xab;
     if(rep && (!string || rep!=0xf3)) return 0;
     if(string) {

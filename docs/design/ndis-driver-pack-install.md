@@ -1215,10 +1215,8 @@ loader/installer semantics remain work; the original Windows 98 DDK download
 still cannot be retrieved. No upstream implementation is copied or linked.
 Wine's upstream [file-queue implementation](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/queue.c)
 separates source-media selection from the final destination. It matches a CAB
-member's basename. This bounded reader requires the exact relative member
-instead; directory-bearing members therefore require that exact private
-source selection and ambiguous copies never choose a file by traversal order.
-This compatibility limit remains explicit.
+member's basename. The following continuation adopts that source-name rule
+while retaining explicit relative selection and ambiguity refusal.
 
 No public ABI or SDK record changes. The private preview plan retains bounded
 cabinet alternatives until one source is frozen; native SYSTEM staging splits
@@ -1237,3 +1235,25 @@ SYSTEM fixture keeps its earlier full SZDD cut/migration matrix and adds four
 CAB encodings (stored/MSZIP, direct single-member/named multi-member), each
 with staging refusal before BEGIN, publication, undo, durable replay, repeated
 reopen and exact owned removal. No original-driver/hardware result follows.
+
+## Round 9 continuation: unique cabinet basenames
+
+Re-read Resource Kit Appendix C `wrkappc_6.htm`, File-List and SourceDisks
+definitions: source names and destination names are separate. Compare the
+retained upstream [SetupAPI cabinet callback](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/queue.c)
+with `sdk/private/pack_cab.h`: a bare INF source filename currently fails to
+select a member under a directory. Match that bare selector against the
+case-insensitive basename, treating both cabinet separators equivalently.
+Keep an explicitly directory-bearing selector exact. Validate the full table
+before decoding; refuse multiple matches, including root/nested duplicates,
+independently of their order. Member names never authorize a destination or
+another namespace open. Retain the existing ASCII syntax and all bounds.
+The NT SetupAPI implementation does not establish Win9x loader/INF semantics;
+the original Windows 98 DDK download remains inaccessible.
+
+Exercise stored/MSZIP basename selection in the stream, local installer and
+real SYSTEM transaction. Introduce a second basename after preview and require
+staging refusal even with the selected bytes unchanged. Extend the joined
+broker/INF/call-99/FAT/CRG matrix to seventeen encodings, retaining rollback,
+COMMIT replay, repeated restart and owned removal. No public layout, service,
+helper, destination authority or memory ceiling changes.

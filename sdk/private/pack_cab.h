@@ -29,6 +29,18 @@ static inline int ciuki_pack_member_equal(const char *a,const char *b)
     while(*a && ciuki_pack_name_char((unsigned char)*a)==ciuki_pack_name_char((unsigned char)*b)) { a++;b++; }
     return !*a && !*b;
 }
+/* SetupAPI requests a source filename, independently of its destination. A
+ * bare selector matches a member's basename; an explicit relative selector
+ * remains exact. The complete table must contain exactly one match, even
+ * when a root member and a nested member have the same basename. */
+static inline int ciuki_pack_member_matches(const char *selector,const char *name)
+{
+    int relative=0;
+    for(const char *p=selector;*p;p++) if(*p=='/' || *p=='\\') { relative=1;break; }
+    if(!relative)
+        for(const char *p=name;*p;p++) if(*p=='/' || *p=='\\') name=p+1;
+    return ciuki_pack_member_equal(selector,name);
+}
 /* Private source-list notation: archive.cab/relative-member. Existing source
  * entries remain bounded relative paths; split before any namespace open. */
 static inline int ciuki_pack_source_path(const char *source,char archive[192],const char **member)
@@ -158,7 +170,7 @@ static inline int ciuki_pack_cab_init(struct ciuki_pack_stream *s,const char *me
             if(!name[n++]) break;
         }
         if(!ciuki_pack_member_valid(name)) return -1;
-        if(!member || ciuki_pack_member_equal(member,name)) {
+        if(!member || ciuki_pack_member_matches(member,name)) {
             if(found++ || !bytes) return -1;
             s->cab_folder=f;s->cab_skip=offset;s->cab_bytes=bytes;
         }

@@ -274,3 +274,15 @@ installed files through the local/SYSTEM transaction. Authored and independent
 host fixtures establish source and recovery behavior only. No original package
 or hardware-family status changes. LZX/Quantum, cabinet sets, other INF effects,
 Win9x loading, instruction refusals and original runtime tests remain work.
+
+The guarded-switch continuation supersedes the earlier three structural
+refusals. Read-only memory decoding and the production NT loader now accept
+`Driver/D/EL90XBC3.SY_`, `EL90XBC4.SY_` and `EL90XBC5.SY_` through flag
+preparation: 54/59/55 imports resolve, with zero retained model allocations.
+The original refusal bytes are bounded switch index tables; exact guarded
+loads and original HIGHLOW records identify their extents, with no filename
+exception or unknown-data suffix skipped. No DriverEntry or Initialize runs,
+and their Win9x INF/service path remains unimplemented. CAB source selection
+also accepts a unique directory-bearing basename and refuses ambiguity before
+staging. PUSHA/PUSHAD adds a bounded model-tested store path. These facts do
+not change any family's hardware qualification or the ledger's partial rows.

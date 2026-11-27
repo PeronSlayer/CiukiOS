@@ -38,7 +38,8 @@ bytes still refuse; never skip an entire INIT section or trust a filename.
 The mediated scalar set is MOV (register/immediate/moffs), XCHG, ADD/OR/ADC/
 SBB/AND/SUB/XOR, INC/DEC/NOT/NEG, XADD, CMPXCHG/CMPXCHG8B, SETcc,
 BTS/BTR/BTC, shifts/rotates, POP r/m, and MOVS/STOS with optional REP. Stores
-are at most eight bytes, REP commits one element per trap, and shift loops
+are at most eight bytes (PUSHA/PUSHAD frames below are 16/32 bytes), REP commits
+one element per trap, and shift loops
 are at most 31 iterations. Integer condition codes, high byte registers,
 signed bit-string indexing and effective addresses follow the Intel manuals;
 undefined arithmetic flags are not treated as evidence. The shift/rotate
@@ -52,8 +53,9 @@ Intel leaves the destination and arithmetic flags undefined; the mediator uses
 the same bounded bit steps without claiming a particular CPU's undefined result.
 LOCK forms refuse. Tests compare defined results against native x86 and check
 refusal leaves memory, registers, virtual IF and STI state unchanged.
-Non-flat segment stores, x87/MMX/SIMD, string port input and
-multi-store stack instructions remain unsupported and fault the host. This
+Non-flat segment stores, x87/MMX/SIMD, string port input, ENTER and
+stack writes outside the PUSHA/PUSHAD continuation below remain unsupported and
+fault the host. This
 does not claim arbitrary self-modifying code/control-flow correctness.
 
 The existing relocation workspace holds at most 8192 merged data/operand
@@ -314,3 +316,37 @@ remains pinned instead of inferring idle from PCI readback or PM capability.
 The flag emulator currently models virtual IF, without an architectural STI
 one-instruction interrupt shadow. A profile requiring that precise pattern must
 stay disabled pending the lead's supported-pattern review.
+
+Round 9 continuation compares the three 3Com refusal offsets with the loaded
+images and Intel's [CMP/Jcc/JMP definitions](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)
+and [MOVZX definition](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf).
+The bytes belong to bounded switch index tables, referenced by a contiguous
+32-bit CMP/unsigned-JA/MOVZX-byte/indexed-JMP sequence. At an established sweep
+boundary, validate that complete sequence, its unsigned bound, register flow,
+absolute operands and every reachable target-table entry against the existing
+[PE relocation metadata](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#base-relocation-types).
+Only then retain the exact byte lookup extent as structured data in the existing
+bounded operand workspace. Require both tables to follow the sequence inside
+its executable section, disjoint extents, executable non-table/default targets,
+and existing checked pointer spans for the absolute operands/target entries.
+No filename, padding pattern, guessed data suffix, optional ISA permission or
+unknown-byte exemption identifies a table. Unsupported sequences retain the
+ordinary sweep/refusal policy. This remains a linear preparation mechanism,
+not a proof of arbitrary control flow; the isolated host, protected executable
+pages, flag-site validation, mediated writes and fault containment remain.
+The workspace and F6 ceiling do not grow. Authored tests must cover all accepted
+register/bound/branch forms, target/extent/metadata corruption, unpublished
+rollback and unknown bytes immediately after the exact table.
+
+The same continuation adds mediated PUSHA/PUSHAD from Intel Volume 2B,
+PUSHA/PUSHAD (pages 4-514–4-515). The current decoder already measures opcode
+60 but the store mediator rejects it. Capture the original eight general
+registers, including the pre-push SP/ESP, in a fixed 16/32-byte frame. The host
+uses a flat 32-bit stack; operand size selects the stored words/doublewords,
+while address-size override does not change that stack's address size. Validate
+the fault against the complete destination and use the existing PE write and
+immutable-site checks before publishing any memory/register/virtual-IF change.
+Retire the instruction once after the complete store, retaining physical IF
+and watchdog behavior. Reject LOCK/REP and unsupported segments. This adds no
+allocation, PTE permission change or foreign callback; ENTER and other remaining
+store encodings still need their own implementations and bounded tests.

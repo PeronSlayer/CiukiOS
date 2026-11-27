@@ -128,3 +128,15 @@ neither loader policy enables foreign execution.
 The staged, incomplete f6-05 recovery mechanisms and their host-test limits
 are documented in [ndis-containment.md](ndis-containment.md). They do not open
 the production gate described here or qualify the three pinned profiles.
+
+Round 9 guarded-switch continuation: at an established instruction boundary,
+checked CMP/JA/MOVZX/indexed-JMP register flow establishes the exact byte-table
+extent. Every absolute code operand and reachable target-table pointer must
+have an original HIGHLOW record; the merged exclusion list cannot manufacture
+that metadata. Tables remain disjoint, bounded to their executable section and
+separate from executable/default targets. The existing 8192-range workspace
+retains this checked data before the sweep reaches it. Unknown bytes after its
+exact end still refuse with atomic rollback. The three 3Com original inputs
+now pass read-only structural loading; this establishes no foreign execution,
+Win9x installer support or device qualification. See the final user-host and
+pack-inventory notes and the lane report.

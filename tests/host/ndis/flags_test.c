@@ -76,6 +76,107 @@ static void padding_and_rollback(void)
     assert(!strcmp(workspace.error_reason,"flag-site-capacity"));
     for(unsigned i=0;i<=NDIS_FLAG_SITES;i++) assert(memory[i]==0x9c);
 }
+static unsigned switch_lookup_operand,switch_jump_operand,switch_entries;
+static void switch_relocation(unsigned rva)
+{
+    unsigned at=12288+image.pe.dirs[5].size;assert(at+12<=sizeof(memory));
+    pe_put32(memory+at,rva&~4095u);pe_put32(memory+at+4,12);
+    pe_put16(memory+at+8,(uint16_t)(0x3000u|(rva&4095)));pe_put16(memory+at+10,0);
+    image.pe.dirs[5].size+=12;
+}
+static void switch_setup(unsigned index,unsigned dest,unsigned cmp,unsigned near,unsigned count)
+{
+    setup();image.pe.sections[0].span=8192;image.pe.sections[1].rva=12288;image.pe.sections[1].span=4096;
+    image.pe.dirs[5]=(struct pe_directory){12288,0};
+    memory[16]=0x9c;memory[17]=0x9d;
+    uint8_t *c=memory+64;unsigned n=0;
+    if(cmp==0) { c[n++]=0x83;c[n++]=(uint8_t)(0xf8|index);c[n++]=(uint8_t)(count-1); }
+    else if(cmp==1) { c[n++]=0x81;c[n++]=(uint8_t)(0xf8|index);pe_put32(c+n,count-1);n+=4; }
+    else { assert(!index);c[n++]=0x3d;pe_put32(c+n,count-1);n+=4; }
+    if(near) { c[n++]=0x0f;c[n++]=0x87;pe_put32(c+n,(uint32_t)(16-(64+n+4)));n+=4; }
+    else { c[n++]=0x77;c[n]=(uint8_t)(16-(64+n+1));n++; }
+    c[n++]=0x0f;c[n++]=0xb6;c[n++]=(uint8_t)(0x80|(dest<<3)|index);
+    switch_lookup_operand=64+n;pe_put32(c+n,image.pe.base+512);switch_relocation(64+n);n+=4;
+    c[n++]=0xff;c[n++]=0x24;c[n++]=(uint8_t)(0x85|(dest<<3));
+    switch_jump_operand=64+n;pe_put32(c+n,image.pe.base+6144);switch_relocation(64+n);
+    switch_entries=count<256?count:256;
+    for(unsigned i=0;i<count;i++) memory[512+i]=(uint8_t)i;
+    for(unsigned i=0;i<switch_entries;i++) { pe_put32(memory+6144+4*i,image.pe.base+16);switch_relocation(6144+4*i); }
+}
+static void switch_good(unsigned count)
+{
+    uint8_t lookup[4096],targets[1024];assert(count<=sizeof(lookup));
+    memcpy(lookup,memory+512,count);memcpy(targets,memory+6144,switch_entries*4);
+    patch();assert(table.count==2 && memory[16]==0xcc && memory[17]==0xcc);
+    assert(!memcmp(lookup,memory+512,count) && !memcmp(targets,memory+6144,switch_entries*4));
+    assert(ndis_flags_valid(&image));
+}
+static void switch_bad(void)
+{
+    uint8_t before[sizeof(memory)];memcpy(before,memory,sizeof(memory));
+    assert(!ndis_flags_patch(&image.pe,&table,&workspace,image.hash));
+    assert(!table.count && !table.sealed && !memcmp(before,memory,sizeof(memory)));
+}
+static void switch_tables(void)
+{
+    for(unsigned src=0;src<8;src++) if(src!=4)
+        for(unsigned dst=0;dst<8;dst++) if(dst!=4)
+            for(unsigned cmp=0;cmp<3;cmp++) if(cmp!=2 || !src)
+                for(unsigned near=0;near<2;near++) {
+                    unsigned count=cmp?256:128;
+                    switch_setup(src,dst,cmp,near,count);switch_good(count);
+                }
+    switch_setup(2,1,1,1,4096);switch_good(4096); /* inclusive bound */
+    switch_setup(2,1,1,1,1);switch_good(1);
+    /* Every absolute operand and target pointer requires existing metadata. */
+    for(unsigned missing=0;missing<258;missing++) {
+        switch_setup(2,1,1,1,256);pe_put16(memory+12288+missing*12+8,0);switch_bad();
+        assert(workspace.error_rva==64 && !strcmp(workspace.error_reason,"flag-switch-table-invalid"));
+    }
+    /* Imported writes occur between preparation and patching. Even a stale
+     * prepared workspace cannot permit malformed relocation metadata to hang
+     * or read outside the image. No code byte has been published at this point. */
+    for(unsigned corrupt=0;corrupt<6;corrupt++) {
+        switch_setup(2,1,1,1,256);assert(ndis_flags_prepare(&image.pe,&workspace));
+        if(corrupt==0) pe_put32(memory+12288+4,0);
+        if(corrupt==1) pe_put32(memory+12288+4,UINT32_MAX);
+        if(corrupt==2) pe_put32(memory+12288,UINT32_MAX);
+        if(corrupt==3) pe_put16(memory+12288+8,0x5000);
+        if(corrupt==4) { pe_put32(memory+12288+4,10);pe_put16(memory+12288+8,0x4000); }
+        if(corrupt==5) pe_put32(memory+12288+4,11);
+        switch_bad();assert(workspace.error_rva==64 && !strcmp(workspace.error_reason,"flag-switch-table-invalid"));
+    }
+    for(unsigned bad=0;bad<11;bad++) {
+        switch_setup(2,1,1,1,256);
+        switch(bad) {
+        case 0: pe_put32(memory+66,4096);break; /* bound overflow */
+        case 1: pe_put32(memory+switch_lookup_operand,image.pe.base-1);break;
+        case 2: pe_put32(memory+switch_lookup_operand,image.pe.base+8192-255);break;
+        case 3: pe_put32(memory+switch_lookup_operand,image.pe.base+64);break;
+        case 4: pe_put32(memory+switch_jump_operand,image.pe.base+8192-1023);break;
+        case 5: pe_put32(memory+switch_jump_operand,image.pe.base+512);break; /* overlap */
+        case 6: pe_put32(memory+6144,image.pe.base+512);break; /* lookup target */
+        case 7: pe_put32(memory+6144,image.pe.base+6144);break; /* pointer target */
+        case 8: pe_put32(memory+6144,image.pe.base+12288);break; /* non-executable */
+        case 9: pe_put32(memory+6144,UINT32_MAX);break;
+        case 10: pe_put32(memory+72,(uint32_t)(512-(64+12)));break; /* default into lookup */
+        }
+        switch_bad();assert(workspace.error_rva==64 && !strcmp(workspace.error_reason,"flag-switch-table-invalid"));
+    }
+    /* The exact table extent ends before an ordinary, unknown instruction. */
+    switch_setup(2,1,1,1,256);memory[768]=0x0f;memory[769]=0x10;memory[770]=0xc0;
+    switch_bad();assert(workspace.error_rva==768 && !strcmp(workspace.error_reason,"instruction-outside-i686-policy"));
+    /* Inconsistent register/branch/prefix forms cannot declare lookup data. */
+    for(unsigned bad=0;bad<4;bad++) {
+        switch_setup(2,1,1,1,256);
+        if(bad==0) memory[switch_lookup_operand-1]^=1;
+        else if(bad==1) memory[switch_jump_operand-1]^=8;
+        else if(bad==2) memory[71]=0x86; /* JBE instead of JA */
+        else memory[63]=0x66; /* word compare changes the bounds domain */
+        switch_bad();
+    }
+    puts("PASS bounded switch tables: all registers/CMP/JA forms, 4096 bytes, exact extents, 258 metadata cuts, target corruption and atomic refusal");
+}
 static void store_setup(const uint8_t *code,unsigned bytes)
 {
     setup();image.pe.sections[1].rva=128;image.pe.sections[1].span=8192;
@@ -86,6 +187,54 @@ static struct trap_frame store_frame(void)
 { return (struct trap_frame){.cs=0x1b,.vector=14,.err=7,.eflags=0x202,.eip=0x100020,.user_esp=0x103000}; }
 static int store(struct trap_frame *tf,uint32_t at)
 { return ndis_flags_page_fault(&host,tf,at,&access); }
+static void push_all_stores(void)
+{
+    const uint8_t code[][3]={{0x60},{0x66,0x60},{0x67,0x60},{0x67,0x66,0x60}};
+    const unsigned length[]={1,2,2,3};
+    unsigned checks=0;
+    for(unsigned form=0;form<4;form++) for(unsigned crossing=0;crossing<2;crossing++)
+        for(unsigned byte=0;byte<(form&1?16u:32u);byte++) {
+            unsigned width=form&1?2:4,bytes=width*8;
+            store_setup(code[form],length[form]);
+            struct trap_frame tf=store_frame();tf.user_esp=crossing?0x101008:0x100140;
+            tf.eax=0x12345678;tf.ecx=0x89abcdef;tf.edx=0x11223344;tf.ebx=0x55667788;
+            tf.ebp=0x99aabbcc;tf.esi=0xddeeff00;tf.edi=0x13579bdf;
+            tf.eflags=0xed7; /* IF, DF and all arithmetic bits */
+            if(byte&1) { host.sti_shadow=true;host.virtual_if=true;host.shadow_tf=false;tf.eflags|=0x100; }
+            else host.virtual_if=false;
+            struct trap_frame before=tf;uint8_t expected[32];
+            const uint32_t values[]={0x13579bdf,0xddeeff00,0x99aabbcc,before.user_esp,
+                                     0x55667788,0x11223344,0x89abcdef,0x12345678};
+            for(unsigned i=0;i<8;i++) {
+                if(width==4) pe_put32(expected+i*4,values[i]);
+                else pe_put16(expected+i*2,(uint16_t)values[i]);
+            }
+            unsigned dest=before.user_esp-bytes;uint8_t low=memory[dest-image.pe.base-1],high=memory[before.user_esp-image.pe.base];
+            assert(store(&tf,dest+byte));
+            assert(!memcmp(memory+(dest-image.pe.base),expected,bytes));
+            assert(memory[dest-image.pe.base-1]==low && memory[before.user_esp-image.pe.base]==high);
+            struct trap_frame wanted=before;wanted.eip+=length[form];wanted.user_esp=dest;
+            if(byte&1) wanted.eflags&=~0x100u;
+            assert(!memcmp(&wanted,&tf,sizeof(tf)) && host.virtual_if==!!(byte&1) && !host.sti_shadow);
+            assert(memory[0]==0xcc && memory[5]==0xcc && ndis_flags_valid(&image));checks++;
+        }
+    for(unsigned bad=0;bad<11;bad++) {
+        const uint8_t invalid[][2]={{0xf0,0x60},{0xf2,0x60},{0xf3,0x60},{0x64,0x60},{0x65,0x60}};
+        store_setup(bad<5?invalid[bad]:code[0],bad<5?2:1);
+        struct trap_frame tf=store_frame();tf.user_esp=0x100140;uint32_t fault=0x100120;
+        if(bad==5) tf.user_esp=16; /* subtraction underflow */
+        if(bad==6) { tf.user_esp=0x100010;fault=0x100000; } /* outside image */
+        if(bad==7) { tf.user_esp=0x100020;fault=0x100000; } /* immutable sites */
+        if(bad==8) fault=0x10011f; /* outside complete store */
+        if(bad==9) fault=tf.user_esp;
+        if(bad==10) image.pe.sections[1].flags&=~0x80000000u; /* read-only destination */
+        struct trap_frame before=tf;uint8_t snapshot[sizeof(memory)];memcpy(snapshot,memory,sizeof(memory));
+        host.virtual_if=false;host.sti_shadow=true;
+        assert(!store(&tf,fault) && !memcmp(&before,&tf,sizeof(tf)) && !memcmp(snapshot,memory,sizeof(memory)));
+        assert(!host.virtual_if && host.sti_shadow);checks++;
+    }
+    printf("PASS %u mediated PUSHA/PUSHAD cases: original SP/ESP, 16/32-bit frames, every fault byte, cross-page, virtual IF/STI retirement and atomic refusal\n",checks);
+}
 static void mediated_stores(void)
 {
     const uint8_t mov[]={0xc7,0x05,0x00,0x01,0x10,0x00,0x78,0x56,0x34,0x12};
@@ -340,6 +489,8 @@ static void double_shift_stores(void) { }
 int main(void)
 {
     padding_and_rollback();
+    switch_tables();
+    push_all_stores();
     mediated_stores();arithmetic_stores();bit_and_conditional_stores();shift_stores();double_shift_stores();
     setup();memory[0]=0x9c;memory[1]=0xfa;memory[2]=0x9c;memory[3]=0x9d;memory[4]=0x9d;
     memory[16]=0x9c; /* a separately called function saves the current virtual IF */

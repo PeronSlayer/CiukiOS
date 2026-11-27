@@ -91,12 +91,39 @@ class CabinetTests(unittest.TestCase):
                                    [('other.dat', 0, 0, 9), ('dir/Mini.sys', 1, 32761, 40001),
                                     ('last.dat', 1, len(plain) - 3, 3)], reserve, checksums)
                     self.good(data, plain[32761:32761 + 40001], 'DIR\\MINI.SYS')
+                    self.good(data, plain[32761:32761 + 40001], 'mini.sys')
                     self.good(data, b'END', 'last.dat')
                     self.bad(data)  # no implicit choice in multi-member cabinets
                     self.bad(data, 'missing.sys')
         for n in range(1, 40):
             plain = bytes(range(n))
             self.good(cabinet([(plain, 0, 0, 0)], [('one.dat', 0, 0, n)]), plain)
+
+    def test_unique_basename_selection_and_explicit_paths(self):
+        for codec in (0, 1):
+            folders = [(b'ROOTNESTOTHER', codec, 9, 0)]
+            for name in ('dir/mini.sys', 'DIR\\Mini.sys', 'a/b/c/mini.sys'):
+                data = cabinet(folders, [(name, 0, 4, 4), ('unrelated.dat', 0, 8, 5)])
+                self.good(data, b'NEST', 'MINI.SYS')
+                self.good(data, b'NEST', name)
+                self.bad(data, 'wrong/mini.sys')
+            # Exact-looking root matches cannot suppress a conflicting nested
+            # basename. Explicit relative paths can disambiguate deliberately.
+            for names in (('mini.sys', 'dir/MINI.SYS'),
+                          ('one/Mini.sys', 'two/MINI.SYS'),
+                          ('dir/mini.sys', 'DIR\\MINI.SYS')):
+                for ordered in (names, tuple(reversed(names))):
+                    data = cabinet(folders, [(ordered[0], 0, 0, 4), (ordered[1], 0, 4, 4)])
+                    self.bad(data, 'mini.sys')
+                    if names[0] != 'dir/mini.sys':
+                        selected = next(n for n in ordered if '/' in n)
+                        self.good(data, b'ROOT' if selected == ordered[0] else b'NEST', selected)
+                    else:
+                        self.bad(data, 'dir/mini.sys')
+            # An invalid entry after a valid basename must still fail before
+            # producing any output. Selection never short-circuits validation.
+            data = cabinet(folders, [('dir/mini.sys', 0, 0, 4), ('../evil.dat', 0, 4, 4)])
+            self.bad(data, 'mini.sys')
 
     def test_metadata_corruption_and_boundaries(self):
         plain = b'A' * 40000

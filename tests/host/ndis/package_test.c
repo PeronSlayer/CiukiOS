@@ -314,13 +314,20 @@ static void cabinet_cases(struct dp_plan *plan,const char *media,const char *sto
             "\n[SourceDisksFiles.x86]\nmini.sys=1,,%zu\n[SourceDisksNames.x86]\n1=%%Disk%%,files.cab,,,%u\n[Strings.0409]\nDisk=Media\n",bytes,forced?16:0);
         char *text=malloc(strlen(inf)+strlen(metadata)+1);assert(text);strcpy(text,inf);strcat(text,metadata);
         put(media,"synthetic.inf",text,strlen(text));free(text);
-        n=pack_media_cab(packed,sizeof(packed),"MINI.SYS",pe,bytes,codec,1);assert(n);put(media,"files.cab",packed,n);
+        n=pack_media_cab(packed,sizeof(packed),"drivers/MINI.SYS",pe,bytes,codec,1);assert(n);put(media,"files.cab",packed,n);
         assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
         assert(!strcmp(plan->source[plan->manifest.binary],"files.cab/mini.sys"));
         assert(!dp_install(plan,media,store,reason));path(installed,store,plan->manifest.package);
         assert(!dp_verify_staged(&plan->manifest,read_package,installed,reason));size_t got=0;
         assert(!read_package(installed,"mini.sys",0,decoded,sizeof(decoded),&got) && got==bytes && !memcmp(decoded,pe,got));
         assert(!dp_uninstall(&device,store,reason) && !count(store));
+        /* A second basename introduced after preview invalidates selection,
+         * including when the original member bytes/hash remain untouched. */
+        memcpy(packed+44+16,"peer/MINI.SYS",sizeof("peer/MINI.SYS"));put(media,"files.cab",packed,n);
+        assert(dp_install(plan,media,store,reason) && !count(store));
+        assert(dp_preview(plan,media,"synthetic.inf",&device,reason));
+        memcpy(packed+44+16,"unrelated.dat",sizeof("unrelated.dat"));put(media,"files.cab",packed,n);
+        assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
         packed[n-1]^=1;put(media,"files.cab",packed,n);
         assert(dp_install(plan,media,store,reason) && !count(store));
         put(media,"files.cab",packed,n-1);assert(dp_preview(plan,media,"synthetic.inf",&device,reason));
@@ -361,7 +368,7 @@ static void cabinet_cases(struct dp_plan *plan,const char *media,const char *sto
         "\n[SourceDisksFiles]\nsource.sys=1,,%zu\n[SourceDisksNames]\n1=Media,files.cab,,,16\n",bytes);
     text=malloc(strlen(renamed)+strlen(renamed_media)+1);assert(text);strcpy(text,renamed);strcat(text,renamed_media);free(renamed);
     put(media,"synthetic.inf",text,strlen(text));
-    n=pack_media_cab(packed,sizeof(packed),"source.sys",pe,bytes,1,1);assert(n);put(media,"files.cab",packed,n);
+    n=pack_media_cab(packed,sizeof(packed),"media/source.sys",pe,bytes,1,1);assert(n);put(media,"files.cab",packed,n);
     assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
     assert(!strcmp(plan->source[plan->manifest.binary],"files.cab/source.sys"));
     assert(!dp_install(plan,media,store,reason));path(installed,store,plan->manifest.package);
@@ -391,7 +398,7 @@ static void cabinet_cases(struct dp_plan *plan,const char *media,const char *sto
         assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(text);
     }
     assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
-    puts("PASS cabinet packages: source precedence/flags, exact members, trusted reparse, ordinary installed bytes, removal and changed-source refusal");
+    puts("PASS cabinet packages: source precedence/flags, unique basenames, ambiguous re-selection refusal, trusted reparse, ordinary installed bytes, removal and changed-source refusal");
 }
 int main(int argc,char **argv)
 {
