@@ -6,6 +6,7 @@
  * Files model. Paths are absolute POSIX paths; FAT names compare without case. */
 #include "model.h"
 #include "operations.h"
+#include "launch_arguments.h"
 #include "system_disk.h"
 #include "entry_order.h"
 #include "text.h"

@@ -162,7 +162,7 @@ int main(void)
     (void)desk_bridge_step(b);
     assert(applied == 1 && desk_bridge_drain(b) == 0);
     assert(reply_of(mine, 1).result == -EINVAL && reply_of(mine, 2).result == -EINVAL);
-    struct desk_bridge_request bad; memset(&bad, 0, sizeof(bad)); bad.magic = DESK_BRIDGE_MAGIC; bad.version = 1; bad.op = DESK_BRIDGE_VOLUME; bad.values[0] = 101;
+    struct desk_bridge_request bad; memset(&bad, 0, sizeof(bad)); bad.magic = DESK_BRIDGE_MAGIC; bad.version = DESK_BRIDGE_VERSION; bad.op = DESK_BRIDGE_VOLUME; bad.values[0] = 101;
     assert(desk_bridge_validate(&bad) == -EINVAL);
     bad.op = DESK_BRIDGE_POWER; bad.values[0] = 9; assert(desk_bridge_validate(&bad) == -EINVAL);
     bad.values[0] = DESK_BRIDGE_POWER_HIBERNATE; assert(!desk_bridge_validate(&bad));
@@ -200,7 +200,7 @@ int main(void)
     /* fx-sshfix L6: shell-open of an absolute path or URL (the desktop's
      * double-click path); a relative path, an empty one or another scheme
      * is refused before the frame thread. */
-    struct desk_bridge_request open; memset(&open, 0, sizeof(open)); open.magic = DESK_BRIDGE_MAGIC; open.version = 1; open.op = DESK_BRIDGE_LAUNCH;
+    struct desk_bridge_request open; memset(&open, 0, sizeof(open)); open.magic = DESK_BRIDGE_MAGIC; open.version = DESK_BRIDGE_VERSION; open.op = DESK_BRIDGE_LAUNCH;
     strcpy(open.program, DESK_BRIDGE_SHELL_OPEN);
     static const char *const good[] = {"/Documents/Desktop/DOOM.lnk", "C:\\GAMES\\DOOM\\DOOM.EXE", "d:/setup.exe", "https://example.org/", "/Documents/letter.txt"};
     static const char *const bad_paths[] = {"", "DOOM.EXE", "games/doom.lnk", "C:", "ftp://x/", "/Documents/a\tb"};

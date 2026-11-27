@@ -1881,28 +1881,7 @@ int fm_filetype_remove(const char *extension)
 
 int fm_launch_arguments(char *text,char **argv,unsigned cap)
 {
-    char *read=text,*write=text;unsigned count=0;
-    while(*read){
-        while(*read==' ' || *read=='\t')read++;
-        if(!*read)break;
-        if(count==cap)return -E2BIG;
-        argv[count++]=write;int quoted=0;
-        while(*read && (quoted || (*read!=' ' && *read!='\t'))){
-            unsigned slashes=0;while(*read=='\\'){slashes++;read++;}
-            if(*read=='"'){
-                for(unsigned j=0;j<slashes/2;j++)*write++='\\';
-                if(slashes%2)*write++='"';else quoted=!quoted;
-                read++;
-            }else{
-                while(slashes--)*write++='\\';
-                if(*read)*write++=*read++;
-            }
-        }
-        if(quoted)return -EINVAL;
-        while(*read==' ' || *read=='\t')read++;
-        *write++=0;
-    }
-    return (int)count;
+    return fm_command_arguments(text,argv,cap);
 }
 
 /* fx-bigfolders: the selection hand-off file's bound (64 MiB: a million average paths), not an item count. */

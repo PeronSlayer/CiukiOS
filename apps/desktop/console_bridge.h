@@ -49,7 +49,7 @@
 #include <ciuki/abi.h>
 
 #define DESK_BRIDGE_MAGIC 0x42435343u   /* "CSCB" */
-#define DESK_BRIDGE_VERSION 1u
+#define DESK_BRIDGE_VERSION 2u   /* fx-sshrun: older servers must refuse vector requests */
 #define DESK_BRIDGE_PROGRAM 48u
 #define DESK_BRIDGE_ARGUMENT 176u
 #define DESK_BRIDGE_TEXT 208u
@@ -59,8 +59,13 @@
  * own DESK_BRIDGE_TIMEOUT_MS. */
 #define DESK_BRIDGE_DEFER_MS (DESK_BRIDGE_TIMEOUT_MS - 1000u)
 #define DESK_BRIDGE_SHELL_OPEN "shell-open"
+/* fx-sshrun: LAUNCH values[0] selects a vector instead of a single file.
+ * values[1] words, values[2] bytes including each NUL, values[3] zero.
+ * Same word limit as Run's registered-program path. */
+#define DESK_BRIDGE_LAUNCH_ARGV 1u
+#define DESK_BRIDGE_ARGC_MAX 6u
 enum desk_bridge_op {
-    DESK_BRIDGE_LAUNCH = 1,       /* program, argument (optional file); result: pid. program "shell-open":
+    DESK_BRIDGE_LAUNCH = 1,       /* program, argument (file, or ARGV mode above); result: pid. program "shell-open":
                                    * argument an absolute path (/..., X:...) or an http(s) URL (fx-sshfix L6) */
     DESK_BRIDGE_RELOAD = 2,
     DESK_BRIDGE_SOUND_RELOAD = 3,
@@ -103,6 +108,13 @@ const char *desk_bridge_op_name(uint32_t op);
  * a program name without a folder for LAUNCH or "shell-open" with an
  * absolute path, ...), else -EINVAL. */
 int desk_bridge_validate(const struct desk_bridge_request *);
+/* Pack/decode the vector payload. The request's framing is set by the
+ * caller. Decode returns the word count or -errno; pointers borrow q. */
+int desk_bridge_pack_args(struct desk_bridge_request *, const char *const *, unsigned);
+int desk_bridge_unpack_args(const struct desk_bridge_request *, const char **, unsigned);
+struct desktop;
+/* Desktop's LAUNCH provider; vector mode shares Run's launcher. */
+int desk_console_bridge_launch(struct desktop *, const struct desk_bridge_request *);
 
 /* ---- the service (console_bridge.c) ----
  * The worker thread owns the listening descriptor and the connections; the

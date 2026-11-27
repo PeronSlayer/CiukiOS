@@ -141,10 +141,11 @@ int shell_execute(struct shell *s, int argc, char *argv[])
     /* fx-sshchk item 8: scp's path may be a drive letter path (C:\\x); its own checks follow the conversion */
     if (IS("scp")) return shell_scp_command(s, argc, argv);
     if (IS("ciuki-run") && argc > 1 && shell_name_equal(argv[1], "scp")) return shell_scp_command(s, argc - 1, argv + 1);
-    /* Defence in depth: no '\\', ':' or '..' in any argument (the kernel's
-     * policy under the administrator credential is the real boundary). */
+    /* Program arguments are data, as in Run (URLs, switches and DOS paths).
+     * Other built-ins retain their early path restrictions. SCP above still
+     * applies its own path checks. The kernel credential is the boundary. */
     for (int i = 1; i < argc; i++)
-        if (!shell_argument_clean(argv[i])) {
+        if (!IS("ciuki-run") && !shell_argument_clean(argv[i])) {
             shell_printf(s, _("%s: argument %d refused (\\, : or ..)\n"), c, i);
             shell_audit(s, "refused argument %s", c);  /* l10n-ignore */
             return 126;
