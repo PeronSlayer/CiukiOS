@@ -76,6 +76,7 @@
 #ifndef CIUKI_LINUXDRM_KERNEL_H
 #define CIUKI_LINUXDRM_KERNEL_H
 #include <stdint.h>
+#include "../../../include/ciuki/ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include "linuxdrm.h"
 struct linuxdrm_ciuki_owner;
 
@@ -91,8 +92,8 @@ struct linuxdrm_kernel_stats {
 };
 /* Installs the kernel's platform once (linuxdrm_init). 0 when the layer runs
  * on it, also on later calls; otherwise the layer's answer, kept. */
-int linuxdrm_kernel_init(void);
-const struct linuxdrm_platform *linuxdrm_kernel_platform(void);
+CKM_EXPORT int linuxdrm_kernel_init(void);
+CKM_EXPORT const struct linuxdrm_platform *linuxdrm_kernel_platform(void);
 void linuxdrm_kernel_get_stats(struct linuxdrm_kernel_stats *);
 /* The routed-line service of the display owner: `route`'s irq_attach and
  * irq_detach serve the layer's (irq_kernel.c's linuxdrm_kernel_irq_hooks
@@ -100,7 +101,11 @@ void linuxdrm_kernel_get_stats(struct linuxdrm_kernel_stats *);
  * is attached through the current route, -EINVAL for a record without both
  * hooks. The record must outlive its use. */
 int linuxdrm_kernel_irq_route(const struct linuxdrm_platform *route);
+/* fx-kmod K2 (KM10.7 rule 2): the route records that point into [lo, hi),
+ * and the unbind's clear of an unattached route. */
+unsigned linuxdrm_kernel_references(uint32_t lo, uint32_t hi);
+void linuxdrm_kernel_unbind_clear(void);
 /* The owner's client-mapping hooks (map_client, revoke_client,
  * unmap_client) over core/vmm.c and proc/uaddr.c (lead decision D2). */
-void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *);
+CKM_EXPORT void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *);
 #endif

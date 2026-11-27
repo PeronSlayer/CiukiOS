@@ -9,6 +9,8 @@ int du_clipboard_paste_ready(void);
 void du_setting_note(unsigned section, unsigned flags, unsigned value);
 unsigned du_shell_state_bits(void);   /* the desktop's DESK_SHELLSTATE_* bits, 0 before the first */
 #include "deskui.h"
+/* Cancel pointer interaction without inventing keyboard releases. */
+void du_pointer_release(struct du_ui *);
 int du_file_menu_command(struct du_ui *, int command, int owner);
 void du_control_help(struct du_widget *);
 int du_tree_command(struct du_ui *, struct du_widget *, unsigned);

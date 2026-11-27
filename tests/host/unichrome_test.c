@@ -9,6 +9,8 @@
 #define UC_HOST_TEST
 #include "../../src/kernel/drivers/video/unichrome/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/unichrome/module.c"
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 
@@ -130,6 +132,13 @@ void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t n)
     return map_failure || (scratch_map_failure && n==UC_SCRATCH_BYTES) ? 0 : n==UC_MMIO_BYTES ? mmio : scratch_bytes;
 }
 void vmm_revoke_mmio(void *p,uint32_t n) { CHECK(p && n); revokes++; }
+static unsigned window_releases; static uint32_t window_released_bytes, owner_releases;
+void vmm_release_mmio(void *p,uint32_t n)
+{ CHECK(p && (n==UC_MMIO_BYTES || n==UC_SCRATCH_BYTES)); window_releases++; window_released_bytes+=n; }
+void unichrome3d_module_release(void) { owner_releases++; }   /* unichrome3d_owner.c: its own fixture */
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int uc3d_probe_join(void) { joins3d++; return 0; }
 const struct fb_device *fbdev_get(void) { return &framebuffer; }
 bool fbdev_cpu_ready(void) { return engine.cpu_safe; }
 unsigned fbdev_native_capabilities(void) { return engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0; }
@@ -569,12 +578,46 @@ static void charged_loss(void)
     stalled=false; CHECK(!a->stop(&engine));
     puts("PASS UniChrome 3D draw/release charges: idle stop, cursor off, production drawing reactivation; busy stop guarded");
 }
+/* fx-kmod K2: UNICHROM.CKM. Nominated from the manifest alone, bound by the fake load, started on the
+ * fake chip, refused an unload while a 3D client is open, stopped with no claim or alias left, exit
+ * returns the two windows (and calls the 3D owner's release), reload works. */
+static const struct kfam_meta metas[]={KFAM_META(unichrome_driver)};
+static void test_module(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    display_driver_unbind(); reset(32); window_releases=0; window_released_bytes=0; owner_releases=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&framebuffer);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==4);
+    CHECK(!strcmp(stub->id,"unichrome") && !kfam_enters && !writes && !maps && !file_writes);
+    CHECK(display_driver_bind(&framebuffer)==&unichrome_driver);
+    CHECK(!attempt_begin(&vfs));
+    const struct accel_ops *ops=start(&framebuffer,0);
+    CHECK(ops && registers && scratch_mapping && maps==2);
+    kfam_clients3d=1; CHECK(!strcmp(kfam_query(),"busy_3d")); kfam_clients3d=0; CHECK(!kfam_query());
+    unsigned joins_before=joins3d;
+    unichrome_module_exit(); CHECK(!window_releases && owner_releases==1);     /* live: the 2D windows stay */
+    CHECK(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    CHECK(!attempt_end(&vfs) && !ops->stop(ops->ctx) && releases==2 && revokes==2 && !registers && !scratch_mapping);
+    CHECK(register_claim<0 && scratch_claim<0 && !window_releases);
+    unichrome_module_exit();
+    CHECK(window_releases==2 && window_released_bytes==UC_MMIO_BYTES+UC_SCRATCH_BYTES && !register_window && !scratch_window);
+    unichrome_module_exit(); CHECK(window_releases==2);
+    reset(32); window_releases=0;                                              /* reload: fresh state */
+    CHECK(!attempt_begin(&vfs));
+    ops=start(&framebuffer,0);
+    CHECK(ops && register_window && scratch_window && !attempt_end(&vfs) && !ops->stop(ops->ctx));
+    unichrome_module_exit(); CHECK(window_releases==2);
+    display_driver_unbind(); CHECK(!display_driver_bound() && kfam_enters==kfam_leaves);
+    CHECK(display_driver_bind(&framebuffer)==&unichrome_driver);
+}
 int main(void)
 {
+    kfam_load(&ckm_module,metas,1,NULL,0);
     CHECK(unichrome_driver.render3d->status==R3D_UNQUALIFIED);
     CHECK(unichrome_driver.render3d->backend==uc3d_backend);
     test_unqualified_fallback();
     test_commands(); test_faults(); test_refusal_and_registry(); test_runtime(); test_markers(); charged_loss();
+    test_module();
     puts("unichrome: register traces, software goldens, ownership, markers, quarantine PASS");
     return 0;
 }

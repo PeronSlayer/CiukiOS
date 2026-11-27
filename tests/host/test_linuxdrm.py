@@ -51,7 +51,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LAYER = ROOT / 'src/kernel/drivers/video/linuxdrm'
 LINUX = ROOT / 'third_party/linux-drm-6.1.100'
 TESTS = ROOT / 'tests/host/linuxdrm'
-ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=1', UBSAN_OPTIONS='print_stacktrace=1')
+ENV = dict(os.environ, ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1'), UBSAN_OPTIONS='print_stacktrace=1')
 ALLOWED_UNDEFINED = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp',
                      '__stack_chk_fail', '__stack_chk_guard', '__udivdi3', '__umoddi3', '__divdi3', '__moddi3'}
 # Upstream test units compiled for the host tests only (not part of the layer).
@@ -404,11 +404,14 @@ def main():
     binary, r3_binary, kms_binary = host_build(san, out)
     for mode in ('main', 'bug', 'hang'):
         run([binary, mode], cwd=ROOT, env=ENV)
-    for mode in ('main', 'irqbug', 'vsyncstuck', 'vsyncbusy'):
+    for mode in ('main', 'irqbug', 'vsyncstuck', 'vsyncbusy', 'detachbusy', 'probebusy'):
         run([r3_binary, mode], cwd=ROOT, env=ENV)
     run([kms_binary], cwd=ROOT, env=ENV)
     irq_kernel_tier(san)
-    personality_tier(san)
+    if '--no-personality' in sys.argv:
+        print('SKIP linuxdrm i386 personality: lead reruns outside sandbox', flush=True)
+    else:
+        personality_tier(san)
     print(f'linuxdrm host tier ({san}) PASS', flush=True)
 
 

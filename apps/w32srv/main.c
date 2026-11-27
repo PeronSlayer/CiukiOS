@@ -65,12 +65,16 @@ static int service(unsigned action,struct w32r_service *a)
     *a=(struct w32r_service){.version=1,.size=sizeof(*a),.operation=0x200,.action=action,.service=2};
     uint32_t r=CU_CALL(W32,CU_PTR(a),sizeof(*a),0,0,0,0);return r||a->error?-1:(int)a->result;
 }
-static void session_notify(uint32_t pid,uint32_t tid)
+/* fx-endsession: W32_SVC_NOTIFY answers 5 when PID/TID is not a reachable
+ * USER thread of a live client with an accepted link (execution-abi.md). */
+static int session_reach(uint32_t pid,uint32_t tid)
 {
     struct w32r_service a={.version=1,.size=sizeof(a),.operation=W32_SERVICE,
         .action=W32_SVC_NOTIFY,.service=W32_SERVICE_W32SRV,.pid=pid,.endpoint=tid};
-    (void)CU_CALL(W32,CU_PTR(&a),sizeof(a),0,0,0,0);
+    uint32_t status=CU_CALL(W32,CU_PTR(&a),sizeof(a),0,0,0,0);
+    return status?(int)status:(int)a.error;
 }
+static void session_notify(uint32_t pid,uint32_t tid){(void)session_reach(pid,tid);}
 static int wait_work(uint64_t deadline)
 {
     uint64_t time=now(),left=deadline>time ? deadline-time : 0;
@@ -284,7 +288,7 @@ int main(int argc,char **argv)
         }
     }
     /* --- sec-user-03 (end) --- */
-    s.session_notify=session_notify;
+    s.session_notify=session_notify;s.session_reach=session_reach;
     s.console_parent=console_parent;
     s.console_notify=console_notify;
     s.shutdown_notify=shutdown_notify;

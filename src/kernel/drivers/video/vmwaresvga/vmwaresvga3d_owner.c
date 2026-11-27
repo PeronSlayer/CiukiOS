@@ -43,12 +43,12 @@ static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
 static bool safe_extent(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *m=&g_boot.e820[i];
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *m=&bootinfo_get()->e820[i];
         if (m->length>UINT64_MAX-m->base) return false;
         if (m->type==CBI_E820_RAM && first<m->base+m->length && (uint64_t)first+bytes>m->base) return false;
     }
-    return !(first<g_boot.kernel_end && (uint64_t)first+bytes>g_boot.kernel_start);
+    return !(first<bootinfo_get()->kernel_end && (uint64_t)first+bytes>bootinfo_get()->kernel_start);
 }
 /* Largest page run of the planned extent free of every live MMIO claim. */
 static void available_heap(const struct fb_device *fb,struct render3d_extent *heap,
@@ -111,7 +111,19 @@ static void lost_notify(void *ctx)
 /* Called by the 2D runtime stop under the presenter, before its FIFO and
  * register mappings can be revoked: close the consumer, destroy the host
  * context, then release the staging claim. */
+static int vmsvga3d_owner_stop_run(struct vmsvga_engine *engine);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
+ * stop that settled (0) asks the queued qualification worker to leave
+ * (render3d_probe_worker.h bg_exit_request: a store and a wake, no wait;
+ * this runs under the presenter). A refusal keeps the worker queued. The
+ * task is joined outside the presenter (bg_join, the display class's stop). */
 int vmsvga3d_owner_stop(struct vmsvga_engine *engine)
+{
+    int e=vmsvga3d_owner_stop_run(engine);
+    if (!e) (void)bg_exit_request();
+    return e;
+}
+static int vmsvga3d_owner_stop_run(struct vmsvga_engine *engine)
 {
     if (bg.control.active) return -EBUSY;
     if (!device || device->engine!=engine) return 0;
@@ -277,12 +289,12 @@ static void fullsize_diagnostic(struct render3d_service **scratch)
 }
 static bool token(void)
 {
-    for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i=0;i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned first=i;
-        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
-               g_boot.options[i]!='\r' && g_boot.options[i]!='\n' && g_boot.options[i]!='\t') i++;
-        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) return true;
-        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] && bootinfo_get()->options[i]!=' ' &&
+               bootinfo_get()->options[i]!='\r' && bootinfo_get()->options[i]!='\n' && bootinfo_get()->options[i]!='\t') i++;
+        if (i-first==8 && !memcmp(bootinfo_get()->options+first,"3d=probe",8)) return true;
+        if (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     return false;
 }
@@ -347,7 +359,7 @@ static void qualification(void *arg)
         caps.gb_objects,caps.hwversion,caps.max_textures,caps.max_texture_width,caps.max_texture_height,caps.texture_ops,
         caps.argb_ops,caps.d16_ops,engine->active,engine->quarantined,reason);
     /* Both the firmware-reported and the device-reported VRAM must hold it. */
-    uint32_t vram=g_boot.display.vram_bytes;
+    uint32_t vram=bootinfo_get()->display.vram_bytes;
     if (engine->vram_size<vram) vram=engine->vram_size;
     uint32_t required=0,free_bytes=0,largest_bytes=0;
     struct render3d_extent heap={0};
@@ -476,3 +488,21 @@ void vmsvga3d_boot_diagnostic(struct vmsvga_engine *engine,const struct fb_devic
     pending_engine=engine; pending_fb=*fb;
     reported=bg_queue("vmwaresvga",fb->generation,qualification,0,engine->io.now,engine->io.ctx);
 }
+/* fx-kmod K2 (KM10.5): VMSVGA.CKM's exit returns the 3D owner's heap window once its claim is
+ * released, and the 3D device record the first qualification took (kpages_alloc, kept for this
+ * load: a reload starts with a fresh .bss and would take another). */
+void vmsvga3d_module_release(void)
+{
+    if (linear || claim>=0) return;
+    if (linear_window) vmm_release_mmio(linear_window,linear_capacity);
+    linear_window=0; linear_capacity=0;
+    if (device) kpages_free(device,sizeof(*device));
+    device=0;
+}
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.5 step 9):
+ * the join of the qualification worker for the family module's exit, which
+ * may sleep (never under the presenter): the worker is asked to leave if it
+ * still waits, awaited and reaped (render3d_probe_worker.h bg_join). 0, or
+ * -ETIMEDOUT with the task kept, which the unload's task scan then finds. */
+int vmsvga3d_probe_join(void);
+int vmsvga3d_probe_join(void) { return bg_join(1000); }

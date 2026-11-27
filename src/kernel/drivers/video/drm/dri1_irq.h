@@ -20,6 +20,7 @@
 #ifndef CIUKI_DRM_DRI1_IRQ_H
 #define CIUKI_DRM_DRI1_IRQ_H
 #include <stdint.h>
+#include "../../../include/ciuki/ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stdbool.h>
 
 #define DRI1_CRTCS 2u        /* every DRI1 family drives at most two CRTCs */
@@ -130,19 +131,19 @@ struct dri1_wait_vblank {
 };
 
 /* drm_vblank_init: num_crtcs counters, every hook from `driver`. */
-int dri1_init(struct dri1_device *, const struct dri1_driver *, const struct dri1_platform *, unsigned slot,
+CKM_EXPORT int dri1_init(struct dri1_device *, const struct dri1_driver *, const struct dri1_platform *, unsigned slot,
               unsigned num_crtcs);
 /* drm_legacy_irq_install: -EINVAL for line 0, -EBUSY when installed; the
  * module's preinstall, the shared line, its postinstall (a failing
  * postinstall detaches again). */
-int dri1_irq_install(struct dri1_device *, unsigned irq);
+CKM_EXPORT_RETAINS(irq_chain, dri1_irq_uninstall) int dri1_irq_install(struct dri1_device *, unsigned irq);
 /* drm_legacy_irq_uninstall: every enabled vblank disabled and saved and its
  * waiters woken, the module's uninstall, the line detached. -EINVAL when
  * nothing was installed (waiters are still woken). A refused detach keeps
  * the slot bound (-EBUSY) with the module no longer dispatched (its sources
  * are masked): the module may free its state; the dri1_device and the
  * platform slot stay until dri1_irq_detach succeeds. */
-int dri1_irq_uninstall(struct dri1_device *);
+CKM_EXPORT int dri1_irq_uninstall(struct dri1_device *);
 /* The retry of a free_irq refused during dri1_irq_uninstall (thread
  * context): 0 once nothing is attached, -EBUSY while the platform still
  * refuses or the module was never uninstalled. */
@@ -151,26 +152,26 @@ int dri1_irq_detach(struct dri1_device *);
  * module's irq_uninstall ran. */
 bool dri1_irq_dispatch(struct dri1_device *);
 /* drm_handle_vblank (IRQ context, from the module's handler). */
-bool dri1_handle_vblank(struct dri1_device *, unsigned pipe);
+CKM_EXPORT bool dri1_handle_vblank(struct dri1_device *, unsigned pipe);
 int dri1_vblank_get(struct dri1_device *, unsigned pipe);
 void dri1_vblank_put(struct dri1_device *, unsigned pipe);
-uint64_t dri1_vblank_count(struct dri1_device *, unsigned pipe);
+CKM_EXPORT uint64_t dri1_vblank_count(struct dri1_device *, unsigned pipe);
 /* drm_wait_vblank_ioctl for a DRIVER_LEGACY device. 0, -EOPNOTSUPP (no IRQ
  * installed), -EINVAL, -EBUSY (3 s without the vblank), -EINTR. On every
  * result but -EINTR the reply (sequence, time) is filled. */
-int dri1_wait_vblank(struct dri1_device *, struct dri1_wait_vblank *);
+CKM_EXPORT int dri1_wait_vblank(struct dri1_device *, struct dri1_wait_vblank *);
 /* The module's dev->max_vblank_count (set by its irq_postinstall). */
-void dri1_set_max_vblank_count(struct dri1_device *, uint32_t);
+CKM_EXPORT void dri1_set_max_vblank_count(struct dri1_device *, uint32_t);
 /* init_waitqueue_head for a module queue: its index, or -ENOSPC. */
-int dri1_queue_init(struct dri1_device *);
+CKM_EXPORT int dri1_queue_init(struct dri1_device *);
 /* wake_up on a module queue (IRQ-safe). */
-void dri1_wake_up(struct dri1_device *, unsigned queue);
+CKM_EXPORT void dri1_wake_up(struct dri1_device *, unsigned queue);
 /* One slice of DRM_WAIT_ON: the wake count to pass to dri1_queue_sleep. */
-uint32_t dri1_queue_seen(struct dri1_device *, unsigned queue);
+CKM_EXPORT uint32_t dri1_queue_seen(struct dri1_device *, unsigned queue);
 /* schedule_timeout of DRM_WAIT_ON: sleep until woken after `seen` or
  * timeout_ms; 0 or -EINTR. */
-int dri1_queue_sleep(struct dri1_device *, unsigned queue, uint32_t seen, uint32_t timeout_ms);
-uint64_t dri1_now_us(struct dri1_device *);
+CKM_EXPORT int dri1_queue_sleep(struct dri1_device *, unsigned queue, uint32_t seen, uint32_t timeout_ms);
+CKM_EXPORT uint64_t dri1_now_us(struct dri1_device *);
 
 /* DRM_WAIT_ON(ret, queue, timeout_ms, condition), Linux v4.4
  * include/drm/drm_os_linux.h: the condition is tested, then the task sleeps

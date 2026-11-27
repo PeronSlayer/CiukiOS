@@ -21,9 +21,8 @@
  *    ROM image, MSI refusal (doc 4.1: the owner's identity, no discovery);
  *  - register access: the lent register window through the owner's
  *    validity-checked accessors (design section 3.2);
- *  - declarations of the userptr, display, I2C, ACPI, switcheroo and PM
- *    paths that radeon_mode.h and the BIOS units name (decision D4: never
- *    run; their functions are bound to the not-admitted trap).
+ *  - USERPTR and platform registration vocabulary; display and I2C now
+ *    use the complete shared declarations (Round 13).
  * Nothing here redefines a service of the shared header. */
 #ifndef CIUKI_RADEON_KMS_LDRM_H
 #define CIUKI_RADEON_KMS_LDRM_H
@@ -65,9 +64,9 @@ static inline size_t strlcpy(char *dest, const char *src, size_t size)
  * R300/R4xx device (design section 7), so the answer is "no". */
 #define X86_FEATURE_HYPERVISOR (4 * 32 + 31)
 static inline bool boot_cpu_has(int feature) { (void)feature; return false; }
-/* drm_probe_helper.h (hot-plug: display path, not admitted) */
+/* drm_probe_helper.h (shared hot-plug helpers). */
 struct drm_device;
-void drm_helper_hpd_irq_event(struct drm_device *dev);
+bool drm_helper_hpd_irq_event(struct drm_device *dev);
 /* kernel/workqueue.c: without CONFIG_WQ_POWER_EFFICIENT the power-efficient
  * queues are the ordinary system queues. */
 #define system_power_efficient_wq system_wq
@@ -247,6 +246,7 @@ static inline void dev_pm_set_driver_flags(struct device *d, u32 flags) { (void)
 static inline void console_lock(void) {}
 static inline void console_unlock(void) {}
 /* VGA arbiter and switcheroo: one legacy GPU per machine in the baseline. */
+#define VGA_SWITCHEROO_CAN_SWITCH_DDC (1 << 0)
 #define VGA_RSRC_NONE 0x00
 #define VGA_RSRC_LEGACY_IO 0x01
 #define VGA_RSRC_LEGACY_MEM 0x02
@@ -315,16 +315,7 @@ struct interval_tree_node { struct rb_node rb; unsigned long start, last, __subt
 /* ---- I2C, backlight, ACPI, misc device types the display paths embed -----
  * struct i2c_adapter, i2c_msg, i2c_client, i2c_board_info and
  * i2c_new_client_device are the layer's (its round 4 i2c core). */
-struct i2c_algo_bit_data {
-    void *data;
-    void (*setsda)(void *, int);
-    void (*setscl)(void *, int);
-    int (*getsda)(void *);
-    int (*getscl)(void *);
-    int (*pre_xfer)(struct i2c_adapter *);
-    void (*post_xfer)(struct i2c_adapter *);
-    int udelay, timeout;
-};
+#include <linux/i2c-algo-bit.h>
 struct backlight_device;
 struct card_info;
 struct cs_section_def;

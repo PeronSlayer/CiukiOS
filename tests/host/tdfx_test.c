@@ -21,6 +21,8 @@
 #include "../../src/kernel/drivers/video/tdfx/ddx.h"
 #include "../../src/kernel/fs/vfs.h"
 #include "tdfx_ddx_model.h"
+#include "../../src/kernel/drivers/video/tdfx/module.c"
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d [%s]: %s\n", __FILE__, __LINE__, scenario, #c); exit(1); } } while (0)
@@ -111,6 +113,12 @@ void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
 }
 void *vmm_replace_framebuffer(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
 { CHECK(w == linear_token && cap == bytes && phys == CHIP_BAR1); mapped_windows++; return chip.vram; }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *p, uint32_t bytes)
+{
+    CHECK(p && (bytes == TDFX_MMIO_BYTES || bytes == TDFX_PORT_TOP_BYTES || bytes == 0x10000u || bytes == DOS_VBE_LEGACY_BYTES));
+    window_releases++; window_released_bytes += bytes;
+}
 void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)bytes; CHECK(p); CHECK(mapped_windows); mapped_windows--; }
 bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags) { (void)physical; (void)bytes; (void)flags; return true; }
 const struct fb_device *fbdev_get(void) { return &fb; }
@@ -475,6 +483,12 @@ static void test_board(uint16_t device, unsigned dies, bool header)
      * only, whether or not the inventory lists the slave functions */
     CHECK(tdfx_driver.modes && tdfx_driver.mode_adapter(&pci[0]) && tdfx_driver.modes->supported(&fb, 0x111));
     for (unsigned i = 1; i < functions; i++) CHECK(!tdfx_driver.mode_adapter(&pci[i]) && !tdfx_driver.probe(&pci[i]));
+    /* fx-kmod K2 (KM8): before TDFX.CKM is loaded the manifest's companion records already make the
+     * board one display (the stub is nominated, no module code runs) and its modes are VESA's; the
+     * load (the fake kmod_bind's commit) makes the module's mode provider the adapter's. */
+    const struct display_driver *nominated = kfam_nominate(&fb);
+    CHECK(nominated && display_driver_is_stub(nominated) && !display_driver_modes(&fb) && !probes);
+    CHECK(display_driver_bind(&fb) == &tdfx_driver);
     CHECK(display_driver_modes(&fb) == tdfx_driver.modes);
     const struct accel_ops *ops = activate();
     CHECK(ops);
@@ -566,9 +580,48 @@ static void test_topology(void)
     CHECK(tdfx_driver.probe(&pci[0]) && tdfx_driver.eligible(&fb));
     CHECK(!chip.bad_access && live_claims() == 0);
 }
+/* fx-kmod K2: TDFX.CKM. Nomination from the manifest alone (the Voodoo3 stub), the real provider
+ * bound, started, refused while a full screen is up, stopped, exit gives the three windows back,
+ * reload works. The companion records are the module's (the voodoo5 scenarios run them). */
+extern unsigned tdfx3d_joins;   /* tdfx3d_inert_stubs.c: tdfx3d_probe_join */
+static const struct kfam_meta metas[] = {KFAM_META(tdfx_driver)};
+/* CKM_MODULE is aligned(4) for the i686 module; the 64-bit host fixture reads an aligned copy. */
+static struct ckm_module_info module_copy;
+static void test_module(void)
+{
+    scenario = "module";
+    kfam_declarations(&module_copy, 0, &metas[0]);
+    CHECK(sizeof(ckm_meta_companion_tdfx) / sizeof(ckm_meta_companion_tdfx[0]) == 20);
+    setup(5, 1024, 768, 16);
+    display_driver_unbind(); kfam_enters = kfam_leaves = 0; window_releases = 0; window_released_bytes = 0;
+    const struct display_driver *stub = kfam_nominate(&fb);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count == 5);
+    CHECK(!strcmp(stub->id, "tdfx") && !kfam_enters && !probes && !live_claims());
+    const struct accel_ops *ops = activate();
+    CHECK(ops && live_claims() == 6 && display_driver_bound() == &tdfx_driver);
+    kfam_clients3d = 1; CHECK(!strcmp(kfam_query(), "busy_3d")); kfam_clients3d = 0; CHECK(!kfam_query());
+    unsigned joins_before=tdfx3d_joins;
+    tdfx_module_exit(); CHECK(!window_releases);                  /* a live binding keeps its windows */
+    CHECK(tdfx3d_joins==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    CHECK(!tdfx_driver.attempt_end(&vfs) && !ops->stop(ops->ctx) && live_claims() == 0 && mapped_windows == 0);
+    CHECK(!window_releases);
+    tdfx_module_exit();
+    CHECK(window_releases == 3 && window_released_bytes == TDFX_MMIO_BYTES + TDFX_PORT_TOP_BYTES + 0x10000u);
+    tdfx_module_exit(); CHECK(window_releases == 3);              /* nothing left to give back */
+    ops = activate();                                             /* reload */
+    CHECK(ops && live_claims() == 6 && !tdfx_driver.attempt_end(&vfs) && !ops->stop(ops->ctx) && live_claims() == 0);
+    tdfx_module_exit(); CHECK(window_releases == 6);
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    CHECK(display_driver_bind(&fb) == &tdfx_driver && kfam_enters == kfam_leaves);
+}
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : "all";
+    memcpy(&module_copy, &ckm_module, sizeof(module_copy));
+    kfam_load(&module_copy, metas, 1, ckm_meta_companion_tdfx,
+              sizeof(ckm_meta_companion_tdfx) / sizeof(ckm_meta_companion_tdfx[0]));
+    if (!strcmp(only, "module")) test_module();
+    else
     if (!strcmp(only, "identity")) test_identity();
     else if (!strcmp(only, "activation16")) test_activation(16);
     else if (!strcmp(only, "activation32")) test_activation(32);

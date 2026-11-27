@@ -185,7 +185,6 @@ struct render3d_qualification_report {
     unsigned phase_count;
     struct { const char *name; uint32_t us; int error; } phases[RENDER3D_QUALIFICATION_PHASES];
 };
-void render3d_qualification_report(struct render3d_qualification_report *);
 struct render3d_selftest {
     int error;
     bool hardware;              /* the context ran on the hardware backend */

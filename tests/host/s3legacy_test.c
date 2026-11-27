@@ -6,12 +6,22 @@
 #include "../../src/kernel/drivers/video/s3legacy/private.h"
 #include <ciuki/swdib.h>
 #include "../../src/kernel/fs/vfs.h"
+#include "../../src/kernel/drivers/video/s3legacy/module.c"
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); exit(1); } } while (0)
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
 extern const struct display_driver s3trio64_driver;
 const struct display_driver s3savage_driver={0};
+/* S3.CKM's second provider and the window releases live in objects this fixture does not link
+ * (s3virge/driver.c, s3legacy/platform.c): inert stand-ins; the ViRGE record is checked against
+ * its driver by test_s3legacy.py test_virge_module_declarations and the windows by
+ * s3legacy_platform_test.c / test_s3virge_ddx.py. */
+const struct display_driver s3virge_driver={0};
+static unsigned trio_releases, virge_releases;
+void s3virge_module_release(void) { virge_releases++; }
+void s3_module_release(struct s3_device *s) { (void)s; trio_releases++; }
 static struct pci_func gpu[2];
 static unsigned gpu_count=1;
 static struct resource lease;
@@ -372,8 +382,46 @@ static void adapter(const struct s3_backend *b,uint16_t id,const char *name)
     CHECK(!ops->stop(ops->ctx));
     printf("PASS registry adapter identity/lifecycle/cursor/quarantine: %s\n",name);
 }
+/* fx-kmod K2: S3.CKM (Trio64 + ViRGE providers). Nomination from the manifest, the real Trio64
+ * provider bound, started and stopped; exit walks both providers' window releases. */
+static const struct kfam_meta metas[]={KFAM_META(s3trio64_driver),KFAM_META(s3virge_driver)};
+/* CKM_MODULE is aligned(4) for the i686 module; the 64-bit host fixture reads an aligned copy. */
+static struct ckm_module_info module_copy;
+static void module_lifecycle(void)
+{
+    kfam_declarations(&module_copy,0,&metas[0]);
+    CHECK(module_copy.provider_count==2 && metas[1].pci_count==8);
+    setup(&s3trio64_backend,16,0x8811); display_driver_unbind(); kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&fb);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==3);
+    CHECK(!strcmp(stub->id,"s3trio64") && !strcmp(stub->name,"S3 Trio64") && !kfam_enters && !f.count && !f.reads);
+    gpu[0].device=0x8a01; display_driver_unbind();                   /* a ViRGE nominates its own stub */
+    stub=kfam_nominate(&fb);
+    CHECK(stub && display_driver_is_stub(stub) && !strcmp(stub->id,"s3virge") && stub->match_count==8);
+    gpu[0].device=0x8811; display_driver_unbind();
+    CHECK(display_driver_bind(&fb)==&s3trio64_driver);
+    const struct display_driver *d=display_driver_bound();
+    CHECK(d==&s3trio64_driver && !d->attempt_begin(&vfs));
+    const struct accel_ops *ops=d->start(&fb,0);
+    CHECK(ops && !d->attempt_end(&vfs));
+    kfam_fullscreen=1; CHECK(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; CHECK(!kfam_query());
+    CHECK(!ops->stop(ops->ctx) && releases==1);                      /* stop ends the access: nothing stays leased */
+    trio_releases=virge_releases=0;
+    s3legacy_module_exit();
+    CHECK(trio_releases==1 && virge_releases==1);
+    s3legacy_module_exit(); CHECK(trio_releases==2 && virge_releases==2);   /* each release is itself idempotent */
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    CHECK(display_driver_bind(&fb)==&s3trio64_driver && kfam_enters==kfam_leaves);   /* reload */
+    CHECK(!s3trio64_driver.attempt_begin(&vfs));
+    const struct accel_ops *again=s3trio64_driver.start(&fb,0);
+    CHECK(again && !s3trio64_driver.attempt_end(&vfs) && !again->stop(again->ctx));
+    puts("PASS S3.CKM module lifecycle: stub nomination, bind, start, query, stop, exit, reload");
+}
 int main(void)
 {
+    memcpy(&module_copy,&ckm_module,sizeof(module_copy));
+    kfam_load(&module_copy,metas,2,0,0);
+    module_lifecycle();   /* first: it drives the driver's own static state from a clean load */
     commands(&s3trio64_backend,16,0x8811);
     faults(&s3trio64_backend,0x8811);
     lifecycle(&s3trio64_backend,0x8811);

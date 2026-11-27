@@ -26,8 +26,9 @@
  * The CiukiOS differences, all here and listed in design sections 11.2 and
  * 12.2:
  *  - the driver record is a copy of kms_driver with .load/.unload replaced
- *    by radeon_driver_load_kms/_unload_kms without the display, ACPI and
- *    runtime-PM parts (decision D4), .open wrapped to learn the client's
+ *    by platform load/unload (Round 13: real modeset for a display provider,
+ *    transitional empty objects otherwise; no Linux ACPI/runtime-PM),
+ *    .open wrapped to learn the client's
  *    drm_file, .lastclose dropped (fbdev is not built), and .fops a copy of
  *    radeon_driver_kms_fops whose unlocked_ioctl wraps radeon_drm_ioctl
  *    with the decision D7 reset policy, the D3
@@ -108,6 +109,7 @@ int ciuki_radeon_kms_user_write(void *ctx, linuxdrm_u64 address, const void *src
 
 void radeon_kms_default_params(struct radeon_kms_params *out)
 {
+    out->kms_provider = 0;
     out->gartsize_mib = RADEON_KMS_GARTSIZE_DEFAULT;
     out->lockup_timeout_ms = RADEON_KMS_LOCKUP_TIMEOUT_DEFAULT;
     out->reset_limit = RADEON_KMS_RESET_LIMIT_DEFAULT;
@@ -179,12 +181,13 @@ static void restore_bios_scratch(void)
     dev.bios_scratch_saved = false;
 }
 
-/* radeon_driver_unload_kms (radeon_kms.c 62-90) without radeon_acpi_fini,
- * radeon_modeset_fini and the PX hooks (decision D4). */
+/* radeon_driver_unload_kms order: display before device/TTM. ACPI/PX
+ * registration stays with the platform, not the Radeon Linux port. */
 static void ciuki_radeon_driver_unload_kms(struct drm_device *ddev)
 {
     struct radeon_device *rdev = ddev->dev_private;
     if (!rdev) return;
+    if (dev.params.kms_provider) radeon_modeset_fini(rdev);
     if (rdev->rmmio) {
         radeon_device_fini(rdev);
         if (rdev->agp) arch_phys_wc_del(rdev->agp->agp_mtrr);
@@ -209,8 +212,8 @@ static void ciuki_radeon_driver_unload_kms(struct drm_device *ddev)
     dev.rdev = NULL;
 }
 
-/* radeon_driver_load_kms (radeon_kms.c 105-190) without radeon_modeset_init,
- * radeon_acpi_init and the PX/runtime-PM part (decision D4). */
+/* radeon_driver_load_kms (radeon_kms.c 105-190): device then modeset for
+ * a provider; the transitional render-only owner retains empty objects. */
 static int ciuki_radeon_driver_load_kms(struct drm_device *ddev, unsigned long flags)
 {
     struct pci_dev *pdev = to_pci_dev(ddev->dev);
@@ -220,22 +223,18 @@ static int ciuki_radeon_driver_load_kms(struct drm_device *ddev, unsigned long f
     if (rdev == NULL) return -ENOMEM;
     ddev->dev_private = (void *)rdev;
     dev.rdev = rdev;
-    /* The mode configuration as radeon_modeset_init begins it
-     * (radeon_display.c 1582-1583: drm_mode_config_init,
-     * mode_config_initialized),
-     * with no mode object (decision D4): radeon_gpu_reset (r100_hpd_fini/
-     * _init) and the BIOS units walk its lists, and the layer's KMS object
-     * core (drm_dev_register's drm_modeset_register_all, the mode locks of
-     * drm_modeset_lock_all) runs on it (gpuplat round 6 merge; the round-5
-     * list initialisation is replaced by the upstream call). */
-    r = drm_mode_config_init(ddev);
-    if (r) {
-        kfree(rdev);
-        ddev->dev_private = NULL;
-        dev.rdev = NULL;
-        return r;
+    /* The transitional UMS owner still needs empty mode lists. A KMS
+     * provider follows upstream: radeon_modeset_init after device_init. */
+    if (!dev.params.kms_provider) {
+        r = drm_mode_config_init(ddev);
+        if (r) {
+            kfree(rdev);
+            ddev->dev_private = NULL;
+            dev.rdev = NULL;
+            return r;
+        }
+        rdev->mode_info.mode_config_initialized = true;
     }
-    rdev->mode_info.mode_config_initialized = true;
     /* The AGP head (upstream lines; round 4: CONFIG_AGP is the layer's, the
      * bridge is the platform's agpgart seam; radeon.agpmode=-1 still moves
      * the board to the PCI GART in radeon_device_init). Round 8: without a
@@ -254,6 +253,12 @@ static int ciuki_radeon_driver_load_kms(struct drm_device *ddev, unsigned long f
     for (int i = 0; i < 8; i++) dev.bios_scratch[i] = ciuki_radeon_kms_reg_read(0x10 + 4 * (u32)i);
     dev.bios_scratch_saved = true;
     r = radeon_device_init(rdev, ddev, pdev, (u32)flags);
+    if (!r && dev.params.kms_provider) {
+        r = radeon_modeset_init(rdev);
+        /* Also verify the complete hardware CRTC set before publication,
+         * independently of the allocator's error propagation. */
+        if (!r && ddev->mode_config.num_crtc != rdev->num_crtc) r = -ENOMEM;
+    }
     if (r) {
         dev_err(ddev->dev, "Fatal error during GPU init\n");
         ciuki_radeon_driver_unload_kms(ddev);
@@ -601,6 +606,18 @@ static const char *const firmware[] = {"radeon/R300_cp.bin", "radeon/R420_cp.bin
  * best_hole), so the order below covers exactly [0, first) and [end, size);
  * the result is checked, never assumed. No byte of VRAM is written (a
  * kernel object moves from SYSTEM with ttm_bo_move_null). */
+/* radeon_bo_init's TTM entry, before the upstream manager becomes live.
+ * Check display ownership here so rejection never leaves a half-created
+ * VRAM manager for r100_cp_fini to inspect during failed-load cleanup. */
+int ciuki_radeon_kms_ttm_init(struct radeon_device *rdev);
+int ciuki_radeon_kms_ttm_init(struct radeon_device *rdev)
+{
+    u64 first = 0, end = 0;
+    ciuki_radeon_kms_platform_heap(&first, &end);
+    if (dev.params.kms_provider && (first || end != rdev->mc.real_vram_size)) return -EACCES;
+    return radeon_ttm_init(rdev);
+}
+
 int ciuki_radeon_kms_range_man_init(struct ttm_device *bdev, unsigned int type, bool use_tt, unsigned long p_size);
 void ciuki_radeon_kms_range_man_fini(struct ttm_device *bdev, unsigned int type);
 
@@ -746,6 +763,8 @@ int ciuki_radeon_kms_range_man_init(struct ttm_device *bdev, unsigned int type, 
         r = -EINVAL;
         goto fail;
     }
+    /* The TTM entry already validated whole-VRAM ownership. */
+    if (dev.params.kms_provider) return 0;
     {
         /* Round 7 (design 15.5): the owner's scanout at offset 0 as its own
          * pinned GEM object (device type), the rest below the heap reserved
@@ -838,6 +857,7 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
     if (params && (params->lockup_timeout_ms <= 0 ||
                    params->lockup_timeout_ms > (int)LINUXDRM_UNBOUNDED_WAIT_MS - 2000)) return -EINVAL;
     ciuki_radeon_kms_platform_heap(&heap_first, &heap_end);
+    if (params && params->kms_provider && (heap_first || !heap_end)) return -EACCES;
 #ifndef CIUKI_RADEON_KMS_TEST_WHOLE_VRAM
     /* Round 5 (review finding 4): no 3D heap, no 3D owner. */
     if (!heap_first && !heap_end) return -EINVAL;
@@ -873,8 +893,10 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
         .name = "radeon", .family = 11u /* CG_FAMILY_R300 (sdk/gallium/ciuki_gallium.h) */,
         .driver = &ciuki_kms_driver, .firmware = firmware,
         .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_TTM | LINUXDRM_SVC_IRQ |
-                    LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_FIRMWARE | (services->agp ? LINUXDRM_SVC_AGP : 0),
+                    LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_FIRMWARE |
+                    (dev.params.kms_provider ? LINUXDRM_SVC_KMS : 0) | (services->agp ? LINUXDRM_SVC_AGP : 0),
         .probe = radeon_kms_probe, .remove = radeon_kms_remove,
+        .kms = dev.params.kms_provider ? LINUXDRM_KMS_PROVIDER : LINUXDRM_KMS_OBJECTS,
         .name_open = radeon_kms_name_open,   /* round 7: the scanout object's name only (design 15.5) */
     };
     aperture = ciuki_radeon_kms_platform_windows(&aper_base, &aper_bytes, &reg_window, &reg_base);

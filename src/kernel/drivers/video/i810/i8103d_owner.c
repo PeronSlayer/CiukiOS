@@ -191,12 +191,12 @@ static uint64_t now(void *ctx) { (void)ctx; return engine->native.io.now(engine-
 static void pause(void *ctx) { (void)ctx; task_yield(); }
 static bool token(void)
 {
-    for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i=0;i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned first=i;
-        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
-            g_boot.options[i]!='\t' && g_boot.options[i]!='\r' && g_boot.options[i]!='\n') i++;
-        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) return true;
-        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] && bootinfo_get()->options[i]!=' ' &&
+            bootinfo_get()->options[i]!='\t' && bootinfo_get()->options[i]!='\r' && bootinfo_get()->options[i]!='\n') i++;
+        if (i-first==8 && !memcmp(bootinfo_get()->options+first,"3d=probe",8)) return true;
+        if (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     return false;
 }
@@ -291,7 +291,19 @@ int i8103d_owner_attach(struct render3d_service *s,const struct render3d_host *h
     device->consumer=s; render3d_init(s,host,generation,i8103d_backend(),device,device->heap.range);
     return 0;
 }
+static int i8103d_owner_stop_run(struct i810_engine *e);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
+ * stop that settled (0) asks the queued qualification worker to leave
+ * (render3d_probe_worker.h bg_exit_request: a store and a wake, no wait;
+ * this runs under the presenter). A refusal keeps the worker queued. The
+ * task is joined outside the presenter (bg_join, the display class's stop). */
 int i8103d_owner_stop(struct i810_engine *e)
+{
+    int error=i8103d_owner_stop_run(e);
+    if (!error) (void)bg_exit_request();
+    return error;
+}
+static int i8103d_owner_stop_run(struct i810_engine *e)
 {
     if (bg.control.active) return -EBUSY;
     if (e!=engine) return 0;
@@ -304,6 +316,16 @@ int i8103d_owner_stop(struct i810_engine *e)
 }
 
 void i8103d_desktop_presented(uint32_t generation) { bg_presented(generation); }
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.5): INTEL.CKM's exit gives back the 3D state the
+ * first qualification took (kpages_alloc in qualification(), kept for this load as evidence for
+ * owner_stop and the Mesa entries; a reload starts with a fresh .bss and would take another).
+ * Kept while the probe worker runs or the low ring is still borrowed or locked. */
+void i8103d_module_release(void)
+{
+    if (bg.control.active || borrowed || (device && device->locked)) return;
+    if (device) kpages_free(device,sizeof(*device));
+    device=0; engine=0; aperture=0;
+}
 void i8103d_boot_diagnostic(struct i810_engine *e)
 {
     bg_reap();
@@ -435,3 +457,10 @@ int i8103d_mesa_present_plane(struct i8103d_device *d,const struct i810_mesa_con
     if(plane==CIUKI_DRM_BACK) { source.front=c->back;source.back=c->front; }
     return i8103d_mesa_present(d,&source,fb);
 }
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.5 step 9):
+ * the join of the qualification worker for the family module's exit, which
+ * may sleep (never under the presenter): the worker is asked to leave if it
+ * still waits, awaited and reaped (render3d_probe_worker.h bg_join). 0, or
+ * -ETIMEDOUT with the task kept, which the unload's task scan then finds. */
+int i8103d_probe_join(void);
+int i8103d_probe_join(void) { return bg_join(1000); }

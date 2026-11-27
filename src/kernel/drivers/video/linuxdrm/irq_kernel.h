@@ -14,6 +14,10 @@ struct pci_func;
  * name `owner` (pinned storage). The owner record's irq must be
  * func->irq_line (the line the module's request_irq names). */
 void linuxdrm_kernel_irq_hooks(struct linuxdrm_platform *, const struct pci_func *func, const char *owner);
+/* fx-kmod K2 (KM10.7 rule 2): slots of the route that point into [lo, hi).
+ * The owner name is copied when stored (rule 1; "pinned storage" above is no
+ * longer required of a caller). */
+unsigned linuxdrm_kernel_irq_references(uint32_t lo, uint32_t hi);
 /* What the hooks hold (host tests, diagnostics). */
 struct linuxdrm_kernel_irq_state {
     uint32_t irq;          /* the attached line (0: none) */

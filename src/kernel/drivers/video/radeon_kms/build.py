@@ -1,8 +1,9 @@
 """fx-r300 rounds 1-4: the Linux stable v6.1.100 radeon KMS units for
 R300/R350/RV350/RV380 and R420/R423/RV410 (docs/design/f7-family-radeon-r300.md).
 
-The upstream files in third_party/linux-radeon-6.1.100 are compiled
-unmodified. Round 3: against the shared Linux DRM layer's headers
+The pinned upstream files remain unchanged; listed error-unwind patches
+are applied to generated copies. Round 13 compiles the display units on
+the shared KMS/DDC services and the exact upstream pitch and GCD helpers. Round 3: against the shared Linux DRM layer's headers
 (src/kernel/drivers/video/linuxdrm/include, <ciuki_linuxdrm.h>, and the
 vendored upstream DRM/dma-fence headers of third_party/linux-drm-6.1.100)
 with the family overlay include/ (ciuki_radeon_kms_ldrm.h: PCI, the lent
@@ -54,10 +55,16 @@ UPSTREAM_UNITS = ("r100.c", "r200.c", "r300.c", "r420.c", "radeon_asic.c", "rade
                   "radeon_object.c", "radeon_ttm.c", "radeon_gem.c", "radeon_prime.c", "radeon_kms.c",
                   "radeon_bios.c", "radeon_combios.c", "radeon_atombios.c", "atom.c", "radeon_clocks.c",
                   "radeon_agp.c", "radeon_mn.c")
+# Round 13: actual display and DDC implementation on the shared KMS core.
+DISPLAY_UNITS = ("radeon_display.c", "radeon_connectors.c", "radeon_encoders.c",
+                 "radeon_i2c.c", "radeon_legacy_crtc.c", "radeon_legacy_encoders.c",
+                 "radeon_legacy_tv.c", "atombios_crtc.c", "atombios_encoders.c",
+                 "atombios_i2c.c", "radeon_cursor.c", "atombios_dp.c")
 # Round 4 compiled drivers/gpu/drm/drm_gem_ttm_helper.c (drm_ttm_helper-y
 # of drivers/gpu/drm/Makefile) here; since the gpuplat round-6 merge the
 # shared layer compiles it once for every TTM module (its TTM_HELPER_UNITS).
 HELPER_UNITS = ()
+BASE_HELPER_UNITS = ("lib/math/gcd.c",)
 GLUE_UNITS = ("port.c", "excluded.c", "device.c")
 # Glue that includes an upstream unit (device.c: radeon_drv.c) compiles with
 # the upstream warning set of flags().
@@ -86,6 +93,7 @@ UNIT_DEFINES = {
     # rptr_save_reg before masking it (radeon_ring.c 304-330), and a lost
     # device reads 0xffffffff.
     "radeon_cs.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
+    "radeon_object.c": ["-Dradeon_ttm_init=ciuki_radeon_kms_ttm_init"],
     "radeon_gem.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
     # Round 6 (directive item 3): the R420-family CP errata pair of the
     # upstream suspend/resume (r420.c 206-240, static) reached by device.c's
@@ -98,11 +106,9 @@ UNIT_DEFINES = {
 # (classify() fails on anything else, so nothing is bound silently):
 #  - excluded: functions of the ASIC families/blocks outside the frozen list
 #    that radeon_asic.c's tables name; bound to ciuki_radeon_kms_excluded.
-#  - not_admitted: paths that are not admitted (round 2): the display path
-#    of decision D4 (modeset, connectors, encoders, I2C, backlight, vblank,
-#    fbdev), power-management clock changes, the module's self-test options
-#    and the GEM_USERPTR helpers (upstream refuses registration without an MMU notifier);
-#    bound to ciuki_radeon_kms_not_admitted.
+#  - not_admitted: Linux PCI/aperture registration, power-management clock
+#    changes, self-test options and IGP cache changes. Display and USERPTR
+#    entry points must resolve to real module/shared implementations.
 #  - shared: the names the shared Linux DRM layer defines (its combined
 #    object's renamed globals, scripts/linuxdrm_combine.py library_symbols,
 #    passed to classify() as `shared`) and its seam (linuxdrm_*).
@@ -110,18 +116,20 @@ UNIT_DEFINES = {
 EXCLUDED_FAMILY = re.compile(r"^(r600|rv6xx|rv730|rv740|rv770|r520|rv515|rs400|rs600|rs690|rs780|evergreen|cayman|ni_|"
                              r"si_|cik|ci_|kv_|sumo|trinity|btc_|cypress|uvd_v|vce_v|tn_|dce3_|dce4_|dce6_|dce8_|"
                              r"avivo_|radeon_uvd_|radeon_vce_|radeon_vm_)")
+# DP/AUX and the RV515 TV scaler are absent from the frozen R300/R4xx
+# silicon. Their references in generic connector/ATOM tables remain traps.
+EXCLUDED_DISPLAY = frozenset("""
+atom_rv515_force_tv_scaler radeon_dp_aux_transfer_native
+""".split()) | frozenset("""
+drm_dp_aux_register drm_dp_aux_unregister drm_dp_bw_code_to_link_rate
+drm_dp_channel_eq_ok drm_dp_clock_recovery_ok drm_dp_dpcd_read
+drm_dp_dpcd_read_link_status drm_dp_dpcd_write drm_dp_get_adjust_request_pre_emphasis
+drm_dp_get_adjust_request_voltage drm_dp_link_rate_to_bw_code
+drm_dp_link_train_channel_eq_delay drm_dp_link_train_clock_recovery_delay
+""".split())
 NOT_ADMITTED = frozenset("""
-atombios_get_backlight_level atombios_set_backlight_level radeon_legacy_get_backlight_level
-radeon_legacy_set_backlight_level radeon_benchmark radeon_test_moves radeon_test_syncing
-radeon_connector_hotplug radeon_crtc_handle_vblank radeon_update_display_priority radeon_fbdev_robj_is_fb
-radeon_fbdev_set_suspend radeon_pm_compute_clocks
-radeon_modeset_init radeon_modeset_fini radeon_add_atom_connector radeon_add_atom_encoder radeon_add_legacy_connector
-radeon_add_legacy_encoder radeon_link_encoder_connector radeon_get_encoder_enum radeon_align_pitch
-radeon_get_crtc_scanoutpos radeon_i2c_add radeon_i2c_create radeon_i2c_lookup radeon_i2c_put_byte
-drm_edid_is_valid drm_mode_set_crtcinfo drm_fb_helper_lastclose
-drm_aperture_remove_conflicting_pci_framebuffers drm_mode_config_cleanup drm_crtc_vblank_get drm_crtc_vblank_put
-drm_crtc_send_vblank_event drm_crtc_vblank_count drm_crtc_handle_vblank drm_handle_vblank
-pci_register_driver pci_unregister_driver
+radeon_benchmark radeon_test_moves radeon_test_syncing
+drm_aperture_remove_conflicting_pci_framebuffers pci_register_driver pci_unregister_driver
 set_memory_uc set_memory_wb
 """.split())
 # Round 3: the shared services are the layer's (classify's `shared`).
@@ -143,7 +151,7 @@ def classify(undefined, shared=()):
             out[s] = "shared"
         elif s in NOT_ADMITTED:
             out[s] = "not_admitted"
-        elif EXCLUDED_FAMILY.match(s):
+        elif s in EXCLUDED_DISPLAY or EXCLUDED_FAMILY.match(s):
             out[s] = "excluded"
         else:
             unknown.append(s)
@@ -158,10 +166,12 @@ def trap_symbols(undefined, shared=()):
 
 
 def patched(source):
-    """Listed USERPTR error/ownership fix, leaving pinned source bytes intact."""
+    """Listed error-unwind patches; pinned source bytes stay intact."""
     import hashlib
     import shutil
-    patch = HERE / "patches/0001-userptr-pin-error.patch"
+    patch_name = {"radeon_ttm.c": "0001-userptr-pin-error.patch",
+                  "radeon_display.c": "0002-modeset-errors.patch"}[Path(source).name]
+    patch = HERE / "patches" / patch_name
     rel = Path(source).relative_to(LINUX)
     dest = ROOT / "build/external/linux-radeon-6.1.100-ciuki" / rel
     digest = hashlib.sha256(Path(source).read_bytes() + patch.read_bytes()).hexdigest()
@@ -176,11 +186,25 @@ def patched(source):
 
 
 def upstream_sources():
-    files = [RADEON / n for n in UPSTREAM_UNITS] + [DRM / n for n in HELPER_UNITS]
+    files = ([RADEON / n for n in (*UPSTREAM_UNITS, *DISPLAY_UNITS)] +
+             [DRM / n for n in HELPER_UNITS] + [LINUX / n for n in BASE_HELPER_UNITS])
     missing = [str(f) for f in files if not f.is_file()]
     if missing:
         raise SystemExit(f"radeon KMS port: missing {missing}")
-    return [patched(f) if f.name == "radeon_ttm.c" else f for f in files]
+    # radeon_align_pitch is shared by fbdev and KMS dumb buffers. Only this
+    # exact function is needed without a Linux fbcon provider.
+    fb = (RADEON / "radeon_fb.c").read_text()
+    marker = "int radeon_align_pitch(struct radeon_device *rdev, int width, int cpp, bool tiled)\n{"
+    if fb.count(marker) != 1:
+        raise SystemExit("radeon_fb.c: unexpected pitch helper signature")
+    start = fb.index(marker)
+    end = fb.index("\n}\n", start) + 3
+    target = ROOT / "build/external/linux-radeon-6.1.100-ciuki/radeon_pitch.c"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    generated = fb[:fb.index("#include")] + '#include "radeon.h"\n' + fb[start:end]
+    if not target.exists() or target.read_text() != generated:
+        target.write_text(generated)
+    return [patched(f) if f.name in ("radeon_ttm.c", "radeon_display.c") else f for f in files] + [target]
 
 
 def glue_sources():

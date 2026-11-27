@@ -216,6 +216,10 @@ struct radeon_kms_params {
                                   * Linux (-1 the PCI GART, 1/2/4/8 a rate, others 0 by
                                   * radeon_check_arguments); the layer re-binds AGP memory after an
                                   * eviction (fx-gpuplat N8, patch 0001) */
+    /* Whole VRAM/display ownership was transferred before load. Zero keeps
+     * the transitional render-only owner; a nonzero request requires the
+     * complete [0, real_vram_size) heap, never the live UMS subheap. */
+    int kms_provider;
 };
 #define RADEON_KMS_AGPMODE_DEFAULT 0
 #define RADEON_KMS_GARTSIZE_DEFAULT 64

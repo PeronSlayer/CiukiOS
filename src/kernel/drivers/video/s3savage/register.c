@@ -45,7 +45,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned step=0;step<4 && !e;step++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!step) e=ops->cursor_show(ops->ctx,false);
         else if (step==1) e=ops->cursor_set(ops->ctx,&transparent);
         else if (step==2) e=ops->cursor_move(ops->ctx,0,0);
@@ -55,9 +55,27 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
     return e ? e : hidden;
 }
 extern void savage3d_desktop_presented(uint32_t) __attribute__((weak));
+extern void savage3d_qualification_report(struct display_3d_report *) __attribute__((weak));   /* fx-kmod K2 */
+/* fx-kmod K2 (KM3, KM10.5, section 11): SAVAGE.CKM's exit gives back what this load reserved
+ * once and kept across stops: the kernel MMIO windows of the 2D owner, the 3D owner and the DOS
+ * full-screen window, and the permanent storage runs of the platform and the engine DDX. */
+extern void savage2d_module_release(void), savage3d_module_release(void);
+extern void savage_platform_module_release(void), savage_engine_ddx_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int savage3d_probe_join(void);
+void savage_module_exit(void)
+{
+    (void)savage3d_probe_join();
+    savage2d_module_release();
+    savage3d_module_release();
+    savage_platform_module_release();
+    savage_engine_ddx_module_release();
+}
 const struct display_driver s3savage_driver = {
     .dpms=savage_display_dpms, .power=savage_display_power,
     .desktop_presented=savage3d_desktop_presented,
+    .qualification_report=savage3d_qualification_report,   /* fx-kmod K2, KM10.7.1 */
     .render3d=&render_family,
     .claim_prefix="savage", .claim_alias="savage2d",   /* fx-regrelease leak report */
     .id="s3savage", .attempt_files={"accel.cfg",

@@ -51,7 +51,12 @@
 
 static struct {
     const struct pci_func *func;
-    const char *owner;
+    /* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 1): the owner's
+     * registry name is a literal of the display module (struct
+     * linuxdrm_owner.name) and this record outlives the module, so the
+     * characters are copied when they are stored; `~` marks a truncation.
+     * The DRI1 core copies them again for its slot and the IRQ chain. */
+    char owner[24];
     struct dri1_device dev;
     uint32_t irq, thread_token, next_token;
     bool thread_pending;
@@ -113,7 +118,7 @@ static void lk_disable_vblank(void *ctx, unsigned pipe) { (void)ctx; (void)pipe;
 static int lk_attach(void *ctx, uint32_t irq)
 {
     (void)ctx;
-    if (!lk.func || !lk.owner) return -ENODEV;
+    if (!lk.func || !lk.owner[0]) return -ENODEV;
     if (lk.attached) return -EBUSY;                 /* a refused removal still holds the slot */
     int line = dri1_kernel_claim(DRI1_DISPLAY_SLOT, lk.func, lk.owner);
     if (line == -ENODEV || line == -EIO) { lk.polled++; return -ENODEV; }
@@ -177,7 +182,10 @@ static void lk_restore(void *ctx, unsigned long flags)
 void linuxdrm_kernel_irq_hooks(struct linuxdrm_platform *p, const struct pci_func *func, const char *owner)
 {
     lk.func = func;
-    lk.owner = owner;
+    size_t n = 0;
+    for (; owner && owner[n] && n + 1 < sizeof(lk.owner); n++) lk.owner[n] = owner[n];
+    if (owner && owner[n] && n) lk.owner[n - 1] = '~';
+    lk.owner[n] = 0;
     p->irq_attach = lk_attach;
     p->irq_detach = lk_detach;
     p->irq_save = lk_save;
@@ -186,6 +194,15 @@ void linuxdrm_kernel_irq_hooks(struct linuxdrm_platform *p, const struct pci_fun
     p->irq_thread_complete = lk_thread_complete;
 }
 
+/* fx-kmod K2 (KM10.7 rule 2): this file's slots that can name a display
+ * module, counted when they lie in [lo, hi): the DRI1 device's driver
+ * context (the handler and vblank hooks are this file's, the name is the
+ * copy above). The device record itself is built in. */
+unsigned linuxdrm_kernel_irq_references(uint32_t lo, uint32_t hi)
+{
+    uint32_t ctx = (uint32_t)(uintptr_t)lk.dev.driver.ctx, name = (uint32_t)(uintptr_t)lk.dev.driver.name;
+    return (unsigned)(ctx && ctx >= lo && ctx < hi) + (unsigned)(name && name >= lo && name < hi);
+}
 void linuxdrm_kernel_irq_state(struct linuxdrm_kernel_irq_state *s)
 {
     s->irq = lk.irq;

@@ -24,7 +24,9 @@ STRICT = ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter']
 SCENARIOS = ('identity', 'activation16', 'activation32', 'previous_attempt', 'mode_provider', 'claim_top', 'map_regs',
              'refused_frame', 'overlay_bits', 'vram_mismatch', 'hang',
              # fx-tdfxall: Voodoo4 0007, Voodoo5 boards with two and four dies, topology refusals
-             'voodoo4_0007', 'voodoo5_2', 'voodoo5_2_plain', 'voodoo5_4', 'topology')
+             'voodoo4_0007', 'voodoo5_2', 'voodoo5_2_plain', 'voodoo5_4', 'topology',
+             # fx-kmod K2: TDFX.CKM nomination, bind, exit, reload
+             'module')
 
 
 def run(argv, **kw):

@@ -355,7 +355,7 @@ int vmsvga_engine_cursor_test(struct vmsvga_engine *s,uint64_t deadline,
     struct accel_cursor empty={0};
     int e=0;
     for (unsigned i=0;i<4 && !e;i++) {
-        if (g_ticks>=deadline || (cancel && cancel(arg))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(arg))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!i) e=cursor_show(s,false);
         else if (i==1) e=cursor_set(s,&empty);
         else if (i==2) e=cursor_move(s,-1,1);

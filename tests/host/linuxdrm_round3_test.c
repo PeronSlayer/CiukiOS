@@ -743,20 +743,45 @@ static void irq_tests(void)
     CHECK(!linuxdrm_poll(dev));
     CHECK(ciuki_r3_hw.threaded == threaded + 1);
     printf("request_threaded_irq: IRQ_WAKE_THREAD runs the thread function in thread context afterwards PASS\n");
-    /* A refused detach: no dispatch after free_irq, retried, the next bind
-     * waits for it. */
-    detach_refusals = 3;
-    struct linuxdrm_device *stale = dev;
-    unbind();
+    unbind();CHECK(!attached);
+}
+
+/* A platform that cannot detach at final teardown leaves a quarantined
+ * device and its module alive. It cannot be replaced by a later bind. */
+static void detach_busy_tests(void)
+{
+    struct linuxdrm_owner o=irq_owner(11);
+    CHECK(!linuxdrm_bind(&ciuki_r3_irq_threaded_module,&o,&dev));
+    detach_refusals=3;
+    struct linuxdrm_device *retained=dev,*other=NULL;
+    CHECK(linuxdrm_unbind(dev)==-EBUSY && linuxdrm_bound()==retained && linuxdrm_quarantined(retained));
+    CHECK(attached==11 && !linuxdrm_irq(retained) && linuxdrm_poll(retained)==-EIO);
+    CHECK(linuxdrm_bind(&ciuki_r3_irq_module,&o,&other)==-EBUSY && !other && linuxdrm_bound()==retained);
+    uint32_t lo=(uint32_t)(uintptr_t)&ciuki_r3_irq_threaded_module;
+    CHECK(linuxdrm_layer_references(lo,lo+sizeof(ciuki_r3_irq_threaded_module)));
+    printf("refused final IRQ detach: device quarantined, module referenced, no dispatch or replacement PASS\n");
+}
+
+static int refused_probe(struct linuxdrm_device *device, const struct linuxdrm_owner *owner)
+{
+    int ret = ciuki_r3_irq_threaded_module.probe(device, owner);
+    if (ret) return ret;
+    ciuki_r3_irq_threaded_module.remove(device);
+    return -EIO;
+}
+static void probe_busy_tests(void)
+{
+    struct linuxdrm_owner o = irq_owner(11);
+    static struct linuxdrm_module module;
+    module = ciuki_r3_irq_threaded_module;
+    module.probe = refused_probe;
+    detach_refusals = 4;
+    CHECK(linuxdrm_bind(&module, &o, &dev) == -EIO && !dev && !linuxdrm_bound());
+    uint32_t lo = (uint32_t)(uintptr_t)&module;
+    CHECK(linuxdrm_layer_references(lo, lo + sizeof(module)));
+    CHECK(linuxdrm_bind(&ciuki_r3_irq_module, &o, &dev) == -EBUSY && !dev);
     CHECK(attached == 11);
-    CHECK(linuxdrm_irq(stale) == 0);          /* compared with the bound device, never dereferenced */
-    o = irq_owner(11);
-    CHECK(linuxdrm_bind(&ciuki_r3_irq_module, &o, &dev) == -EBUSY);
-    CHECK(!linuxdrm_bind(&ciuki_r3_irq_module, &o, &dev) && attached == 11);
-    unbind();
-    CHECK(!attached);
-    printf("free_irq refused by the platform: never dispatched again, retried at the next poll; a bind waits "
-           "for it (-EBUSY) PASS\n");
+    printf("failed probe: unpublished device and module retained, replacement refused PASS\n");
 }
 
 /* Round 5: the verifier sync service (linuxdrm_vsync, doc 14.2) in polled
@@ -916,6 +941,10 @@ int main(int argc, char **argv)
         vsync_tests();
         struct linuxdrm_stats s = stats();
         CHECK(s.warns == 0 && s.bugs == 0 && s.hangs == 0);    /* no upstream WARN on any path above */
+    } else if (!strcmp(mode,"detachbusy")) {
+        detach_busy_tests();
+    } else if (!strcmp(mode,"probebusy")) {
+        probe_busy_tests();
     } else if (!strcmp(mode, "irqbug")) {
         irq_bug();
     } else if (!strcmp(mode, "vsyncstuck") || !strcmp(mode, "vsyncbusy")) {

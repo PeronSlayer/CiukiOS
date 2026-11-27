@@ -118,36 +118,21 @@ class DisplayDriverTests(unittest.TestCase):
         # fx-integfix6: the module sources are the build's own MODULES lists
         # (build_kernel.py), not every unit beside a module.c, so a unit of a
         # module family that no module links is never counted as built.
-        modules = next(ast.literal_eval(node.value) for node in builder.body
-                       if isinstance(node, ast.Assign) and any(getattr(t, 'id', None) == 'MODULES' for t in node.targets))
+        modules = runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['MODULES']
         module_sources = {rel for module in modules for rel in module['sources'] if rel.startswith('drivers/video/')}
         self.assertTrue(module_sources)
         for descriptor in (ROOT/'src/kernel/drivers/video').rglob('module.c'):
             self.assertIn(descriptor.relative_to(ROOT/'src/kernel').as_posix(), module_sources)
-        # fx-integfix6: admission holds. These units are compiled only by
-        # their host and target-object gates until the design's admission
-        # transaction (the i740 DDX owner replaces the donor owner, which
-        # defines the same i740_driver; the narrow ViRGE packet verifier is a
-        # D5 building block); they are in no image and register nothing. Each
-        # hold must be stated by its design and exercised by its host gate.
-        held = {
-            'drivers/video/i740/ddx.c': ('docs/design/i740-ddx-port.md', 'tests/host/test_i740_ddx.py'),
-            'drivers/video/i740/platform.c': ('docs/design/i740-ddx-port.md', 'tests/host/test_i740_ddx.py'),
-            'drivers/video/i740/owner.c': ('docs/design/i740-ddx-port.md', 'tests/host/test_i740_ddx.py'),
-            'drivers/video/historical/s3v_verify.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
-        }
-        hold_text = {'docs/design/i740-ddx-port.md': 'compiled only by host and target-object tests until admission',
-                     'docs/design/gpu-historical-ports.md': 'It is not linked or registered by the production build.'}
-        for unit, (design, gate) in held.items():
-            self.assertNotIn(unit, set(sources) | module_sources, f'{unit} is built: retire its hold')
-            self.assertIn(hold_text[design], re.sub(r'\s+', ' ', (ROOT/design).read_text()), unit)
-            names = {node.value for node in ast.walk(ast.parse((ROOT/gate).read_text()))
-                     if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-            path = Path(unit)
-            self.assertTrue(any(name.endswith(unit) for name in names) or
-                            (path.stem in names and any(name.endswith(path.parent.name+'/') for name in names)),
-                            f'{gate} does not compile {unit}')
-        self.assertEqual(set(sources) | module_sources | set(held), expected)
+        # fx-kmod integration admits the complete i740 owner and packages the
+        # narrow ViRGE verifier. The i740 donor is historical/test-only; never
+        # link both definitions of i740_driver into INTEL.CKM.
+        retired = {'drivers/video/i740/driver.c'}
+        self.assertFalse(retired & (set(sources) | module_sources))
+        by_name = {module['name']: set(module['sources']) for module in modules}
+        self.assertTrue({'drivers/video/i740/ddx.c', 'drivers/video/i740/owner.c',
+                         'drivers/video/i740/platform.c'} <= by_name['INTEL.CKM'])
+        self.assertIn('drivers/video/historical/s3v_verify.c', by_name['S3.CKM'])
+        self.assertEqual(set(sources) | module_sources | retired, expected)
         self.assertEqual(len(sources), len(set(sources)))
         # Recipe units are linked into their recipe's own combined object
         # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.
@@ -156,9 +141,11 @@ class DisplayDriverTests(unittest.TestCase):
         self.assertEqual(len(objects), len(set(objects)))
         registry = (ROOT/'src/kernel/drivers/video/registry.c').read_text()
         body = re.search(r'entries\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]
-        # fx-kmod K1: built-in entries and stubs (a stub's driver symbol is <id>_driver, in its module's sources).
-        order = [a or b + '_driver' for a, b in re.findall(r'\.builtin=&(\w+)|\.stub_id="(\w+)"', body)]
-        entries, owners = {}, {}
+        # K2 stubs name stable IDs; multiple providers may share one ID.
+        order = re.findall(r'\{"([a-z0-9]+)"\}', body)
+        self.assertTrue(order)
+        entries, owners, provider_ids = {}, {}, {}
+
         for path in list(dict.fromkeys([*sources, *sorted(module_sources)])):
             source = ROOT/'src/kernel'/path
             if not re.search(r'const struct display_driver\s+\w+\s*=|S3_ADAPTER\(', source.read_text()):
@@ -173,8 +160,10 @@ class DisplayDriverTests(unittest.TestCase):
                                       for x in row.split(',')) for row in rows]
             for name, body in re.findall(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};', text, re.S):
                 table = re.search(r'\.matches\s*=\s*(\w+)', body)
-                if not table or name not in order:
+                identity = re.search(r'\.id\s*=\s*"([a-z0-9]+)"', body)
+                if not table or not identity or identity[1] not in order:
                     continue
+                provider_ids[name] = identity[1]
                 self.assertNotIn(name, entries)
                 entries[name] = tables[table[1]]
                 for vendor, device, klass, mask in entries[name]:
@@ -182,8 +171,9 @@ class DisplayDriverTests(unittest.TestCase):
                     key = (vendor, device)
                     self.assertNotIn(key, owners, f'PCI collision {key}: {name}, {owners.get(key)}')
                     owners[key] = name
-        self.assertEqual(set(entries), set(order))
-        vendors = [entries[name][0][0] for name in order]
+        self.assertEqual(set(provider_ids.values()), set(order))
+        vendors = [next(entries[name][0][0] for name in entries if provider_ids[name] == identity)
+                   for identity in order]
         self.assertEqual(vendors, sorted(vendors))
         output = ROOT/'build/host/video-nomination-tables.json'
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -199,21 +189,23 @@ class DisplayDriverTests(unittest.TestCase):
                   'i740': ['native.c'], 'i810': ['native.c']}
         video = ROOT/'src/kernel/drivers/video'
         registry = (video/'registry.c').read_text()
-        # fx-kmod K1: the table is built-in entries and stubs (a manifest provider named by its id;
-        # its driver symbol is <id>_driver, declared by the family's module.c as well).
         entries = re.search(r'entries\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]
-        order = [a or b + '_driver' for a, b in re.findall(r'\.builtin=&(\w+)|\.stub_id="(\w+)"', entries)]
-        stubs = re.findall(r'\.stub_id="(\w+)"', entries)
+        order = re.findall(r'\{"([a-z0-9]+)"\}', entries)
+        self.assertTrue(order)
+        modules = runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['MODULES']
+        selected = {ROOT/'src/kernel'/rel for m in modules for rel in m['sources']}
+        provider_ids = {}
         # fx-folderids: a declaration and every marker file a driver names is a leaf of
         # the SETTINGS folder (system_settings_path places it by its folder ID).
         literal = re.compile(r'"([A-Za-z0-9_-]*(?:%04x)?[A-Za-z0-9_-]*\.cfg)"')
         def texts(paths):
             for path in paths:
                 for f in ([path] if path.is_file() else sorted(path.rglob('*'))):
-                    if f.suffix in ('.c', '.h'): yield f.read_text()
+                    if f.suffix in ('.c', '.h') and f.name != 'module.c': yield f.read_text()
         declared, groups = {}, {}
         for source in sorted(video.rglob('*.c')):
-            if 'xddx' in source.parts: continue  # shared X server services: no display_driver, own include path
+            if source not in selected: continue
+            if not re.search(r'const struct display_driver\s+\w+\s*=|S3_ADAPTER\(', source.read_text()): continue
             # A source of a nested recipe (radeon2d/mesa) is built with that
             # recipe's own include path, exactly as the kernel build does.
             extra = []
@@ -248,7 +240,9 @@ class DisplayDriverTests(unittest.TestCase):
             text = subprocess.check_output(['clang', '--target=i686-unknown-elf', '-ffreestanding',
                 '-I', str(ROOT/'src/kernel/include'), *extra, '-E', '-P', str(source)], text=True)
             for name, body in re.findall(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};', text, re.S):
-                if name not in order: continue
+                identity = re.search(r'\.id\s*=\s*"([a-z0-9]+)"', body)
+                if not identity or identity[1] not in order: continue
+                provider_ids[name] = identity[1]
                 files = re.search(r'\.attempt_files\s*=\s*\{([^}]*)\}', body)
                 declared[name] = re.findall(r'"([^"]*)"', files[1]) if files else []
                 mask = re.search(r'\.attempt_3d_mask\s*=\s*([^,]+)', body)
@@ -264,7 +258,7 @@ class DisplayDriverTests(unittest.TestCase):
                 folder = source.parent.name
                 key = tuple(sorted([folder, *shared.get(folder, [])]))
                 groups.setdefault(key, []).append(name)
-        self.assertEqual(set(declared), set(order))
+        self.assertEqual(set(provider_ids.values()), set(order))
         for key, names in groups.items():
             paths = [video/k for k in key]
             sources = '\n'.join(texts(paths))
@@ -283,12 +277,6 @@ class DisplayDriverTests(unittest.TestCase):
             for name in names:
                 if not declared[name]:
                     self.assertIn('display_attempt_marker(', sources, f'{name}: no attempt file and no keyed marker')
-        for stub in stubs:   # the module's declarations are the driver's (KM9 step 11 compares them with the manifest)
-            module = (video/stub/'module.c').read_text()
-            leaves = re.search(r'\.attempt_files\s*=\s*\{([^}]*)\}', module)
-            self.assertEqual(re.findall(r'"([^"]*)"', leaves[1]) if leaves else [], declared[stub + '_driver'], stub)
-            mask = re.search(r'\.attempt_3d_mask\s*=\s*([^,)\s]+)', module)
-            self.assertEqual(int(mask[1], 0) if mask else 0, 0, stub)   # K1: no 3D mask yet
         print(f'Attempt files: {len(order)} registered drivers, {sum(map(len, declared.values()))} declarations PASS')
 
     def run_host(self, sources, extra=(), wrapper=False, arguments=(), functions=()):

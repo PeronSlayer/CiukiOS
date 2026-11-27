@@ -3,6 +3,7 @@
 #ifndef CIUKI_XDDX_BIOS_H
 #define CIUKI_XDDX_BIOS_H
 #include <ciuki/registry.h>
+#include "../../../../include/ciuki/ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <ciuki/biosvm.h>
 #include "services.h"
 #define XDDX_BIOS_LEASES 4u
@@ -69,6 +70,6 @@ static inline bool xddx_bios_request(const struct biosvm_regs *r,unsigned bytes)
     default: return false;
     }
 }
-int biosvm_xddx_quarantine(const struct xddx_bios_lease *);
-void biosvm_xddx_services(const struct xddx_bios_lease *,struct xddx_services *);
+CKM_EXPORT int biosvm_xddx_quarantine(const struct xddx_bios_lease *);
+CKM_EXPORT void biosvm_xddx_services(const struct xddx_bios_lease *,struct xddx_services *);
 #endif

@@ -110,7 +110,7 @@ class TridentDdx(unittest.TestCase):
     def test_platform(self):
         binary = self.out / 'platform'
         run(['clang', '-std=c17', '-O1', '-g', *STRICT, '-fsanitize=undefined', '-fno-sanitize-recover=all',
-             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-fno-pie', '-no-pie', '-Wl,--unresolved-symbols=ignore-all',
              '-I', ROOT / 'src/kernel/include', HOST / 'trident_platform_test.c', '-o', binary])
         run([binary])
 

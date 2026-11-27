@@ -37,6 +37,12 @@
 
 /* fx-bootmap: these owners hold their 3D state behind a pointer that the
  * qualification allocates; the fixture supplies the record. */
+/* fx-kmod K2: a settled owner stop asks a waiting qualification worker to
+ * leave (render3d_probe_worker.h bg_exit_request, unichrome3d_owner.c
+ * probe_exit_request), which wakes its queue. This model queues no worker,
+ * so the wake is never reached; counted to prove it. */
+static unsigned accellost_wakes;
+void kwait_wake_all(struct kwait *q) { (void)q; accellost_wakes++; }
 #if defined(LOST_UNICHROME) || defined(LOST_VMWARE)
 static __typeof__(*device) accellost_device;
 #define DEV (*device)
@@ -238,6 +244,7 @@ int main(void)
     assert(accellost_takeovers==4 && accellost_releases==4 && claims[0]<0 && claims[1]<0);
     assert(accellost_resources[1].state==RS_RELEASED && accellost_resources[2].state==RS_RELEASED);
 #endif
+    assert(!accellost_wakes);   /* fx-kmod K2: no worker queued, no exit request woke one */
     puts("PASS charged lost owner: unsafe EIO (claims kept quarantined), idle stop 0 takes its quarantined claims back "
          "through the registry's takeover and releases them (fx-q3exit round 2), service and its memory retained");
     return 0;

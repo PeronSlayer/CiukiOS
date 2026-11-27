@@ -298,3 +298,76 @@ The USERPTR patch also rejects page zero, an address above 32 bits or a
 range crossing 4 GiB before the 64-bit ioctl address reaches unsigned-long
 GUP/notifier arguments. These cannot be CiukiOS process pages; the check
 prevents truncation into an unrelated valid range on the i686 target.
+
+## Round 13
+
+The display composition now builds the unchanged `radeon_display.c`,
+`radeon_connectors.c`, `radeon_encoders.c`, `radeon_i2c.c`,
+`radeon_legacy_crtc.c`, `radeon_legacy_encoders.c`, `radeon_legacy_tv.c`,
+`atombios_crtc.c`, `atombios_encoders.c`, `atombios_i2c.c`,
+`radeon_cursor.c` and `atombios_dp.c`. Reduced family KMS/EDID/I2C
+declarations are replaced by the shared pinned Linux headers. The
+`drm_helper_hpd_irq_event` declaration now has its actual bool return type.
+The obsolete neutral `radeon_atom_encoder_init` and
+`radeon_atom_disp_eng_pll_init` replacements are removed.
+
+Four exact files from the pinned **Linux 6.1 base archive** are added:
+`include/linux/gcd.h`, `lib/math/gcd.c`, `include/linux/backlight.h` and
+`include/acpi/video.h`. Their original notices and per-file hashes are
+retained; `UPSTREAM.json.round13_base_helpers` distinguishes their base
+origin from stable-patched Radeon units. The gcd implementation is compiled
+unchanged. The build extracts the exact `radeon_align_pitch` function and
+copyright preamble from the retained `radeon_fb.c` into a generated unit:
+this shares upstream pitch rules without bringing in a Linux fbcon.
+
+Platform substitutions, all explicit:
+
+- `radeon_object.c` calls `ciuki_radeon_kms_ttm_init` in place of
+  `radeon_ttm_init`. It checks a KMS provider's whole-VRAM ownership before
+  TTM becomes live, then calls upstream. Rejection cannot leave a removed
+  VRAM manager for CP teardown to dereference. The native subheap is never
+  converted implicitly into display ownership.
+- The load/unload glue calls the real `radeon_modeset_init/fini` for a
+  provider and declares LINUXDRM_SVC_KMS / LINUXDRM_KMS_PROVIDER. Display
+  destruction precedes device/TTM destruction as in `radeon_kms.c`.
+  Transitional render-only callers remain OBJECTS until the native DDX
+  lifecycle transfers display and all VRAM. This is unfinished integration,
+  not a complete KMS DDX admission claim.
+- CONFIG_DRM_FBDEV_EMULATION is off in the shared port. Explicit fbdev
+  entry points keep no Linux console state and never disable the CiukiOS
+  scanout. `radeon_audio_detect/mode_set/dpms` have the upstream neutral
+  result on pre-DCE2 chips, with checked preconditions. No baseline chip
+  has this audio block.
+- Linux backlight-class registration has no platform provider and returns
+  ERR_PTR(-EOPNOTSUPP); upstream encoder initialization handles this and
+  frees its data. No fake device is returned. This remains an unsupported
+  platform service. The !CONFIG_ACPI_VIDEO inline answers are the original
+  header's; the DMI adapter has !CONFIG_DMI semantics, used only for later
+  iMac exceptions. FB constants and the switcheroo DDC flag are the Linux
+  header values (the platform has no switcheroo handler).
+- DP/AUX and the RV515 TV scaler references from generic display tables
+  are classified as later-display exclusions. R300/R4xx have no DP/AUX
+  engine; these functions fault if reached. The existing frozen PCI list
+  and ASIC exclusions are unchanged. Actual R300/R4xx display, vblank and
+  I2C services have been removed from NOT_ADMITTED: a missing definition
+  now fails the build.
+
+No original Radeon unit is edited. Raw module/shared-layer nm collision
+checks and the actual relocatable link precede symbol localization.
+
+`patches/0002-modeset-errors.patch` applies with --fuzz=0 to the generated
+`radeon_display.c`. It checks mode-config initialization and changes the
+private CRTC allocator to return errors. Failed CRTC/workqueue,
+drm_crtc_init and gamma-store allocation are propagated; partial CRTC
+resources are released, and modeset initialization stops at the failed
+CRTC. No register programming, valid mode sequence or public interface is
+changed. The loader also refuses a successful initialization with fewer
+CRTCs than the ASIC declares. Host fault injection covers both hardware
+CRTC records and gamma stores and checks the complete allocation ledger
+after unwind.
+
+`radeon_pm_compute_clocks` uses the original neutral branch of
+`radeon_pm.c:1692-1699,1810-1816`: under the existing BIOS-clock policy
+there are fewer than two power states and no DPM method. It verifies those
+preconditions rather than trapping valid DPMS callbacks. It does not add
+or implement a new clock-management policy.

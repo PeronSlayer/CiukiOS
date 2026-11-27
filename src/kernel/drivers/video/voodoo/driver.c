@@ -49,6 +49,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/process.h>
+#include <ciuki/power_stage.h>
 #include <ciuki/registry.h>
 #include <ciuki/sync.h>
 #include <ciuki/timing.h>
@@ -60,9 +61,8 @@
 /* The functions this binding owns: Linux v6.1 sstfb.c sstfb_id_tbl
  * (:1486-1492), PCI_DEVICE(PCI_VENDOR_ID_3DFX, PCI_DEVICE_ID_3DFX_VOODOO /
  * _VOODOO2); the hardware ledger reads this table. */
-struct voodoo_match { uint16_t vendor, device; };
-static const struct voodoo_match matches[] = {
-    {0x121a, 0x0001}, {0x121a, 0x0002},
+static const struct display_match matches[] = {
+    {0x121a, 0x0001, 0, 0}, {0x121a, 0x0002, 0, 0},
 };
 
 #define BAR0_BYTES (16u << 20)
@@ -75,7 +75,6 @@ int voodoo_buffers_reserve(void)
     if (!owner_storage) owner_storage=kpages_alloc(sizeof(*owner_storage));
     return owner_storage ? 0 : -ENOMEM;
 }
-int addin3d_buffers_reserve(void) { return voodoo_buffers_reserve(); }
 static struct kmutex lock;
 static struct pci_func board;
 static bool present;
@@ -86,7 +85,6 @@ static int wc_applied;
 static int mtrr_wc;                       /* round 3: 1 MTRR WC (no PAT), -1 refused, 0 not asked */
 static uint32_t others;
 static bool lost_logged;
-bool display_present_holder(uint32_t pid);     /* core/display_present.c */
 
 /* Called by the presenter (display worker, a lease grant, DOS full screen):
  * never waits behind a long board request. When the lock is busy the
@@ -192,9 +190,10 @@ static void io_write16(void *ctx, uint32_t offset, uint32_t value)
 static uint64_t io_now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks * 1000u;
+    uint64_t per_ms=ktime_tsc_per_ms();
+    if (!cpu_tsc_available() || !per_ms) return ktime_ticks() * 1000u;
     uint64_t c = ktime_cycles();
-    return c / g_tsc_per_ms * 1000u + c % g_tsc_per_ms * 1000u / g_tsc_per_ms;
+    return c / per_ms * 1000u + c % per_ms * 1000u / per_ms;
 }
 static void io_delay(void *ctx, uint32_t us)
 {
@@ -226,9 +225,10 @@ static void display_release(void *ctx)
 }
 
 /* ---- boot: identity ---- */
-void voodoo_boot(void)
+static int voodoo_bind(const struct pci_func *candidate)
 {
-    if (!owner_storage) return;
+    if (!owner_storage) return -ENOMEM;
+    if (present) return -EBUSY;
     struct voodoo_pci_id ids[32];
     const struct pci_func *fns[32];
     unsigned n = 0;
@@ -242,18 +242,20 @@ void voodoo_boot(void)
         fns[n++] = f;
     }
     int pick = voodoo_pick_board(ids, n, &others);
-    if (pick < 0) return;
+    if (pick < 0) return -ENODEV;
+    if (candidate && (candidate->bus!=fns[pick]->bus || candidate->dev!=fns[pick]->dev ||
+                      candidate->fn!=fns[pick]->fn)) return -ENODEV;
     board = *fns[pick];
     uint32_t phys = board.bar[0] & ~0xfu, size = pci_bar_bytes(&board, 0);
     if ((board.bar[0] & 1u) || !phys || size < BAR0_BYTES) {
         klog("[voodoo] board refused pci=121a:%04x at=%02x:%02x.%u bar0=%08x size=%u reason=bar", board.device,
              board.bus, board.dev, board.fn, board.bar[0], size);
-        return;
+        return -ENODEV;
     }
     claim = registry_claim(RES_MMIO, phys, phys + BAR0_BYTES, "voodoo", false);    /* end exclusive */
     if (claim < 0) {
         klog("[voodoo] board refused pci=121a:%04x reason=claim error=%d", board.device, claim);
-        return;
+        return claim;
     }
     claim_generation = registry_get((unsigned)claim)->generation;
     /* Round 3: Glide's MTRR pairs where PAT cannot give WC, before the
@@ -267,23 +269,27 @@ void voodoo_boot(void)
     wc = vmm_ioremap(phys + UC_BYTES, BAR0_BYTES - UC_BYTES, VMM_CACHE_WC, &wc_applied);
     if (!uc || !wc || registry_activate(claim, claim_generation) < 0) {
         klog("[voodoo] board refused pci=121a:%04x reason=map", board.device);
-        if (uc) vmm_revoke_mmio((void *)uc, UC_BYTES);
+        if (uc) vmm_release_mmio((void *)uc, UC_BYTES);
         if (wc) vmm_iounmap((void *)wc, BAR0_BYTES - UC_BYTES);
         uc = wc = 0;
         (void)registry_release(claim, claim_generation);
         claim = -1;
-        return;
+        return -EIO;
     }
     kmutex_init_named(&lock, "voodoo");
     const struct voodoo_io io = {0, io_cfg_read, io_cfg_write, io_read, io_write, io_write16, io_now, io_delay};
     const struct voodoo_display display = {0, display_acquire, display_release};
-    if (voodoo_owner_claim(owner_storage, &io, board.device, board.revision, &display)) return;
+    int e=voodoo_owner_claim(owner_storage, &io, board.device, board.revision, &display);
+    if (e) return e;  /* the rejected binding's module exit withdraws its resources */
     present = true;
     klog("[voodoo] board pci=121a:%04x rev=%u at=%02x:%02x.%u bar0=%08x cache=%s others=%u detect=first-query bringup=per-program shutdown=per-program",
          board.device, board.revision, board.bus, board.dev, board.fn, phys,
          wc_applied == VMM_CACHE_WC ? "uc+wc" : mtrr_wc > 0 ? (board.device == 0x0002u ? "uc+mtrr-wc8" : "uc+mtrr-wc16")
                                              : "uc", others);
+    return 0;
 }
+/* Direct family harness entry; the kernel uses the manifest's bind method. */
+void voodoo_boot(void) { (void)voodoo_bind(NULL); }
 
 /* ---- clients: CIUKI_DRM_VOODOO_TOKEN ---- */
 static uint32_t max_bytes(unsigned command)
@@ -448,10 +454,56 @@ void voodoo_power_down(void)
  * W32_DeviceIoControl; Glide has no power handling): a running session
  * continues, and a board that lost its state ends it through its bounded
  * waits (lost, monitor back to the VGA). */
+static bool resource_idle(int handle, gen_t generation) { (void)handle; (void)generation; return true; }
+static int voodoo_query(const char **reason)
+{
+    if (!present) return 0;
+    if (!kmutex_lock_until(&lock, deadline_after_ms(1))) { *reason="busy_request"; return 1; }
+    bool busy=owner_storage->session!=0;
+    kmutex_unlock(&lock);
+    if (busy) *reason="busy_3d";
+    return busy;
+}
+static int voodoo_stop(void)
+{
+    if (present) {
+        /* Core has fenced and drained every callback. Refuse before touching
+         * an owned session; the reversible class fence normally catches it. */
+        if (owner_storage->session) return -EBUSY;
+        int e=voodoo_owner_power_down(owner_storage);
+        if (e) return e;
+    }
+    /* The owner returned the pass-through relay before withdrawing aliases.
+     * A failed claim release retains the module in quarantine. */
+    if (uc) vmm_release_mmio((void *)uc,UC_BYTES);
+    if (wc) vmm_iounmap((void *)wc,BAR0_BYTES-UC_BYTES);
+    uc=wc=NULL;
+    if (claim>=0) {
+        const struct resource *r=registry_get((unsigned)claim);
+        if (!r || r->generation!=claim_generation) return -EIO;
+        int e=r->state==RS_ACTIVE ? registry_quiesce(claim,claim_generation,resource_idle) : 0;
+        if (!e) e=registry_release(claim,claim_generation);
+        if (e) return e;
+        claim=-1;
+    }
+    present=false;
+    pending_reason=NULL;
+    return 0;
+}
+void voodoo_module_exit(void)
+{
+    if (voodoo_stop()) return;
+    if (owner_storage) kpages_free(owner_storage,sizeof(*owner_storage));
+    owner_storage=NULL;
+}
 const struct display_addin voodoo_addin = {
     .id = "voodoo",
+    .name = "3dfx Voodoo Graphics / Voodoo2",
+    .matches = matches, .match_count = ARRAY_SIZE(matches),
     .token = CIUKI_DRM_VOODOO_TOKEN,
-    .boot = voodoo_boot,
+    .bind = voodoo_bind,
+    .query = voodoo_query,
+    .stop = voodoo_stop,
     .call = voodoo_render3d_call,
     .process_exit = voodoo_process_exit,
     .display_event = voodoo_display_event,

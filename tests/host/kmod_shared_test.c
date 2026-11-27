@@ -568,6 +568,29 @@ static void test_order_names(void)
     done("kmod shared: lock-order class names are copies (poisoned, truncated), ksync_order_references/forget drop pairs by init site PASS");
 }
 
+static void test_sync_scanner(void)
+{
+    fresh();
+    struct kmutex m;
+    kmutex_init(&m);
+    uint32_t lo = (uint32_t)(uintptr_t)&m, hi = lo + sizeof(m);
+    CHECK(ksync_references(lo, hi) == 0);
+    kmutex_lock(&m);
+    CHECK(ksync_references(lo, hi) >= 1);
+    kmutex_unlock(&m);
+    CHECK(ksync_references(lo, hi) == 0);
+    struct kwaiter w = { .queue = &m.wait, .arg = &m };
+    waiters = &w;
+    CHECK(ksync_references(lo, hi) == 1);
+    w.queue = 0; w.arg = 0; w.cond = (kwait_cond_fn)(uintptr_t)&m;
+    CHECK(ksync_references(lo, hi) == 1);
+    w.cond = 0; w.ticket = (uint32_t *)&m;
+    CHECK(ksync_references(lo, hi) == 1);
+    waiters = 0;
+    CHECK(ksync_references(lo, hi) == 0);
+    done("kmod shared: live mutex and wait storage/callbacks refuse release until drained PASS");
+}
+
 /* ---- task scanners ---- */
 void task_first_entry(void) { }
 static struct task scan[6];
@@ -658,6 +681,7 @@ int main(void)
     test_registry_copies();
     test_irq_chain();
     test_order_names();
+    test_sync_scanner();
     test_task_scanners();
     if (failures) { printf("kmod shared: %u FAILURES\n", failures); return 1; }
     puts("kmod shared: PASS (0 failures)");

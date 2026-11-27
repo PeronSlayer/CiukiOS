@@ -145,7 +145,10 @@ static unsigned held_pins;
 int mm_pin(struct mm_pin *p) { p->ticket=++held_pins;return 0; }
 int mm_unpin(struct mm_pin *p,uint32_t generation) { (void)generation;p->ticket=0;held_pins--;return 0; }
 static char cookie[16];
-void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;return cookie; }
+static unsigned cookie_reserves,cookie_releases;
+void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;cookie_reserves++;return cookie; }
+/* fx-kmod K2 (KM10.5): the family module's exit gives the platform window back (*_mesa_module_release). */
+void vmm_release_mmio(void *window,uint32_t bytes) { assert(window==cookie && bytes);cookie_releases++; }
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner) { (void)owner;return malloc(bytes); }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner) { (void)bytes;(void)owner;free(p); }
 /* render3d.c is linked (round 6); the DRM-only service runs no software job. */
@@ -260,11 +263,18 @@ static void setup(void) {
 }
 static void teardown(void) {
     me=9;unsigned before=restarts;
+    /* fx-kmod K2 (KM10.5): NVIDIA.CKM's real exit release keeps the cookie range while a heap is held. */
+    bool held=platform.heap!=NULL;
+    nv2d_mesa_module_release();assert(held ? !cookie_releases : cookie_releases==cookie_reserves);
     assert(!drm_close_service(service) && !service->drm && !platform.loaded && !engine_model.lent);
     assert(restarts==before+1 && !unlocked && presenter_free());
     /* round 6: the clean close released the heap claim, the pages and bus mastering */
     assert(!heap_live && heap_releases==heap_claims && !live_pages && !held_pins && !(pci_command&4u));
     assert(!engine_model.port_stop);
+    /* After the close no heap is held: the range goes back once, then nothing. */
+    assert(!platform.heap && cookie_reserves<=1);
+    nv2d_mesa_module_release();assert(cookie_releases==cookie_reserves && !platform.cookie);
+    nv2d_mesa_module_release();assert(cookie_releases==cookie_reserves);
     free(service);free(heap_model);
 }
 static void concurrent(void) {

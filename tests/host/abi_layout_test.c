@@ -504,6 +504,13 @@ _Static_assert(W32R_HIVE_STAGES == 4u, "fx-xf5 concurrent hive stages");
 _Static_assert(W32R_HIVE_REOPEN == 2u, "fx-xf5 round 3 UNLOAD disposition: hand the files again");
 _Static_assert(W32R_HIVE_SLOTS == 2u && W32R_HIVE_SLOTS == CIUKI_SECURITY_FILE_SLOTS, "fx-xf5 round 3 handed files: hive and log");
 _Static_assert(W32R_KEY_LOADED == 1u, "fx-xf5 OPEN/CREATE reply type: key of a loaded hive");
+/* fx-endsession: W32R_ENDSESSION STATUS of a HOLD session. Key 4 follows the
+ * existing 0 pending, 1 accepted, 2 vetoed, 3 held; the disposition bits
+ * extend the former 0/1 "fetched" value. No request number is added. */
+_Static_assert(W32R_SESSION_STATUS == 4u && W32R_SESSION_HOLD == 0x100u, "G3 end-session STATUS action and HOLD flag");
+_Static_assert(W32R_SESSION_REFUSING == 4u, "fx-endsession STATUS key: refused, WM_ENDSESSION(FALSE) in delivery");
+_Static_assert(W32R_SESSION_FETCHED == 1u, "fx-endsession STATUS disposition bit: the turn's message was fetched");
+_Static_assert(W32R_SESSION_UNREACHABLE == 2u, "fx-endsession STATUS disposition bit: the turn's thread cannot be notified");
 /* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
  * process's window); six 32-bit fields became seven. fx-xprocwin: twenty, the
  * attributes another process's USER reads (Wine 10.0 server/window.c). */

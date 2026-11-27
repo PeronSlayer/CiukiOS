@@ -82,6 +82,8 @@ static bool same_driver(const char *a, const char *b)
 }
 bool system_device_allowed(uint32_t id, const char *driver)
 {
+    /* Safe Mode recovers even a boot-critical device disabled in a profile. */
+    if (&g_boot && (g_boot.flags & CBI_F_SAFE_MODE)) return true;
     for (unsigned i = 0; i < choice_count; i++) if (choices[i].id == id) {
         if (choices[i].disabled) return false;
         if (driver && choices[i].driver[0] && !same_driver(driver, choices[i].driver)) return false;

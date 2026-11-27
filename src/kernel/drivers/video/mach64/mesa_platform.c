@@ -525,3 +525,10 @@ const struct render3d_backend *mach64_mesa_backend(void)
         .reserve=reserve,.unreserve=unreserve,.detach=detach,.resident_bytes=MACH64_MESA_RESIDENT_BYTES};
     return &backend;
 }
+/* fx-kmod K2 (KM10.5): MACH64.CKM's exit returns the Mesa platform's aperture window once the heap is released. */
+void mach64_mesa_module_release(void)
+{
+    if (platform.linear || platform.claim>=0) return;
+    if (platform.window) vmm_release_mmio(platform.window,platform.capacity);
+    platform.window=NULL; platform.capacity=0;
+}

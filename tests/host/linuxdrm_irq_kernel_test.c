@@ -142,8 +142,15 @@ int main(void)
     struct linuxdrm_platform p;
     memset(&p, 0, sizeof(p));
     struct pci_func pci = {.irq_line = 11, .irq_pin = 1};
-    linuxdrm_kernel_irq_hooks(&p, &pci, "radeon_kms");
+    /* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 1): the owner
+     * name is a display module's literal; the hooks copy it when they store
+     * it, so the module's storage (poisoned here) is never read again. */
+    char module_name[] = "radeon_kms";
+    linuxdrm_kernel_irq_hooks(&p, &pci, module_name);
+    memset(module_name, 'X', sizeof(module_name) - 1);
     assert(p.irq_attach && p.irq_detach && p.irq_save && p.irq_restore);
+    assert(!linuxdrm_kernel_irq_references((uint32_t)(uintptr_t)module_name,
+                                           (uint32_t)(uintptr_t)module_name + (uint32_t)sizeof(module_name)));
     struct linuxdrm_kernel_irq_state st;
 
     /* No proven route, no pin: polled (-ENODEV), nothing claimed. */
@@ -244,6 +251,15 @@ int main(void)
     printf("default route: the active device's owner function found in the registry (bus/slot/function and "
            "IDs, its own line), refused otherwise (polled), kept while attached PASS\n");
 
+    /* fx-kmod K2: a name longer than the copy is truncated visibly (`~`). */
+    struct linuxdrm_platform q;
+    memset(&q, 0, sizeof(q));
+    linuxdrm_kernel_irq_hooks(&q, &pci, "a_display_owner_name_longer_than_the_copy");
+    assert(!q.irq_attach(q.ctx, 11) && member && strlen(member_owner) == 23 && member_owner[22] == '~');
+    assert(!q.irq_detach(q.ctx, 11) && !member);
+    linuxdrm_kernel_irq_hooks(&p, &pci, "radeon_kms");
+    printf("fx-kmod K2: the owner name is copied when stored (the module's poisoned literal never read; "
+           "a longer name ends in ~) PASS\n");
     /* Attach again, detach at once; then a quarantined line: polled. */
     unsigned again = nres;
     assert(!p.irq_attach(p.ctx, 11) && member && res[again].state == RS_ACTIVE);

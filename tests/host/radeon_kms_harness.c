@@ -309,3 +309,43 @@ int rk_gem_userptr_at(struct radeon_kms_file *f, unsigned long long addr, unsign
     if (!r) *handle=a.handle;
     return r;
 }
+
+int rk_display_counts(unsigned *crtcs, unsigned *encoders, unsigned *connectors)
+{
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    if (!rdev || !rdev->mode_info.mode_config_initialized) return -ENODEV;
+    *crtcs = rdev->ddev->mode_config.num_crtc;
+    *encoders = rdev->ddev->mode_config.num_encoder;
+    *connectors = rdev->ddev->mode_config.num_connector;
+    return 0;
+}
+int rk_display_resources(struct radeon_kms_file *f, unsigned *crtcs, unsigned *encoders, unsigned *connectors)
+{
+    struct drm_mode_card_res args = {0};
+    int r = rk_raw(f, DRM_IOCTL_MODE_GETRESOURCES, &args);
+    if (!r) { *crtcs=args.count_crtcs; *encoders=args.count_encoders; *connectors=args.count_connectors; }
+    return r;
+}
+
+int rk_display_master(struct radeon_kms_file *f, int set)
+{ return rk_raw(f, set ? DRM_IOCTL_SET_MASTER : DRM_IOCTL_DROP_MASTER, NULL); }
+int rk_display_disable(struct radeon_kms_file *f)
+{
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    struct drm_crtc *crtc;
+    if (!rdev) return -ENODEV;
+    list_for_each_entry(crtc, &rdev->ddev->mode_config.crtc_list, head) {
+        struct drm_mode_crtc args = {.crtc_id = crtc->base.id};
+        return rk_raw(f, DRM_IOCTL_MODE_SETCRTC, &args);
+    }
+    return -ENOENT;
+}
+
+int rk_display_probe_crtc_alloc(int gamma)
+{
+    size_t bytes = gamma ? 256u * 3u * sizeof(u16) : sizeof(struct radeon_crtc);
+    void *p = kzalloc(bytes, GFP_KERNEL);
+    if (!p) return -ENOMEM;
+    kfree(p);
+    return 0;
+}

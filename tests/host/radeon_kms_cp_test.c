@@ -359,7 +359,18 @@ static void reg_write8(void *ctx, unsigned reg, unsigned char value) { (void)ctx
 
 /* ---- the platform --------------------------------------------------------- */
 static unsigned long long live_allocs;
-static void *p_alloc(void *ctx, size_t n) { (void)ctx; live_allocs++; return malloc(n); }
+static size_t fail_alloc_bytes, captured_alloc_bytes;
+static bool capture_alloc_bytes;
+static unsigned fail_alloc_match, fail_alloc_seen;
+static void *p_alloc(void *ctx, size_t n)
+{
+    (void)ctx;
+    if (capture_alloc_bytes) captured_alloc_bytes = n;
+    if (n == fail_alloc_bytes && ++fail_alloc_seen == fail_alloc_match) return NULL;
+    void *p = malloc(n);
+    if (p) live_allocs++;
+    return p;
+}
 static void p_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
 static linuxdrm_u64 p_now(void *ctx) { (void)ctx; return (linuxdrm_u64)m.clock_us * 1000u; }
 static void irq_check(void);
@@ -3176,6 +3187,86 @@ static void test_userptr(void)
     puts("USERPTR: pinned process frames, GART backing, partial invalidation, rebind, exit, close and negative ranges/flags/pin failure PASS");
 }
 
+/* Round 13: the actual modeset graph, never a fake connector provider. */
+static void test_display_provider(void)
+{
+    struct radeon_kms_params p = params();
+    struct radeon_kms_file *primary = NULL, *render = NULL;
+    unsigned crtcs = 0, encoders = 0, connectors = 0, a = 0, b = 0, c = 0;
+    unsigned long long saved_first = platform.vram_heap_first, saved_end = platform.vram_heap_end;
+    CHECK(p.kms_provider == 0);
+    p.kms_provider = 1;
+    platform.vram_heap_first = 4ull << 20;
+    platform.vram_heap_end = 12ull << 20;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    CHECK(load_with(0x4e48, RK_BUS_PCI, 0, &p) == -13); /* native owner's heap is never stolen */
+    CHECK(!m.faults);
+    platform.vram_heap_first = 0;
+    platform.vram_heap_end = VRAM_BYTES;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    /* A zero-based but truncated heap must also fail before TTM goes live. */
+    platform.vram_heap_end = VRAM_BYTES / 2;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    CHECK(load_with(0x4e48, RK_BUS_PCI, 0, &p) == -13);
+    CHECK(!m.faults);
+    platform.vram_heap_end = VRAM_BYTES;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    /* Fail either CRTC record or gamma store, including the second CRTC
+     * after the first is registered. Measure the platform request so the
+     * test does not duplicate the shared allocator header's layout. */
+    for (int gamma = 0; gamma <= 1; gamma++) {
+        capture_alloc_bytes = true;
+        CHECK(rk_display_probe_crtc_alloc(gamma) == 0);
+        capture_alloc_bytes = false;
+        for (unsigned failed = 1; failed <= 2; failed++) {
+            unsigned long long before = live_allocs;
+            fail_alloc_bytes = captured_alloc_bytes;
+            fail_alloc_match = failed;
+            fail_alloc_seen = 0;
+            CHECK(load_with(0x4e48, RK_BUS_PCI, 0, &p) == -12);
+            fail_alloc_bytes = 0;
+            CHECK(fail_alloc_seen == failed);
+            CHECK(!m.faults && live_allocs == before);
+        }
+    }
+    for (unsigned i = 0; i < sizeof(boards)/sizeof(boards[0]); i++) {
+        const struct board *board = &boards[i];
+        int result = load_with(board->device, board->bus, board->atom, &p);
+        CHECK(result == 0);
+        if (result) continue;
+        CHECK(rk_display_counts(&crtcs, &encoders, &connectors) == 0);
+        CHECK(crtcs == 2);
+        /* The synthetic ATOM ROM has no connector table. COMBIOS uses
+         * upstream's generic connector table; no fabricated EDID/outputs. */
+        if (!board->atom) CHECK(encoders && connectors);
+        CHECK(radeon_kms_open_primary(CLIENT_A, &primary) == 0);
+        CHECK(radeon_kms_open(CLIENT_B, &render) == 0);
+        CHECK(rk_display_resources(primary, &a, &b, &c) == 0);
+        CHECK(a == crtcs && b == encoders && c == connectors);
+        CHECK(rk_display_resources(render, &a, &b, &c) == -13);
+        struct radeon_kms_file *other = NULL;
+        CHECK(radeon_kms_open_primary(CLIENT_B, &other) == 0);
+        CHECK(rk_display_disable(other) == -13);
+        CHECK(rk_display_master(primary, 0) == 0);
+        CHECK(rk_display_disable(primary) == -13);
+        /* Linux permits the former master to reacquire without granting
+         * CAP_SYS_ADMIN to unrelated clients. Preserve that boundary. */
+        CHECK(rk_display_master(other, 1) == -13);
+        CHECK(rk_display_master(primary, 1) == 0);
+        CHECK(rk_display_disable(primary) == 0);
+        CHECK(rk_display_disable(render) == -13);
+        radeon_kms_close(other);
+        radeon_kms_close(render);
+        radeon_kms_close(primary);
+        CHECK(!m.faults);
+        unload_and_check();
+    }
+    platform.vram_heap_first = saved_first;
+    platform.vram_heap_end = saved_end;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    puts("display: upstream KMS graph, primary resources, render refusal, whole-VRAM ownership and teardown PASS");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -3237,6 +3328,7 @@ int main(int argc, char **argv)
     test_backend();
     test_r4xx();
     test_failures();
+    test_display_provider();
     CHECK(radeon_kms_unbind() == 0);
     CHECK(live_allocs == layer_allocs);
     CHECK(rk_trap_failures == 0);

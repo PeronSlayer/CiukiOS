@@ -120,9 +120,9 @@ static bool safe_extent(uint32_t base,uint32_t size)
 {
     if (base<0x100000 || !size || base>UINT32_MAX-size) return false;
     uint64_t end=(uint64_t)base+size;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -168,7 +168,7 @@ static bool eligible(const struct fb_device *d)
     if (!m64_format(d)) { reason="format_unsupported"; return false; }
     const struct pci_func *p=candidate(d);
     if (!p) { reason="ownership_unproved"; return false; }
-    if (!m64ddx_describe(p->device,d,g_boot.display.vram_bytes,&l,&m)) { reason="mode_unsupported"; return false; }
+    if (!m64ddx_describe(p->device,d,bootinfo_get()->display.vram_bytes,&l,&m)) { reason="mode_unsupported"; return false; }
     return true;
 }
 static bool lease_idle(int handle,gen_t generation)
@@ -243,7 +243,7 @@ static int acquire(const struct pci_func *p,uint32_t frame_phys,uint32_t frame_b
     chip=m64_port_chip(p->device,MACH64_REG_READ(mapped[C_REGISTERS],CONFIG_CHIP_ID));
     if (chip<0) { (void)release(); return -ENODEV; }
     vram=m64_port_video_ram_kb(chip,MACH64_REG_READ(mapped[C_REGISTERS],MEM_CNTL))*1024u;
-    if (vram>g_boot.display.vram_bytes && g_boot.display.vram_bytes) vram=g_boot.display.vram_bytes;
+    if (vram>bootinfo_get()->display.vram_bytes && bootinfo_get()->display.vram_bytes) vram=bootinfo_get()->display.vram_bytes;
     if (frame_bytes>vram || vram<2*PAGE_SIZE) { (void)release(); return -EINVAL; }
     /* The 1 KiB cursor image ATIPreInit places at the top of the usable
      * aperture: VideoRAM - 1 KiB, or below the MMIO area when the registers
@@ -337,9 +337,9 @@ static void sv_delay(void *ctx,unsigned us) { (void)ctx; (void)hw_delay_us(us,HW
 static uint64_t sv_now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
     uint64_t c=ktime_cycles();
-    return c/g_tsc_per_ms*1000+c%g_tsc_per_ms*1000/g_tsc_per_ms;
+    return c/ktime_tsc_per_ms()*1000+c%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms();
 }
 static void *sv_alloc(void *ctx,size_t bytes) { (void)ctx; return m64ddx_arena_alloc(&arena,bytes); }
 static void sv_free(void *ctx,void *p,size_t bytes) { (void)ctx; (void)bytes; m64ddx_arena_free(&arena,p); }
@@ -558,7 +558,7 @@ static int activation(void *ctx)
         memcpy(&pixel,s->fb.mapped+y*s->fb.pitch+x*bytes,bytes);
         if (pixel!=colour) video_pixel_mismatch();
     }
-    if (!e && (op_caps(s)&2u)) e=cursor_test(&s->ops,g_ticks+1000,0,0);
+    if (!e && (op_caps(s)&2u)) e=cursor_test(&s->ops,ktime_ticks()+1000,0,0);
     int idle=op_sync(s);
     if (!idle && s->cpu_safe) {
         for (unsigned y=0;y<4;y++) memcpy(s->fb.mapped+y*s->fb.pitch,saved+y*row,row);
@@ -689,7 +689,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned step=0;step<4 && !e;step++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!step) e=ops->cursor_show(ops->ctx,false);
         else if (step==1) e=ops->cursor_set(ops->ctx,&transparent);
         else if (step==2) e=ops->cursor_move(ops->ctx,-1,-1);
@@ -737,7 +737,7 @@ static bool supported(const struct fb_device *f,uint16_t mode)
     const struct pci_func *p=single_adapter();
     struct xddx_layout l;
     struct xddx_mode want;
-    uint32_t vram_bytes=g_boot.display.vram_bytes;
+    uint32_t vram_bytes=bootinfo_get()->display.vram_bytes;
     /* The 88800GX/CX load a 6-bit DAC (rgbBits 6); the provider declares 8,
      * so they keep the firmware VBE path. */
     return strikes<NATIVE_STRIKES && !engine.quarantined && dos_video_native_legacy(mode) && m && p &&
@@ -889,6 +889,32 @@ static const struct display_mode_provider modes={
     .set_mode=provider_set_mode
 };
 
+/* fx-kmod K2 (KM3, KM10.5, section 11): MACH64.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across stops: registers, VGA window and cursor page (window()), the
+ * DOS full-screen window (prepare), the 3D owner's heap window and the Mesa platform's aperture
+ * window. The settled stop revoked the aliases and released the claims; an unsettled stop is
+ * QUARANTINED and never reaches exit, and the guard keeps the windows then. */
+extern void mach64_3d_module_release(void), mach64_mesa_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int mach64_3d_probe_join(void);
+void mach64_module_exit(void)
+{
+    (void)mach64_3d_probe_join();
+    static const uint32_t sizes[NCLAIMS]={PAGE_SIZE,0,0,0,0,0,VGA_BYTES,PAGE_SIZE};
+    bool live=acquired || ddx.lease || ddx.screen || linear;
+    for (unsigned i=0;i<NCLAIMS && !live;i++) live=mapped[i] || claims[i]>=0;
+    if (!live) {
+        for (unsigned i=0;i<NCLAIMS;i++) {
+            if (windows[i] && sizes[i]) vmm_release_mmio(windows[i],sizes[i]);
+            windows[i]=0;
+        }
+        if (linear_window) vmm_release_mmio(linear_window,DOS_VBE_LEGACY_BYTES);
+        linear_window=0;
+    }
+    mach64_3d_module_release();
+    mach64_mesa_module_release();
+}
 const struct display_driver mach64_driver={
     .render3d=&render_family,
     .id="mach64",.attempt_files={ATTEMPT_LEAF,"accel-3d-mach64-1002-%04x.cfg"},.attempt_3d_mask=1u<<1 /* fx-q3lease3 */,.name="ATI Mach64 / Rage",.matches=matches,

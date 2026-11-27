@@ -1823,3 +1823,86 @@ the client direct-scanout fence_finish is not yet replaced, and no claim
 of operational end-to-end D-G7/G8 is made. The CPU fallback and earlier
 reservation protections remain. These are remaining implementation items;
 Round 12 already settled the policy. K2's link and packaging remain untouched.
+
+## 21. Round 13 contract
+
+The integration now links the staged Radeon object into RADEON.CKM. Display
+bring-up must use Linux v6.1.100's `radeon_modeset_init` and its actual
+display, CRTC, encoder, connector and I2C implementations. The shared DRM
+layer already compiles the KMS object/helper core and bit-banged I2C;
+the family's old reduced declaration overlay must not shadow those
+headers or define the same services a second time. Excluded later ASICs
+remain explicit exclusions. CONFIG_DRM_FBDEV_EMULATION remains off:
+CiukiOS owns the console, as documented by the shared layer.
+
+The loader must unwind initialized display objects before device/TTM
+destruction, including failed loads. KMS PROVIDER publication requires
+real display objects, the KMS service bit and KMS-owned VRAM; the old
+native owner's reserved subheap is insufficient. Neither a compilation
+gate nor a host display model grants that ownership. Source composition
+and the runtime transition are verified separately, with missing work
+reported explicitly until the full transition is operational.
+
+The dependency order is KMS bring-up, native libdrm and DRI2/EXA lifecycle,
+events and authenticated-primary sharing, VRAM back-buffer PRESENT, then
+the integrated exclusion/reset/VT/teardown proof. The original DDX copy
+and throttle and Linux reservation rules remain binding. No successful
+missing-service stub, render-node sharing exception or new panic path is
+allowed. All included-C units receive a raw nm duplicate-definition audit
+against the shared layer before localization.
+
+Research checked [Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM primary/master permissions](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[buffer sharing and reservations](https://docs.kernel.org/6.1/driver-api/dma-buf.html)
+and [X.Org VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+against the pinned local Radeon `radeon_display.c:1577-1669`,
+`radeon_kms.c`, ATI 6.14.6 and libdrm 2.4.110 sources. The stable-tree
+source endpoint was unavailable online; the local SHA256SUMS remain the
+source oracle. The read-only Windows 98 Resource Kit `wrkc24_3.htm:202-212`
+confirms the accelerated/software fallback boundary, not the Linux/X.Org ABI.
+
+### 21.1 Display implementation and present integration boundary
+
+The staged module now compiles twelve display/connector/encoder/CRTC/DDC
+units on the actual shared headers. A private `kms_provider` load parameter
+declares the ownership transfer. Provider loads request the shared KMS
+service and PROVIDER policy, run device initialization followed by the real
+`radeon_modeset_init`, and call `radeon_modeset_fini` before device/TTM
+destruction. A provider must receive the complete zero-based real-VRAM
+heap. The old native owner's subheap and a truncated heap fail with
+-EACCES before TTM becomes live. A zero parameter retains the transitional
+OBJECTS path; it is not a complete native KMS DDX admission.
+
+The listed `0002-modeset-errors.patch` propagates mode-config, CRTC,
+workqueue, CRTC registration and gamma-store allocation errors, cleaning
+partial resources. Host injection covers both CRTC records and gamma stores,
+including the second CRTC, and checks the allocation ledger. Missing ASIC
+CRTCs also block publication.
+Original Radeon source bytes stay unchanged; the patch is applied to a
+generated copy. The exact upstream pitch helper is extracted from the
+vendored fbdev unit without registering a Linux console. The Linux 6.1
+base GCD/backlight/ACPI header inputs retain their original provenance.
+
+The seven existing family fixtures exercise real CRTCs and primary-node
+GETRESOURCES, render-node refusal, master drop/reacquire and unauthorized
+master refusal, CRTC disable, then display-before-TTM teardown. The
+COMBIOS fixtures use upstream's generic connectors. The synthetic ATOM
+ROM lacks a connector table: its zero connectors are reported as zero,
+not treated as a physical-output proof. No displayed-pixel claim follows
+from these object/lifecycle tests.
+
+The K2 native owner still initializes the private parameter to zero. Its
+live scanout/cache/cursor handover and actual KMS DDX activation are not
+implemented here. Linux backlight-class registration remains explicitly
+unsupported (-EOPNOTSUPP), while native firmware/platform control remains
+outside this Linux class interface. The existing BIOS-clock policy reaches
+the upstream neutral compute-clocks branch on DPMS; it has no DPM states.
+DP/AUX and the RV515 scaler are later-silicon exclusions, never successful
+stand-ins for R300/R4xx display functions.
+
+Round 13 therefore remains partial: finish the native ownership transition,
+then the native libdrm/DRI2/EXA lifecycle and event/sharing services, actual
+VRAM back-buffer PRESENT through the DDX, and the fully connected
+CPU/2D/3D, VT, reset/loss/quarantine and teardown proof. The previous
+client direct-scanout fence wait remains until that complete path replaces
+it. None of these remaining implementation items requires a policy choice.

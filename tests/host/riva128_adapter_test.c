@@ -9,6 +9,8 @@ static struct riva_model chip;
 static struct { struct fb_device fb; unsigned drains; } fake;
 #include "../../src/kernel/drivers/video/riva128/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/riva128/module.c"
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 struct ciuki_boot_info g_boot;
@@ -57,6 +59,9 @@ int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn fn)
 }
 int registry_release(int h,gen_t gen)
 { assert(resources[h].generation==gen && (resources[h].state==RS_CLAIMED || resources[h].state==RS_QUIESCING)); resources[h].state=RS_RELEASED; releases++; return 0; }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *window,uint32_t bytes)
+{ assert(window && bytes); window_releases++; window_released_bytes+=bytes; free(window); }
 void *vmm_reserve_mmio(uint32_t bytes) { return calloc(1,bytes); }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
@@ -249,9 +254,45 @@ static void provider(void)
     assert(!o->stop(o->ctx));assert(!mode_end());exclusive=false;
     assert(!engine.port && !engine.mode_lease);
 }
+/* fx-kmod K2: RIVA128.CKM nominated, bound, started, refused while a full screen is up, stopped,
+ * exited (the nine register windows) and reloaded. */
+static const struct kfam_meta metas[]={KFAM_META(riva128_driver)};
+/* CKM_MODULE is aligned(4) for the i686 module; the 64-bit host fixture reads an aligned copy. */
+static struct ckm_module_info module_copy;
+static void module_lifecycle(void)
+{
+    kfam_declarations(&module_copy,0,&metas[0]);
+    reset(24);display_driver_unbind();window_releases=0;window_released_bytes=0;kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&fake.fb);
+    assert(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==1);
+    assert(!strcmp(stub->id,"riva128") && !kfam_enters && !claim_calls && !maps && !chip.writes);
+    const struct accel_ops *o=activate();
+    assert(o && display_driver_bound()==&riva128_driver && engine.active);
+    kfam_fullscreen=1;assert(!strcmp(kfam_query(),"busy_fullscreen"));kfam_fullscreen=0;assert(!kfam_query());
+    riva128_module_exit();assert(!window_releases);
+    assert(!attempt_end(&fs));
+    exclusive=true;assert(!o->stop(o->ctx));exclusive=false;
+    for(unsigned i=0;i<ARRAY_SIZE(windows);i++)assert(!windows[i].mapping);
+    for(unsigned i=0;i<ARRAY_SIZE(claims);i++)assert(claims[i]<0);
+    uint32_t bytes=0;for(unsigned i=0;i<ARRAY_SIZE(windows);i++){assert(windows[i].reservation);bytes+=windows[i].bytes;}
+    assert(!window_releases);
+    riva128_module_exit();
+    assert(window_releases==ARRAY_SIZE(windows) && window_released_bytes==bytes);
+    for(unsigned i=0;i<ARRAY_SIZE(windows);i++)assert(!windows[i].reservation);
+    riva128_module_exit();assert(window_releases==ARRAY_SIZE(windows));
+    commits=closes=opens=truncates=0;claim_calls=0;
+    o=activate();assert(o && engine.active);                  /* reload: the windows are reserved again */
+    for(unsigned i=0;i<ARRAY_SIZE(windows);i++)assert(windows[i].reservation);
+    assert(!attempt_end(&fs));exclusive=true;assert(!o->stop(o->ctx));exclusive=false;
+    riva128_module_exit();assert(window_releases==2*ARRAY_SIZE(windows));
+    display_driver_unbind();assert(!display_driver_bound());
+    assert(display_driver_bind(&fake.fb)==&riva128_driver && kfam_enters==kfam_leaves);
+}
 int main(void)
 {
-    success(8);success(15);success(24);refusals();timeout_and_release();provider();cleanup();
+    memcpy(&module_copy,&ckm_module,sizeof(module_copy));
+    kfam_load(&module_copy,metas,1,0,0);
+    success(8);success(15);success(24);refusals();timeout_and_release();provider();module_lifecycle();cleanup();
     puts("NV03 DDX owner: markers, claims, activation, formats, timeout/idle/release, provider and published lease PASS");
     return 0;
 }

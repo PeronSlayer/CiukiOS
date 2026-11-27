@@ -79,7 +79,7 @@ const struct pci_func *pci_get(unsigned i) { return i < function_count ? &functi
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar) { (void)f; return bar == 0 ? 16u << 20 : 0; }
 
 static struct resource resources[4];
-static unsigned claims, activations, releases;
+static unsigned claims, activations, releases, windows_returned, wc_returned;
 int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share)
 {
     if (claims >= 4) return -16;
@@ -88,8 +88,10 @@ int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char 
     return (int)claims++;
 }
 const struct resource *registry_get(unsigned i) { return i < claims ? &resources[i] : NULL; }
-int registry_activate(int handle, gen_t generation) { (void)handle; (void)generation; activations++; return 0; }
-int registry_release(int handle, gen_t generation) { (void)handle; (void)generation; releases++; return 0; }
+int registry_activate(int handle, gen_t generation) { CHECK(resources[handle].generation==generation); resources[handle].state=RS_ACTIVE; activations++; return 0; }
+int registry_quiesce(int handle, gen_t generation, bool (*idle)(int,gen_t))
+{ CHECK(resources[handle].generation==generation && idle(handle,generation)); resources[handle].state=RS_QUIESCING; return 0; }
+int registry_release(int handle, gen_t generation) { CHECK(resources[handle].generation==generation); resources[handle].state=RS_RELEASED; releases++; return 0; }
 
 static uint8_t mapping_uc[64], mapping_wc[64];
 static uint32_t mapped_uc_bytes, mapped_wc_bytes;
@@ -104,7 +106,8 @@ void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
     return mapping_wc;
 }
 void vmm_revoke_mmio(void *mapped, uint32_t bytes) { (void)mapped; (void)bytes; }
-void vmm_iounmap(void *mapping, uint32_t bytes) { (void)mapping; (void)bytes; }
+void vmm_iounmap(void *mapping, uint32_t bytes) { CHECK(mapping==mapping_wc && bytes==(14u<<20)); wc_returned++; }
+void vmm_release_mmio(void *mapping, uint32_t bytes) { CHECK(mapping==mapping_uc && bytes==(2u<<20)); windows_returned++; }
 bool mtrr_pat_write_combining(void) { return pat_wc; }
 bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes)
 {
@@ -153,6 +156,8 @@ bool display_dos_fullscreen_active(void) { return dos_fullscreen; }
 bool display_present_active(void) { return lease_active; }
 bool display_present_holder(uint32_t pid) { return lease_active && pid && pid == lease_holder; }
 
+#include "kmod_addin_fixture.h"
+
 /* ---- client side ---- */
 static struct process proc_a, proc_b;
 static struct proc_thread thread_a, thread_b;
@@ -184,7 +189,7 @@ static int no_pat(bool refused)
     pat_wc = false; mtrr_ok = !refused;
     add_function(0x121a, 0x0002, 9, 0xd8000000u);
     vm_init(&model, 1, DAC_ICS, 4, 2, 4, 4);
-    voodoo_boot();
+    display_addin_boot();
     CHECK(mtrr_calls == 1 && mtrr_phys == 0xd8000000u && mtrr_wc_bytes == 8u << 20 && mtrr_uc_bytes == 4096u);
     CHECK(maps_before_mtrr == 0);
     CHECK(logged(refused ? "bar0=d8000000 cache=uc others=0" : "bar0=d8000000 cache=uc+mtrr-wc8 others=0"));
@@ -192,6 +197,7 @@ static int no_pat(bool refused)
     CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);
     CHECK(info.fbi_mb == 4 && info.tmus == 2 && info.tmu_mb[0] == 4 && info.tmu_mb[1] == 4);
     CHECK(model.init_violations == 0);
+    CHECK(!unload_addin());
     vm_free(&model);
     fprintf(stderr, "voodoo binding %s: %s\n", refused ? "nopat-refused" : "nopat", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
@@ -199,7 +205,6 @@ static int no_pat(bool refused)
 
 int main(int argc, char **argv)
 {
-    if (voodoo_buffers_reserve()) return 1;
     if (argc > 1 && !strcmp(argv[1], "nopat")) return no_pat(false);
     if (argc > 1 && !strcmp(argv[1], "nopat-refused")) return no_pat(true);
     proc_a.pid = 41; proc_b.pid = 42;
@@ -208,7 +213,7 @@ int main(int argc, char **argv)
 
     /* no board: ENODEV, nothing claimed */
     add_function(0x8086, 0x7190, 0, 0xe0000000u);
-    voodoo_boot();
+    display_addin_boot();
     CHECK(claims == 0);
     CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == -19);
 
@@ -216,7 +221,7 @@ int main(int argc, char **argv)
     add_function(0x121a, 0x0002, 9, 0xd8000000u);
     add_function(0x121a, 0x0001, 10, 0xd9000000u);
     vm_init(&model, 1, DAC_ATT, 4, 2, 2, 2);
-    voodoo_boot();
+    display_addin_boot();
     CHECK(claims == 1 && resources[0].start == 0xd8000000u && resources[0].end == 0xd9000000u && activations == 1);
     CHECK(mapped_uc_bytes == 2u << 20 && mapped_wc_bytes == 14u << 20);
     CHECK(logged("[voodoo] board pci=121a:0002 rev=2 at=01:09.0 bar0=d8000000 cache=uc+wc others=1 detect=first-query "
@@ -363,6 +368,7 @@ int main(int argc, char **argv)
     memcpy(&info, &open, sizeof(open));
     CHECK(call(&thread_b, CM_VOODOO_OPEN, &info, sizeof(info), &info) == 0);
     CHECK(info.fullscreen == 0 && !monitor_3d());
+    CHECK(unload_addin()==-EBUSY && !releases && module_live);
     dos_fullscreen = false;
     voodoo_process_exit(&proc_b);
     CHECK(logged("[voodoo] close pid=42 reason=exit result=0"));
@@ -401,6 +407,21 @@ int main(int argc, char **argv)
           !voodoo_config_write_allowed(0x04));
     CHECK(model.init_violations == 0);
     CHECK(releases == 0);
+    CHECK(!unload_addin() && !module_live && releases==1 && windows_returned==1 && wc_returned==1);
+    CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info)==-ENODEV);
+    unsigned loads_before=module_loads;
+    admission=false;display_addin_boot();CHECK(!module_live && module_loads==loads_before);
+    admission=true;
+    const struct kmod_device reload_dev={.kind=KMOD_DEVICE_PCI,.bus=1,.dev=9,.vendor=0x121a,.device=2};
+    struct kmod_error reload_error;
+    CHECK(!addin_class->rebind(&reload_dev,&reload_error) && last_context==KMOD_CONTEXT_WORKER);
+    CHECK(module_live && module_loads==loads_before+1);
+    CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info)==0);
+    module_entries=1;CHECK(unload_addin()==-EBUSY && module_live);module_entries=0;
+    lock_busy=true;CHECK(unload_addin()==-EBUSY && module_live);lock_busy=false;
+    CHECK(!unload_addin() && releases==2 && windows_returned==2 && wc_returned==2);
+    CHECK(module_calls==module_leaves && !module_entries && module_exits==module_loads);
+    fprintf(stderr,"addin module: session/drain refusal, absent token, policy, cleanup and reload PASS\n");
     (void)vm_now; (void)vm_delay;                                    /* the binding's clock is ktime_cycles */
     vm_free(&model);
     fprintf(stderr, "voodoo binding: %s (%u locks)\n", failures ? "FAIL" : "PASS", lock_count);

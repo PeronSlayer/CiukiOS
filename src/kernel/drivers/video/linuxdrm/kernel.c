@@ -450,6 +450,22 @@ int linuxdrm_kernel_irq_route(const struct linuxdrm_platform *route)
     return 0;
 }
 
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 2, KM10.7.1; the
+ * layer's CiukiOS side is built in and exported once, directive K2): the
+ * routed-line record a display owner installed is the owner's storage. The
+ * scanner counts it (and the route a line is attached through) when it lies
+ * in [lo, hi); the clear is the unbind's (10.4 step 5): with no line
+ * attached the route is forgotten, an attached one is kept and stays
+ * counted (its module then stays loaded). */
+unsigned linuxdrm_kernel_references(uint32_t lo, uint32_t hi)
+{
+    uint32_t route = (uint32_t)(uintptr_t)ldk.irq_route, attached = (uint32_t)(uintptr_t)ldk.irq_attached;
+    return (unsigned)(route && route >= lo && route < hi) + (unsigned)(attached && attached >= lo && attached < hi);
+}
+void linuxdrm_kernel_unbind_clear(void)
+{
+    if (!ldk.irq_line) ldk.irq_route = NULL;
+}
 void linuxdrm_kernel_get_stats(struct linuxdrm_kernel_stats *out)
 {
     uint32_t f = LDK_IRQ_SAVE();

@@ -30,6 +30,12 @@ struct rk_status {
 
 struct rk_reloc { unsigned int handle, read_domains, write_domain, flags; };
 
+/* Real upstream display objects and GETRESOURCES through the primary. */
+int rk_display_master(struct radeon_kms_file *f, int set);
+int rk_display_disable(struct radeon_kms_file *f);
+int rk_display_probe_crtc_alloc(int gamma);
+int rk_display_counts(unsigned *crtcs, unsigned *encoders, unsigned *connectors);
+int rk_display_resources(struct radeon_kms_file *f, unsigned *crtcs, unsigned *encoders, unsigned *connectors);
 int rk_identify(unsigned int device, unsigned int *family, unsigned int *flags);
 /* The upstream device record after radeon_kms_load (0 when none). */
 int rk_status(struct rk_status *status);

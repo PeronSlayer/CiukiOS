@@ -670,7 +670,7 @@ CKM_EXPORT int vfs_close(struct vfs_table *, int handle);
 /* dst=-1 selects first free handle. Duplicates/inherited handles share position.
  * Explicit dst replacement releases the previous reference atomically. */
 int vfs_dup(struct vfs_table *src, int handle, struct vfs_table *dst, int dst_handle);
-int vfs_read(struct vfs_table *, int, void *, size_t, size_t *done);
+CKM_EXPORT int vfs_read(struct vfs_table *, int, void *, size_t, size_t *done);
 CKM_EXPORT int vfs_write(struct vfs_table *, int, const void *, size_t, size_t *done);
 int vfs_seek(struct vfs_table *, int, int64_t offset, enum vfs_whence, uint64_t *position);
 CKM_EXPORT int vfs_truncate(struct vfs_table *, int, uint64_t size);

@@ -682,6 +682,13 @@ class DesktopTests(unittest.TestCase):
                            check=True, env=env)
             subprocess.run([str(binary), "--program-icons"], check=True, env=env)
             subprocess.run([str(binary), "--power-capacity"], check=True, env=env)
+            # fx-endsession: the end-of-session state machine alone (G3, the T23 rounds, fx-endsession)
+            endsession = subprocess.run([str(binary), "--end-session"], env=env, capture_output=True, text=True, timeout=300)
+            self.assertEqual(endsession.returncode, 0, endsession.stdout + endsession.stderr)
+            for name in ("refusal:", "hidden window:", "undeliverable:", "unattended:", "unattended questions:", "attended:",
+                         "AutoEndTasks:", "AutoEndTasks questions:", "HungAppTimeout:", "AutoEndTasks refusal:", "AutoEndTasks power stage:"):
+                self.assertIn("PASS fx-endsession " + name, endsession.stdout)
+            print(endsession.stdout, end="")
             subprocess.run([str(binary), "--native-cwd"], check=True, env=env)
             subprocess.run([str(binary), "--files-computer"], check=True, env=env)
             subprocess.run([str(binary), "--music-midi"], check=True, env=env)
