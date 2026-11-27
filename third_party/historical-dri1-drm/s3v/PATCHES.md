@@ -12,7 +12,7 @@ The checked temporary build view makes these platform/security adaptations:
    dispatch, lock, polling and cleanup functions and register order.
 2. Compile the original external `inline` status helper as an ordinary external
    C definition. Localize all original module globals/helpers after compilation;
-   export only the five private `gpuhist_s3v_dma_*` entry points. No standalone
+   export only the six private `gpuhist_s3v_dma_*` entry points. No standalone
    compilation duplicates the included `.c` unit; `nm` checks both compositions.
 3. Replace FIFO spins and timer sleeps by the shared deadline/poll budget.
    Propagate ignored semaphore failures; leave wait loops on a latched fault.
@@ -69,3 +69,17 @@ core consumes that stable proof without a second fallible drain. A rejected
 INIT retains the same reachable family close authority if cleanup fails.
 These are private owner-service obligations; no default-success provider,
 new DMA core, client ABI or production registration is added.
+
+The next Round 12 continuation adds `gpuhist_s3v_dma_submit` outside the
+unchanged original inclusion/view. One copied private transport record
+contains the original 608-byte client SAREA, explicit untrusted dirty and
+primitive values, hardware context, buffer index and extent. Field conversion
+zeroes module padding and supplies a 616-byte kernel SAREA to the existing
+shared DMA copy/verify/publication transaction. The whole original module
+dispatches the resulting verified command copy; no shared SAREA is patched
+or reread and no fallible client output follows dispatch. The real display
+reservation must serialize this transaction. Native/i386 layout oracles
+compare all private-client fields against both original headers. Host tests
+cover post-copy mutation, all common fields/padding/sentinel, refusal/fault
+paths and original register order. This is a private held service, not a
+public client ABI or evidence of physical-owner/full-D5 runtime admission.

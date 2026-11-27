@@ -444,6 +444,37 @@ class HistoricalGPU(unittest.TestCase):
             self.assertEqual(target[0], target[1], family + ' i386 original client/DDX layout')
             print(f'{family}: every original client/DDX field matches on i386; '
                   'native LP64 mismatch detected (target assembly oracle; no i386 execution) PASS', flush=True)
+        # The kernel submission snapshot must match BOTH independent
+        # original 608-byte records, including nested fields/array extents.
+        source = ROOT / 'tests/host/gpuhist_sarea_layout_test.c'
+        host, target = [], []
+        for index, directory in enumerate((mesa / 'src/mesa/drivers/dri/s3v',
+                DDX / 's3v/upstream/xc/programs/Xserver/hw/xfree86/drivers/s3virge', None)):
+            flags = ['-std=gnu99']
+            if directory is None:
+                flags += ['-DGPUHIST_KERNEL_SAREA']
+            else:
+                if index == 1:
+                    flags += ['-I', str(DDX / 's3v/upstream/xc/programs/Xserver/hw/xfree86/os-support')]
+                flags += ['-I', str(ROOT / 'third_party/libdrm-headers'), '-I', str(directory)]
+            binary = out / f's3v-sarea-layout-{index}'
+            subprocess.run(['clang', *flags, '-fsanitize=address,undefined',
+                            '-fno-sanitize-recover=all', str(source), '-o', str(binary)], check=True)
+            host.append(subprocess.check_output([str(binary)], text=True))
+            assembly = subprocess.check_output(['clang', *flags, '-m32', '-S',
+                                                str(source), '-o', '-'], text=True)
+            offsets = {field: int(value) if kind == 'long' else 0
+                       for field, kind, value in re.findall(
+                           r'^(layout_\w+):[^\n]*\n\s*\.(long|zero)\s+(\d+)', assembly, re.M)}
+            self.assertEqual(len(offsets), 16)
+            self.assertEqual(offsets['layout_size'], 608)
+            target.append(offsets)
+        self.assertEqual(host[0], host[1])
+        self.assertEqual(host[0], host[2])
+        self.assertEqual(target[0], target[1])
+        self.assertEqual(target[0], target[2])
+        print('ViRGE copied SAREA: every kernel/client/DDX and nested field/extent '
+              'matches on host and i386 (no target execution) PASS', flush=True)
 
 
 if __name__ == '__main__':

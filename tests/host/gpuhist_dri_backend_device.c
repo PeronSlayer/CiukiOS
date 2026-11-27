@@ -93,3 +93,21 @@ void backend_device_quarantined(bool value) { device.quarantined=value; }
 int backend_revoke(void *ctx) { (void)ctx; revokes++; return revoke_error ? -5 : 0; }
 int backend_context(struct dri1_server *s, unsigned owner, int id)
 { return dri1_server_context_owned(s, owner, id); }
+/* Real original-DDX context/file authentication, then the real submission
+ * conversion/shared core. This fixture's verifier always refuses; no DMA
+ * publication or GPU write is permitted even for the correct caller. */
+int backend_submit_probe(unsigned owner, int context_id, unsigned buffer_owner)
+{
+    unsigned retained = allocations;
+    int index = -1, bytes = 0;
+    drm_dma_t grant = {.request_count=1, .request_size=65536,
+        .request_indices=&index, .request_sizes=&bytes};
+    assert(!dri1_dma_begin(&device, buffer_owner));
+    assert(!dri1_dma_grant(&device, &grant) && grant.granted_count == 1);
+    struct gpuhist_s3v_submission r = {.context=context_id,
+        .index=(unsigned)index, .bytes=124, .dirty=4, .vertex_prim=7};
+    int e = gpuhist_s3v_dma_submit(&device, owner, &r);
+    assert(e < 0 && !device.buffers[index].pending && allocations == retained);
+    device.buffers[index].owner=0; /* No aliases/dispatch in this fixture. */
+    return e;
+}

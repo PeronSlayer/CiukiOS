@@ -136,6 +136,12 @@ void *dri1_dma_sarea(drm_device_t *);
 void *dri1_dma_staging(drm_device_t *, unsigned owner, unsigned index);
 int dri1_dma_grant(drm_device_t *, drm_dma_t *); /* kernel-copied request/arrays */
 int dri1_dma_prepare(drm_device_t *, unsigned index, unsigned bytes);
+/* Same copied-command/verifier/publication transaction, with a family-
+ * converted immutable KERNEL SAREA instead of reading the shared map.
+ * The caller holds the display reservation through original dispatch.
+ * The verifier still treats every SAREA field as untrusted. */
+int dri1_dma_prepare_sarea(drm_device_t *, unsigned index, unsigned bytes,
+                          const void *kernel_sarea, unsigned sarea_bytes);
 void dri1_dma_complete(drm_device_t *);
 void dri1_dma_delay(drm_device_t *, unsigned us);
 uint32_t dri1_dma_read(drm_device_t *, uintptr_t token);

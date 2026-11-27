@@ -196,7 +196,8 @@ int dri1_dma_grant(drm_device_t *d, drm_dma_t *r)
     return 0;
 }
 
-int dri1_dma_prepare(drm_device_t *d, unsigned index, unsigned bytes)
+static int prepare(drm_device_t *d, unsigned index, unsigned bytes,
+                   const void *kernel_sarea)
 {
     int e = dri1_dma_live(d);
     if (e) return e;
@@ -208,8 +209,11 @@ int dri1_dma_prepare(drm_device_t *d, unsigned index, unsigned bytes)
     if (!copy) return -ENOMEM;
     unsigned char *sarea = (unsigned char *)copy + bytes;
     e = p->copy_from(p->ctx, copy, d->buffers[index].staging, bytes);
-    if (!e) e = p->copy_from(p->ctx, sarea,
-                            (unsigned char *)d->maps[0].handle + d->sarea_offset, d->sarea_bytes);
+    if (!e) {
+        if (kernel_sarea) memcpy(sarea, kernel_sarea, d->sarea_bytes);
+        else e = p->copy_from(p->ctx, sarea,
+                             (unsigned char *)d->maps[0].handle + d->sarea_offset, d->sarea_bytes);
+    }
     if (!e) e = p->verify(p->ctx, d->owner, d->generation, copy, bytes / 4, sarea, d->sarea_bytes);
     if (!e) e = dri1_dma_live(d); /* verification may sleep/revoke */
     if (!e) {
@@ -221,6 +225,19 @@ int dri1_dma_prepare(drm_device_t *d, unsigned index, unsigned bytes)
     }
     p->free(p->ctx, copy, bytes + d->sarea_bytes, false);
     return e;
+}
+
+int dri1_dma_prepare(drm_device_t *d, unsigned index, unsigned bytes)
+{
+    return prepare(d, index, bytes, NULL);
+}
+
+int dri1_dma_prepare_sarea(drm_device_t *d, unsigned index, unsigned bytes,
+                          const void *kernel_sarea, unsigned sarea_bytes)
+{
+    if (!d || !d->platform || !kernel_sarea || sarea_bytes != d->sarea_bytes)
+        return -EINVAL;
+    return prepare(d, index, bytes, kernel_sarea);
 }
 
 void dri1_dma_complete(drm_device_t *d)

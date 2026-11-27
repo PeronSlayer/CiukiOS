@@ -32,6 +32,7 @@ extern void *backend_sarea(void);
 extern void backend_sarea_offset(unsigned);
 extern void backend_device_quarantined(bool);
 extern int backend_context(struct dri1_server *, unsigned, int);
+extern int backend_submit_probe(unsigned, int, unsigned);
 
 static struct xddx port;
 static struct gpuhist_dri_backend backend;
@@ -468,6 +469,11 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
         drmContext hw; XID xid=FakeClientID(3);
         assert(gpuhist_DRICreateContext(screen, &visuals[0], xid, &hw));
         assert(!backend_context(&server, caller_id, (int)hw));
+        assert(backend_submit_probe(caller_id, (int)hw, caller_id) == -95);
+        assert(backend_submit_probe(caller_id + 1, (int)hw, caller_id) == -13);
+        assert(backend_submit_probe(client.index, (int)hw, caller_id) == -13);
+        assert(backend_submit_probe(caller_id, 0, caller_id) == -13);
+        assert(backend_submit_probe(caller_id, (int)hw, caller_id + 1) == -22);
         unsigned retained=native_allocations, dma_retained=backend_allocations();
         backend_busy(true);
         gpuhist_S3VDRICloseScreen(screen);

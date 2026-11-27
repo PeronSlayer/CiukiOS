@@ -268,7 +268,7 @@ definitions, not the SiS300 grammar.
 
 | Family | Recovered / verified here | Still partial or absent |
 | --- | --- | --- |
-| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
+| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; serialized copied 608-to-616 client-state submission with original client/DDX/kernel host and i386 layout oracles; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | Production client/server SAREA lifetime and transport admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
@@ -1358,3 +1358,59 @@ it does not install this adapter. K2's current MODULES list still has Cirrus
 only. No historical module or capability is added to an image, and the new
 host DDX closure does not establish physical BO/MMIO/registry leases, a full
 verifier or runtime hardware 3D.
+
+## Round 12 continuation: one copied client-state submission
+
+Research clock: `date -Is` returned `2026-11-27T01:06:42+01:00`.
+Before implementation, rechecked the [Linux DMA mapping guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html),
+[buffer sharing/synchronization](https://www.kernel.org/doc/html/v6.1/driver-api/dma-buf.html)
+and the DRI project's [ViRGE](https://dri.freedesktop.org/wiki/S3Virge/)
+and [Trident](https://dri.freedesktop.org/wiki/Trident/) records. Online pinned
+ViRGE module/DDX and Mesa archive requests failed; the retained, manifest-checked
+original `s3v_dma.c`, `s3v_drm.h` and client/DDX `s3v_dri.h` were inspected.
+The read-only Resource Kit `wrkc27_2.htm` Hardware Resources/Display ranges
+describe diagnostics and supply no alternative GPU synchronization protocol.
+
+Decision: add a private, serialized kernel submission entry point carrying the
+original 608-byte client SAREA and explicit untrusted dirty/primitive values
+in one copied record, along with the hardware context and owned buffer index/
+extent. Convert every common field into a zero-padded 616-byte module record.
+The existing shared DMA core pairs this kernel snapshot with its copied staging
+commands, verifies both before publication, and the whole original module
+dispatches only that verified DMA copy. Never temporarily overwrite the shared
+SAREA or reinterpret one layout as the other. A concurrent client mutation may
+yield arbitrary input, but cannot alter the resulting verified kernel copies.
+The existing display/DRM reservation serializes the transaction; copying alone
+does not implement an application/client mutex or make its inputs trustworthy.
+
+Keep the original command path for the original kernel-layout fixture and
+server composition; it does not become an admitted client transport. The new
+entry point is also private and held from production: the real display owner,
+authenticated process/file transport, full family verifier and 2D hand-back
+remain required. This supplies a concrete conversion/submission operation for
+that transport, not a new public ioctl, client mapping, DMA core or capability.
+
+The whole original-DDX/server fixture also exercises this entry point with
+the actual shared server's context/file ownership service: a valid caller
+reaches its explicitly rejecting verifier, while another file, an X client
+index, kernel context zero and another file's buffer are refused before
+publication. The fixture still forbids every GPU register/port write.
+
+The remaining-source recheck found no newly readable payload. The
+[Intel DRI record](https://dri.freedesktop.org/wiki/Intel/) still excludes i740;
+the [290617-003 manual attachment](https://bugs.freedesktop.org/attachment.cgi?id=143001)
+returns HTTP 403, and the attempted [Bitsavers directory](https://bitsavers.org/components/intel/Intel740/)
+is inaccessible. Exact-title/order-number search results remain retrieval
+leads, not inspected instruction definitions. The [SiS DRI record](https://dri.freedesktop.org/wiki/SiS/)
+and [original DDX author's document](https://www.x.org/archive/X11R7.0/doc/PDF/SiS.pdf)
+remain readable; the latter restricts DRI to 300 and separately describes
+315/330 RENDER acceleration. No exact 315/330 renderer or 3D definitions
+were recovered. [Utah upstream](https://utah-glx.sourceforge.net/) still names
+Mesa 3.2 and separate glx/glx-xf4 modules, while its
+[FAQ](https://utah-glx.sourceforge.net/faq.html) describes the non-DMA Riva path.
+The [nv-works release listing](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/snapshot%20of%20nv-works/)
+remains readable. Actual nvworks and Debian original-archive GETs fail DNS;
+the [Debian NV source directory](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/glx/servGL/hwgl/nv/)
+is inaccessible. No bytes, hashes, per-file licence audit or renderer are
+claimed from metadata. K2's current MODULES table still lists Cirrus alone;
+all historical source inventory entries remain unshipped.
