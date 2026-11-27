@@ -17,7 +17,7 @@ IMAGE_PATH = '/System/Services/registry'
 STORE_DIRECTORY = '/System/Security'
 SERVICE_SOURCES = ('broker.c','storage.c','accounts.c','kernel_adapter.c','server.c','restart.c','restart_store.c','restart_work.c','restart_kernel.c','restart_quarantine.c','restart_posix.c','main.c',
                    'checker.c',  # sec-sysvc2: Registry Checker as the broker's SYSTEM work
-                   'recovery.c','driver_pack.c')  # SYSTEM driver-pack registry participant
+                   'recovery.c','driver_pack.c','driver_pack_checkpoint.c')  # SYSTEM driver-pack registry participant
 SHARED_SOURCES = ('apps/w32srv/registry.c','apps/w32srv/storage.c','apps/w32srv/defaults.c',
                   'apps/w32srv/directory.c','apps/w32srv/posix_io.c',
                   'apps/accounts/kernel_sys_ciuki.c','src/kernel/lib/sha256.c',

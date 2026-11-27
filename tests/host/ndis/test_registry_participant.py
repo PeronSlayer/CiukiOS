@@ -12,6 +12,7 @@ class RegistryParticipantTests(unittest.TestCase):
     def test_live_hives_and_ownership(self):
         OUT.mkdir(parents=True, exist_ok=True)
         sources = ['tests/host/ndis/registry_participant_test.c', 'apps/registry/driver_pack.c',
+                   'apps/registry/driver_pack_checkpoint.c',
                    'apps/control/driver_pack.c',
                    'apps/registry/broker.c', 'apps/w32srv/registry.c', 'apps/w32srv/storage.c',
                    'apps/w32srv/defaults.c', 'apps/w32srv/directory.c', 'sdk/libreg/registry.c',

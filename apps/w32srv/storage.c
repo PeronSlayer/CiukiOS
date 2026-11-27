@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <errno.h>
 #include "../../src/shared/native_locations.h"
 #define HEADER 40u
 #define COMMITTED 0x43524731u
@@ -94,14 +95,14 @@ static int parse_body(struct wr_server *s,unsigned h,const uint8_t *text,size_t 
             if(slash)*slash=0;
             if(strcmp(component,h ? "HKU" : "HKLM"))return 0;
             if(!s->roots[h]) s->roots[h]=wr_add_key(s,NULL,component,h);
-            key=s->roots[h];if(!key)return 0;
+            key=s->roots[h];if(!key)return -ENOMEM;
             unsigned depth=0;
             while(slash) {
                 component=slash+1;slash=strchr(component,'\\');if(slash)*slash=0;
                 if(!*component || !wr_name(component) || ++depth>254)return 0;
                 struct wr_key *child=wr_child(s,key,component);
                 if(!child)child=wr_add_key(s,key,component,h);
-                if(!child)return 0;key=child;
+                if(!child)return -ENOMEM;key=child;
             }
             if(key->seen)return 0;key->seen=1;
         } else {
@@ -111,9 +112,9 @@ static int parse_body(struct wr_server *s,unsigned h,const uint8_t *text,size_t 
             for(struct wr_value *v=key->values;v;v=v->next)if(wr_equal(v->name,name))return 0;
             uint32_t type=0;for(unsigned i=1;i<=8;i++){int d=digit(eq[i]);if(d<0)return 0;type=(type<<4)|(unsigned)d;}
             size_t digits=(size_t)(e-eq-10);if(digits%2 || digits/2>W32R_DATA)return 0;
-            uint8_t *data=malloc(digits/2+1);if(!data)return 0;
+            uint8_t *data=malloc(digits/2+1);if(!data)return -ENOMEM;
             int ok=1;for(size_t i=0;i<digits;i+=2){int a=digit(eq[10+i]),b=digit(eq[11+i]);if(a<0||b<0){ok=0;break;}data[i/2]=(uint8_t)(a*16+b);}
-            uint32_t err=ok?wr_put(s,key,name,type,data,(uint32_t)(digits/2)):87;free(data);if(err)return 0;
+            uint32_t err=ok?wr_put(s,key,name,type,data,(uint32_t)(digits/2)):87;free(data);if(err)return err==8?-ENOMEM:0;
         }
         p=e+1;
     }
@@ -122,7 +123,7 @@ static int parse_body(struct wr_server *s,unsigned h,const uint8_t *text,size_t 
 static int parse(struct wr_server *s,unsigned h,const uint8_t *text,size_t n)
 {
     char *path=malloc(W32R_PATH);if(!path)return 0;
-    int ok=parse_body(s,h,text,n,path);free(path);return ok;
+    int ok=parse_body(s,h,text,n,path);free(path);return ok>0;
 }
 static void filename(struct wr_server *s,char *out,size_t cap,unsigned h,unsigned slot)
 {
@@ -203,6 +204,69 @@ int wr_hive_image(struct wr_server *s,unsigned h,uint8_t **image,size_t *bytes,u
  * tree is clean. This is serialization only; no live state or disk is changed. */
 int wr_ndp_baseline_image(struct wr_server *s,unsigned h,uint8_t **image,size_t *bytes,unsigned *slot)
 { return hive_image(s,h,image,bytes,slot,1); }
+int wr_ndp_profile_valid(const char *profile)
+{
+    if(!profile) return 0;
+    size_t length=0;while(length<64 && profile[length]) length++;
+    if(length==64) return 0;
+    if(nl_location_native_path(profile)) return 1;
+    const char base[]="/Windows/Profiles/";
+    if(strncmp(profile,base,sizeof(base)-1)) return 0;
+    const char *name=profile+sizeof(base)-1;size_t n=strlen(name);
+    if(!n || name[0]==' ' || name[n-1]==' ' || name[n-1]=='.' || strstr(name,"..")) return 0;
+    for(size_t i=0;i<n;i++) if((unsigned char)name[i]<32 || (unsigned char)name[i]>126 ||
+        strchr("\"/\\[]:|<>+=;?,*",name[i])) return 0;
+    return 1;
+}
+/* Unlike the ordinary load fallback, repair must distinguish an allocation
+ * failure from corrupt input: failing to parse the sole VALID slot in low
+ * memory must never authorize overwriting it with a baseline. */
+static int ndp_record_valid(const uint8_t *image,size_t bytes,unsigned kind,int exact)
+{
+    uint64_t sequence=0;size_t record=valid(image,bytes,kind,&sequence);
+    if(!record || (exact && record!=bytes)) return -EILSEQ;
+    struct wr_server *candidate=calloc(1,sizeof(*candidate));char *path=malloc(W32R_PATH);
+    if(!candidate || !path) { free(candidate);free(path);return -ENOMEM; }
+    int parsed=parse_body(candidate,kind,image+HEADER,record-HEADER,path);
+    wr_destroy(candidate);free(candidate);free(path);
+    return parsed>0?0:parsed<0?parsed:-EILSEQ;
+}
+int wr_ndp_baseline_valid(const uint8_t *image,size_t bytes,unsigned kind)
+{
+    if(!image || bytes>W32R_TEXT+HEADER || kind>1) return -EINVAL;
+    return ndp_record_valid(image,bytes,kind,1);
+}
+int wr_ndp_seed_baseline(const struct wr_io *io,const char *profile,unsigned kind,
+                         const uint8_t *image,size_t bytes,unsigned slot)
+{
+    if(!io || !io->read || !io->write || !io->patch || !io->sync || slot>1 || kind>1 ||
+       (kind?!wr_ndp_profile_valid(profile):profile && *profile)) return -EINVAL;
+    int e=wr_ndp_baseline_valid(image,bytes,kind);if(e) return e;
+    int usable=0;char target[160]={0};
+    for(unsigned i=0;i<2;i++) {
+        char name[160];
+        if(kind) snprintf(name,sizeof(name),"%s/Settings/Registry/USER.CRG.%u",profile,i);
+        else snprintf(name,sizeof(name),"/System/Security/Registry/Machine/SYSTEM.CRG.%u",i);
+        if(i==slot) strcpy(target,name);
+        uint8_t *current=NULL;size_t n=0;int status=io->read(io->opaque,name,&current,&n);
+        if(status<0) { free(current);return -EIO; }
+        if(status>0) {
+            e=current && n<=W32R_TEXT+HEADER?ndp_record_valid(current,n,kind,0):-EILSEQ;
+            free(current);
+            if(e && e!=-EILSEQ) return e;
+            if(!e) usable=1;
+        } else free(current);
+    }
+    /* A current valid record (before OR after apply) is per-object replay's
+     * authority. Never restore a complete baseline over unrelated writes. */
+    if(usable) return 0;
+    uint8_t *uncommitted=malloc(bytes);if(!uncommitted) return -ENOMEM;
+    memcpy(uncommitted,image,bytes);memset(uncommitted+32,0,4);
+    int failed=io->write(io->opaque,target,uncommitted,bytes) || io->sync(io->opaque,target) ||
+        io->patch(io->opaque,target,32,image+32,4) || io->sync(io->opaque,target);
+    memset(uncommitted,0,bytes);free(uncommitted);
+    return failed?-EIO:1;
+}
 int wr_load_hive(struct wr_server *s,unsigned h)
 {
     {

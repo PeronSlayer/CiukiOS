@@ -18,11 +18,16 @@ struct rb_ndp_participant {
     struct wr_ndp_view view;
     struct ndp_reg_io io;
     struct rb_identity subject,previous;
-    int busy,active_link;
+    int busy,active_link,maintenance;
     unsigned slot;
     uintptr_t retained;
     uint32_t old_uid;
     uint8_t prepared[32];
+    /* Borrowed immutable manifests, valid through this synchronous request.
+     * Capture checks the seals recorded by preparation before copying them. */
+    const struct ndp_manifest *next_manifest,*old_manifest;
+    uint8_t next_seal[32],old_seal[32];
+    const struct rb_ndp_checkpoint *recovery;
 };
 /* old_uid comes from the verified installed ledger, zero when absent. Open
  * through close is one synchronous authenticated broker request. The outer
@@ -55,10 +60,35 @@ int rb_ndp_apply(struct rb_ndp_participant *,const struct ndp_reg_plan *,int for
  * these with its immutable store identities before BEGIN becomes durable. */
 struct rb_ndp_checkpoint {
     struct rb_identity subject,previous;
+    uint32_t flags;
+    struct ndp_manifest next,old;
     struct ndp_reg_plan plan;
     unsigned count;
     struct { uint32_t root,uid;unsigned slot;uint8_t *image;size_t bytes; } hives[3];
 };
 int rb_ndp_capture(struct rb_ndp_participant *,const struct ndp_reg_plan *,struct rb_ndp_checkpoint **);
 void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *);
+/* Private NDJ1 immutable BEGIN payload. All integer header/identity fields
+ * have explicit little-endian encoding; manifests/plan retain their existing
+ * versioned fixed-width i386 formats. No pointers/native identity padding go
+ * to disk. Decode accepts exact lengths only, validates all nested records,
+ * complete baseline CRGs, participant set and the outer SHA-256. These are
+ * SYSTEM-store inputs, never an uploaded replay capability. */
+#define RB_NDP_CHECKPOINT_MAX (3u*(W32R_TEXT+40u)+2u*sizeof(struct ndp_manifest)+sizeof(struct ndp_reg_plan)+1024u)
+int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *,uint8_t **,size_t *);
+int rb_ndp_checkpoint_decode(const uint8_t *,size_t,struct rb_ndp_checkpoint **);
+/* Restart ignores dead process/session tokens, but rechecks the committed
+ * uid/account generation/profile/volume/machine identity of BOTH users.
+ * Disabled accounts retain settings. No disk or live-hive mutation. */
+int rb_ndp_checkpoint_accounts(const struct rb_authority *,const struct rb_ndp_checkpoint *);
+/* Startup only, before loading hives or serving clients, while the outer
+ * SYSTEM journal/store exclusion is retained. Revalidate all accounts before
+ * any path is prepared and before/after each repair. No current valid hive
+ * is overwritten. These private functions are not wired to a caller RPC. */
+int rb_ndp_checkpoint_seed(const struct rb_authority *,const struct rb_storage *,
+                           const struct wr_io *,const struct rb_ndp_checkpoint *);
+/* Reopen the exact checkpoint participant after seed + normal hive load.
+ * Holds broker maintenance/serialization until close; requires the trusted
+ * outer coordinator's recovery decision and immutable checkpoint lifetime. */
+int rb_ndp_resume(struct rb_broker *,const struct rb_ndp_checkpoint *,struct rb_ndp_participant *);
 #endif

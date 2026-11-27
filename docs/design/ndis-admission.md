@@ -136,3 +136,9 @@ identities before publication. It also preserves ACP/UTF-16 INF values and uses
 the shared ACP table for NDIS strings and UTF-8 display names. This supplies no
 outer kernel/broker RPC or durable global-effect transaction; those installation/
 admission refusals remain. See [verification boundary](ndis-driver-pack-install.md#round-9-staged-inf-verification-before-registry-preparation).
+
+The next continuation adds a sealed immutable checkpoint and private startup
+repair/resume for torn first-profile slots, with exact participant hive flushes
+and restart account checks. Its host cut/replay tests do not connect the outer
+kernel BEGIN/COMMIT or lift admission refusals. See the
+[checkpoint boundary](ndis-driver-pack-install.md#round-9-continuation-immutable-checkpoint-and-first-slot-repair).

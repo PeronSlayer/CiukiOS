@@ -511,3 +511,67 @@ them with the immutable store selection, retain snapshots/exclusion through
 apply, validate restart profile identities, restore first-profile baselines,
 flush all participants before COMMIT and bind ownership into the published
 manifest. No global-effect refusal is lifted by this continuation.
+
+## Round 9 continuation: immutable checkpoint and first-slot repair
+
+Research compared the read-only Resource Kit Appendix C `wrkappc_6.htm`, Add
+Registry/Delete Registry, with Microsoft's
+[AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive).
+Only selected sections supply declarations. The original
+[Windows 98 DDK archive](https://download.microsoft.com/download/win98se/install/gold/w98/en-us/98ddk.exe)
+remained inaccessible through the web tool; its original INF reference is
+still unverified. Microsoft's
+[RegFlushKey contract](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+distinguishes live visibility from completed persistence. Repository comparison
+with `wr_load_hive`, `wr_commit`, `rb_ndp_capture` and `journal_recover` found
+that a torn first-ever slot has no valid record for the existing fallback.
+The outer transaction must retain a complete baseline and restore it before
+loading that hive, rather than interpreting a bad slot as a default profile.
+
+The private NDJ1 checkpoint has explicit little-endian header/identity fields,
+the existing versioned NDP manifest/plan subrecords, all complete baseline CRGs,
+per-image SHA-256 and a whole-record SHA-256. It contains no pointers or native
+identity padding. Capture copies the prepared manifests only while their
+recorded seals still match. Encode/decode verify the selection, plan/ownership,
+bounded account strings (normalizing unused trailing bytes on encode),
+account scope and exact participant set; counted extents must be contiguous
+and exact. Truncation, trailing bytes, overlap, unknown versions/reserved bits,
+bad nested records and omitted/duplicate hives refuse. The bound remains three
+existing 4 MiB hive-text records plus the two bounded manifests and plan;
+neither F6 memory nor hive capacities change. The checksum is an integrity
+check on trusted SYSTEM journal inputs, never declaration/replay authority.
+
+Restart checks use committed uid/account generation/profile path/volume/machine
+SID for both initiating and previous users, including disabled accounts.
+Process/session tokens and current role/group membership do not redirect a
+durable recovery. Account/profile changes refuse. The private baseline seed
+and resume entry points expose no caller RPC. Their caller must retain the
+outer SYSTEM journal/store exclusion, run seed before loading hives/serving
+clients, and hold the immutable checkpoint through serialized recovery.
+
+Baseline repair first validates the complete saved record and both current
+slots. Any current valid slot is preserved for per-object replay, including
+unrelated writes and an inactive slot with stale trailing bytes. Only when
+neither slot is valid does repair write the baseline with the existing
+write/fsync/marker/fsync order. Parser allocation failures are distinguished
+from corrupt data, so low memory cannot authorize overwriting a valid slot.
+Repair retries are idempotent. Normal hive loading then feeds a private
+maintenance participant that revalidates saved account identities before
+detached replay/publication and keeps other broker requests excluded until
+close. Original dead endpoints need not be recreated.
+
+The first-profile restart test exposed a participant mismatch in the old
+`rb_ndp_apply`: `rb_registry_step` flushed every dirty loaded hive, so a torn
+first write of the default-user template could escape the captured participant
+set. Apply now uses the same cache-fence order but flushes exactly the machine,
+initiating-user and previous-user hives it captured. Other clients retain the
+existing all-hive step. This matches the addressed-hive persistence boundary of
+RegFlushKey; it does not silently add another baseline or raise a hive bound.
+
+Host tests persist/decode the checkpoint across broker/tree destruction, cut
+the participant writes, seed torn first slots, reopen the production CRG reader
+and replay both decisions repeatedly while preserving unrelated preferences.
+These are registry-participant tests using the injected file adapter. They do
+not prove the still-unwired kernel BEGIN/checkpoint publication, final ownership
+file/manifest binding, global COMMIT, retirement or boot admission ordering.
+PREPARE remains diagnostic; installation/admission refusals remain in place.

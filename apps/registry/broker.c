@@ -589,14 +589,26 @@ int rb_remove_values(struct rb_broker *b,struct wr_key *const *keys,const char *
  * same cache fence as a Win32 mutation, then one durable commit. fn NULL
  * commits what is pending. 0, fn's error, or the commit's (the in-memory
  * change stays and reaches the disk with the next successful commit). */
-int rb_registry_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),void *ctx,int maintenance)
+static int registry_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),void *ctx,int maintenance,
+                          const unsigned *hives,unsigned count)
 {
     if(!b||!b->win32)return -EINVAL;
+    if(hives) {
+        if(!count || count>3) return -EINVAL;
+        for(unsigned i=0;i<count;i++) {
+            if(!WR_PERSISTENT(hives[i]) || !wr_hive_at(b->win32,hives[i])) return -EINVAL;
+            for(unsigned j=0;j<i;j++) if(hives[j]==hives[i]) return -EINVAL;
+        }
+    }
     int saved=b->maintenance;if(maintenance)b->maintenance=1;
     int e=cache_barrier(1);
     if(!e){
         int r=fn?fn(ctx,b->win32):0;
-        uint32_t error=r?0:wr_flush(b->win32);
+        uint32_t error=0;
+        if(!r) {
+            if(hives) { for(unsigned i=0;i<count && !error;i++) error=wr_commit(b->win32,hives[i]); }
+            else error=wr_flush(b->win32);
+        }
         int finished=cache_barrier(0);
         if(finished){b->faulted=1;e=finished;}
         else if(r)e=r;
@@ -604,6 +616,11 @@ int rb_registry_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),vo
     }
     b->maintenance=saved;return e;
 }
+int rb_registry_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),void *ctx,int maintenance)
+{ return registry_step(b,fn,ctx,maintenance,NULL,0); }
+int rb_registry_hive_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),void *ctx,
+                          const unsigned *hives,unsigned count)
+{ return hives?registry_step(b,fn,ctx,0,hives,count):-EINVAL; }
 /* A reply carrying only an error, for a request the broker answers itself. */
 static int refuse(void *out,size_t cap,size_t *used,uint32_t error)
 {

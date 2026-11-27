@@ -20,6 +20,10 @@ int rb_ndp_validate(struct rb_ndp_participant *p)
 {
     if(!p || !p->broker || p->broker->faulted) return -EINVAL;
     struct rb_broker *b=p->broker;
+    if(p->recovery) {
+        if(!b->busy || !b->maintenance || b->active_link!=-1) return -ESTALE;
+        return rb_ndp_checkpoint_accounts(&b->authority,p->recovery);
+    }
     if(p->slot>=RB_LINK_MAX || b->links[p->slot].retained!=p->retained || !b->busy ||
        b->active_link!=(int)p->slot) return -ESTALE;
     struct rb_identity now={0};
@@ -38,7 +42,8 @@ int rb_ndp_validate(struct rb_ndp_participant *p)
 void rb_ndp_close(struct rb_ndp_participant *p)
 {
     if(!p || !p->broker) return;
-    p->broker->busy=p->busy;p->broker->active_link=p->active_link;memset(p,0,sizeof(*p));
+    p->broker->busy=p->busy;p->broker->active_link=p->active_link;
+    p->broker->maintenance=p->maintenance;memset(p,0,sizeof(*p));
 }
 int rb_ndp_open(struct rb_broker *b,unsigned slot,uint32_t old_uid,struct rb_ndp_participant *p)
 {
@@ -49,7 +54,7 @@ int rb_ndp_open(struct rb_broker *b,unsigned slot,uint32_t old_uid,struct rb_ndp
     if(e) return e;
     if(!same_profile(&c,&b->links[slot].identity) || c.session!=b->links[slot].identity.session ||
        c.process_generation!=b->links[slot].identity.process_generation || !privileged(&c)) return -EACCES;
-    p->broker=b;p->subject=c;p->busy=b->busy;p->active_link=b->active_link;
+    p->broker=b;p->subject=c;p->busy=b->busy;p->active_link=b->active_link;p->maintenance=b->maintenance;
     p->slot=slot;p->retained=b->links[slot].retained;p->old_uid=old_uid;
     b->busy=1;b->active_link=(int)slot;
     p->view.server=b->win32;p->view.roots[p->view.count++]=(struct wr_ndp_root){NDP_HKLM,0,b->win32->roots[0]};
@@ -69,6 +74,28 @@ int rb_ndp_open(struct rb_broker *b,unsigned slot,uint32_t old_uid,struct rb_ndp
         p->view.roots[p->view.count++]=(struct wr_ndp_root){NDP_HKCU,old_uid,key};
     }
     e=wr_ndp_io(&p->view,&p->io);if(!e) e=rb_ndp_validate(p);if(e) goto fail;return 0;
+fail:
+    rb_ndp_close(p);return e;
+}
+int rb_ndp_resume(struct rb_broker *b,const struct rb_ndp_checkpoint *c,struct rb_ndp_participant *p)
+{
+    if(!p) return -EINVAL;memset(p,0,sizeof(*p));
+    if(!b || !b->win32 || b->faulted || b->busy) return -EBUSY;
+    int e=rb_ndp_checkpoint_accounts(&b->authority,c);if(e) return e;
+    p->broker=b;p->subject=c->subject;p->previous=c->previous;p->old_uid=c->previous.uid;
+    p->busy=b->busy;p->active_link=b->active_link;p->maintenance=b->maintenance;p->recovery=c;
+    b->busy=1;b->maintenance=1;b->active_link=-1;
+    memcpy(p->prepared,c->plan.seal,32);
+    if(c->flags&NDS_NEXT) { p->next_manifest=&c->next;memcpy(p->next_seal,c->next.seal,32); }
+    if(c->flags&NDS_OLD) { p->old_manifest=&c->old;memcpy(p->old_seal,c->old.seal,32); }
+    p->view.server=b->win32;
+    for(unsigned i=0;i<c->count;i++) {
+        const struct rb_identity *who=c->hives[i].uid==c->subject.uid?&c->subject:&c->previous;
+        struct wr_key *key=c->hives[i].root==NDP_HKLM?b->win32->roots[0]:rb_user_branch(b,who);
+        if(!key) { e=-EIO;goto fail; }
+        p->view.roots[p->view.count++]=(struct wr_ndp_root){c->hives[i].root,c->hives[i].uid,key};
+    }
+    e=wr_ndp_io(&p->view,&p->io);if(!e) e=rb_ndp_validate(p);if(!e) return 0;
 fail:
     rb_ndp_close(p);return e;
 }
@@ -118,14 +145,20 @@ int rb_ndp_prepare(struct rb_ndp_participant *p,const struct rb_ndp_package *nex
     e=ndp_reg_prepare(&p->io,p->subject.uid,owner,ledger,
                       next?next->manifest->effects:NULL,next?next->manifest->effect_count:0,plan);
     if(!e) e=rb_ndp_validate(p);
-    if(!e) memcpy(p->prepared,plan->seal,32);
+    if(!e) {
+        memcpy(p->prepared,plan->seal,32);
+        p->next_manifest=next?next->manifest:NULL;p->old_manifest=old?old->manifest:NULL;
+        if(next) memcpy(p->next_seal,next->manifest->seal,32);
+        if(old) memcpy(p->old_seal,old->manifest->seal,32);
+    }
  done:
     free(bound);free(ledger);if(e) memset(plan,0,sizeof(*plan));return e;
 }
 int rb_ndp_apply(struct rb_ndp_participant *p,const struct ndp_reg_plan *plan,int forward)
 {
     if(!p || !p->broker || p->broker->faulted || !ndp_reg_plan_valid(plan) ||
-       plan->owned.uid!=p->subject.uid || (forward!=0 && forward!=1)) return -EINVAL;
+       plan->owned.uid!=p->subject.uid || !p->view.count || p->view.count>3 ||
+       (forward!=0 && forward!=1)) return -EINVAL;
     int e=rb_ndp_validate(p);if(e) return e;
     uint8_t zero[32]={0};
     if(memcmp(p->prepared,zero,32) && memcmp(p->prepared,plan->seal,32)) return -ESTALE;
@@ -133,7 +166,8 @@ int rb_ndp_apply(struct rb_ndp_participant *p,const struct ndp_reg_plan *plan,in
     e=wr_ndp_stage(&p->view,&batch,&io);
     if(!e) e=ndp_reg_replay(&io,plan,forward);
     if(!e) e=rb_ndp_validate(p);
-    if(!e) e=rb_registry_step(p->broker,wr_ndp_publish,batch,0);
+    unsigned hives[3];for(unsigned i=0;i<p->view.count;i++) hives[i]=p->view.roots[i].key->hive;
+    if(!e) e=rb_registry_hive_step(p->broker,wr_ndp_publish,batch,hives,p->view.count);
     wr_ndp_drop(batch);return e;
 }
 void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *c)
@@ -153,6 +187,15 @@ int rb_ndp_capture(struct rb_ndp_participant *p,const struct ndp_reg_plan *plan,
     if(!p->view.count || p->view.count>3) return -E2BIG;
     struct rb_ndp_checkpoint *c=calloc(1,sizeof(*c));if(!c) return -ENOMEM;
     c->subject=p->subject;c->previous=p->previous;c->plan=*plan;
+    if(p->next_manifest) {
+        if(!ndp_manifest_valid(p->next_manifest) || memcmp(p->next_seal,p->next_manifest->seal,32)) { e=-ESTALE;goto fail; }
+        c->flags|=NDS_NEXT;c->next=*p->next_manifest;
+    }
+    if(p->old_manifest) {
+        if(!ndp_manifest_valid(p->old_manifest) || memcmp(p->old_seal,p->old_manifest->seal,32)) { e=-ESTALE;goto fail; }
+        c->flags|=NDS_OLD;c->old=*p->old_manifest;
+    }
+    if(!c->flags) { e=-ESTALE;goto fail; }
     for(unsigned i=0;i<p->view.count;i++) {
         const struct wr_ndp_root *r=&p->view.roots[i];
         c->hives[i].root=r->root;c->hives[i].uid=r->uid;c->count=i+1;

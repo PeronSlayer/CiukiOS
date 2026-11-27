@@ -26,4 +26,15 @@ void wr_ndp_drop(struct wr_ndp_batch *);
 /* Complete CRG baseline, including a clean never-persisted profile. Same
  * record/slot rules as wr_hive_image, malloc-owned, no live/durable mutation. */
 int wr_ndp_baseline_image(struct wr_server *,unsigned,uint8_t **,size_t *,unsigned *);
+/* Validate an exact complete baseline record without touching a live tree. */
+int wr_ndp_baseline_valid(const uint8_t *,size_t,unsigned kind);
+int wr_ndp_profile_valid(const char *profile);
+/* Startup-only repair, before the affected hive is loaded or clients served.
+ * profile is the revalidated committed account root; kind 0 uses the fixed
+ * machine path, kind 1 uses profile/Settings/Registry. A valid current slot
+ * always wins (replay handles its objects). Seed only when neither slot is
+ * valid, with write/fsync/marker/fsync ordering. 1 repaired, 0 already valid,
+ * -errno refusal. The immutable outer BEGIN must remain throughout retries. */
+int wr_ndp_seed_baseline(const struct wr_io *,const char *profile,unsigned kind,
+                         const uint8_t *,size_t,unsigned slot);
 #endif

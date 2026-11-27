@@ -165,6 +165,11 @@ uint32_t rb_flush(struct rb_broker *);
  * after 5 s, and retain the broker until a later attempt succeeds. */
 struct rb_stop { uint64_t started, next_try; unsigned begun; uint32_t error; };
 int rb_stop_step(struct rb_broker *,struct rb_stop *,uint64_t now);
+/* Private installer participant step: same cache fence/publication ordering
+ * as rb_registry_step, flushing exactly its complete captured hive set.
+ * Other dirty loaded profiles/templates are not transaction participants. */
+int rb_registry_hive_step(struct rb_broker *,int (*)(void *,struct wr_server *),void *,
+                          const unsigned *hives,unsigned count);
 /* fx-sshchk decision 3 and round 3: the primary hive is the console
  * user's (or the first user's); every other user's own hive is mounted
  * beside it under HKU\<SID> (wr_mount_profile), and an administrator's
