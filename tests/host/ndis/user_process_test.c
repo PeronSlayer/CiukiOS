@@ -29,6 +29,8 @@ static int flag_read(void *ctx,uint32_t address,void *out,uint32_t bytes)
 static int flag_write(void *ctx,uint32_t address,const void *in,uint32_t bytes)
 {
     (void)ctx;
+    if(address>=image.pe.base && address-image.pe.base<image.pe.size)
+        return ndis_flags_store(&h,address,in,bytes);
     if(address<(uintptr_t)flag_stack || address-(uintptr_t)flag_stack>=16384 || bytes>16384-(address-(uintptr_t)flag_stack)) return 0;
     memcpy((void *)(uintptr_t)address,in,bytes);return 1;
 }
@@ -39,6 +41,13 @@ static int flag_probe_write(void *ctx,uint32_t address,uint32_t bytes)
     return ndis_flags_writable(&h,address,bytes);
 }
 static volatile sig_atomic_t emulating,steps,fenced,retained,cancelled,write_faults;
+static unsigned input_calls;
+static int flag_input(void *ctx,uint16_t port,unsigned width,uint32_t *value)
+{
+    (void)ctx;
+    if(port!=0x320 || (width!=1 && width!=2 && width!=4)) return 0;
+    *value=0xf0000000u+(++input_calls);return 1; /* model device, no actual I/O */
+}
 static bool own(void *c,uint32_t g) { (void)c;return g==77; }
 static bool mapping(void *c,const struct ndis_host_map *m) { (void)c;(void)m;return true; }
 static int map(void *c,const struct ndis_host_map *m,bool i) { (void)c;(void)m;(void)i;return 0; }
@@ -70,10 +79,10 @@ static void handler(int signal,siginfo_t *info,void *context)
             .user_esp=(uint32_t)uc->uc_mcontext.gregs[REG_ESP]};
         int result;
         if(signal==SIGTRAP) {
-            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write};
+            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write,flag_input};
             result=tf.vector==1?ndis_host_debug(&h,&tf):ndis_flags_breakpoint(&h,&tf,&access);
         } else if(tf.vector==14) {
-            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write};write_faults++;
+            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write,flag_input};write_faults++;
             result=ndis_flags_page_fault(&h,&tf,(uint32_t)(uintptr_t)info->si_addr,&access);
             if(!result && emulating==3) {
                 ndis_host_stop(&h,"immutable-site-write",14,tf.eip,0);
@@ -196,6 +205,34 @@ static void protected_stores(void)
     assert(alias[0]==0xcc && ndis_flags_valid(&image));
     assert(!munmap(alias,4096) && !munmap(flag_code,4096) && !munmap(flag_stack,16384));
 }
+static void input_stores(void)
+{
+    setup();
+    int fd=memfd_create("ciuki-ndis-input-fixture",MFD_CLOEXEC);assert(fd>=0 && !ftruncate(fd,4096));
+    uint8_t *alias=mmap(0,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);assert(alias!=(void *)-1);
+    flag_code=mmap((void *)0x20000000,4096,PROT_READ|PROT_EXEC,MAP_SHARED|MAP_FIXED_NOREPLACE,fd,0);
+    flag_stack=mmap((void *)0x30000000,16384,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+    assert(flag_code!=(void *)-1 && flag_stack!=(void *)-1);assert(!close(fd));
+    memset(alias,0x90,4096);memset(&flag_table,0,sizeof(flag_table));
+    /* Preserve the host's EDI, read three dwords then a word/byte, and finish
+     * a zero-count REP at an invalid destination. Every INS traps before I/O. */
+    uint8_t code[]={0x57,0xfc,0xbf,0,0,0,0,0xb9,3,0,0,0,0xba,0x20,3,0,0,
+        0xf3,0x6d,0x66,0x6d,0x6c,0x31,0xc9,0xbf,0xff,0xff,0xff,0xff,
+        0xf3,0x6d,0xa1,0,0,0,0,0x5f,0xc3};
+    uint32_t data=(uint32_t)(uintptr_t)flag_code+256;
+    pe_put32(code+3,data);pe_put32(code+32,data);memcpy(alias,code,sizeof(code));
+    image.pe=(struct pe_image){.image=alias,.base=(uint32_t)(uintptr_t)flag_code,.size=4096,.section_count=2,
+        .sections={{.rva=0,.span=128,.flags=0xe0000020},{.rva=128,.span=3968,.flags=0xc0000040}}};
+    image.platform.flag_table=&flag_table;
+    assert(ndis_flags_patch(&image.pe,&flag_table,&flag_workspace,image.hash));
+    assert(flag_table.count==4 && alias[17]==0xcc && alias[18]==0x6d && alias[19]==0xcc && alias[20]==0x6d);
+    emulating=2;write_faults=0;input_calls=0;
+    assert(execute_flag_code()==0xf0000001u);emulating=0;
+    assert(input_calls==5 && !write_faults && ndis_flags_valid(&image));
+    for(unsigned i=0;i<3;i++) assert(pe_u32(alias+256+4*i)==0xf0000001u+i);
+    assert(pe_u16(alias+268)==4 && alias[270]==5);
+    assert(!munmap(alias,4096) && !munmap(flag_code,4096) && !munmap(flag_stack,16384));
+}
 int main(void)
 {
     setup();emulating=1;
@@ -231,7 +268,7 @@ int main(void)
         }
         int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
     }
-    binary_flags();protected_stores();
-    puts("PASS i386 CPL3 CLI/STI/HLT traps, physical PUSHFD/POPFD, forbidden OUT, PF/DE/UD, nonreturn deadlines, protected shared-page scalar/REP stores and immutable-site refusal");
+    binary_flags();protected_stores();input_stores();
+    puts("PASS i386 CPL3 CLI/STI/HLT traps, physical PUSHFD/POPFD, forbidden OUT, PF/DE/UD, nonreturn deadlines, protected shared-page scalar/REP stores, pre-I/O INS sites and immutable-site refusal");
     return 0;
 }

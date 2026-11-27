@@ -16,7 +16,7 @@ static int write_mem(void *c,uint32_t at,const void *in,uint32_t n)
 { (void)c;if(at<0x102000 || at-0x100000>sizeof(memory) || n>sizeof(memory)-(at-0x100000)) return 0;
   memcpy(memory+(at-0x100000),in,n);return 1; }
 static int probe_mem(void *,uint32_t,uint32_t);
-static const struct ndis_flag_access access={0,read_mem,write_mem,probe_mem};
+static const struct ndis_flag_access access={0,read_mem,write_mem,probe_mem,0};
 static struct ntimage image;
 static struct ndis_user_host host;
 static int probe_mem(void *ctx,uint32_t address,uint32_t bytes)
@@ -214,7 +214,7 @@ static int enter_probe(void *ctx,uint32_t at,uint32_t bytes)
     if(at>=0xf0000 && at<0x100000 && bytes<=0x100000-at) return 1;
     return probe_mem(ctx,at,bytes);
 }
-static const struct ndis_flag_access enter_access={0,enter_read,write_mem,enter_probe};
+static const struct ndis_flag_access enter_access={0,enter_read,write_mem,enter_probe,0};
 #if defined(__x86_64__)
 /* The host's native word ENTER shares word transfers/partial BP updates with
  * i386. Its stack is 64-bit, so this is an independent comparison of those
@@ -369,7 +369,7 @@ static void enter_stores(void)
 static void scalar_stack_stores(void)
 {
     unsigned checks=0;
-    const struct ndis_flag_access low_access={0,read_low,write_mem,probe_mem};
+    const struct ndis_flag_access low_access={0,read_low,write_mem,probe_mem,0};
     for(unsigned form=0;form<36;form++) for(unsigned word=0;word<2;word++)
         for(unsigned addr16=0;addr16<2;addr16++) for(unsigned crossing=0;crossing<2;crossing++) {
             /* ESP addressing has no 16-bit ModR/M encoding. Absolute memory

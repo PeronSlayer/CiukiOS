@@ -304,3 +304,10 @@ resident final-stack permission probe. Host/model and native x86-64 word
 comparisons establish no i386 fault/restart, original miniport or board result.
 Existing package-preview facts and partial hardware-ledger rows remain unchanged;
 named file/service/helper effects, Win9x loading and other listed work remain.
+
+The INS continuation adds validated pre-I/O breakpoint sites and single-element
+REP input through the existing owned native port service. Authored models and
+extracted production-adapter checks establish no original miniport or actual
+device I/O result; the i386 fixture is compiled without execution here. Existing
+original-package previews, ledger rows and all remaining installer/Win9x work
+retain their previous status.

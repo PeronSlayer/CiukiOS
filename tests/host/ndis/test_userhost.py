@@ -9,6 +9,44 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/ndis/userhost'
 
 class UserHostTests(unittest.TestCase):
+    def test_input_service(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        functions = []
+        for file, signature in (('userhost_kernel.c', 'static int flag_input('),
+                                ('native.c', 'static uint32_t nt_port(')):
+            source = (ROOT/'src/kernel/ndis'/file).read_text()
+            first = source.index(signature)
+            brace = source.index('{', first)
+            depth, end = 1, brace + 1
+            while depth:
+                depth += (source[end] == '{') - (source[end] == '}')
+                end += 1
+            functions.insert(0, source[first:end])
+        (OUT/'input_service.inc').write_text('\n'.join(functions)+'\n')
+        binary = OUT/'input-service'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
+                        '-Wl,--gc-sections', '-I.', '-Isrc/kernel/include', '-I'+str(OUT),
+                        'tests/host/ndis/input_service_test.c', 'src/kernel/ndis/userhost.c',
+                        'src/kernel/ndis/nt_runtime.c', 'sdk/pe/pe.c', '-o', str(binary)],
+                       cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, env=dict(os.environ), check=True, timeout=30)
+
+    def test_input_sites(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'input'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
+                        '-Wl,--gc-sections', '-I.', '-Isrc/kernel/include',
+                        'tests/host/ndis/input_test.c', 'src/kernel/ndis/flags.c',
+                        'src/kernel/ndis/scan.c', 'src/kernel/ndis/userhost.c',
+                        'src/kernel/ndis/ntimage.c', 'src/kernel/ndis/nt_runtime.c',
+                        'sdk/pe/pe.c', '-o', str(binary)],
+                       cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, env=dict(os.environ), check=True, timeout=30)
+
     def test_resident_stack_write_probe(self):
         OUT.mkdir(parents=True, exist_ok=True)
         source = (ROOT/'src/kernel/ndis/userhost_kernel.c').read_text()

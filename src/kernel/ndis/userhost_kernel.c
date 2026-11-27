@@ -194,6 +194,17 @@ static int flag_probe_write(void *ctx,uint32_t address,uint32_t bytes)
     }
     return 1;
 }
+static int flag_input(void *ctx,uint16_t port,unsigned width,uint32_t *value)
+{
+    struct task *t=ctx;struct ndis_user_host *h=t->ndis_user_host;
+    if(!h || !ndis_host_live(h) || !h->native || &h->native->host!=h ||
+       (width!=1 && width!=2 && width!=4) || width>65536u-port || !value) return 0;
+    struct ndis_nt_services *s=&h->native->services;
+    if(!s->port) return 0;
+    bool ok=false;uint32_t result=s->port(s->context,port,width,false,0,&ok);
+    if(!ok) return 0;
+    *value=result;return 1;
+}
 bool ndis_user_trap(struct trap_frame *tf)
 {
     if(!g_current || !g_current->ndis_user_host || (tf->cs&3)!=3 ||
@@ -207,11 +218,11 @@ bool ndis_user_trap(struct trap_frame *tf)
         int emulated=0;
         if(tf->vector==1) emulated=ndis_host_debug(h,tf);
         if(tf->vector==14) {
-            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write};
+            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input};
             emulated=ndis_flags_page_fault(h,tf,read_cr2(),&access);
         }
         if(tf->vector==3) {
-            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write};
+            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input};
             emulated=ndis_flags_breakpoint(h,tf,&access);
         }
         if(tf->vector==13 && as_range_ok(&g_current->as,tf->eip,1,false) &&

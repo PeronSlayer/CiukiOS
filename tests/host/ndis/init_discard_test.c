@@ -78,6 +78,16 @@ int main(void)
     struct ndis_host_event event;
     assert(!ndis_host_take(&native.host,100,&event)); /* prequeued INIT callback cannot run */
     assert(image.quarantined && fenced==1 && retained==1 && cancelled==1);
+    setup();
+    /* Both first-byte INS sites and opcode-byte flag sites retire exactly
+     * with their INIT section; live INS prefix metadata remains valid. */
+    memset(&table,0,sizeof(table));memory[0]=0xf3;memory[1]=0x66;memory[2]=0x6d;
+    memory[4096]=0x67;memory[4097]=0xf3;memory[4098]=0x6c;
+    assert(ndis_flags_patch(&image.pe,&table,&workspace,image.hash) && table.count==2);
+    assert(result(&native,42,&value) && !value && image.init_discarded && discarded==1);
+    assert(table.count==1 && table.site[0].opcode==0x6d && table.site[0].prefix==2 &&
+           memory[0]==0xcc && memory[1]==0x66 && memory[2]==0x6d && ndis_flags_valid(&image));
+    for(unsigned i=4096;i<8192;i++) assert(!memory[i]);
     setup();discard_ok=false;assert(result(&native,42,&value) && value==NDIS_FAILURE);
     assert(image.quarantined && !image.init_discarded && !native.host.init_retiring && fenced==1 && retained==1);
     setup();native.miniport.state=NDIS_MP_REGISTERED;

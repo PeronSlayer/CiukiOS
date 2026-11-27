@@ -285,3 +285,13 @@ frame copies, with bounded protection-write mediation at word/dword width.
 Neither change introduces an evidence gate, writable executable mapping or
 new hardware claim. Named file/service/helper transactions, Win9x loading,
 other installer/store forms and original-driver runtime evidence remain work.
+
+The INS continuation records exact string-port-input instructions in the
+private immutable site table and traps before their first byte executes. The
+native service reuses live generation-bound port ownership; destination and
+site checks precede each input. REP publishes one element per breakpoint,
+including ordinary resident writable destinations, and retires a zero count
+without I/O. See [the INS decision](ndis-user-host.md). No additional admission
+oracle, port grant, writable executable mapping or hardware claim follows.
+The i386 executable fixture is compile-only in the sandbox; original miniport,
+Win9x and remaining installer work keep this lane incomplete.

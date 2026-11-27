@@ -475,7 +475,8 @@ static int nt_stall(void *ctx,uint32_t us)
 static uint32_t nt_port(void *ctx,uint32_t address,unsigned width,bool write,uint32_t value,bool *ok)
 {
     struct ndis_native *n=ctx;*ok=false;
-    if(!ndis_host_live(&n->host) || address>65535 || width>65536-address) return 0;
+    if(!ndis_host_live(&n->host) || (width!=1 && width!=2 && width!=4) ||
+       address>65535 || width>65536-address) return 0;
     for(unsigned i=0;i<n->host.port_count;i++) if(address>=n->host.ports[i].first &&
         address+width<=n->host.ports[i].end) {
         *ok=true;

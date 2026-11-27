@@ -54,7 +54,7 @@ Intel leaves the destination and arithmetic flags undefined; the mediator uses
 the same bounded bit steps without claiming a particular CPU's undefined result.
 LOCK forms refuse. Tests compare defined results against native x86 and check
 refusal leaves memory, registers, virtual IF and STI state unchanged.
-Non-flat segment stores, x87/MMX/SIMD, string port input and
+Non-flat segment stores, x87/MMX/SIMD and
 stack writes outside the continuations below remain unsupported and
 fault the host. This
 does not claim arbitrary self-modifying code/control-flow correctness.
@@ -389,3 +389,31 @@ immutable flag sites before one store and instruction retirement. Keep virtual
 IF, physical IF, STI retirement, watchdog and ownership behavior. This introduces
 no allocation, new mapping or callback authority. Non-flat segments, other
 unsupported store classes and original-driver runtime evidence remain work.
+
+Round 9 INS continuation compares Intel Volume 2A
+[INS/INSB/INSW/INSD, pages 3-451–3-453](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)
+with the remaining string-port-input refusal. Intel permits a port read before
+a destination page fault. Emulating INS after that fault could consume a second
+device value. Instead, retain each validated INS instruction's exact prefixes
+in the existing private site table and replace its first byte with INT3 before
+foreign entry. Preserve all RVAs and bytes after that first byte. This also
+avoids executing REP/segment prefixes on the replacement breakpoint. Unrecorded
+INS protection faults still refuse without a port read.
+
+At the recorded breakpoint, validate the entire table and resident instruction,
+the full destination and its original PE permissions, immutable-site exclusion
+and live port ownership before reading one byte, word or dword through the
+existing native port service. Ordinary resident writable destinations use the
+same probe/write interface; a span partly inside the PE still refuses before
+I/O. INS always uses flat ES, even with a segment override. Operand/address
+prefixes select transfer width and DI/CX versus EDI/ECX independently. REP
+commits one element and returns to the original instruction until its count is
+zero; a zero count retires without a destination probe or port read. DF controls
+the bounded index update. Preserve physical IF, virtual IF, STI retirement,
+watchdogs, ownership and fault containment. Unsupported or duplicate prefix
+groups refuse before patch publication. The existing 2048-site and 4 MiB F6
+ceilings stay fixed; the additional original-prefix bytes are charged by the
+existing sizeof-based resident reservation. No port access can be rolled back;
+failed preflight performs none, and a failed native service/write stops the
+adapter rather than replaying the consumed element. Original-driver and actual
+Ciuki/i386 breakpoint/restart evidence remain lead work.
