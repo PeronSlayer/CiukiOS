@@ -259,6 +259,7 @@ python3 -B "$root/tests/host/test_s3virge_ddx.py"
 # complete original ViRGE DMA on shared ownership/copy/quarantine services;
 # Trident colour decoding/shared-core submission and matching Mesa fallback.
 python3 -B "$root/tests/host/test_gpuhist.py"
+python3 -B "$root/tests/host/test_gpuhist_utah.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"
 python3 -B "$root/tests/host/test_neomagic.py"
 python3 -B "$root/tests/host/test_chipshiqv.py"

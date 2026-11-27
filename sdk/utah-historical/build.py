@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Whole Utah-GLX NV03 driver (Debian cvs-20010702 snapshot) for the host.
+
+The unmodified archive is extracted into a build directory and a checked,
+counted set of patches is applied to the COPY (third_party stays byte
+identical). The module is the nv units, the Mesa 3.2 core, the server GLX
+layer the driver needs (glxmesa/xsmesa/glxvisual/glximage and its callers),
+and sdk/utah-historical/riva_glue.c, which replaces the dlsym-built glxsym
+hardware table. Every patch is listed in third_party/utah-glx-historical/
+PATCHES.md.
+"""
+from pathlib import Path
+import hashlib
+import json
+import re
+import subprocess
+import tarfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+UTAH = ROOT / 'third_party/utah-glx-historical'
+ROOT_DIR = 'utah-glx-0.0-cvs-20010702'
+
+SERVERGLX = ('glxdecode glxcmds glxmesa glxvisual glximage xsmesa1 xsmesa2 glx_varray glx_clients '
+             'glx_swap glxdecode_swapped glx_dispatch glx_config').split()
+NV_UNITS = ('riva_glx', 'riva_ctx', 'riva_tex', 'riva_prim')
+# nv/riva_symbols.c and hwglx/common/glx_symbols.c are the dlsym loaders that
+# riva_glue.c replaces; glx_log.c is the debug-logging unit (GLX_LOG undefined
+# turns every log_* macro into nothing, so nothing references it).
+REPLACED = ('hwglx/nv/riva_symbols.c', 'hwglx/common/glx_symbols.c')
+EXCLUDED = ('serverglx/glx_log.c',)
+# Externals the closure may leave: libc/libm only.
+LIBC = set('''__assert_fail __ctype_b_loc __ctype_toupper_loc __errno_location __isoc99_sscanf abort bcmp
+calloc close cos exp fclose fopen fprintf fputc fputs free frexp fstat fwrite
+getc getenv log malloc memcpy memmove memset open pow printf puts qsort read realloc signal sin sprintf
+sqrt sqrtf stderr strcasecmp strcat strcmp strcpy strdup strerror strlen strncmp strncpy strtok strtol
+ungetc'''.split())
+
+
+def check_archive():
+    manifest = json.loads((UTAH / 'UPSTREAM.json').read_text())
+    entry = next(a for a in manifest['archives'] if a['id'] == 'debian-cvs-20010702')
+    path = UTAH / entry['file']
+    if hashlib.sha256(path.read_bytes()).hexdigest() != entry['sha256']:
+        raise ValueError('pinned Utah-GLX archive hash mismatch')
+    return path
+
+
+def extract(out):
+    out = out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(check_archive()) as archive:
+        archive.extractall(out / 'src', filter='data')
+    tree = out / 'src' / ROOT_DIR
+    (out / 'shim').mkdir(exist_ok=True)
+    link = out / 'shim/mesaglx'
+    if not link.is_symlink():
+        link.symlink_to(tree / 'mesa/src')
+    return tree
+
+
+def mesa_units(tree):
+    text = (tree / 'servGL/mesaglx/Makefile.in').read_text()
+    text = re.sub(r'(?m)^#.*$', '', text)
+    block = re.search(r'ifeq "\$\{USE_MESA_31\}" "yes"\s*\nSRCS =(.*?)\n\s*\nelse', text, re.S).group(1)
+    return [name[:-2] for name in block.replace('\\\n', ' ').split() if name.endswith('.c')]
+
+
+def replace(path, old, new, count=1):
+    text = path.read_text()
+    if text.count(old) != count:
+        raise ValueError(('patch anchor count', path.name, text.count(old), count, old[:60]))
+    path.write_text(text.replace(old, new))
+
+
+def patch_build_copy(tree):
+    """Counted edits of the build copy; see PATCHES.md."""
+    nv = tree / 'servGL/hwglx/nv'
+    header = nv / 'riva_glx.h'
+    replace(header, '#include "riva_hw.h"\n', '#include "riva_hw.h"\n#include "riva_capture.h"\n')
+    text = header.read_text()
+    start = text.index('#define RIVA_CLIP3D')
+    stop = text.index('#define RIVA_STATE3D_05')
+    capture = r'''#define RIVA_CLIP3D(xx1, yy1, xx2, yy2)                                             \
+{                                                                                   \
+rivaReload3D=1;                                                                     \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_CLIP, RivaClip, TopLeft),             \
+               ((yy1)     << 16) | (xx1));                                          \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_CLIP, RivaClip, WidthHeight),         \
+               ((yy2-yy1) << 16) | (xx2-xx1));                                      \
+}
+#define RIVA_STATE3D_03(t0, t1, t2, fc, cc, at)                                     \
+{                                                                                   \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, TextureOffset), t0); \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, TextureFormat), t1); \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, TextureFilter), t2); \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, FogColor), fc);      \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, Control), cc);       \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, AlphaTest), at);     \
+if (rivaContext.BugFix & NV4_Z_ENABLE_BUG)                                          \
+{                                                                                   \
+    RivaSync();                                                                         \
+    GLXSYM(riva).PGRAPH[0x00000818/4] |= 0x00004000;                                        \
+}                                                                                   \
+}
+#define DEPTH_UNSCALE   (1.0F/(float)DEPTH_SCALE)
+#define RIVA_VERTEX3D_03(fi, argb, xx, yy, zz, mm, ss, tt)                          \
+{                                                                                   \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, FogAndIndex), fi);   \
+ciuki_riva_put(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, Color), argb);       \
+ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, ScreenX), xx);      \
+ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, ScreenY), yy);      \
+ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, ScreenZ), (zz)*DEPTH_UNSCALE); \
+ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, EyeM), mm);         \
+ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, TextureS), (ss) - rivaContext.sAdjust); \
+ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, TextureT), (tt) - rivaContext.tAdjust); \
+}
+'''
+    header.write_text(text[:start] + capture + text[stop:])
+    # CPU access: the upstream clip tests use || where && is meant (always true),
+    # and the row address is unbounded. Fix the test, bound the access.
+    glx = nv / 'riva_glx.c'
+    text = glx.read_text()
+    text, n = re.subn(r'\(x >= (\S+)\.x1 \|\| x < (\S+)\.x2\)\n(\s+)\|\| \(y >= (\S+)\.y1 \|\| y < (\S+)\.y2\)\)',
+                      r'(x >= \1.x1 && x < \2.x2)\n\3&& (y >= \4.y1 && y < \5.y2))', text)
+    if n != 6:
+        raise ValueError(('CPU clip test patch count', n))
+    pattern = re.compile(r'rowaddr = \(char \*\)GLXSYM\(vgaLinearBase\)\s+\+ GLXSYM\(rivaBufferOffset\)\[(RIVA_\w+)\]\s+'
+                         r'\+ ([^;]+?) \* y;(.*?)ptr2\s+= \((CARD\d+)\s*\*\)rowaddr;', re.S)
+
+    def bounded(match):
+        bits = int(re.search(r'\d+', match.group(4)).group())
+        return ('rowaddr = (char *)ciuki_riva_pixel(%s, %s, x, y, %d);%sptr2    = (%s*)rowaddr;'
+                % (match.group(1), match.group(2), bits // 8, match.group(3), match.group(4)))
+    text, n = pattern.subn(bounded, text)
+    if n != 6:
+        raise ValueError(('CPU row patch count', n))
+    for old, count in (('return (ptr2[x]);', 5), ('ptr2[x] = pixel;', 2), ('ptr2[x] = depth;', 1)):
+        pass
+    text, n = re.subn(r'ptr2\[x\]', 'ptr2[0]', text)
+    if n != 6:
+        raise ValueError(('CPU index patch count', n))
+    glx.write_text(text)
+
+
+def patch_server_layer(tree):
+    # glx_clients.c clears GLX_MAX_CLIENTS + 1 entries of a GLX_MAX_CLIENTS array
+    # (found by UBSan in the host harness): bound the loop to the array.
+    replace(tree / 'servGL/serverglx/glx_clients.c', 'i < (GLX_MAX_CLIENTS + 1); i++', 'i < GLX_MAX_CLIENTS; i++')
+
+
+def generate_decode(tree, gen):
+    gen.mkdir(parents=True, exist_ok=True)
+    for name in ('glxcommon.c', 'glxcommon.h', 'genGL.tcl'):
+        (gen / name).write_bytes((tree / 'libGL' / name).read_bytes())
+    (gen / 'gendecode.tcl').write_bytes((tree / 'servGL/serverglx/gendecode.tcl').read_bytes())
+    subprocess.run(['tclsh', 'gendecode.tcl', 'genGL.tcl'], cwd=gen, check=True,
+                   stdout=subprocess.DEVNULL)
+
+
+def includes(tree, out, gen):
+    xs = tree / 'xc-headers/programs/Xserver'
+    xf = xs / 'hw/xfree86'
+    paths = [HERE, gen, tree / 'servGL/hwglx', tree / 'servGL/serverglx', tree / 'include', tree / 'mesa/include',
+             xf / 'vga256/drivers/nv', xf / 'common_hw', xf / 'common', xf / 'os-support', xf / 'vga256/vga',
+             xf / 'xaa', xf, xs / 'include', tree / 'xc-headers/include/fonts', tree / 'xc-headers/include',
+             tree / 'servGL/hwglx/common', tree / 'mesa/src', out / 'shim']
+    flags = []
+    for path in paths:
+        flags += ['-I', str(path)]
+    return flags
+
+
+def base_flags(extra=()):
+    return ['-m32', '-O2', '-fno-pic', '-fcommon', '-fno-stack-protector', '-std=gnu89', '-w', '-DMESA_PATCH',
+            '-DMESA31', '-DGLXEXT', '-D__i386__', '-DTNT', '-DGLXCONF="/etc/glx.conf"', *extra]
+
+
+def compile_all(out, tree, *, extra_flags=(), cc='clang'):
+    """Compile every unit of the closure candidates; returns name -> object."""
+    gen = out / 'gen'
+    generate_decode(tree, gen)
+    flags = base_flags(extra_flags) + includes(tree, out, gen)
+    objects = {}
+    jobs = [('m_' + name, tree / 'mesa/src' / (name + '.c')) for name in mesa_units(tree)]
+    for name in SERVERGLX:
+        source = tree / 'servGL/serverglx' / (name + '.c')
+        jobs.append(('s_' + name, source if source.exists() else gen / (name + '.c')))
+    jobs.append(('s_glxcommon', gen / 'glxcommon.c'))
+    for name in NV_UNITS:
+        jobs.append(('n_' + name, tree / 'servGL/hwglx/nv' / (name + '.c')))
+    jobs.append(('ciuki_riva_glue', HERE / 'riva_glue.c'))
+    obj_dir = out / 'obj'
+    obj_dir.mkdir(exist_ok=True)
+    for name, source in jobs:
+        obj = obj_dir / (name + '.o')
+        subprocess.run([cc, *flags, '-c', str(source), '-o', str(obj)], check=True)
+        objects[name] = obj
+    return objects
+
+
+def symbols(obj):
+    defined, undefined = set(), set()
+    for line in subprocess.check_output(['nm', str(obj)], text=True).splitlines():
+        field = line.split()
+        if len(field) == 3 and field[1] in 'TDBCRWV':
+            defined.add(field[2])
+        elif len(field) == 2 and field[0] == 'U':
+            undefined.add(field[1])
+    return defined, undefined
+
+
+def closure(objects, roots):
+    info = {name: symbols(obj) for name, obj in objects.items()}
+    owner = {}
+    for name, (defined, _) in info.items():
+        for symbol in defined:
+            owner.setdefault(symbol, name)
+    chosen, pending, external = set(roots), list(roots), set()
+    while pending:
+        for symbol in info[pending.pop()][1]:
+            if symbol in owner:
+                if owner[symbol] not in chosen:
+                    chosen.add(owner[symbol])
+                    pending.append(owner[symbol])
+            else:
+                external.add(symbol)
+    return sorted(chosen), sorted(external)
+
+
+def build(out, *, extra_flags=(), cc='clang'):
+    """Extract, patch, compile every unit, report the externals (libc only)."""
+    out = out.resolve()
+    tree = extract(out)
+    patch_build_copy(tree)
+    patch_server_layer(tree)
+    objects = compile_all(out, tree, extra_flags=extra_flags, cc=cc)
+    # Every unit of the selected configuration is part of the module (no
+    # dead-section or closure pruning); the closure only reports externals.
+    chosen, external = closure(objects, sorted(objects))
+    unexpected = sorted(s for s in set(external) - LIBC
+                        if not s.startswith(('__asan', '___asan', '__ubsan', '__sanitizer')))
+    if unexpected:
+        raise ValueError(('unresolved Utah-GLX externals', unexpected))
+    return {'tree': tree, 'objects': [objects[name] for name in chosen], 'names': chosen,
+            'external': external, 'units': sorted(objects)}
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('out', type=Path)
+    result = build(parser.parse_args().out)
+    print(json.dumps({'objects': result['names'], 'external': result['external']}, indent=1))

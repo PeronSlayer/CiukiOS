@@ -48,5 +48,12 @@ Not examined as part of the port set: libGL, libGLU, libglut, Mesa demos, docs
 and the Debian packaging; they are retained only inside the archives.
 The Debian diff changes only packaging, build files and mesa/include/GL/gl.h.
 
+8. upstream/xfree86-4.1.0 (Round 14): riva_hw.c, riva_hw.h and riva_tbl.h of
+   XFree86 4.1.0 (drivers/nv) carry the same NVIDIA, Corporation royalty-free
+   copyright grant as the Utah riva_*.c files ("Copyright 1993-1999 NVIDIA,
+   Corporation. All rights reserved."; the user-documentation notice condition
+   is met in docs/credits.md and the About credits). The CVS ids are v1.12
+   (riva_hw.c), v1.9 (riva_hw.h) and v1.6 (riva_tbl.h).
+
 These are unfinished historical drivers, not a hardware support or OpenGL
 conformance declaration. See docs/design/gpu-historical-ports.md.

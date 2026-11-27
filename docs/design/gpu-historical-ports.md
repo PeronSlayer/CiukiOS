@@ -543,7 +543,7 @@ definitions, not the SiS300 grammar.
 | --- | --- | --- |
 | ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; serialized copied 608-to-616 client-state submission with original client/DDX/kernel host and i386 layout oracles; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9; authenticated native client/file cleanup before DIX destruction, per-file alias/grant reclaim through the original ViRGE semaphore path, retained failure/revocation and foreign-file isolation; scoped ordinary context/drawable/fullscreen cleanup with one idle proof and retained preflight refusal | Production client/server SAREA lifetime and transport admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
-| NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
+| NV03 Riva 128 | Round 14: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer built as one module; capture transport, D5 verifier/executor in RIVA128.CKM, chip model to a rendered triangle (see "Round 14") | Native/PE build of the client module (X11 client headers), runtime owner/transport/mode integration, exact-chip evidence |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs; scoped ordinary cleanup and drawable/fullscreen refusal propagation | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories; cached Intel 290617-003 API/performance manual inspected | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
@@ -2744,3 +2744,110 @@ step: the existing gpuplat D5 contract and ViRGE/Trident precedents (copied
 capture model, verifier before hardware writes) apply unchanged. The port
 itself, the exact Riva 128 command-stream grammar for the verifier and the
 registry/packaging remain open.
+
+## Round 14: the Utah-GLX NV03 port (2026-11-27)
+
+Directive: port Utah-GLX NV03 as one driver, replacing `glxsym`'s hardware
+table with CiukiOS glue, a copied-capture transport, the Riva 128 command
+grammar for the kernel verifier, a chip model to a first rendered triangle
+(compared with the upstream software path as a diagnostic) and packaging in
+the Riva 128 kernel module. Base generation (lead decision): the Debian
+2001-07-02 snapshot; the levent tree stays reference only.
+
+### Research and the missing hardware layer
+
+- The nv units call `GLXSYM(riva).Busy/SetSurfaces2D/SetSurfaces3D`, the
+  `Tri03`/`Clip` FIFO objects and `rivaBufferOffset`; those come from the
+  XFree86 server's `riva_hw.c`, which **neither Utah archive contains** and the
+  pinned xf86-video-nv 2.1.17 DDX has stripped of every 3D object. The original
+  is in XFree86 4.1.0 (June 2001, the generation matching the 2001 snapshot):
+  `xc/programs/Xserver/hw/xfree86/drivers/nv/riva_hw.c` v1.12, `riva_hw.h`,
+  `riva_tbl.h`, taken from
+  [xfree86_4.1.0.orig.tar.gz](https://archive.debian.org/debian/pool/main/x/xfree86/xfree86_4.1.0.orig.tar.gz)
+  (SHA-256 `3865b12c...7777`). The three members are vendored; the NVIDIA grant
+  is in their headers. [Linux 2.6.12 `drivers/video/riva/riva_hw.c`](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/video/riva/riva_hw.c?h=v2.6.12)
+  (XFree86 v1.33 derivative) was read as a cross-check: `nv3SetSurfaces3D`
+  emits the same `0x80000005/0x80000006/0x80000013` sequence. It is not vendored.
+- Entry-by-entry comparison of the nv3 PFIFO/PRAMIN/PGRAPH tables of 4.1.0 and
+  of the pinned 2.1.17 (`riva_tbl.h`): identical, including the 3D objects.
+  The kernel's 2D engine therefore already defines the 3D objects at 15/16 bpp;
+  no new object table is needed. What 2.1.17 dropped is only the `Tri03`
+  pointer (`FIFO + 0xE000`) and `SetSurfaces3D`.
+- envytools documents [NV3 PGRAPH](https://envytools.readthedocs.io/en/latest/hw/graph/riva/pgraph.html)
+  but its NV3 3D page is a stub; the method grammar below therefore rests on the
+  `riva_hw.h` object layouts, the `riva_hw.c` fixed-function code and the
+  driver's own usage, not on NVIDIA register documentation. That is the main
+  assumption of this round.
+
+### Module and glue
+
+`sdk/utah-historical/build.py` builds one module from the unmodified archive
+copy: 68 Mesa 3.2 units, the server GLX layer (13 serverglx units, generated
+decoder, `glxcommon`), the four NV03-capable nv units and `riva_glue.c` - 87
+objects, only libc/libm externals. Replaced units and every build-copy edit are
+listed in `third_party/utah-glx-historical/PATCHES.md`. The original
+`GlxExtensionInit` runs unchanged: it detects chipset `RIVA128` through
+`glxHookSVGAServerSymbols`/`nvHookServerSymbols`, which the glue implements on
+the attachment the embedding X server registers; X services keep the XFree86
+3.3 layouts of the pinned `xc-headers` (the embedding server must present
+those records: `WindowRec`/`ScreenRec`/`PixmapRec`/`GC`).
+
+Defects found by the sanitizer harness and by reading, fixed in the build copy
+only: `__glXInitClients` overran its array by one entry; the six CPU
+pixel/depth routines had an always-true clip test and an unbounded row address
+(now `&&` and a leased-view-bounded pointer).
+
+### Capture transport and grammar
+
+The driver's register macros keep their order and arithmetic but append
+`(FIFO byte offset, value)` pairs (capacity 4096; a stream may end only at an
+operation boundary with no vertex pending). `Busy` flushes and waits for idle.
+Grammar decoded by `src/kernel/drivers/video/riva128/nv3_3d_verify.c`
+(independent of the encoder, no floating point):
+
+| Operation | Pairs (offset order is part of the grammar) | Checks |
+| --- | --- | --- |
+| clip | `0x2300 TopLeft`, `0x2304 WidthHeight` | 15-bit fields; becomes the hardware clip |
+| surfaces 3D | `E000=0x80000005`, `E30C=colour`, `E000=0x80000006`, `E30C=depth`, `E000=0x80000013` | colour is the front or back offset, depth is the depth offset of the binding |
+| surfaces 2D | same with `0x80000003/4/13` | both offsets front/back |
+| state | `E304..E318` six words | texture offset 256-aligned inside the texture region with the mip footprint; format = square size nibble mirrored in 27:24, colour nibble 2/3, no other bits |
+| vertex | `F000..F01C` eight words | index reserved bits 15:12 zero; X/Y finite, `|v| < 16384`; Z in [0,1]; 1/w non-negative; S/T finite |
+| draw (index bits 11:4 set) | on the vertex word | three distinct loaded slots; bbox clipped by the hardware clip within the surface plus one pixel; needs surfaces and state |
+| rop | `0x0300 = 0xCC` | copy only |
+| blit | `0x8300`, `0x8304`, `0x8308` | needs 2D surfaces, distinct; both rectangles inside the surface |
+
+Binding and texture region come from the authenticated display owner. State
+(surfaces, clip, slots) persists across streams of one binding and changes
+only when a whole stream verifies. Assumptions to confirm on a chip: the
+vertex-index draw rule (bits 11:4), that Control/Filter/FogColor/AlphaTest carry
+no addresses, texture-coordinate wrap/clamp inside the declared size, the
+initial clip (treated as the widest). `nv3_3d_exec.c` writes the verified
+pairs in order with `FifoFree` flow control per sub-channel, refuses a whole
+stream (bad alignment, outside the 64 KiB FIFO area) before the first write,
+and ends with the idle proof.
+
+### Evidence (host)
+
+`tests/host/test_gpuhist_utah.py` (3 tests): composition; verifier tests;
+whole-driver harness. The harness plays the XFree86 3.3 server, drives the
+unmodified `GLXProcs` path through Mesa 3.2 and the nv units (ASan/UBSan), takes
+every submission through verifier, executor and a CiukiOS-written chip model:
+clear plus a Gouraud triangle (model coverage 41010 px, analytic 41000; versus
+the upstream Mesa software path 40894 shared, 116 hardware-only, 108
+software-only, mean channel error 3.5/255: diagnostic only), a feature scene
+(depth, 64x64 RGB and 256x256 RGBA textures, blend, fog, scissor, lines, points:
+every stream accepted) and the swap blit (front equals back). `nv3_3d_verify_test.c`:
+15 targeted refusals, a 4608-mutant single-bit sweep executed on a guarded
+surface model (0 violations) and executor ordering/flow-control cases.
+
+### Status
+
+Done: whole-driver build and host run, grammar, verifier/executor, K2
+packaging of the verifier/executor (`RIVA128.CKM` source list). Open: the
+client module for the native/PE targets (the pinned `xddx` headers lack
+`X11/Xlib.h`, `Xutil.h`, `Xosdefs.h`, `Xresource.h`, `keysym*.h`, which
+`GL/glx.h` needs; the host build uses the system copies); the owner-side
+binding/lease/transport wiring into `driver.c`, and the 15/16 bpp mode
+(Utah accepts `bpp` 15 or 16 and assumes 565 textures, while the kernel's mode
+check admits 16 bpp only as 5-5-5); exact-chip evidence; no hardware readiness
+is claimed.

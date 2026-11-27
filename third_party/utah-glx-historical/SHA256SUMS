@@ -105,3 +105,6 @@ aee1f51e13597144aa0c9fe7282d8c79413d1a7bbd87eeaf7a515bd4dba0e113  upstream/leven
 ef71d59d09e266b37d814227c3dda4688f2ae7bb107e0b97393fe9972dedab06  upstream/levent-20030220/xc-headers/programs/Xserver/hw/xfree86/drivers/nv/nv_type.h
 d37b944545f4a1e3a76de6335c70a51bf8a8d815a48d9770b8ea9932831574b8  upstream/levent-20030220/xc-headers/programs/Xserver/hw/xfree86/drivers/nv/riva_hw.h
 401a24ed2c4f41472e42cecb6dc1e0cf88dbcfdfa7ebf2d2225dc2a58c7316f0  upstream/levent-20030220/xc-headers/README.utah-glx
+4cfe7022c2b871aab2cc52a3c955e3374dd129a2e4d1dca9e637b7aa7d4c7ca4  upstream/xfree86-4.1.0/xc/programs/Xserver/hw/xfree86/drivers/nv/riva_hw.c
+be4158d61538d6a24cb7529f9f782006853dfe23a2f2042419e944eab6e1c7b7  upstream/xfree86-4.1.0/xc/programs/Xserver/hw/xfree86/drivers/nv/riva_hw.h
+9a3b3dbe59795fd77a3a8da0b839a0b8e0406a34ecc6c6bc335fd30e429e4376  upstream/xfree86-4.1.0/xc/programs/Xserver/hw/xfree86/drivers/nv/riva_tbl.h

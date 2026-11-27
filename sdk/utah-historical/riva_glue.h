@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: MIT
+ * CiukiOS glue between the whole Utah-GLX NV03 driver and the Riva 128 kernel
+ * module. It replaces the dlsym-built glxsym hardware table (glx_symbols.c,
+ * riva_symbols.c) with this attachment and routes the driver's FIFO stores to
+ * a copied capture. No kernel/MMIO access happens here. */
+#ifndef CIUKI_RIVA_GLUE_H
+#define CIUKI_RIVA_GLUE_H
+#include "riva_capture.h"
+
+#define CIUKI_RIVA_CAPTURE_PAIRS 4096u
+
+struct ciuki_riva_transport {
+    void *ctx;
+    /* Copied, ordered pairs. Returns 0 on success, a negative errno otherwise.
+     * The glue keeps no pointer after the call. */
+    int (*submit)(void *ctx, const struct ciuki_riva_pair *pairs, unsigned int count);
+    /* Wait until the engine drained every accepted submission. 0 = idle. */
+    int (*idle)(void *ctx);
+};
+
+struct ciuki_riva_config {
+    unsigned int ram_kbytes;
+    unsigned int bpp;                  /* 15 or 16: the NV03 3D modes */
+    unsigned int width, height;
+    unsigned int pitch_colour;         /* CurrentState->pitch1, bytes */
+    unsigned int pitch_depth;          /* CurrentState->pitch3, bytes */
+    unsigned int buffer_offset[5];     /* front, back, depth, texture, cache */
+    void *linear_base;                 /* leased CPU view of the frame buffer */
+    unsigned int linear_size;
+    struct ciuki_riva_transport transport;
+};
+
+/* The attachment the embedding X server hands to the original selection path
+ * (glxHookSVGAServerSymbols/nvHookServerSymbols receive it as their handle).
+ * server points at the X-server services in the XFree86 3.3 layouts of the
+ * pinned xc-headers (GlxDriverSyms): only its non-hardware services are used. */
+struct ciuki_riva_attachment {
+    const struct ciuki_riva_config *config;
+    const void *server; /* const GlxDriverSyms * */
+};
+
+/* Called by the embedding server before GlxExtensionInit. */
+int ciuki_riva_register(const struct ciuki_riva_attachment *);
+
+/* Capture state, for the host tests and the module. */
+unsigned int ciuki_riva_capture_count(void);
+int ciuki_riva_capture_error(void);
+int ciuki_riva_flush(void);
+void ciuki_riva_reset(void);
+#endif
