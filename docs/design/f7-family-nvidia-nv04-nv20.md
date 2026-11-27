@@ -86,13 +86,41 @@ private ROM accessor header preserves x86 unaligned little-endian loads
 without disabling sanitizer checks. The common recipe is now 80 units
 (70 original and ten adapters).
 
-This private transaction still needs the native `display_mode_provider`
-and console/publication lifecycle. `fbdev_change_begin` revokes the old
-framebuffer and sets present=false, while current nv2d validity still
-requires the old live framebuffer; publishing a TTM BO also needs a
-non-overlapping transfer from the whole-heap registry claim. Neither may
-be solved by relaxing the existing ownership checks. Pre-scanout POST and
-PM publication remain implementation work in this lane.
+The next continuation builds a private `display_mode_provider` with
+prepare/begin/set/write/lfb/publish/end/complete and a separate quiesced
+access grant. Its begin requires the exact previous fbdev generation to
+be idle-proven and revoked, and the 2D engine stopped. BAR0 stays held;
+the old framebuffer/tail claims leave before original BIOS init. A new
+optional heap callback establishes tail/heap only after successful BIOS
+initialization and whole-BAR1 return, before original PM/VRAM/TTM device
+initialization. Separate low/upper registry guards cover all owner
+reservations outside the heap up to the retained tail, through original
+unload and heap retirement. The existing render path keeps its
+live-framebuffer proof.
+
+Publication detaches both temporary BO CPU maps after an original fence
+drain, revokes the whole temporary heap alias, then atomically partitions
+the idle-proven registry claim into retained left/front/right claims with
+fresh generations. Only retained sides are remapped. An exact stopped
+access offer passes the page-aligned front to fbdev; no unrelated BO
+backing is freed. End accepts either an unconsumed offer or a fresh fbdev
+generation already revoked by its admitted change, reacquires the exact
+front, restores its VA and both original BO maps, then proves output
+restoration before freeing BOs/heap/DMA backing. An active/uncertain fbdev
+claim refuses reacquisition and retains backing. Destroy also refuses
+while the external framebuffer lease owns the detached CPU mapping.
+
+This provider is built and host-tested but **not advertised** in
+`nv2d_driver`. The current Mesa render owner excludes active KMS scanout
+and fbdev requires an accelerator pin for its 3D presenter section.
+Advertising this provider before implementing their shared native lifetime
+would regress fullscreen hardware GL to software. The next integration
+must borrow/release the native device for GL, configure its drawable
+buffers independently, preserve rendered admission and supply the native
+accelerator/presenter stop lifetime. Then bind the provider and test it
+through core/display.c and actual fbdev/console generation changes.
+This is an implementation gap; it adds no board/tester admission gate.
+Normal-render pre-claim POST and PM publication also remain.
 
 Round 2 adds five unmodified PM units (`nouveau_pm`, `nouveau_volt`,
 `nouveau_perf`, `nouveau_temp`, `nv04_pm`), including boot clock discovery and

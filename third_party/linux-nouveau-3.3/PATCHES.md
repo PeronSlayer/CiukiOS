@@ -49,6 +49,17 @@ graph alone does not prove hardware restoration. Failed drain/restore or
 address readback retains both old and candidate backing and stops DMA.
 The NV04 CRE_HEB[6] address-bit-24 quirk follows nv_set_crtc_base.
 
+The native continuation adds checked CPU-map detach/reacquire around
+fbdev publication. Set/flip/restore and destroy refuse while those maps
+are detached, retaining the pinned framebuffers. The existing renamed
+BIOS wrapper optionally acquires the owner's configured heap after
+successful original BIOS initialization and whole-aperture return, before
+original PM/VRAM/TTM device initialization. These are changes to the
+CiukiOS adapters, with no additional upstream patch or vendor-byte change.
+The built native display provider, quiesced BAR0 grant and atomic registry
+partition live outside the Linux combined object. Its advertisement still
+requires a shared native console/GL lifetime; see the family design.
+
 The I2C glue implements matching/probing and client/adapter lifetimes from
 v3.3 i2c-core.c against private v3.3 records. The linked encoder module entry
 points register and remove the actual original drivers around nouveau's

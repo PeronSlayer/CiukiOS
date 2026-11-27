@@ -53,6 +53,13 @@ int nouveau_bios_init(struct drm_device *dev)
     pci_disable_rom(&p->pdev);
     if (!ret && p->bios_error) ret = p->bios_error;
     if (p->lost) ret = -EIO;
+    if (!ret && !p->cfg.heap) {
+        volatile uint8_t *heap = NULL;
+        ret = p->io->heap_acquire(p->io->ctx, p->cfg.heap_first, p->cfg.heap_bytes, &heap);
+        if (!ret && !heap) ret = -ENOMEM;
+        if (!ret) p->cfg.heap = heap;
+        if (ret == -EIO) ciuki_nv_fail(p, "post_heap_owner");
+    }
     struct drm_nouveau_private *priv = dev->dev_private;
     if (ret && priv->i2c_ports.next) nouveau_bios_takedown(dev);
     return ret;

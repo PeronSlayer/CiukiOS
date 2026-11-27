@@ -35,6 +35,7 @@
 #include <ciuki/pci_aperture.h>
 #include "nv2d.h"
 #include "mesa_owner.h"
+#include "mesa_native.h"
 #include "rom.h"
 #include "../linuxdrm/agp_kernel.h"
 #include "../linuxdrm/irq_kernel.h"
@@ -43,10 +44,12 @@
 #include "../attempt_session.h"
 #include "../../../fs/fs_port.h"
 #include <ciuki/task.h>
+#include <ciuki/dos_video_modes.h>
+#include <ciuki/mtrr.h>
+#include "../linuxdrm/linuxdrm.h"
 const struct render3d_backend *render3d_nouveau_backend(void);
 
 /* adapter.c: this owner's state for the port. */
-struct nv2d_mesa_view { struct nv2d *engine; struct fb_device fb; uint32_t bar0, bar1, bar1_bytes, vram_bytes; uint16_t device; };
 int nv2d_mesa_view(struct nv2d_mesa_view *);
 int nv2d_mesa_lend(int (*)(void *), void *);
 int nv2d_mesa_restart(void);
@@ -83,6 +86,7 @@ static struct {
     int (*irq_service)(void *);
     void *irq_context;
     bool irq_attached;
+    bool native;
 } platform;
 
 /* The durable record covers initialization, provisional Mesa rendering and
@@ -258,6 +262,20 @@ static void log_line(void *ctx, const char *line)
     if (line && line[0] == '<' && line[1] <= '4') klog("[3d] nouveau-mesa linux %s", line + 3);
 }
 static int agp_status(void *ctx) { (void)ctx; return platform.agp.error; }
+static int heap_acquire(void *ctx, uint32_t first, uint32_t bytes, volatile uint8_t **out)
+{
+    (void)ctx;
+    if (!out || !platform.native || !platform.loaded || platform.heap ||
+        first!=platform.heap_first || bytes!=platform.heap_bytes) return -EINVAL;
+    *out=NULL;
+    if (pci_bios_aperture_idle()) return -EIO;
+    int e=nv2d_mesa_native_heap(first,bytes);
+    if (e) return e;
+    platform.heap=nv2d_mesa_heap(first,bytes);
+    if (!platform.heap) return -ENOMEM;
+    *out=platform.heap;
+    return 0;
+}
 static void *bios_fb_map(void *ctx, uint32_t bytes)
 {
     (void)ctx;
@@ -370,7 +388,7 @@ static const struct nv_mesa_io io = {.alloc = allocate, .free = deallocate, .rea
     .dma_free = dma_page_free, .bus_master = bus_master, .log = log_line, .rom_copy = rom_copy,
     .agp = &platform.agp.ops, .agp_status = agp_status, .agp_map = agp_map, .agp_unmap = agp_unmap,
     .bios_fb_map = bios_fb_map, .bios_fb_unmap = bios_fb_unmap, .bios_fb_status = bios_fb_status,
-    .irq_attach = irq_attach, .irq_detach = irq_detach, .irq_status = irq_status};
+    .irq_attach = irq_attach, .irq_detach = irq_detach, .irq_status = irq_status, .heap_acquire = heap_acquire};
 
 static void release_pages(void)
 {
@@ -416,8 +434,10 @@ static int layout(struct nv_mesa_config *c)
     uint32_t end = platform.view.vram_bytes - (1u << 20);
     if (end <= first || end - first < (4u << 20)) return -ENOSPC;
     if (!platform.heap) {
-        platform.heap = nv2d_mesa_heap(first, end - first);
-        if (!platform.heap) return -EBUSY;
+        if (!platform.native) {
+            platform.heap = nv2d_mesa_heap(first, end - first);
+            if (!platform.heap) return -EBUSY;
+        }
         platform.heap_first = first;
         platform.heap_bytes = end - first;
     }
@@ -632,7 +652,7 @@ static bool provisional(void *device, uint32_t generation)
 }
 static int attach_locked(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
 {
-    if (!generation || platform.lost || platform.failed || platform.probing || platform.stopping) {
+    if (!generation || platform.native || platform.lost || platform.failed || platform.probing || platform.stopping) {
         klog("[3d] nouveau-mesa declined reason=unavailable");
         return -ENODEV;
     }
@@ -752,7 +772,7 @@ int nv2d_mesa_probe(uint32_t generation)
 
 int nv2d_mesa_unload_ready(void)
 {
-    if (platform.consumer || platform.probing || platform.binding || platform.stopping || platform.loaded || platform.lost || platform.failed ||
+    if (platform.native || platform.consumer || platform.probing || platform.binding || platform.stopping || platform.loaded || platform.lost || platform.failed ||
         platform.attempt || platform.pending_end || platform.agp.acquired || platform.agp.error || platform.agp_maps ||
         platform.master || platform.heap || platform.pages_count || platform.page_used || platform.pin.ticket)
         return -EBUSY;
@@ -778,3 +798,197 @@ void nv2d_mesa_module_release(void)
 {
     (void)nv2d_mesa_fini();
 }
+
+/* Native fullscreen uses the display service's admitted mode transaction:
+ * fbdev/console have no framebuffer alias and no 2D/3D entry can run.
+ * Its separate adapter grant stays valid across that revoked generation.
+ * The KMS port owns the two pinned buffers; no Linux object escapes. */
+static struct {
+    struct dos_video_mode requested;
+    struct fb_device desktop;
+    struct nv_mesa *nv;
+    struct nv_mesa_scanout scanout;
+    uint32_t output, generation;
+    bool prepared, touched, restored, published;
+} native;
+
+static bool native_supported(const struct fb_device *f, uint16_t id)
+{
+    const struct dos_video_mode *m=dos_video_mode(id);
+    return m && m->width && m->height && m->width<=2048 && m->height<=2048 &&
+        (m->bpp==16 || m->bpp==32) && m->pitch==((m->width*(m->bpp/8u)+63u)&~63u) &&
+        !platform.native && !platform.lost && !platform.failed && nv2d_mesa_native_ready(f);
+}
+static int native_prepare(const struct fb_device *f, uint16_t id)
+{
+    if (!native_supported(f,id)) return -EOPNOTSUPP;
+    native.requested=*dos_video_mode(id);
+    native.desktop=*f;
+    native.prepared=true;
+    return 0;
+}
+static int native_set(uint16_t id)
+{
+    const struct dos_video_mode *m=dos_video_mode(id);
+    if (!platform.native || !native.nv || platform.lost || native.published) return -ENODEV;
+    if (!m || (m->bpp!=16 && m->bpp!=32) || m->pitch!=((m->width*(m->bpp/8u)+63u)&~63u))
+        return -EOPNOTSUPP;
+    struct nv_mesa_scanout next;
+    int e=nv_mesa_kms_set(native.nv,native.output,m->width,m->height,m->bpp/8u,&next);
+    if (!e) {
+        if (next.pitch!=m->pitch || next.width!=m->width || next.height!=m->height || next.cpp!=m->bpp/8u) e=-EIO;
+        else { native.scanout=next; native.requested=*m; native.generation=next.hotplug_generation; }
+    }
+    if (e==-EIO) { (void)bus_master(NULL,0); platform.lost=true; }
+    return e;
+}
+static int native_begin(uint16_t id)
+{
+    if (!native.prepared || id!=native.requested.number || platform.native || platform.loaded ||
+        platform.lost || platform.failed || platform.probing || platform.stopping || platform.consumer ||
+        __atomic_exchange_n(&platform.binding,true,__ATOMIC_ACQ_REL)) return -EBUSY;
+    native.restored=false;
+    native.touched=false;
+    int e=nv2d_mesa_native_begin(&platform.view);
+    if (e) { if (e==-EIO) platform.lost=true; goto done; }
+    platform.native=true;
+    platform.owner.generation=native.desktop.generation;
+    e=session_begin(NULL); /* durable record, outside every presenter lock */
+    if (e) goto done;
+    int a=linuxdrm_kernel_agp_bind(display_driver_owner(),&platform.agp);
+    if (a && (platform.agp.acquired || platform.agp.error)) e=-EIO;
+    else if (a) memset(&platform.agp,0,sizeof(platform.agp));
+    struct nv_mesa_config c={.pci_device=platform.view.device,.width=native.requested.width,
+        .height=native.requested.height,.cpp=native.requested.bpp/8u,.zcpp=4};
+    if (!e) e=layout(&c); /* planned geometry only: BAR1 still unclaimed */
+    c.scanout_pitch=native.requested.pitch;
+    if (!e) e=reserve_pages();
+    if (!e) {
+        platform.loaded=true;
+        native.touched=true;
+        e=nv_mesa_create(&io,&c,&native.nv);
+    }
+    if (!e) {
+        struct nv_mesa_stats stats;
+        nv_mesa_get_stats(native.nv,&stats);
+        e=-ENOENT;
+        /* Original output probing, timing validation and encoder routing
+         * decide the output. Never synthesize a DMT timing from a VBE ID. */
+        for (uint32_t output=0; output<stats.kms_connectors; output++) {
+            native.output=output;
+            e=native_set(id);
+            if (!e || e==-EIO) break;
+        }
+        if (e==-EOPNOTSUPP) e=-ENOENT; /* post-load refusal needs normal rollback */
+    }
+    if (e==-EIO) { (void)bus_master(NULL,0); platform.lost=true; }
+done:
+    __atomic_store_n(&platform.binding,false,__ATOMIC_RELEASE);
+    return e;
+}
+static int native_poll(void)
+{
+    if (!platform.native || !native.nv || platform.lost || !valid()) return -ENODEV;
+    int e=nv_mesa_poll(native.nv);
+    struct nv_mesa_stats stats;
+    nv_mesa_get_stats(native.nv,&stats);
+    if (!e && stats.kms_hotplug_generation!=native.generation) {
+        struct linuxdrm_kms_output output;
+        e=nv_mesa_kms_output(native.nv,native.output,&output,NULL,0);
+        if (!e && (output.connector_id!=native.scanout.connector_id || output.status==2)) e=-ENODEV;
+        if (!e) native.generation=stats.kms_hotplug_generation;
+        klog("[display] nouveau-native hotplug=%u result=%d",stats.kms_hotplug_generation,e);
+    }
+    if (e==-EIO) { (void)bus_master(NULL,0); platform.lost=true; }
+    return e;
+}
+static int native_write(uint32_t offset, const void *data, uint32_t bytes)
+{
+    if (native.published) return -EBUSY;
+    if ((!data && bytes) || offset>native.scanout.bytes || bytes>native.scanout.bytes-offset) return -EINVAL;
+    int e=native_poll();
+    if (e) return e;
+    volatile uint8_t *dst=native.scanout.pixels[native.scanout.front];
+    const uint8_t *src=data;
+    for (uint32_t i=0; i<bytes; i++) dst[offset+i]=src[i];
+    framebuffer_write_drain();
+    return 0;
+}
+static int native_lfb(struct display_lfb *out)
+{
+    if (!out) return -EINVAL;
+    if (native.published) return -EBUSY;
+    int e=native_poll();
+    if (e) return e;
+    uint32_t phys=platform.view.bar1+native.scanout.offset[native.scanout.front];
+    uint32_t cache=0;
+    if (!vmm_cache_alias_ok(phys,native.scanout.bytes,cache)) {
+        cache=PTE_PCD|PTE_PWT;
+        if (!vmm_cache_alias_ok(phys,native.scanout.bytes,cache)) return -EOPNOTSUPP;
+    }
+    *out=(struct display_lfb){.physical=phys,.bytes=native.scanout.bytes,.pitch=native.scanout.pitch,
+        .width=native.scanout.width,.height=native.scanout.height,.bpp=native.scanout.cpp*8u,
+        .cache_flags=cache,.mapped=native.scanout.pixels[native.scanout.front]};
+    return 0;
+}
+static int native_publish(struct fb_device *out)
+{
+    if (!out || !platform.native || !native.nv || native.published || platform.lost) return -EINVAL;
+    int e=native_poll();
+    struct nv_mesa_scanout frame;
+    if (!e) e=nv_mesa_kms_cpu(native.nv,0,&frame);
+    if (e) return e;
+    /* All pointers returned before publication are now retired. Keep BOs
+     * pinned; only the physical front's registry slice changes owner. */
+    native.scanout=frame;
+    native.published=true;
+    uint32_t bytes=(frame.bytes+PAGE_SIZE-1)&~(PAGE_SIZE-1);
+    e=nv2d_mesa_native_publish(frame.offset[frame.front],bytes);
+    if (e) { (void)bus_master(NULL,0);platform.lost=true;return -EIO; }
+    *out=(struct fb_device){.width=frame.width,.height=frame.height,.pitch=frame.pitch,.size=bytes,
+        .phys=platform.view.bar1+frame.offset[frame.front],.bpp=frame.cpp*8u,
+        .red_size=frame.cpp==4 ? 8 : 5,.red_pos=frame.cpp==4 ? 16 : 11,
+        .green_size=frame.cpp==4 ? 8 : 6,.green_pos=frame.cpp==4 ? 8 : 5,
+        .blue_size=frame.cpp==4 ? 8 : 5,.mode_id=native.requested.number};
+    return 0;
+}
+static int native_end(void)
+{
+    if (!platform.native) return platform.lost ? -EIO : 0;
+    if (platform.lost) return -EIO;
+    if (__atomic_exchange_n(&platform.binding,true,__ATOMIC_ACQ_REL)) return -EBUSY;
+    int e=0;
+    if (native.published) {
+        e=nv2d_mesa_native_reclaim();
+        if (!e) e=nv_mesa_kms_cpu(native.nv,1,&native.scanout);
+        if (!e) native.published=false;
+    }
+    if (!e && native.nv) {
+        e=nv_mesa_kms_restore(native.nv);
+        if (!e) { native.restored=true; e=nv_mesa_destroy(native.nv); }
+        if (!e) native.nv=NULL;
+    }
+    if (!e) {
+        /* Clean unload before returning pages/heap; no 2D take-back inside
+         * an admitted display change. The next committed mode starts it. */
+        platform.stopping=true;
+        if (platform.loaded) e=end(NULL,0);
+        else { release_pages(); release_heap(); if (platform.lost) e=-EIO; }
+        platform.stopping=false;
+        if (!e) e=nv2d_mesa_native_end();
+    }
+    if (e) { (void)bus_master(NULL,0); platform.lost=true; }
+    else platform.native=false;
+    if (platform.attempt) (void)session_end(NULL,!e);
+    __atomic_store_n(&platform.binding,false,__ATOMIC_RELEASE);
+    /* Failed original initialization has no complete saved output graph.
+     * Require mediated firmware restoration instead of claiming it restored. */
+    return e ? e : native.touched && !native.restored ? -ENODEV : 0;
+}
+static void native_complete(bool recovered)
+{
+    if (recovered && !platform.native) memset(&native,0,sizeof(native));
+}
+const struct display_mode_provider nv2d_native_modes={.supported=native_supported,.prepare=native_prepare,
+    .begin=native_begin,.set_mode=native_set,.write=native_write,.lfb=native_lfb,
+    .end=native_end,.complete=native_complete,.publish=native_publish};

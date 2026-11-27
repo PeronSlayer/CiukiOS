@@ -18,6 +18,7 @@ struct ciuki_nv_scanout {
     struct drm_display_mode mode;
     struct nouveau_framebuffer *fb[2];
     unsigned front;
+    bool external; /* fbdev owns the published front's CPU mapping */
     struct ciuki_nv_scanout *retained; /* candidates possibly touched on a failed commit */
 };
 
@@ -221,6 +222,7 @@ int ciuki_nv_scanout_set(struct ciuki_nv_port *p, u32 output, u32 width, u32 hei
     if (!out || !width || !height || width > 2048 || height > 2048 || (cpp != 2 && cpp != 4)) return -EINVAL;
     if (p->lost) return -EIO;
     struct ciuki_nv_scanout *old = p->scanout;
+    if (old && old->external) return -EBUSY;
     if (!old) {
         struct drm_crtc *c;
         list_for_each_entry(c, &p->dev->mode_config.crtc_list, head)
@@ -271,6 +273,7 @@ int ciuki_nv_scanout_flip(struct ciuki_nv_port *p, unsigned buffer, struct nv_me
     if (p->lost) return -EIO;
     struct ciuki_nv_scanout *s = p->scanout;
     if (!s) return -ENODEV;
+    if (s->external) return -EBUSY;
     int ret = drain(p);
     if (!ret && s->front != buffer) {
         mutex_lock(&p->dev->mode_config.mutex);
@@ -294,6 +297,7 @@ int ciuki_nv_scanout_restore(struct ciuki_nv_port *p)
     if (p->lost) return -EIO;
     struct ciuki_nv_scanout *s = p->scanout;
     if (!s) return 0;
+    if (s->external) return -EBUSY;
     int ret = drain(p);
     mutex_lock(&p->dev->mode_config.mutex);
     if (!ret) ret = original_display(p, s->crtc);
@@ -301,5 +305,25 @@ int ciuki_nv_scanout_restore(struct ciuki_nv_port *p)
     if (ret) { ciuki_nv_fail(p, "scanout_restore"); return -EIO; }
     if (drop(p, s)) return -EIO;
     p->scanout = NULL;
+    return 0;
+}
+
+int ciuki_nv_scanout_cpu(struct ciuki_nv_port *p, bool acquire, struct nv_mesa_scanout *out)
+{
+    if (p->lost) return -EIO;
+    struct ciuki_nv_scanout *s=p->scanout;
+    if (!s || !out || s->external==!acquire) return -EINVAL;
+    int ret=drain(p);
+    if (ret) return ret;
+    if (!acquire) {
+        describe(p,s,out);
+        for (unsigned i=0;i<2;i++) { nouveau_bo_unmap(s->fb[i]->nvbo);out->pixels[i]=NULL; }
+        s->external=true;
+    } else {
+        for (unsigned i=0;i<2 && !ret;i++) ret=nouveau_bo_map(s->fb[i]->nvbo);
+        if (ret) { ciuki_nv_fail(p,"scanout_cpu_reclaim");return -EIO; }
+        s->external=false;
+        describe(p,s,out);
+    }
     return 0;
 }

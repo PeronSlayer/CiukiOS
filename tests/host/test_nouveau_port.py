@@ -154,7 +154,7 @@ def main():
                 subprocess.run([str(binary), '--flip-oom', str(chip), str(point)], check=True, cwd=ROOT, env=ENV)
         return
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
-    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--routed', '--kms-oom',
+    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--deferred-heap', '--deferred-refuse', '--routed', '--kms-oom',
                  '--scanout', '--scanout-dcb', '--scanout-oom'):
         subprocess.run([str(binary), mode], check=True, cwd=ROOT, env=ENV)
     for chip in range(10):

@@ -10,6 +10,7 @@
 #include "../../../fs/vfs_table_pages.h"
 #include "nv2d.h"
 #include "matches.h"
+#include "mesa_native.h"
 
 #include "../render3d.h"
 /* fx-mesanv stage 2: hardware 3D is the complete Linux v3.3 nouveau DRM
@@ -86,6 +87,11 @@ static struct vfs *diagnostic_vfs;
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static const char *declined="pending";
 static bool report_pending;
+static unsigned native_grant; /* 0: ordinary owner, 1: pre-POST, 2: normal native heap */
+static int native_guards[2]={-1,-1}; /* TTM owner reservations below/above the heap */
+static gen_t native_guard_generations[2];
+static uint32_t native_guard_first[2], native_guard_end[2];
+static bool native_access_valid(void);
 
 static bool probe(const struct pci_func *p)
 {
@@ -153,7 +159,8 @@ static bool owns(const struct fb_device *f)
 static bool eligible(const struct fb_device *f)
 {
     const char *reason;
-    if (display_accel_disabled(&reason)) declined=reason;
+    if (native_grant) declined="native_scanout";
+    else if (display_accel_disabled(&reason)) declined=reason;
     else if (blocked || engine.quarantined) declined="session_quarantined";
     else if (!owns(f)) declined="ownership_or_format";
     else if (!transport_reviewed) declined="transport_review_required";
@@ -173,6 +180,7 @@ static bool eligible(const struct fb_device *f)
 static bool io_valid(void *ctx)
 {
     (void)ctx;
+    if (native_grant) return native_access_valid();
     const struct fb_device *f=fbdev_get();
     const struct resource *r=register_claim>=0 ? registry_get((unsigned)register_claim) : NULL;
     const struct resource *t=tail_claim>=0 ? registry_get((unsigned)tail_claim) : NULL;
@@ -303,7 +311,6 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
 }
 static void quarantine(const char *reason);
 /* fx-mesanv stage 2: the nouveau port's view of this owner (mesa_platform.c). */
-struct nv2d_mesa_view { struct nv2d *engine; struct fb_device fb; uint32_t bar0, bar1, bar1_bytes, vram_bytes; uint16_t device; };
 int nv2d_mesa_view(struct nv2d_mesa_view *v)
 {
     const struct pci_func *p=display_driver_owner();
@@ -366,6 +373,10 @@ static uint32_t heap_window_bytes;
 static volatile uint8_t *heap_mapping;
 static uint32_t heap_phys, heap_bytes;
 static bool heap_unmapped;   /* round 8: a claim without a CPU mapping (nv2d_nv61_heap) */
+static bool heap_split;
+static int heap_parts[3]={-1,-1,-1};
+static gen_t heap_part_generations[3];
+static uint32_t heap_hole_phys, heap_hole_bytes;
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes)
 {
     if (heap_mapping) return heap_phys==activation_fb.phys+first && heap_bytes==bytes ? heap_mapping : NULL;
@@ -424,7 +435,10 @@ int nv2d_nv61_heap(uint32_t first, uint32_t bytes)
  * any more; the CPU mapping goes before the claim. */
 static bool heap_unused(int handle, gen_t generation)
 {
-    if (handle!=heap_claim || generation!=heap_generation) return false;
+    bool owns=handle==heap_claim && generation==heap_generation;
+    if (heap_split) for (unsigned i=0;i<3;i++)
+        if (heap_parts[i]==handle && heap_part_generations[i]==generation) owns=true;
+    if (!owns) return false;
     if (heap_mapping) { vmm_revoke_mmio((void *)heap_mapping,heap_bytes); heap_mapping=NULL; }
     return true;
 }
@@ -434,6 +448,17 @@ static bool heap_unused(int handle, gen_t generation)
 int nv2d_mesa_heap_release(void)
 {
     if (heap_claim<0) return 0;
+    if (heap_split) {
+        for (unsigned i=0;i<3;i++) if (heap_parts[i]>=0) {
+            int e=registry_quiesce(heap_parts[i],heap_part_generations[i],heap_unused);
+            if (!e) e=registry_release(heap_parts[i],heap_part_generations[i]);
+            if (e) { registry_quarantine(heap_parts[i],heap_part_generations[i]); return -EIO; }
+            heap_parts[i]=-1;
+        }
+        heap_split=false;heap_claim=-1;heap_phys=heap_bytes=0;heap_unmapped=false;
+        heap_hole_phys=heap_hole_bytes=0;
+        return 0;
+    }
     if (!heap_mapping && !heap_unmapped) return -EIO;   /* quarantined at claim time: retained */
     int e=registry_quiesce(heap_claim,heap_generation,heap_unused);
     if (!e) e=registry_release(heap_claim,heap_generation);
@@ -635,6 +660,155 @@ static int drop_pinned(int *claim, gen_t generation, volatile uint8_t **mapping,
     *claim=-1;
     return 0;
 }
+
+/* A separate native access grant, never a relaxed renderer framebuffer
+ * predicate. It retains the measured BAR0 claim throughout. BAR1 is empty
+ * in phase 1 (original POST) and has the ordinary disjoint claims in phase
+ * 2. The previous framebuffer's registry generation cannot authorize it. */
+static bool native_access_valid(void)
+{
+    const struct pci_func *p=display_driver_owner();
+    const struct resource *r=register_claim>=0 ? registry_get((unsigned)register_claim) : NULL;
+    if (!native_grant || !p || !registers || engine.active || !engine.cpu_safe || engine.quarantined ||
+        !r || r->type!=RES_MMIO || r->state!=RS_ACTIVE || r->generation!=register_generation ||
+        r->start!=register_phys || r->end!=(uint64_t)register_phys+NV2D_MMIO_BYTES ||
+        register_phys!=(p->bar[0]&~15u) || activation_fb.phys!=(p->bar[1]&~15u)) return false;
+    if (native_grant==1) return tail_claim<0 && !tail_mapping && heap_claim<0 && native_guards[0]<0 && native_guards[1]<0;
+    for (unsigned i=0;i<2;i++) {
+        const struct resource *g=native_guards[i]>=0 ? registry_get((unsigned)native_guards[i]) : NULL;
+        if (!g || g->state!=RS_ACTIVE || g->generation!=native_guard_generations[i] ||
+            g->start!=native_guard_first[i] || g->end!=native_guard_end[i]) return false;
+    }
+    const struct resource *t=tail_claim>=0 ? registry_get((unsigned)tail_claim) : NULL;
+    return t && tail_mapping && t->state==RS_ACTIVE && t->generation==tail_generation &&
+        t->start==tail_phys && t->end==(uint64_t)tail_phys+tail_bytes;
+}
+bool nv2d_mesa_native_ready(const struct fb_device *f)
+{
+    return f && f->present && !native_grant && !blocked && !engine.quarantined && owns(f) && io_valid(NULL) && active_vram && registers &&
+        nv2d_architecture(engine.device)<0x30 && engine.device>=0x0020;
+}
+int nv2d_mesa_native_begin(struct nv2d_mesa_view *v)
+{
+    const struct fb_device *f=fbdev_get();
+    const struct pci_func *p=display_driver_owner();
+    const struct resource *r=f && f->handle>=0 ? registry_get((unsigned)f->handle) : NULL;
+    if (!v || native_grant || !p || !f || f->present || !fbdev_firmware_ready() || engine.active ||
+        engine.lent || !engine.cpu_safe || engine.quarantined || blocked || heap_claim>=0 ||
+        !r || r->state!=RS_QUIESCING || r->generation!=f->generation || r->type!=RES_MMIO ||
+        !r->owner || strncmp(r->owner,"fbdev",sizeof("fbdev")) || r->start!=activation_fb.phys ||
+        r->end!=(uint64_t)activation_fb.phys+activation_fb.size ||
+        f->generation!=activation_fb.generation || f->phys!=activation_fb.phys ||
+        p->vendor!=0x10de || p->device!=engine.device || nv2d_architecture(engine.device)>=0x30)
+        return -EBUSY;
+    /* Revoke the old 2D tail before allowing INIT_COMPUTE_MEM to map the
+     * whole measured aperture. The old fbdev claim is already idle-proven;
+     * releasing it does not resurrect any console or framebuffer alias. */
+    int e=drop_pinned(&tail_claim,tail_generation,&tail_mapping,tail_bytes);
+    if (!e) e=registry_release(f->handle,f->generation);
+    if (e) { quarantine("native_revoke_failed"); return -EIO; }
+    native_grant=1;
+    if (!native_access_valid()) { quarantine("native_access_failed"); return -EIO; }
+    *v=(struct nv2d_mesa_view){.engine=&engine,.fb=activation_fb,.bar0=register_phys,
+        .bar1=activation_fb.phys,.bar1_bytes=aperture(display_driver_owner()),.vram_bytes=active_vram,.device=engine.device};
+    return 0;
+}
+int nv2d_mesa_native_heap(uint32_t first, uint32_t bytes)
+{
+    uint64_t end=(uint64_t)activation_fb.phys+first+bytes;
+    if (native_grant!=1 || !native_access_valid()) return -EBUSY;
+    if (!first || !bytes || ((first|bytes)&0xfffu) || first<activation_fb.size || end>=tail_phys) return -EINVAL;
+    int e=map_claim(tail_phys,tail_bytes,"nv2d-vram",&tail_claim,&tail_generation,
+        &tail_window,&tail_capacity,&tail_mapping);
+    native_guard_first[0]=activation_fb.phys;native_guard_end[0]=activation_fb.phys+first;
+    native_guard_first[1]=(uint32_t)end;native_guard_end[1]=tail_phys;
+    for (unsigned i=0;i<2 && !e;i++) {
+        int h=registry_claim(RES_MMIO,native_guard_first[i],native_guard_end[i],"nouveau-owner",false);
+        if (h<0) { e=-EIO;break; }
+        native_guards[i]=h;native_guard_generations[i]=registry_get((unsigned)h)->generation;
+        e=registry_activate(h,native_guard_generations[i]);
+        if (e) registry_quarantine(h,native_guard_generations[i]);
+    }
+    /* Once any BAR1 claim exists the BIOS-only grant cannot be reused. */
+    native_grant=2;
+    if (e || !native_access_valid()) { quarantine("native_heap_failed"); return -EIO; }
+    return 0;
+}
+int nv2d_mesa_native_end(void)
+{
+    if (!native_grant) return 0;
+    if (!native_access_valid() || heap_claim>=0) return -EIO;
+    /* The original device is unloaded and the heap is gone. Its pinned
+     * low/high reservations no longer exist, so their registry ownership
+     * can return before fbdev reclaims the saved desktop. */
+    for (unsigned i=0;i<2;i++) if (native_guards[i]>=0) {
+        int e=registry_quiesce(native_guards[i],native_guard_generations[i],pinned_idle);
+        if (!e) e=registry_release(native_guards[i],native_guard_generations[i]);
+        if (e) { registry_quarantine(native_guards[i],native_guard_generations[i]);return -EIO; }
+        native_guards[i]=-1;
+    }
+    native_grant=0;
+    return 0;
+}
+static bool native_hole_idle(int handle, gen_t generation)
+{
+    const struct resource *r=handle>=0 ? registry_get((unsigned)handle) : NULL;
+    return native_grant==2 && heap_split && r && r->generation==generation &&
+        r->start==heap_hole_phys && r->end==(uint64_t)heap_hole_phys+heap_hole_bytes;
+}
+int nv2d_mesa_native_publish(uint32_t offset, uint32_t bytes)
+{
+    uint64_t phys=(uint64_t)activation_fb.phys+offset;
+    if (native_grant!=2 || !native_access_valid() || !heap_mapping || heap_split || !bytes ||
+        ((offset|bytes)&0xfffu) || phys<heap_phys || phys+bytes>(uint64_t)heap_phys+heap_bytes) return -EINVAL;
+    /* The KMS caller drained all writers and detached its BO CPU maps.
+     * Retire the entire temporary alias before splitting the ownership;
+     * only the two retained subranges are mapped again below. */
+    int e=registry_quiesce(heap_claim,heap_generation,heap_unused);
+    if (!e) e=registry_mmio_partition(heap_claim,heap_generation,(uint32_t)phys,(uint32_t)phys+bytes,heap_parts);
+    if (e) { registry_quarantine(heap_claim,heap_generation); return -EIO; }
+    heap_split=true;heap_hole_phys=(uint32_t)phys;heap_hole_bytes=bytes;
+    heap_claim=heap_parts[1];
+    for (unsigned i=0;i<3;i++) if (heap_parts[i]>=0)
+        heap_part_generations[i]=registry_get((unsigned)heap_parts[i])->generation;
+    heap_generation=heap_part_generations[1];
+    for (unsigned i=0;i<3;i++) if (heap_parts[i]>=0) {
+        const struct resource *r=registry_get((unsigned)heap_parts[i]);
+        if (registry_activate(heap_parts[i],heap_part_generations[i])) return -EIO;
+        if (i!=1 && !vmm_replace_mmio((uint8_t *)heap_window+(r->start-heap_phys),r->end-r->start,r->start,r->end-r->start)) {
+            registry_quarantine(heap_parts[i],heap_part_generations[i]);return -EIO;
+        }
+    }
+    e=registry_offer_takeover(heap_claim,heap_generation,"fbdev",native_hole_idle);
+    if (!e) heap_mapping=heap_window; /* middle PTEs deliberately absent */
+    return e ? -EIO : 0;
+}
+int nv2d_mesa_native_reclaim(void)
+{
+    if (!heap_split || native_grant!=2 || !native_access_valid()) return -EINVAL;
+    int h=heap_parts[1];gen_t g=heap_part_generations[1];
+    const struct resource *r=registry_get((unsigned)h);
+    if (!r || r->generation!=g) {
+        /* fbdev consumed the exact offer. Only its admitted change can
+         * return it, after console/presenter aliases have been revoked. */
+        const struct fb_device *f=fbdev_get();
+        if (!f || f->present || !fbdev_firmware_ready() || f->phys!=heap_hole_phys ||
+            f->size!=heap_hole_bytes || f->handle<0) return -EIO;
+        h=f->handle;g=f->generation;r=registry_get((unsigned)h);
+        if (!r || r->generation!=g || r->state!=RS_QUIESCING || !r->owner ||
+            strncmp(r->owner,"fbdev",sizeof("fbdev"))) return -EIO;
+    } else if (r->state!=RS_QUARANTINED) return -EIO; /* unconsumed offer only */
+    if (!native_hole_idle(h,g) || registry_offer_takeover(h,g,"nouveau-heap",native_hole_idle)) return -EIO;
+    h=registry_claim(RES_MMIO,heap_hole_phys,heap_hole_phys+heap_hole_bytes,"nouveau-heap",false);
+    if (h<0) return -EIO;
+    heap_parts[1]=heap_claim=h;
+    heap_part_generations[1]=heap_generation=registry_get((unsigned)h)->generation;
+    if (registry_activate(h,heap_generation)) { registry_quarantine(h,heap_generation);return -EIO; }
+    if (!vmm_replace_mmio((uint8_t *)heap_window+(heap_hole_phys-heap_phys),heap_hole_bytes,heap_hole_phys,heap_hole_bytes)) {
+        registry_quarantine(h,heap_generation);return -EIO;
+    }
+    return 0;
+}
 extern void nv2d_mesa_module_release(void);
 static int mesa_idle(void)
 {
@@ -660,7 +834,7 @@ void nv2d_module_exit(void)
     /* The nouveau61 port's release first: it joins the port's bind worker unconditionally
      * (bg_join, lane unbind) and keeps its windows behind its own guard. */
     if (NV61 && NV61->module_release) NV61->module_release();
-    if (engine.active || engine.lent || !engine.cpu_safe || mesa_idle() || nv2d_mesa_heap_release()) return;
+    if (native_grant || engine.active || engine.lent || !engine.cpu_safe || mesa_idle() || nv2d_mesa_heap_release()) return;
     if (drop_pinned(&register_claim,register_generation,&registers,NV2D_MMIO_BYTES) ||
         drop_pinned(&tail_claim,tail_generation,&tail_mapping,tail_bytes)) return;
     if (register_window) vmm_release_mmio(register_window,register_capacity);

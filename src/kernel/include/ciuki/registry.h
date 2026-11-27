@@ -113,6 +113,14 @@ typedef bool (*registry_idle_proof_fn)(int handle, gen_t generation);
  * A false proof quarantines; ordinary release/reclaim cannot bypass it.
  * A stopped access lease needs a separate explicit takeover proof below. */
 CKM_EXPORT int registry_quiesce(int handle, gen_t generation, registry_idle_proof_fn proof);
+/* Split one idle-proven exclusive MMIO claim, atomically retaining its
+ * entire extent. pieces receives left, [first,end), right handles (-1 for
+ * empty sides), each CLAIMED with a fresh generation and the same owner.
+ * The caller has drained writers/revoked every CPU alias before quiesce
+ * completes. Activate/remap only retained subranges; an exact middle offer
+ * can then pass to fbdev without freeing unrelated BO backing. Refusal
+ * leaves the original quiesced claim intact. Kernel-only ownership API. */
+CKM_EXPORT int registry_mmio_partition(int handle, gen_t generation, uint32_t first, uint32_t end, int pieces[3]);
 CKM_EXPORT int registry_quarantine(int handle, gen_t generation);
 /* Explicit handoff of a stopped CPU access lease. The proof runs in thread
  * context, IF=1, after quarantine. Only an exact PORT/MMIO claim by the named

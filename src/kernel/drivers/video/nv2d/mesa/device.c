@@ -517,7 +517,7 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
     if (quarantined_nv) return -EIO;
     if (active_nv) return -EBUSY;
     if (!io || !cfg || !io->alloc || !io->free || !io->read || !io->write || !io->read8 || !io->write8 ||
-        !io->now_ns || !io->dma_alloc || !io->dma_free || !cfg->heap || !cfg->mmio_cookie || !cfg->bar0 ||
+        !io->now_ns || !io->dma_alloc || !io->dma_free || (!cfg->heap && !io->heap_acquire) || !cfg->mmio_cookie || !cfg->bar0 ||
         !cfg->bar1 || !cfg->width || !cfg->height || (cfg->cpp != 2 && cfg->cpp != 4) ||
         (cfg->zcpp != 2 && cfg->zcpp != 4) || (cfg->scanout_pitch & 63) || (cfg->scanout_offset & 63) ||
         cfg->scanout_pitch > 0xffff || cfg->width > 2048 || cfg->height > 2048 || cfg->width * cfg->cpp > cfg->scanout_pitch)
@@ -633,7 +633,10 @@ int nv_mesa_destroy(struct nv_mesa *nv)
         for (int i = 0; i < priv->engine.fifo.channels && !p->lost; i++)
             if (priv->channels.ptr[i]) nouveau_channel_idle(priv->channels.ptr[i]);
     }
-    if (!p->lost && nv->loaded && p->dev) (void)ciuki_nv_scanout_restore(p);
+    if (!p->lost && nv->loaded && p->dev) {
+        int restore=ciuki_nv_scanout_restore(p);
+        if (restore && !p->lost) { ciuki_nv_leave(); return restore; }
+    }
     if (!p->lost) (void)ciuki_nv_irq_detach(p);
     if (p->lost) {
         quarantined_nv = nv;
@@ -882,6 +885,16 @@ int nv_mesa_kms_restore(struct nv_mesa *nv)
     return ret;
 }
 
+int nv_mesa_kms_cpu(struct nv_mesa *nv, int acquire, struct nv_mesa_scanout *out)
+{
+    if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
+    if (acquire!=0 && acquire!=1) return -EINVAL;
+    ciuki_nv_enter(&nv->port);
+    int ret=ciuki_nv_scanout_cpu(&nv->port,acquire!=0,out);
+    ciuki_nv_leave();
+    return ret;
+}
+
 int nv_mesa_present(struct nv_mesa *nv)
 {
     if (nv->port.lost) return -EIO;
@@ -913,6 +926,7 @@ void nv_mesa_get_stats(const struct nv_mesa *nv, struct nv_mesa_stats *out)
         out->kms_crtcs = nv->port.dev->mode_config.num_crtc;
         out->kms_connectors = nv->port.dev->mode_config.num_connector;
         out->kms_encoders = nv->port.dev->mode_config.num_encoder;
+        out->kms_hotplug_generation = nv->port.dev->hotplug_generation;
         out->boot_core_khz = dev_priv->engine.pm.boot.core;
         out->boot_memory_khz = dev_priv->engine.pm.boot.memory;
         out->performance_levels = dev_priv->engine.pm.nr_perflvl;

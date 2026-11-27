@@ -81,6 +81,12 @@ struct nv_mesa_io {
     int (*irq_attach)(void *, int (*service)(void *), void *);
     int (*irq_detach)(void *);
     int (*irq_status)(void *);
+    /* Optional deferred CPU heap grant. With cfg.heap == NULL, original
+     * BIOS parsing/POST runs first; only its successful return calls this
+     * service, before PM/VRAM/TTM initialization. It must have retired the
+     * whole-BAR BIOS borrow and must return exactly the configured heap.
+     * Refusal aborts load; -EIO retains uncertain platform backing. */
+    int (*heap_acquire)(void *, uint32_t first, uint32_t bytes, volatile uint8_t **);
 };
 
 /* The adapter as the owner found it. bar0/bar1 are bus addresses; irq is
@@ -110,6 +116,7 @@ struct nv_mesa_stats {
     uint32_t chipset, vram_bytes, fb_available, gart_bytes, channels;
     uint32_t boot_core_khz, boot_memory_khz, performance_levels;
     uint32_t kms_crtcs, kms_connectors, kms_encoders;
+    uint32_t kms_hotplug_generation;
 };
 
 struct nv_mesa;
@@ -142,6 +149,11 @@ int nv_mesa_kms_flip(struct nv_mesa *, unsigned buffer, struct nv_mesa_scanout *
 /* Disable the managed mode, restore original saved CRTC/encoder registers,
  * then unmap/unpin/free. Error retains the transaction for quarantine. */
 int nv_mesa_kms_restore(struct nv_mesa *);
+/* Detach both temporary BO CPU maps after a checked drain, before the
+ * platform transfers front's page-aligned subrange to fbdev. Set/flip and
+ * restore refuse while detached. Reacquire only after fbdev's mapping and
+ * lease have returned and every heap VA has been re-established. */
+int nv_mesa_kms_cpu(struct nv_mesa *, int acquire, struct nv_mesa_scanout *);
 /* A failed create with -EIO ends hardware use for this boot. The owner
  * must retain its DMA reservation/heap and refuse module unload: the port
  * may retain backing while the original Linux initializer unwinds. */

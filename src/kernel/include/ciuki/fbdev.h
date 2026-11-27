@@ -107,7 +107,7 @@ void fbdev_change_end(void);
 /* fx-q3vbe: true only inside a change whose begin stopped (or abandoned) the
  * bound accelerator, or without a framebuffer. Every firmware video call
  * (biosvm) requires it, for every accelerated family. */
-bool fbdev_firmware_ready(void);
+CKM_EXPORT bool fbdev_firmware_ready(void);
 /* fx-hlplay round 4: the firmware may move the display start of the present
  * lease: a linear mode, no accelerator running or starting, no change. */
 bool fbdev_flip_firmware_ready(void);

@@ -97,6 +97,12 @@ static int refuse;
 static unsigned next_pfn;
 static unsigned heap_claims,heap_releases,port_live;
 static bool heap_live;
+static unsigned native_granted, native_generation=3;
+static uint32_t native_connector=13, native_connection=1;
+static int native_set_error, native_restore_error;
+static bool native_transaction;
+static bool native_cpu_external, native_exported;
+static int native_reclaim_error;
 static unsigned marker_begins,marker_ends;
 static int marker_live,marker_previous,marker_failure;
 static const struct vfs_request *marker_request;
@@ -121,7 +127,7 @@ int display_attempt_session(struct vfs *vfs,const char *key,const struct pci_fun
     return 0;
 }
 
-static void access_check(void) { accesses++; if(holder!=me)unlocked++; }
+static void access_check(void) { accesses++; if(holder!=me && !native_transaction)unlocked++; }
 static uint32_t read_model(void *ctx,uint32_t reg) {
     (void)ctx;access_check();
     pthread_mutex_lock(&chip);uint32_t v=registers_model[reg/4];pthread_mutex_unlock(&chip);return v;
@@ -146,6 +152,24 @@ int nv2d_mesa_view(struct nv2d_mesa_view *v) {
         .bar1_bytes=VRAM,.vram_bytes=VRAM,.device=0x0110};
     return 0;
 }
+bool nv2d_mesa_native_ready(const struct fb_device *f)
+{ return !native_granted && engine_model.active && f->present; }
+int nv2d_mesa_native_begin(struct nv2d_mesa_view *v)
+{
+    assert(!native_granted && !engine_model.active && !engine_model.lent && !heap_live);
+    *v=(struct nv2d_mesa_view){.engine=&engine_model,.fb=engine_model.fb,.bar0=0xfd000000u,
+        .bar1=0xe0000000u,.bar1_bytes=VRAM,.vram_bytes=VRAM,.device=0x0110};
+    native_granted=1;return 0;
+}
+int nv2d_mesa_native_heap(uint32_t first,uint32_t bytes) {
+    assert(native_granted==1 && !heap_live && first && bytes);native_granted=2;return 0;
+}
+int nv2d_mesa_native_end(void) { assert(native_granted && !heap_live && !port_live);native_granted=0;return 0; }
+int nv2d_mesa_native_publish(uint32_t offset,uint32_t bytes)
+{ assert(native_granted==2 && native_cpu_external && !native_exported && offset==(2u<<20) && bytes);native_exported=true;return 0; }
+int nv2d_mesa_native_reclaim(void)
+{ assert(native_exported && native_cpu_external);if(native_reclaim_error)return native_reclaim_error;native_exported=false;return 0; }
+void framebuffer_write_drain(void) { }
 /* engine.c stop: cursor hide, idle, PFIFO caches off; then lent with the
  * port's owner stop (adapter.c nv2d_mesa_lend, round 6). */
 int nv2d_mesa_lend(int (*port_stop)(void *),void *ctx) {
@@ -244,6 +268,11 @@ struct nv_mesa { const struct nv_mesa_io *io; uint32_t sequence; };
 int nv_mesa_create(const struct nv_mesa_io *io,const struct nv_mesa_config *c,struct nv_mesa **out) {
     assert(marker_live);
     assert(c->bar1_bytes==VRAM*2 && c->vram_bytes==VRAM); /* measured BAR, separately bounded VRAM */
+    if (native_granted) {
+        volatile uint8_t *heap=NULL;
+        assert(!c->heap && !heap_live && native_granted==1);
+        assert(!io->heap_acquire(io->ctx,c->heap_first,c->heap_bytes,&heap) && heap==heap_model && native_granted==2);
+    }
     struct nv_mesa *m=io->alloc(io->ctx,sizeof(*m));if(!m)return -ENOMEM;
     m->io=io;m->sequence=0;
     /* nouveau_load: PFIFO reinitialised with its own channels, PGRAPH reset. */
@@ -284,7 +313,31 @@ uint32_t nv_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes)
 int nv_mesa_swap(struct nv_mesa *m) { return fail_swap ? fail_swap : submit(m,0xa); }
 int nv_mesa_present(struct nv_mesa *m) { return submit(m,0xb); }
 int nv_mesa_poll(struct nv_mesa *m) { return m->io->read(m->io->ctx,0x100u)==UINT32_MAX?-EIO:0; /* NV03_PMC_INTR_0 */ }
-void nv_mesa_get_stats(const struct nv_mesa *m,struct nv_mesa_stats *s) { (void)m;memset(s,0,sizeof(*s)); }
+void nv_mesa_get_stats(const struct nv_mesa *m,struct nv_mesa_stats *s) {
+    (void)m;memset(s,0,sizeof(*s));s->kms_connectors=1;s->kms_hotplug_generation=native_generation;
+}
+int nv_mesa_kms_set(struct nv_mesa *m,uint32_t output,uint32_t w,uint32_t h,uint32_t cpp,struct nv_mesa_scanout *s)
+{
+    (void)m;assert(native_granted==2 && !output && heap_live);
+    if (native_set_error) return native_set_error;
+    *s=(struct nv_mesa_scanout){.pixels={heap_model,heap_model+(4u<<20)},.offset={2u<<20,6u<<20},
+        .pitch=w*cpp,.bytes=w*cpp*h,.width=w,.height=h,.cpp=cpp,.connector_id=13,.hotplug_generation=native_generation};
+    return 0;
+}
+int nv_mesa_kms_restore(struct nv_mesa *m) { (void)m;return native_restore_error; }
+int nv_mesa_kms_cpu(struct nv_mesa *m,int acquire,struct nv_mesa_scanout *out)
+{
+    (void)m;assert(native_cpu_external==!!acquire);
+    *out=native.scanout;
+    if (acquire) { assert(!native_exported);out->pixels[0]=heap_model;out->pixels[1]=heap_model+(4u<<20); }
+    else out->pixels[0]=out->pixels[1]=NULL;
+    native_cpu_external=!acquire;return 0;
+}
+int nv_mesa_kms_output(struct nv_mesa *m,uint32_t index,struct linuxdrm_kms_output *out,struct linuxdrm_kms_mode *modes,uint32_t max)
+{
+    (void)m;(void)modes;assert(!index && !max);
+    *out=(struct linuxdrm_kms_output){.connector_id=native_connector,.status=native_connection};return 0;
+}
 
 /* ---- a presenter user: LeaveVT/setup or the cursor of the 2D owner ---- */
 static void presenter_request(unsigned i) {
@@ -737,8 +790,68 @@ static void rom_platform(bool lost) {
     fbdev_render3d_leave();free(buffer);
     if(!lost)teardown();
 }
+static void native_platform(const char *scenario)
+{
+    model_init();
+    fb.present=true;
+    assert(!native_supported(&fb,0x101)); /* indexed mode remains with firmware */
+    assert(!native_prepare(&fb,0x111) && !marker_begins && !accesses && !heap_live);
+    engine_model.active=false;fb.present=false;
+    native_transaction=true; /* revoked display transaction, outside presenter/VFS locks */
+    if (!strcmp(scenario,"native_load")) fail_create=-ENOMEM;
+    if (!strcmp(scenario,"native_nomode")) native_set_error=-ENOENT;
+    int e=native_begin(0x111);
+    if (fail_create) {
+        assert(e==-ENOMEM && platform.native && heap_live && !native.nv);
+        assert(native_end()==-ENODEV && !platform.native && !native_granted);
+    } else if (native_set_error) {
+        assert(e==-ENOENT && !native_end());
+    } else {
+        assert(!e && platform.native && native.nv && !engine_model.active && heap_live);
+        struct display_lfb lfb;
+        assert(!native_lfb(&lfb) && lfb.physical==0xe0200000u && lfb.pitch==1280 && lfb.bpp==16);
+        assert(!native_write(0,"abc",3) && lfb.mapped[0]=='a' && lfb.mapped[1]=='b' && lfb.mapped[2]=='c');
+        assert(native_write(lfb.bytes,"x",1)==-EINVAL);
+        native_generation++;
+        assert(!native_write(10,"x",1) && native.generation==native_generation);
+        native_generation++;native_connection=2;
+        assert(native_write(10,"y",1)==-ENODEV && lfb.mapped[10]=='x' && !platform.lost);
+        native_connection=1;native_connector++;
+        assert(native_write(10,"y",1)==-ENODEV && lfb.mapped[10]=='x');
+        native_connector--;
+        assert(!native_write(10,"y",1) && lfb.mapped[10]=='y');
+        assert(!native_set(0x114) && native.scanout.width==800);
+        assert(nv2d_mesa_unload_ready()==-EBUSY);
+        if (!strcmp(scenario,"native_publish") || !strcmp(scenario,"native_reclaim")) {
+            struct fb_device published;
+            assert(!native_publish(&published) && native.published && native_exported && native_cpu_external);
+            assert(published.phys==0xe0200000u && published.pitch==1600 && published.bpp==16);
+            assert(published.size>=800u*600u*2u && !(published.size&4095u));
+            assert(native_write(0,"x",1)==-EBUSY && native_lfb(&lfb)==-EBUSY && native_set(0x111)==-ENODEV);
+            if (!strcmp(scenario,"native_reclaim")) native_reclaim_error=-EIO;
+        }
+        if (!strcmp(scenario,"native_restore")) native_restore_error=-EIO;
+        e=native_end();
+        if (native_restore_error || native_reclaim_error) {
+            assert(e==-EIO && platform.native && platform.lost && heap_live && held_pins && live_pages);
+            assert(native.nv && port_live && native_granted && nv2d_mesa_unload_ready()==-EBUSY);
+            assert(!platform.master && !(pci_command&4u));
+        } else assert(!e);
+    }
+    if (!platform.lost) {
+        assert(!platform.native && !native.nv && !native_granted && !heap_live && !live_pages && !held_pins);
+        assert(!port_live && !platform.master && !unlocked && !overlaps && !restarts);
+        assert(!native_cpu_external && !native_exported);
+        native_complete(true);assert(!native.prepared);
+        free(heap_model);
+    }
+    native_transaction=false;
+}
 int main(int argc,char **argv) {
     assert(argc==2);
+    if (!strncmp(argv[1],"native",6)) {
+        native_platform(argv[1]);fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;
+    }
     if(!strncmp(argv[1],"rom",3)) {
         rom_platform(!strcmp(argv[1],"rom_lost"));fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;
     }

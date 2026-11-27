@@ -36,6 +36,8 @@ static struct nvgm gpu;
 static long live_allocs;
 static unsigned bus_master;
 static int verbose, failed, unposted, pci_rom, compute_mem, refuse_mem;
+static int deferred_heap, deferred_refuse;
+static unsigned heap_acquisitions;
 static int scanout_test, scanout_dcb;
 static unsigned hsync_samples;
 static int scanout_bad_start;
@@ -99,6 +101,17 @@ static void t_bios_fb_unmap(void *c, void *mapping, uint32_t bytes)
     if (aperture_fault == 2) aperture_error = -EIO;
 }
 static int t_bios_fb_status(void *c) { (void)c; return aperture_error; }
+static int t_heap_acquire(void *c, uint32_t first, uint32_t bytes, volatile uint8_t **out)
+{
+    (void)c;
+    assert(deferred_heap && !gpu.pages_live && bios_maps==1 && bios_unmaps==1);
+    assert(gpu.regs[0x1100/4]==0x1badb002u && first==(2u<<20) && bytes==gpu.vram_bytes-(3u<<20));
+    heap_acquisitions++;
+    *out=NULL;
+    if (deferred_refuse) return -ENOMEM;
+    *out=gpu.vram+first;
+    return 0;
+}
 static char fault_record[256];
 #define STAGE(s) do { if (verbose) fprintf(stderr, "== %s\n", s); } while (0)
 
@@ -191,6 +204,7 @@ static const struct nv_mesa_io io = {
     .rom_copy = t_rom_copy, .bios_fb_map = t_bios_fb_map, .bios_fb_unmap = t_bios_fb_unmap,
     .bios_fb_status = t_bios_fb_status,
     .irq_attach = t_irq_attach, .irq_detach = t_irq_detach, .irq_status = t_irq_status,
+    .heap_acquire = t_heap_acquire,
 };
 
 /* One wire request: header + record, as cm_nouveau_wire_control sends it. */
@@ -386,8 +400,17 @@ static void run(const struct chip *chip)
      * through PRESENT. */
     for (uint32_t i = 0; i < (2u << 20); i++) gpu.vram[i] = (uint8_t)(i * 7 + 3);
     struct nv_mesa *nv = NULL;
+    heap_acquisitions=0;
+    if (deferred_heap) cfg.heap=NULL;
     assert(!nv_mesa_unload_ready());
     int e = nv_mesa_create(&io, &cfg, &nv);
+    if (deferred_heap) assert(heap_acquisitions==1);
+    if (deferred_refuse) {
+        assert(e==-ENOMEM && !nv && !live_allocs && !gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
+        munmap(cookie,16u<<20);nvgm_free(&gpu);
+        printf("%s: POST completed and aperture returned before refused heap acquisition, clean unwind PASS\n",chip->name);
+        return;
+    }
     kms_active = false;
     if (kms_fail_point) {
         if (e) { assert(kms_injected && e < 0 && !nv); kms_refused++; }
@@ -474,6 +497,13 @@ static void run(const struct chip *chip)
         assert(!nv_mesa_kms_flip(nv, 0, &frame) && !frame.front);
         assert(gpu.regs[(0x600800 + scanout_head * 0x2000) / 4] == frame.offset[0]);
         assert(!nv_mesa_kms_set(nv, scanout_output, 640, 480, 2, &frame) && frame.cpp == 2);
+        guard=frame;
+        assert(!nv_mesa_kms_cpu(nv,0,&frame) && !frame.pixels[0] && !frame.pixels[1]);
+        assert(frame.offset[0]==guard.offset[0] && frame.offset[1]==guard.offset[1]);
+        assert(nv_mesa_kms_set(nv,scanout_output,640,480,4,&frame)==-EBUSY);
+        assert(nv_mesa_kms_flip(nv,1,&frame)==-EBUSY && nv_mesa_kms_restore(nv)==-EBUSY);
+        assert(nv_mesa_destroy(nv)==-EBUSY && nv_mesa_unload_ready()==-EBUSY);
+        assert(!nv_mesa_kms_cpu(nv,1,&frame) && !memcmp(&frame,&guard,sizeof(frame)));
         assert(!nv_mesa_kms_restore(nv) && !nv_mesa_kms_restore(nv));
         assert(nv_mesa_kms_flip(nv, 0, &frame) == -ENODEV);
         if (scanout_oom) {
@@ -941,7 +971,9 @@ int main(int argc, char **argv)
     scanout_dcb = argc == 2 && !strcmp(argv[1], "--scanout-dcb");
     scanout_test = scanout_oom || scanout_dcb || (argc == 2 && !strcmp(argv[1], "--scanout"));
     refuse_mem = argc == 2 && !strcmp(argv[1], "--refuse-mem");
-    compute_mem = refuse_mem || (argc == 2 && !strcmp(argv[1], "--compute-mem"));
+    deferred_refuse = argc==2 && !strcmp(argv[1],"--deferred-refuse");
+    deferred_heap = deferred_refuse || (argc==2 && !strcmp(argv[1],"--deferred-heap"));
+    compute_mem = deferred_heap || refuse_mem || (argc == 2 && !strcmp(argv[1], "--compute-mem"));
     unposted = compute_mem || (argc == 2 && !strcmp(argv[1], "--unposted"));
     verbose = getenv("NV_VERBOSE") != NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);

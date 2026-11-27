@@ -59,6 +59,84 @@ decoding aperture does not change the VRAM heap or RAM budget.
 
 ## Round 10 implementation
 
+### Quiesced native owner and POST ordering research (2026-11-27)
+
+Rechecked the upstream [PCI lifecycle](https://docs.kernel.org/PCI/pci.html),
+[legacy KMS helpers](https://docs.kernel.org/gpu/drm-kms-helpers.html),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/),
+[libdrm releases](https://dri.freedesktop.org/libdrm/), and envytools
+[pusher](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html)/
+[puller](https://envytools.readthedocs.io/en/latest/hw/fifo/puller.html)
+documentation online before this continuation. Raw v3.3 nouveau_state.c
+and nouveau_bios.c web retrieval returned cache misses. The pinned local
+nouveau_state.c:560-620 establishes the version-specific order: display
+early init, original BIOS parser/POST, PM, VRAM and instance managers, TTM.
+The shared TTM module registration preceding device probe does not itself
+claim VRAM. Read Resource Kit wrkc30_3.htm:230-245 from the supplied
+read-only tree; firmware primary selection is distinct from OS mapping
+ownership.
+
+The native transaction must acquire BAR0 after the previous writer has
+stopped and fbdev has revoked its framebuffer, independently of the old
+live-framebuffer validity predicate. During original BIOS initialization
+there must be no tail or heap claim on BAR1. Acquire those resources only
+after BIOS succeeds and its whole-aperture mapping has been returned.
+Failure must retain uncertain resources; ordinary cleanup and software
+fallback require an actual restoration proof. The existing renderer path
+keeps its stricter live-framebuffer ownership checks.
+
+The implemented provider stages this native handoff behind the existing
+display transaction: exact idle-proven fbdev generation, stopped 2D
+writer, retained BAR0, retired framebuffer/tail before POST, deferred
+post-BIOS tail/heap acquisition. Native acquisition also claims the complete
+low and upper owner reservations outside the heap (up to the retained
+tail), so original TTM sentinel BOs never stand over an unowned physical
+gap after the old framebuffer leaves. Those guards leave only after the
+original device unloads and all heap BOs have been retired. The existing
+fbdev_firmware_ready predicate is now a versioned kernel-module export for
+this explicit quiesced grant; its implementation/meaning are unchanged.
+Publication drains and detaches both
+original BO CPU mappings, revokes the entire temporary heap alias, and
+uses the new kernel-only registry_mmio_partition on the quiesced claim.
+The atomic split preserves its full physical coverage and owner, creates
+fresh generations, and leaves claimed children on every successful return.
+Only retained sides are remapped before an exact stopped offer passes the
+front's page-rounded subrange to fbdev. Reacquisition accepts an unconsumed
+offer or a new exact fbdev generation already quiesced/revoked by its
+change; a live or uncertain framebuffer claim cannot authorize a remap.
+BOs stay pinned until mapping return and verified display restoration.
+
+The provider is built and exercised through its production callbacks but
+is not yet advertised in nv2d_driver. Inspection of core/display.c:1739-1782
+shows packed DOS tuples select firmware unless bios_modes is true (this
+provider implements native KMS, not the firmware VBE handler). Win32
+present leases can publish a native framebuffer, but the current Mesa
+owner requires an nv2d acceleration pin and rejects active KMS scanout
+(mesa/device.c control/swap/present; fbdev.c render3d_enter). Advertising
+the provider before implementing a borrowed native GL device, drawable
+buffer configuration, admission and presenter/stop lifetime would regress
+fullscreen hardware GL. Those are implementation gaps in this lane;
+no board/tester approval or optional flag is introduced to hide them.
+
+The registry probe's included production source now renames the new
+partition entry. The same compilation exposed its existing missing rename
+for pci_inventory_complete, which is fixed alongside it; the real kernel
+services fixture now compiles both registry instances without duplicate
+symbols. No original upstream byte or new source patch changed.
+
+PM follow-up audit: the upstream [PCI power-management documentation](https://docs.kernel.org/power/pci.html)
+was rechecked online. Pinned nouveau_drv.c:169-265,270-292 disables display,
+unpins framebuffer/cursor BOs, evicts VRAM, idles channels, suspends engines
+and objects, saves PCI state and enters D3hot; resume returns to D0,
+restores PCI config/enables the function and resets AGP before engines.
+The private v3.3 header still has placeholder save/restore/enable/disable/
+power-state services. They cannot authorize those original entry points.
+The native front's external fbdev lease and temporary map state must also
+be reconciled with original unpin/eviction and resume; simply exposing the
+callbacks would not establish a console or DMA lifetime proof. The five
+sensor names remain the original nouveau_temp.c:267-325 requests and need
+real hwmon/I2C driver lifetimes, rather than success-only module requests.
+
 ### Native scanout transaction continuation
 
 Research before implementation: checked the upstream

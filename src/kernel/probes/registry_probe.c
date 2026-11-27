@@ -104,6 +104,7 @@ static void fixture_seed(void) { }
 #define registry_discover fixture_registry_discover
 #define registry_claim_reserved fixture_registry_claim_reserved
 #define registry_activate fixture_registry_activate
+#define registry_mmio_partition fixture_registry_mmio_partition
 #define registry_quarantine fixture_registry_quarantine
 #define registry_offer_takeover fixture_registry_offer_takeover
 #define registry_quiesce fixture_registry_quiesce
@@ -119,6 +120,7 @@ static void fixture_seed(void) { }
 #define registry_get fixture_registry_get
 #define pci_count fixture_pci_count
 #define pci_get fixture_pci_get
+#define pci_inventory_complete fixture_pci_inventory_complete
 #define irq_chain_add fixture_irq_chain_add
 #define irq_chain_remove fixture_irq_chain_remove
 #define irq_chain_pending fixture_irq_chain_pending
@@ -202,6 +204,7 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef registry_discover
 #undef registry_claim_reserved
 #undef registry_activate
+#undef registry_mmio_partition
 #undef registry_quarantine
 #undef registry_offer_takeover
 #undef registry_quiesce
@@ -217,6 +220,7 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef registry_get
 #undef pci_count
 #undef pci_get
+#undef pci_inventory_complete
 #undef irq_chain_add
 #undef irq_chain_remove
 #undef irq_chain_pending

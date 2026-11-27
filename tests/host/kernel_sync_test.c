@@ -244,6 +244,68 @@ static void test_boot_reservations(void)
     puts("UART reservations: PASS (COM1/3 IRQ4, COM2/4 IRQ3, exclusive claims reject PCI INTx overlap)");
 }
 
+static void test_mmio_partition(void)
+{
+    registry_init();
+    struct registry_stats before,after;
+    registry_snapshot(&before);
+    int h=registry_claim(RES_MMIO,0xd0000000,0xd0800000,"partition",false), pieces[3];
+    CHECK(h>=0);
+    gen_t g=registry_get((unsigned)h)->generation;
+    CHECK(registry_mmio_partition(h,g,0xd0200000,0xd0400000,pieces)==-EINVAL);
+    CHECK(!registry_activate(h,g));
+    CHECK(registry_mmio_partition(h,g,0xd0200000,0xd0400000,pieces)==-EINVAL);
+    CHECK(!registry_quiesce(h,g,idle_ok));
+    struct resource saved=*registry_get((unsigned)h);
+    CHECK(registry_mmio_partition(h,g+1,0xd0200000,0xd0400000,pieces)==-EINVAL);
+    CHECK(registry_mmio_partition(h,g,0xc0000000,0xd0400000,pieces)==-EINVAL);
+    CHECK(registry_mmio_partition(h,g,0xd0200001,0xd0400000,pieces)==-EINVAL);
+    CHECK(!memcmp(&saved,registry_get((unsigned)h),sizeof(saved)));
+    CHECK(!registry_mmio_partition(h,g,0xd0200000,0xd0400000,pieces));
+    CHECK(!registry_valid(h,g));
+    const uint32_t bounds[]={0xd0000000,0xd0200000,0xd0400000,0xd0800000};
+    for (unsigned i=0;i<3;i++) {
+        const struct resource *r=registry_get((unsigned)pieces[i]);
+        CHECK(r && r->state==RS_CLAIMED && r->generation!=g && !strcmp(r->owner,"partition"));
+        CHECK(r->start==bounds[i] && r->end==bounds[i+1]);
+        CHECK(registry_claim(RES_MMIO,r->start,r->end,"intruder",false)==-EINVAL);
+        CHECK(!registry_activate(pieces[i],r->generation));
+    }
+    for (unsigned i=0;i<3;i++) release_active(pieces[i]);
+    registry_snapshot(&after);
+    CHECK(after.live==before.live && after.claims==before.claims+4 && after.releases==before.releases+4);
+    /* Whole-extent and edge splits must not manufacture empty claims. */
+    for (unsigned edge=0;edge<3;edge++) {
+        h=registry_claim(RES_MMIO,0xd0000000,0xd0800000,"partition",false);
+        g=registry_get((unsigned)h)->generation;
+        CHECK(!registry_activate(h,g) && !registry_quiesce(h,g,idle_ok));
+        CHECK(!registry_mmio_partition(h,g,edge==2 ? 0xd0400000 : 0xd0000000,
+            edge==1 ? 0xd0400000 : 0xd0800000,pieces));
+        CHECK((pieces[0]>=0)==(edge==2) && (pieces[2]>=0)==(edge==1));
+        for (unsigned i=0;i<3;i++) if (pieces[i]>=0) {
+            CHECK(!registry_activate(pieces[i],registry_get((unsigned)pieces[i])->generation));release_active(pieces[i]);
+        }
+    }
+    h=registry_claim(RES_MMIO,0xd0000000,0xd0800000,"partition",false);
+    g=registry_get((unsigned)h)->generation;
+    CHECK(!registry_activate(h,g) && !registry_quiesce(h,g,idle_ok));
+    int held[MAX_RES];unsigned count=0;
+    while (count<MAX_RES) {
+        int next=registry_claim(RES_MMIO,0x40000000+count*4096,0x40001000+count*4096,"fill",false);
+        if (next<0) break;
+        held[count++]=next;
+    }
+    saved=*registry_get((unsigned)h);registry_snapshot(&before);
+    pieces[0]=pieces[1]=pieces[2]=-99;
+    CHECK(registry_mmio_partition(h,g,0xd0200000,0xd0400000,pieces)==-ENOMEM);
+    registry_snapshot(&after);
+    CHECK(!memcmp(&saved,registry_get((unsigned)h),sizeof(saved)) && before.live==after.live);
+    CHECK(before.claims==after.claims && before.releases==after.releases && pieces[0]==-99 && pieces[1]==-99 && pieces[2]==-99);
+    for (unsigned i=0;i<count;i++) CHECK(!registry_release(held[i],registry_get((unsigned)held[i])->generation));
+    CHECK(!registry_release(h,g));
+    puts("registry MMIO partition: idle proof, atomic full coverage, fresh generations, invalid/exhausted refusal, edge splits PASS");
+}
+
 static void test_registry(void)
 {
     registry_init();
@@ -1420,6 +1482,7 @@ int main(void)
     current(0);
     test_boot_reservations();
     test_registry();
+    test_mmio_partition();
     test_stackprot();
     test_deadlines();
     test_sync();

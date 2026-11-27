@@ -85,4 +85,5 @@ int ciuki_nv_scanout_set(struct ciuki_nv_port *, uint32_t, uint32_t, uint32_t, u
                          struct nv_mesa_scanout *);
 int ciuki_nv_scanout_flip(struct ciuki_nv_port *, unsigned, struct nv_mesa_scanout *);
 int ciuki_nv_scanout_restore(struct ciuki_nv_port *);
+int ciuki_nv_scanout_cpu(struct ciuki_nv_port *, bool acquire, struct nv_mesa_scanout *);
 #endif
