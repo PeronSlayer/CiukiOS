@@ -148,6 +148,66 @@ static void private_metadata(struct dp_plan *p)
     assert(!parse(p,"HKR,,Expand,0x20000,original\nHKR,,None,0x20001,ff\n","HKR,,None\n","HKR,,Expand,0x20020,replaced\n"));
     assert(p->manifest.parameter_count==1 && !strcmp((const char *)find(p,"adapter/","Expand")->data,"replaced"));
 }
+static void numeric_types(struct dp_plan *p)
+{
+    const struct { uint32_t flags,type,bytes;const char *data; } cases[]={
+        {0x30001,NDP_BINARY,3,"00,ff,12"},{0x40001,NDP_DWORD,4,"78,56,34,12"},
+        {0x50001,NDP_DWORD_BIG_ENDIAN,4,"12,34,56,78"},
+        {0xb0001,NDP_QWORD,8,"ff,ee,dd,cc,bb,aa,99,88"},
+        {0x80001,8,3,"00,ff,12"},{0x90001,9,0,""},{0xa0001,10,1,"ff"},
+        {0x380001,0x38,3,"00,ff,12"},{0xffff0001,65535,1,"ff"}
+    };
+    const char *roots[]={"HKR","HKLM","HKCU","HKCR"};
+    for(unsigned root=0;root<4;root++) for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        char line[256];snprintf(line,sizeof(line),"%s,Numeric,Value,0x%x%s%s\n",roots[root],cases[i].flags,
+                               cases[i].bytes?",":"",cases[i].data);
+        assert(!parse(p,"","",line));const struct ndp_parameter *v=root?&p->manifest.effects[0].value:find(p,"adapter/Numeric","Value");
+        assert(v && v->type==cases[i].type && v->bytes==cases[i].bytes && ndp_data_valid(v->type,v->data,v->bytes));
+        if(i==1) assert(!memcmp(v->data,"\x78\x56\x34\x12",4));
+        if(i==2) assert(!memcmp(v->data,"\x12\x34\x56\x78",4));
+        if(i==3) assert(!memcmp(v->data,"\xff\xee\xdd\xcc\xbb\xaa\x99\x88",8));
+        for(unsigned j=0;j<p->manifest.file_count;j++) p->manifest.files[j].bytes=1;
+        ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+        /* Historical extents keep their old vocabulary and seal policy. */
+        if(!ndp_legacy_type(v->type)) for(unsigned version=1;version<=3;version++) {
+            p->manifest.version=version;p->manifest.size=version==1?NDP_V1_BYTES:version==2?NDP_V2_BYTES:NDP_V3_BYTES;
+            p->manifest.language=0;ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
+        }
+    }
+    for(unsigned root=0;root<4;root++) {
+        const char *bad[]={"0x60001,01,00", "0x70001,61,00,00,00", "0x30000,x", "0x80000,x",
+            "0x50001,01,02,03", "0xb0001,01,02,03,04,05,06,07", "0xb0001,01,02,03,04,05,06,07,08,09",
+            "0xb0001,12345678", "0x380009,ff", "0x390041,00", "0x50001,00,00,00,gg"};
+        for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
+            char line[256];snprintf(line,sizeof(line),"%s,Numeric,Value,%s\n",roots[root],bad[i]);assert(parse(p,"","",line));
+        }
+        /* Typed KEYONLY/DELVAL ignore data but preserve operation authority. */
+        char line[512];snprintf(line,sizeof(line),"%s,Numeric,ignored,0xffff2011,not,typed,data\n",roots[root]);
+        assert(!parse(p,"","",line));
+        if(root) assert(p->manifest.effects[0].operation==NDP_REG_KEY && !p->manifest.effects[0].value.bytes);
+        else assert(find(p,"adapter/Numeric","")->type==NDP_PRIVATE_KEY);
+        snprintf(line,sizeof(line),"%s,Numeric,Value,0xb0005,ignored\n",roots[root]);assert(!parse(p,"","",line));
+        if(root) assert(p->manifest.effects[0].operation==NDP_REG_DELETE && !p->manifest.effects[0].value.bytes);
+        else assert(!p->manifest.parameter_count);
+    }
+    assert(!parse(p,"HKR,,Opaque,0x380001,ff\n","","HKR,,opaque,0x380003,00\n"));
+    assert(find(p,"adapter/","Opaque")->data[0]==255);
+    assert(!parse(p,"HKR,,Opaque,0x380001,ff\n","","HKR,,opaque,0x380021,00\n"));
+    assert(find(p,"adapter/","opaque")->data[0]==0);
+    /* The entire unsigned high word is supported without reserving a type
+     * number for a native pointer, private key marker or executable action. */
+    uint8_t bytes[NDP_DATA]={0};
+    for(uint32_t type=0;type<=UINT16_MAX;type++) {
+        int raw=type==0 || type==3 || (type>=8 && type!=NDP_QWORD);
+        assert(ndp_data_valid(type,bytes,0)==raw);
+    }
+    assert(!ndp_data_valid(UINT16_MAX+1u,bytes,0) && !ndp_data_valid(NDP_PRIVATE_KEY,bytes,0));
+    assert(!ndp_data_valid(0x38,bytes,NDP_DATA+1));
+    char line[1024]="HKR,,Full,0x380001";
+    for(unsigned i=0;i<NDP_DATA;i++) strcat(line,",ff");strcat(line,"\n");
+    assert(!parse(p,"","",line) && find(p,"adapter/","Full")->bytes==NDP_DATA);
+    line[strlen(line)-1]=0;strcat(line,",00\n");assert(parse(p,"","",line));
+}
 static void private_keys(struct dp_plan *p)
 {
     assert(!parse(p,"","","HKR,Empty,ignored,16,ignored,data\nHKR,EMPTY,,0x2010,ignored\nHKR,,ignored,16,ignored\n"));
@@ -237,6 +297,6 @@ static void string_tokens(struct dp_plan *p)
 }
 int main(void)
 {
-    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);private_keys(p);bounds(p);string_tokens(p);free(p);
-    printf("PASS INF operations: %u parses; optional fields, native view, DWORD bytes, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens\n",checks);
+    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);private_keys(p);bounds(p);string_tokens(p);free(p);
+    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens\n",checks);
 }

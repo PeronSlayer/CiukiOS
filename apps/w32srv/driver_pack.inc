@@ -147,8 +147,8 @@ static int driver_read(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_s
             if(e!=CIUKI_ANSI_OK) { memset(out,0,sizeof(*out));return e==CIUKI_ANSI_SHORT?-E2BIG:-EILSEQ; }
             out->bytes=(uint32_t)produced;
         } else {
-            if(data->type!=NDP_NONE && data->type!=NDP_BINARY && (data->type!=NDP_DWORD || data->bytes!=4)) return -EOPNOTSUPP;
             if(data->bytes>NDP_DATA) return -E2BIG;
+            if(!ndp_data_valid(data->type,data->data,data->bytes)) return -EOPNOTSUPP;
             out->bytes=data->bytes;memcpy(out->data,data->data,data->bytes);
         }
         if(!ndp_data_valid(out->type,out->data,out->bytes)) { memset(out,0,sizeof(*out));return -EILSEQ; }

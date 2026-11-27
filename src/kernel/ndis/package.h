@@ -24,7 +24,8 @@ struct ndp_file {
     uint32_t bytes;
     uint8_t hash[32];
 };
-enum ndp_type { NDP_NONE=0, NDP_STRING=1, NDP_EXPAND_STRING=2, NDP_BINARY=3, NDP_DWORD=4, NDP_MULTI_STRING=7 };
+enum ndp_type { NDP_NONE=0, NDP_STRING=1, NDP_EXPAND_STRING=2, NDP_BINARY=3, NDP_DWORD=4,
+                NDP_DWORD_BIG_ENDIAN=5, NDP_MULTI_STRING=7, NDP_QWORD=11 };
 /* v2 private namespace marker, not a Windows registry value type. */
 #define NDP_PRIVATE_KEY 0x80000000u
 /* Global registry bytes use the manifest's ACP, including every string NUL.
@@ -33,14 +34,20 @@ static inline int ndp_data_valid(uint32_t type,const uint8_t *data,uint32_t byte
 {
     if(bytes>NDP_DATA) return 0;
     if(type==NDP_NONE || type==NDP_BINARY) return 1;
-    if(type==NDP_DWORD) return bytes==4;
+    if(type==NDP_DWORD || type==NDP_DWORD_BIG_ENDIAN) return bytes==4;
+    if(type==NDP_QWORD) return bytes==8;
     if(type==NDP_STRING || type==NDP_EXPAND_STRING) return bytes && !data[bytes-1];
-    if(type!=NDP_MULTI_STRING || bytes<2 || data[bytes-1] || data[bytes-2]) return 0;
+    /* Numeric INF types are a 16-bit high word. REG_LINK (6) needs real
+     * link creation/resolution, not an opaque value masquerading as a link. */
+    if(type!=NDP_MULTI_STRING) return type>=8 && type<=UINT16_MAX;
+    if(bytes<2 || data[bytes-1] || data[bytes-2]) return 0;
     if(bytes==2) return !data[0];
     if(!data[0]) return 0;
     for(uint32_t i=0;i+2<bytes;i++) if(!data[i] && !data[i+1]) return 0;
     return 1;
 }
+static inline int ndp_legacy_type(uint32_t type)
+{ return type==NDP_NONE || type==NDP_STRING || type==NDP_EXPAND_STRING || type==NDP_BINARY || type==NDP_DWORD || type==NDP_MULTI_STRING; }
 struct ndp_parameter {
     char key[128], name[64];
     uint32_t type, bytes;

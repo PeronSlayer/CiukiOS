@@ -93,7 +93,7 @@ static int parameters(struct installed *s)
         /* Registry metadata need not have an NDIS parameter representation.
          * These stored types return ordinary failure if the driver reads them;
          * their mere presence is not an initialization failure. */
-        if(p->type==NDP_NONE || p->type==NDP_EXPAND_STRING) continue;
+        if(!ndis_config_type(p->type)) continue;
         struct ndis_config_value value;
         if(!ndis_config_convert(p,&value)) return 0;
     }

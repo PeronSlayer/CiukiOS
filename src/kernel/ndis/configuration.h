@@ -10,6 +10,8 @@ struct ndis_config_value {
     uint32_t type;
     uint16_t bytes;
 };
+static inline int ndis_config_type(uint32_t type)
+{ return type==NDP_STRING || type==NDP_MULTI_STRING || type==NDP_DWORD || type==NDP_BINARY; }
 static inline int ndis_config_convert(const struct ndp_parameter *p,struct ndis_config_value *out)
 {
     if(!p || !out || !ndp_data_valid(p->type,p->data,p->bytes)) return 0;
@@ -20,8 +22,8 @@ static inline int ndis_config_convert(const struct ndp_parameter *p,struct ndis_
             &produced,&required)!=CIUKI_ANSI_OK) return 0;
         out->type=p->type==NDP_STRING?2:3;out->bytes=(uint16_t)produced;
     } else {
-        /* NONE and EXPAND_SZ are retained registry metadata, not NDIS
-         * parameter types. Do not fabricate binary data or an environment. */
+        /* Other registry types remain metadata. Do not fabricate an NDIS
+         * representation, reinterpret endianness or invent an environment. */
         if(p->type!=NDP_DWORD && p->type!=NDP_BINARY) return 0;
         out->type=p->type==NDP_DWORD?0:4;out->bytes=(uint16_t)p->bytes;
         for(unsigned i=0;i<p->bytes;i++) out->data[i]=p->data[i];

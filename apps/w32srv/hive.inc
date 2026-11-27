@@ -120,9 +120,8 @@ static int build_sink(void *context, const struct winreg_event *e)
     if (type == WR_TYPE_SZ) { utf16_put(&out, e->data); put16(&out, 0); }          /* UTF-8 text, NUL */
     else if (string_value(type)) for (size_t i = 0; i < e->size; i++) put16(&out, ansi_unit(((const uint8_t *)e->data)[i]));
     else {
-        /* Windows 9x stores any type; the service has 0, 3 and 4 besides the
-         * strings, so another type is kept as REG_BINARY bytes. */
-        if (type != 0 && type != 3 && type != 4) type = 3;
+        /* Keep numeric type codes and bytes exactly. wr_put validates their
+         * supported domain/width before this scratch tree can be published. */
         put(&out, e->data, e->size);
     }
     if (out.error || out.n > W32R_DATA) { free(out.p); return fail(out.error == ENOMEM ? ENOMEM : E2BIG); }

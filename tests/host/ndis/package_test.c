@@ -29,7 +29,8 @@ static const char inf[]=
 "[adapter.params]\nHKR,,Count,0x10001,42\nHKR,,Bytes,1,01,ff,7f\nHKR,,Label,0,\"quoted; label, one\"\n"
 "HKR,,Expanded,0,%value%\nHKR,,Percent,0,100%%\nHKR,Ndi\\Params\\Speed,type,0,int\nHKR,Ndi\\Params\\Speed,min,0,1\nHKR,Ndi\\Params\\Speed,max,0,100\nHKR,Ndi\\Params\\Speed,default,0,10\n"
 "HKR,Ndi\\Params\\Mode,type,0,enum\nHKR,Ndi\\Params\\Mode,default,0,auto\nHKR,Ndi\\Params\\Mode\\enum,auto,0,Automatic\n"
-"HKR,Empty,ignored,16,ignored,data\n"
+"HKR,Empty,ignored,16,ignored,data\nHKR,Metadata,Opaque,0x380001,00,ff,12\n"
+"HKR,,WideNumber,0xb0001,ff,ee,dd,cc,bb,aa,99,88\n"
 "[service.params]\nHKR,Parameters,Owner,0,service-view\n"
 "[Strings.0407]\nvendor=Unrelated localized vendor\n[Strings]\nvendor=\"Synthetic Provider\"\nlabel=\"Synthetic Adapter\"\nvalue=\"quoted; token, two\"\n";
 static const char common[]="[shared.defaults]\nAddReg=shared.params\n[shared.params]\nHKR,,Shared,0x10001,7\n";
@@ -152,7 +153,7 @@ static void global_registry_cases(struct dp_plan *plan,char reason[160])
     plan->manifest.effects[2].value.data[0]^=1;
     const char *bad_paths[]={"HKU,Software\\Model,Count,0x10001,-1", "HKLM,\\Software,Count,0x10001,1",
         "HKLM,Software\\\\Model,Count,0x10001,1", "HKLM,Software/Model,Count,0x10001,1",
-        "HKLM,Software\\..\\Model,Count,0x10001,1", "HKLM,Software\\Model,Count,0x10005,1",
+        "HKLM,Software\\..\\Model,Count,0x10001,1", "HKLM,Software\\Model,Count,0x10045,1",
         "HKLM,Software\\Model,Count,0x10023,1"};
     for(unsigned i=0;i<sizeof(bad_paths)/sizeof(bad_paths[0]);i++) {
         char *bad_text=replace(text,"HKLM,Software\\Model,Count,0x10001,-1",bad_paths[i]);changed=bad_text;

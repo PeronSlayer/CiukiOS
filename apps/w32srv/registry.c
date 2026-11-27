@@ -122,8 +122,11 @@ static uint32_t characters(const char *text, int wide)
 uint32_t wr_put(struct wr_server *s, struct wr_key *k, const char *name, uint32_t type, const void *data, uint32_t n)
 {
     if (!wr_name(name) || n > W32R_DATA || (!data && n)) return 87;
-    if (type != 0 && type != 1 && type != 2 && type != 3 && type != 4 && type != 7) return 87;
-    if (type == 4 && n != 4) return 87;
+    /* INF numeric types persist through the same hive grammar as other raw
+     * values. REG_LINK needs unsupported link creation/resolution semantics. */
+    if (type > UINT16_MAX || type == 6) return 87;
+    if ((type == 4 || type == 5) && n != 4) return 87;
+    if (type == 11 && n != 8) return 87;
     struct wr_value *v = value(k, name);
     size_t cost = escaped(name) + 11 + (size_t)n * 2, old = v ? value_cost(v) : 0;
     struct wr_hive *state = WR_PERSISTENT(k->hive) ? wr_hive_at(s, k->hive) : NULL;

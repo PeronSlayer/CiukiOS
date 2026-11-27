@@ -357,6 +357,11 @@ static void source_tree(uint32_t root, const char *path, unsigned wide_keys)
     CODE(RegSetValueExA(k, "Binary", 0, 3, blob, sizeof(blob)), 0);
     CODE(RegSetValueExA(k, "Empty", 0, 3, NULL, 0), 0);
     CODE(RegSetValueExA(k, "None", 0, 0, blob, 2), 0);
+    static const uint8_t numeric[] = {0xff,0xee,0xdd,0xcc,0xbb,0xaa,0x99,0x88};
+    CODE(RegSetValueExA(k, "BigEndian", 0, 5, numeric, 4), 0);
+    CODE(RegSetValueExA(k, "Qword", 0, 11, numeric, 8), 0);
+    CODE(RegSetValueExA(k, "Opaque", 0, 65535, blob, sizeof(blob)), 0);
+    CODE(RegSetValueExA(k, "EmptyOpaque", 0, 0x38, NULL, 0), 0);
     set_dword(k, "Counter", 7);
     sub = create(k, "Software\\Microsoft\\Windows\\CurrentVersion\\Run"); set_text(sub, "Tray", "C:\\WINDOWS\\SYSTRAY.EXE"); RegCloseKey(sub);
     sub = create(k, "Empty Key"); RegCloseKey(sub);
@@ -536,6 +541,15 @@ static void import(const char *file)
     CODE(RegLoadKeyA(HKU, "Imported", file), 0);
     dump(HKU, "Imported", at("import.txt"));
     CODE(RegUnLoadKeyA(HKU, "Imported"), 0);
+    stop();
+}
+static void import_error(const char *file)
+{
+    start(at("store"), 0);
+    CODE(RegLoadKeyA(HKU, "Imported", file), 1009);
+    uint32_t key=0;
+    CODE(RegOpenKeyExA(HKU, "Imported", 0, 1, &key), 2);
+    CHECK(!leftovers());
     stop();
 }
 
@@ -1081,6 +1095,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "errors")) errors();
     else if (!strcmp(argv[1], "roundtrip")) roundtrip();
     else if (!strcmp(argv[1], "import")) { CHECK(argc == 4); import(argv[3]); }
+    else if (!strcmp(argv[1], "import-error")) { CHECK(argc == 4); import_error(argv[3]); }
     else if (!strcmp(argv[1], "concurrent")) concurrent();
     else if (!strcmp(argv[1], "atomic")) atomic();
     else if (!strcmp(argv[1], "secure")) secure();

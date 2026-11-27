@@ -25,7 +25,9 @@ static const char input[]=
     "[files]\nmini.sys\n[Card.NTx86.Services]\nAddService=Synthetic,2,service\n"
     "[service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n"
     "[Strings]\nvendor=Test\nlabel=%nested%\nnested=Synthetic adapter\n";
-static const char shared[]="[shared]\nAddReg=values\n[values]\nHKR,,Count,0x10001,8\n";
+static const char shared[]="[shared]\nAddReg=values\n[values]\nHKR,,Count,0x10001,8\n"
+    "HKR,,WideNumber,0xb0001,ff,ee,dd,cc,bb,aa,99,88\n"
+    "HKLM,Software\\Parser,Opaque,0x380001,00,ff,12\n";
 static int fetch_input(void *ctx,const char *name,uint8_t **out,size_t *bytes)
 {
     (void)ctx;const char *text=!strcmp(name,"synthetic.inf")?input:shared;

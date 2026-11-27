@@ -78,6 +78,11 @@ static void names(void)
     assert(parameters(&card) && !ndis_config_convert(p,&value));
     p->type=NDP_NONE;p->bytes=0;
     assert(parameters(&card) && !ndis_config_convert(p,&value));
+    const uint32_t metadata[]={NDP_DWORD_BIG_ENDIAN,NDP_QWORD,8,9,10,0x38,65535};
+    for(unsigned i=0;i<sizeof(metadata)/sizeof(metadata[0]);i++) {
+        p->type=metadata[i];p->bytes=p->type==NDP_DWORD_BIG_ENDIAN?4:p->type==NDP_QWORD?8:0;
+        assert(parameters(&card) && !ndis_config_convert(p,&value));
+    }
     /* Bind all declared values without a duplicate 32-value runtime cache. */
     p->type=NDP_BINARY;p->bytes=0;card.package.parameter_count=NDP_PARAMS;
     for(unsigned i=1;i<NDP_PARAMS;i++) {

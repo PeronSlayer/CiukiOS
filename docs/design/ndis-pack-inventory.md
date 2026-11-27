@@ -247,3 +247,10 @@ this does not supply Win9x INF selection or resolve the three 3Com instruction
 sweep positions. No original miniport is invoked by source decoding or preview.
 Selected non-ACP values, other INF effects/limits, CAB/KWAJ, LE/VxD and native
 runtime validation remain work.
+The Round 9 numeric-type continuation adds bounded raw NT registry types to
+v4 staging, live ownership, hive persistence and recovery, plus typed KEYONLY/
+DELVAL combinations. Private metadata without an NT NDIS parameter equivalent
+is retained without blocking initialization. Authored models cover exact bytes,
+typed before-images, removal and hive crash cuts. This does not change a family
+runtime result; helpers/services, Win9x loading and original-driver execution
+remain work. See the final installation decisions and lane report.

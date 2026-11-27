@@ -176,7 +176,9 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     if(m->version>=4 && !ciuki_ansi_locale_page(m->language)) return 0;
     const uint8_t *extension=(const uint8_t *)m+m->size;
     for(size_t i=0;i<sizeof(*m)-m->size;i++) if(extension[i]) return 0;
-    for(unsigned i=0;i<m->effect_count;i++) if(!ndp_effect_valid(&m->effects[i])) return 0;
+    for(unsigned i=0;i<m->effect_count;i++)
+        if(!ndp_effect_valid(&m->effects[i]) ||
+           (m->version<4 && !ndp_legacy_type(m->effects[i].value.type))) return 0;
 #define CHECK(f) if(!terminated(m->f,sizeof(m->f))) return 0
     CHECK(package); CHECK(inf); CHECK(models); CHECK(install); CHECK(services); CHECK(service);
     CHECK(hardware_id); CHECK(name); CHECK(provider); CHECK(driver_version); CHECK(reason);
@@ -202,8 +204,8 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
             if(!path || !ndp_registry_path(path)) return 0;
             if(m->version==1 || !*path || p->name[0] || p->bytes) return 0;
             for(unsigned j=0;j<sizeof(p->data);j++) if(p->data[j]) return 0;
-        } else if((p->type!=NDP_STRING && p->type!=NDP_BINARY && p->type!=NDP_DWORD && p->type!=NDP_MULTI_STRING &&
-                   !(m->version>=2 && (p->type==NDP_NONE || p->type==NDP_EXPAND_STRING))) ||
+        } else if((m->version<4 && !ndp_legacy_type(p->type)) ||
+                  (m->version==1 && (p->type==NDP_NONE || p->type==NDP_EXPAND_STRING)) ||
                   !ndp_data_valid(p->type,p->data,p->bytes)) return 0;
         for(unsigned j=0;j<i;j++) {
             const struct ndp_parameter *before=ndp_parameter_at(m,j);

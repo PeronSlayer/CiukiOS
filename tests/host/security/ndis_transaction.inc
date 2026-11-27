@@ -104,7 +104,10 @@ static const char ndtx_inf_base[]=
     "[Card.NTx86]\nCopyFiles=@netdrv.sys\nAddReg=Global,Private\n"
     "[Card.NTx86.Services]\nAddService=netdrv,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\netdrv.sys\n"
     "[Global]\nHKLM,Software\\JoinedNdis,Machine,0,joined\nHKCU,Software\\JoinedNdis,Personal,0,personal\n"
-    "HKLM,Software\\JoinedNdis,Literal,0x20000,%SystemRoot%\\fixture.dll\n";
+    "HKLM,Software\\JoinedNdis,Literal,0x20000,%SystemRoot%\\fixture.dll\n"
+    "HKLM,Software\\JoinedNdis,BigEndian,0x50001,12,34,56,78\n"
+    "HKCU,Software\\JoinedNdis,WideNumber,0xb0001,ff,ee,dd,cc,bb,aa,99,88\n"
+    "HKCR,JoinedNdis.File,Opaque,0x380001,00,ff,12\n";
 static char ndtx_inf[16384];
 static uint8_t ndtx_inf_source[32768];static size_t ndtx_inf_bytes;
 static void ndtx_build_inf(void)

@@ -134,7 +134,8 @@ static const char staged_model[]=
     "HKCR,StagedModel.File,,0,association\n"
     "HKLM,,NdpRootMachine,0,root-machine\nHKCU,,NdpRootPersonal,0,root-private\nHKCR,,NdpRootClass,0,root-class\n"
     "HKLM,,ignored,16\nHKCU,,ignored,16\n[Private]\nHKR,,Count,0x10001,7\nHKR,Empty,ignored,16,ignored\n"
-    "HKR,,Expand,0x20000,%%SystemRoot%%\\literal\nHKR,Metadata,None,0x20001,00,ff\n";
+    "HKR,,Expand,0x20000,%%SystemRoot%%\\literal\nHKR,Metadata,None,0x20001,00,ff\n"
+    "HKLM,Software\\StagedModel,WideNumber,0xb0001,ff,ee,dd,cc,bb,aa,99,88\n";
 static const char staged_shared[]="[Shared]\nAddReg=SharedReg\n[SharedReg]\nHKLM,Software\\StagedModel,Shared,0,included\n";
 static const uint8_t staged_binary[]={0x4d,0x5a,1,2,3};
 struct staged_package {
@@ -890,6 +891,62 @@ static void root_transactions(void)
     rb_ndp_close(&p);stop();free(next);free(plan);
     puts("PASS live global roots: HKLM/HKCU/HKCR, aliases, exact restoration, CRG reopen, ordinary-write disown, staged root protection");
 }
+static void numeric_type_recovery(void)
+{
+    const uint32_t types[]={NDP_DWORD_BIG_ENDIAN,NDP_QWORD,8,9,10,0x38,65535};
+    enum { count=sizeof(types)/sizeof(types[0]) };
+    struct ndp_reg_effect effects[count];struct ndp_reg_state before[count];
+    struct ndp_reg_plan *plan=calloc(1,sizeof(*plan)),*remove=calloc(1,sizeof(*remove));assert(plan && remove);
+    start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
+    uint8_t invalid[8]={0};
+    assert(wr_put(&server,server.roots[0],"InvalidNumeric",6,invalid,2)==87);
+    assert(wr_put(&server,server.roots[0],"InvalidNumeric",65536,invalid,0)==87);
+    assert(wr_put(&server,server.roots[0],"InvalidNumeric",NDP_DWORD_BIG_ENDIAN,invalid,3)==87);
+    assert(wr_put(&server,server.roots[0],"InvalidNumeric",NDP_QWORD,invalid,7)==87);
+    struct wr_key *keys[]={wr_add_key(&server,wr_walk(&server,0,"Software"),"NdpNumeric",0),
+        wr_add_key(&server,p.view.roots[1].key,"NdpNumeric",p.view.roots[1].key->hive),
+        wr_add_key(&server,wr_walk(&server,0,"Software\\Classes"),"NdpNumeric",0)};
+    for(unsigned i=0;i<count;i++) {
+        char name[32];snprintf(name,sizeof(name),"Value%u",i);assert(keys[i%3]);
+        effects[i]=effect(i%3==0?NDP_HKLM:i%3==1?NDP_HKCU:NDP_HKCR,
+                          i%3==0?"Software\\NdpNumeric":"NdpNumeric",name,"");
+        effects[i].value.type=types[i];effects[i].value.bytes=types[i]==NDP_DWORD_BIG_ENDIAN?4:types[i]==NDP_QWORD?8:i==2?NDP_DATA:i;
+        for(unsigned j=0;j<effects[i].value.bytes;j++) effects[i].value.data[j]=(uint8_t)(j*17+i);
+        memset(&before[i],0,sizeof(before[i]));before[i].present=1;
+        before[i].type=types[(i+1)%count];before[i].bytes=before[i].type==NDP_DWORD_BIG_ENDIAN?4:before[i].type==NDP_QWORD?8:i;
+        for(unsigned j=0;j<before[i].bytes;j++) before[i].data[j]=(uint8_t)(255-j-i);
+        assert(!wr_put(&server,keys[i%3],name,before[i].type,before[i].data,before[i].bytes));
+    }
+    assert(!rb_registry_step(&broker,NULL,NULL,0));
+    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,effects,count,plan));
+    assert(plan->owned.count==count);struct file baseline[FILES];snapshot_files(baseline);
+    rb_ndp_close(&p);stop();
+    for(unsigned cut=0;cut<=8;cut++) for(unsigned forward=0;forward<2;forward++) {
+        restore_files(baseline);start();assert(!rb_ndp_open(&broker,slots[0],0,&p));io_step=0;io_fail=cut;
+        assert(rb_ndp_apply(&p,plan,1)==(cut?-EIO:0));io_fail=0;rb_ndp_close(&p);stop();
+        start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
+        assert(!rb_ndp_apply(&p,plan,forward) && !rb_ndp_apply(&p,plan,forward));
+        for(unsigned i=0;i<count;i++) {
+            struct ndp_reg_object o=object(&effects[i],100);struct ndp_reg_state s;
+            assert(!p.io.read(p.io.ctx,&o,&s) && s.present);
+            assert(s.type==(forward?effects[i].value.type:before[i].type) && s.bytes==(forward?effects[i].value.bytes:before[i].bytes));
+            assert(!memcmp(s.data,forward?effects[i].value.data:before[i].data,s.bytes) && !memcmp(s.owner,forward?owner:before[i].owner,32));
+        }
+        if(forward) {
+            /* Removal after a reopened commit restores each typed before-image. */
+            assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,remove) && !rb_ndp_apply(&p,remove,1));
+            rb_ndp_close(&p);stop();start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
+            for(unsigned i=0;i<count;i++) {
+                struct ndp_reg_object o=object(&effects[i],100);struct ndp_reg_state s;
+                assert(!p.io.read(p.io.ctx,&o,&s) && ndp_reg_state_equal(&s,&before[i]));
+            }
+        }
+        rb_ndp_close(&p);stop();
+    }
+    restore_files(baseline);for(unsigned i=0;i<FILES;i++) free(baseline[i].data);
+    free(remove);free(plan);
+    puts("PASS numeric registry types: HKLM/HKCU/HKCR, endian/QWORD/resource/custom types, 256 bytes, 8 hive cuts, both decisions, restart and exact removal");
+}
 int main(void)
 {
     for(unsigned i=0;i<2;i++) {
@@ -992,7 +1049,7 @@ int main(void)
     state(&p,&fenced,0,"value",other);assert(!rb_ndp_apply(&p,plan,0));state(&p,&fenced,0,NULL,NULL);
     puts("PASS broker cache-fence failure: faulted service refuses work; reopened hive recovers");
     rb_ndp_close(&p);stop();
-    names_and_types();
+    names_and_types();numeric_type_recovery();
     root_transactions();
     for(unsigned i=0;i<FILES;i++) free(files[i].data);
     free(next);free(plan);assert(!live_allocations);

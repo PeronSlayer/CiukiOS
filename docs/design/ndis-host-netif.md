@@ -249,3 +249,10 @@ ordinary failure without changing outputs or consuming storage; exhaustion
 returns resources. This never bypasses the six-byte/nonzero/unicast OID check
 at functional startup. These are NT host-model results, not Win9x or original
 miniport execution evidence.
+Round 9's numeric-type continuation generalizes the retained-metadata rule to
+big-endian DWORD, QWORD and resource/provider-defined registry types. Only
+SZ, MULTI_SZ, DWORD and BINARY map to the four existing NT NDIS parameter
+representations. Unsupported metadata reads leave the output pointer and
+allocation count unchanged; initialization still validates every representable
+root value. Stored type, byte order and length survive the existing package
+transaction. The NT ABI and memory ceiling are unchanged.

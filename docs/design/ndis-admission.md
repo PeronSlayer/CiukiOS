@@ -235,3 +235,10 @@ fixtures cover empty/exact/neutral/family/default sections, unused Unicode,
 locale tampering and old-version compatibility. This supplies no Win9x decorated
 Strings semantics or new original-driver/hardware success; see
 [locale decisions](ndis-driver-pack-install.md#round-9-continuation-locale-bound-nt-strings-selection).
+Round 9's numeric-type continuation retains bounded raw registry metadata in
+v4 inventories and exact live-hive before-images. Big-endian DWORD, QWORD and
+resource/provider-defined types have no NT NDIS parameter representation:
+their presence does not block initialization, and reads fail without allocation
+or partial output. Typed KEYONLY/DELVAL ignore value data while keeping the
+existing ownership restrictions. See the final installation decisions. No
+original-driver or hardware result follows from the authored host checks.

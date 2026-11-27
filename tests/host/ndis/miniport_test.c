@@ -256,8 +256,10 @@ static void configuration_values(void)
     assert(live_allocations()==baseline+5); /* handle plus four retained values */
     /* A retained registry type without an NDIS representation is an ordinary
      * failed read. It neither consumes a result slot nor faults the adapter. */
-    for(unsigned type=0;type<2;type++) for(unsigned requested=0;requested<=4;requested++) {
-        p->type=type?NDP_EXPAND_STRING:NDP_NONE;p->bytes=type?2:0;p->data[0]='x';p->data[1]=0;
+    const uint32_t metadata[]={NDP_NONE,NDP_EXPAND_STRING,NDP_DWORD_BIG_ENDIAN,NDP_QWORD,8,9,10,0x38,65535};
+    for(unsigned type=0;type<sizeof(metadata)/sizeof(metadata[0]);type++) for(unsigned requested=0;requested<=4;requested++) {
+        p->type=metadata[type];p->bytes=p->type==NDP_EXPAND_STRING?2:p->type==NDP_DWORD_BIG_ENDIAN?4:p->type==NDP_QWORD?8:0;
+        memset(p->data,0,sizeof(p->data));
         uint32_t sentinel=0x12345678,status,untouched;args[4]=requested;
         assert(wr(0,buf+4,&sentinel,4) && !svc(NDIS_OP_NdisReadConfiguration,args,5));
         assert(rd(0,buf,&status,4) && status==NDIS_FAILURE && rd(0,buf+4,&untouched,4) && untouched==sentinel);

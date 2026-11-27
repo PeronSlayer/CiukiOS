@@ -1032,3 +1032,53 @@ readers and their old substitution policy when verifying those historical
 inventories. A staged v4 reparse uses the captured LANGID, so changing system
 settings cannot reinterpret an already staged transaction. No driver-loader,
 network-memory, execution or hardware qualification boundary changes.
+## Round 9 continuation: numeric registry types and combined operation flags
+
+Research compared Resource Kit Appendix C `wrkappc_6.htm`, Add Registry/Delete
+Registry, with Microsoft's retained
+[AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive),
+[registry types](https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-value-types)
+and Wine's upstream
+[operation implementation](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/install.c).
+AddReg separates operation bits from its type encoding. Numeric types use
+the high word and binary fields; DWORD also accepts one integer field.
+KEYONLY and DELVAL do not consume value data. The repository instead compares
+whole flag words and restricts both stored values and live before-images to
+six types. Extend parsing and the existing ownership/recovery path together.
+No upstream code is copied. The named original Windows 98 DDK download was
+retried and remains inaccessible; these retained NT rules do not establish
+Win9x flag semantics.
+
+Keep the v4 layout, seal and capacities. Newly accepted private/global numeric
+types retain counted raw bytes, including big-endian DWORD, QWORD, resource
+metadata and provider-defined types through 65535. Require four/eight bytes for
+DWORD/QWORD, reject raw encodings of character types, and retain the existing
+string representations. REG_LINK still refuses: neither link creation nor
+target resolution is implemented. v1/v2/v3 manifests retain their previous
+type vocabulary and exact extents. The live participant must capture supported
+raw system before-images without reinterpretation, and restore them exactly
+on rollback/removal. Every accepted value remains bounded by 256 bytes.
+
+Ignore type bits for KEYONLY/DELVAL while retaining existing operation-option
+refusals and ownership restrictions. Unknown low bits and the unsupported
+64-bit registry view still refuse. Private metadata with no NT NDIS parameter
+representation must not fail initialization; configuration reads return
+ordinary failure without allocating or changing outputs. No public ABI,
+memory ceiling, executable helper or destination/service authority changes.
+
+The shared hive writer also serves Win32 registry clients. Compare the
+[RegSetValueEx contract](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regsetvalueexw)
+and [RegGetValue type filters](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-reggetvaluew)
+with those consumers: numeric values retain raw bytes in ANSI and Unicode
+queries, and RRF_RT_ANY must impose no type restriction even for a type absent
+from the RRF_RT_REG_* masks. Preserve restricted-type failures, short-buffer
+behavior and malformed numeric-size refusals. Test these through the real
+client/server path so installed numeric metadata remains readable there too.
+The existing CREG save/load path is another consumer: its import sink rewrites
+previously unsupported numeric types as BINARY. Compare
+[RegSaveKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regsavekeyw)
+and [RegLoadKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regloadkeyw)
+with the existing raw CREG writer/reader. Preserve supported numeric type codes
+and bytes through that path; fail unsupported types through the checked scratch
+tree instead of silently changing their type. Verify saved files using the
+independent Python CREG reader as well as reloading them through the service.
