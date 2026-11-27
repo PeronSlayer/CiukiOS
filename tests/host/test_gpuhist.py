@@ -49,6 +49,7 @@ class HistoricalGPU(unittest.TestCase):
             self.assertIn('gpuhist_DRICreateContext', symbols)
             self.assertIn('dri1_dma_open', symbols)
             self.assertIn('gpuhist_dma_pool_alloc', symbols)
+            self.assertTrue({'gpuhist_dri_owner_open', 'gpuhist_dri_owner_close'} <= symbols)
             prebuilt = {}
             for family in ('s3v', 'trident'):
                 obj = recipe['build'](out / family, kernel['CFLAGS'], family=family)
@@ -64,7 +65,7 @@ class HistoricalGPU(unittest.TestCase):
                 self.assertIn(f'gpuhist_{family.upper() if family == "trident" else "S3V"}DRIScreenInit', names)
                 if family == 's3v':
                     self.assertTrue({'gpuhist_s3v_dma_open', 'gpuhist_s3v_dma_submit',
-                                     'gpuhist_s3v_dma_reclaim'} <= names)
+                                     'gpuhist_s3v_dma_reclaim', 'gpuhist_s3v_owner_family'} <= names)
                 prebuilt['historical_' + family] = obj
             identity = dict(id='gpuhist-host', hex='00000000', version='test', full='test',
                             epoch=0, number=0, dirty=True)
@@ -240,6 +241,8 @@ class HistoricalGPU(unittest.TestCase):
                      '-I', str(ROOT / 'src/kernel/include'), *xddx['includes']([], False)]
             sources = [view / name for name in ('dri.c', 'xf86dri.c', 'drimodule.c')]
             sources += [historical / 'dri_frontend.c', historical / 'dri_transport.c',
+                        historical / 'dri_owner.c', historical / 'dma_pool.c',
+                        historical / 'trident_submit.c', historical / 'trident_verify.c',
                         ROOT / 'src/kernel/drivers/video/historical/dri_backend.c',
                         ROOT / 'src/kernel/drivers/video/drm/dri1_server.c', historical.parent / 'drm/dri1_dma.c',
                         historical.parent / 'drm/dri1_irq.c', trident_ddx,
@@ -267,6 +270,8 @@ class HistoricalGPU(unittest.TestCase):
             subprocess.run(['clang', *flags, '-Wall', '-Wextra', '-Werror',
                             str(ROOT / 'tests/host/gpuhist_dri_backend_test.c'),
                             str(ROOT / 'tests/host/gpuhist_dri_backend_device.c'),
+                            str(ROOT / 'tests/host/gpuhist_dri_owner_test.c'),
+                            str(ROOT / 'tests/host/gpuhist_dri_owner_native_test.c'),
                             *map(str, objects), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=60)
             target_symbols = set()

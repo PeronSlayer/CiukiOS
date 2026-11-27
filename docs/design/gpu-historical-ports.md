@@ -2010,3 +2010,56 @@ dereference an already freed server private. Test both complete original
 families with an authenticated file's real XF86DRI context surviving that
 first close, followed by normal FreeClientResources and another original
 CloseScreen. No allocation may be needed for any step of this retry.
+
+### Round 13 continuation: retained owner transaction
+
+Research before implementation: the Linux [DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+requires coherent allocations to outlive their users and distinguishes CPU
+publication from device completion. The [device I/O guide](https://docs.kernel.org/6.1/driver-api/device-io.html)
+requires an appropriate device read to drain posted PCI writes. The DRI
+authors still describe [ViRGE 2D/3D coexistence](https://dri.freedesktop.org/wiki/S3Virge/)
+as unfinished and [Trident](https://dri.freedesktop.org/wiki/Trident/) as
+partial. Comparing those requirements with the separate pool, family DMA,
+server and copied-transport lifetimes above leaves an owner transaction
+missing. A successful transport retirement alone cannot authorize physical
+lease release or 2D reuse.
+
+Add a private transaction over those SAME components. It owns the pool,
+DMA platform record, original family DMA device, shared server and copied
+transport in one immovable record. It installs the pool allocation and
+publication callbacks and the transport's authentication, context and copy
+callbacks itself. Mandatory physical live/clock/register/idle/revoke/full
+verifier callbacks remain supplied by the retained PCI/display owner. Family
+open/close/reclaim callbacks belong to the original family module; the
+shared service never imports a family module or another DRM core. Native
+attach/detach callbacks use the original DDX/backend/DIX destructors, with
+an explicit trusted-server scope around attach only. A failed attach is
+still followed by detach, which must handle partial creation and refuse
+while any original native resource survives. The transaction does not
+create an X server, alias or process/file frontend.
+
+Close refuses active requests, copies, submissions, DIX resource scopes
+and recursive provider entry before changing admission. Then it stops
+admission, retires the transport, detaches native resources, unbinds the
+shared server, closes the original family, restores 2D and finally unbinds
+the empty pool. Each fallible step retains its record and every still-owned
+resource on failure, including after generation loss. Do not advance a step
+until it succeeds. Native attach can retire its transport during a failed
+setup; cleanup recognizes that completed step. Full 2D restoration is a
+mandatory callback, retried with physical mappings/leases still pinned;
+the outer owner may release them only after transaction close succeeds.
+The complete open/close path allocates no cleanup records. A failed open
+returns its original error even if cleanup also fails; the nonzero retained
+generation tells the outer owner that it must retry close before freeing
+anything. Copy immutable configuration metadata into the retained record.
+
+This service closes the missing lifetime transaction, not physical admission:
+the production drivers still must instantiate it with proven exact-chip
+services, trusted render resources/full D5 and original native adapters.
+The limited colour verifiers above do not become complete by composition.
+The outer owner retains the module bindings for every copied callback and
+service context until transaction close succeeds; copying a callback table
+does not itself pin its module. The production tables are
+`gpuhist_s3v_owner_family` in S3.CKM (original INIT/CLEANUP/reclaim) and
+`gpuhist_trident_owner_family` in TRIDENT.CKM (the same shared DMA core,
+with no original family INIT record or second DRM template).

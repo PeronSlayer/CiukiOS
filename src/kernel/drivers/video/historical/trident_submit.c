@@ -2,6 +2,7 @@
  * Execute the existing CiukiOS colour additions, never the original empty
  * DRM skeleton. See gpu-historical-ports.md, Round 12 execution contract. */
 #include "trident_submit.h"
+#include "dri_owner.h"
 #include <ciuki/abi.h>
 
 static int ready(drm_device_t *d)
@@ -87,3 +88,13 @@ int gpuhist_trident_dma_submit(drm_device_t *d, unsigned owner,
     if (e) return e;
     return dri1_dma_submission_end(d, execute(d, &target, &r));
 }
+
+static int owner_open(drm_device_t *d, const struct dri1_dma_platform *p,
+                      const struct dri1_dma_config *c, const void *init)
+{
+    /* This family has no original DMA INIT record or second DRM core. */
+    return init ? -EINVAL : dri1_dma_open(d, p, c);
+}
+const struct gpuhist_dri_family gpuhist_trident_owner_family = {
+    .open=owner_open, .close=dri1_dma_close, .reclaim=dri1_dma_reclaim,
+};

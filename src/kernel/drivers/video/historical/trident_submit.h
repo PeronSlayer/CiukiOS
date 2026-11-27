@@ -5,6 +5,8 @@
 #define CIUKI_HISTORICAL_TRIDENT_SUBMIT_H
 #include "../drm/dri1_dma.h"
 #include "trident_verify.h"
+struct gpuhist_dri_family;
+extern const struct gpuhist_dri_family gpuhist_trident_owner_family;
 
 struct gpuhist_trident_submission {
     int32_t context;

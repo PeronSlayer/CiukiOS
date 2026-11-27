@@ -5,6 +5,8 @@
 #define CIUKI_HISTORICAL_S3V_DMA_H
 #include "../drm/dri1_dma.h"
 #include "../../../../../third_party/historical-dri1-drm/s3v/upstream/linux/s3v_drm.h"
+struct gpuhist_dri_family;
+extern const struct gpuhist_dri_family gpuhist_s3v_owner_family;
 /* Private copy of the ORIGINAL client/DDX record, checked field by field
  * against both pinned headers by the host/target layout oracle. Explicit
  * padding is discarded by conversion; no client padding reaches hardware.

@@ -1019,6 +1019,7 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
     assert(!native_allocations && !backend_allocations());
     return stages;
 }
+extern void gpuhist_owner_tests(void);
 int main(void)
 {
     port.sv=&services; xddx_current=&port;
@@ -1070,5 +1071,6 @@ int main(void)
     }
     serverGeneration++;
     whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, 6);
+    gpuhist_owner_tests();
     return 0;
 }

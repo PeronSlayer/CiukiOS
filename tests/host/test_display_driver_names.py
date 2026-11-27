@@ -49,9 +49,33 @@ FAMILY_FILES=(
     'apps/control/voodoo_settings.h',
     'apps/control/voodoo_settings.inc',
     'sdk/win32/opengl32/voodoo_board.c',    # the board's GL adapter and private request channel
-    # fx-gpuhist: host loaders of the historical Trident Mesa client (sdk/mesa-historical/build.py)
+    # fx-gpuhist: exact family adapters. The shared historical owner, pool,
+    # transport/backend/server and Mesa frontend remain generic and checked.
     'sdk/mesa-historical/trident_loader.c',
     'sdk/mesa-historical/trident_probe.c',
+    'sdk/mesa-historical/trident_render.c',
+    'sdk/mesa-historical/trident_render.h',
+    'sdk/mesa-historical/trident_span.c',
+    'sdk/mesa-historical/trident_span.h',
+    'sdk/mesa-historical/s3v_loader.c',
+    'sdk/mesa-historical/s3v_probe.c',
+    'sdk/mesa-historical/s3v_records.c',
+    'sdk/mesa-historical/s3v_records.h',
+    'sdk/mesa-historical/s3v_transport.c',
+    'sdk/mesa-historical/s3v_transport.h',
+    'src/kernel/drivers/video/historical/s3v_ddx.c',
+    'src/kernel/drivers/video/historical/s3v_ddx.h',
+    'src/kernel/drivers/video/historical/s3v_dma.c',
+    'src/kernel/drivers/video/historical/s3v_dma.h',
+    'src/kernel/drivers/video/historical/s3v_dma_port.h',
+    'src/kernel/drivers/video/historical/s3v_verify.c',
+    'src/kernel/drivers/video/historical/s3v_verify.h',
+    'src/kernel/drivers/video/historical/trident_ddx.c',
+    'src/kernel/drivers/video/historical/trident_ddx.h',
+    'src/kernel/drivers/video/historical/trident_submit.c',
+    'src/kernel/drivers/video/historical/trident_submit.h',
+    'src/kernel/drivers/video/historical/trident_verify.c',
+    'src/kernel/drivers/video/historical/trident_verify.h',
 )
 # Scope (lead decision, 2026-10-23): DM12 covers generic DISPLAY code only.
 # Audio (AC97 and PCI audio backends), ACPI/APM power (the Control Panel Power
@@ -173,6 +197,12 @@ class NamesTests(unittest.TestCase):
         self.assertTrue(violations('sdk/win32/opengl32/mesa.c','static int voodoo_bind(struct gl_context *c);'))
         self.assertFalse(violations('sdk/win32/opengl32/voodoo_board.c','static const char reason[]="voodoo";'))
         self.assertFalse(violations('sdk/voodoo/mesa/frontend.c','#include "voodoo_wire.h"'))
+        self.assertFalse(violations('sdk/mesa-historical/trident_render.c','#include "trident_render.h"'))
+        self.assertFalse(violations('src/kernel/drivers/video/historical/s3v_ddx.h','#define S3VIRGE_VERSION_MAJOR 2'))
+        self.assertFalse(violations('src/kernel/drivers/video/historical/trident_submit.c','#include "trident_submit.h"'))
+        for generic in ('dri_owner.c', 'dri_backend.c', 'dri_transport.c', 'dma_pool.c', 'another_adapter.c'):
+            self.assertTrue(violations('src/kernel/drivers/video/historical/'+generic,'trident_start();'))
+        self.assertTrue(violations('sdk/mesa-historical/frontend.c','trident_start();'))
 
     def test_non_display_scope(self):
         # Lead decision 2026-10-23: only the listed non-display files are exempt

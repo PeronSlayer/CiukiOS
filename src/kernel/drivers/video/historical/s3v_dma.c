@@ -3,6 +3,7 @@
  * once, never its templated drm_drv.c. See build.py and PATCHES.md. */
 #include "s3v_dma.h"
 #include "s3v_dma_port.h"
+#include "dri_owner.h"
 
 drm_device_t *gpuhist_s3v_active_dma;
 static drm_s3v_init_t server_init;
@@ -336,3 +337,13 @@ int gpuhist_s3v_dma_reclaim(drm_device_t *d, unsigned owner)
     _check = 0;
     return 0;
 }
+
+static int owner_open(drm_device_t *d, const struct dri1_dma_platform *p,
+                      const struct dri1_dma_config *c, const void *init)
+{ return gpuhist_s3v_dma_open(d, p, c, init); }
+/* The owning S3 module supplies these original family operations. The
+ * shared owner transaction never imports a family module's symbols. */
+const struct gpuhist_dri_family gpuhist_s3v_owner_family = {
+    .open=owner_open, .close=gpuhist_s3v_dma_close,
+    .reclaim=gpuhist_s3v_dma_reclaim, .command=gpuhist_s3v_dma_server_command,
+};
